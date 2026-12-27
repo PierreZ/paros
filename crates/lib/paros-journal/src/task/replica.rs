@@ -21,7 +21,7 @@ use paros_consensus::membership::{ReaderId, ReplicaId};
 use paros_consensus::{Message, ReplicaNode, WriteOp};
 
 use crate::config::{AddressBook, JournalConfig, Role, replica_node_id};
-use crate::ports::{Clock, Network, ReplicaImage, Storage};
+use crate::ports::{Clock, LearnedStorage, Network, Records, ReplicaImage};
 use crate::race::{First, first};
 use crate::task::counted::Counted;
 use crate::task::reads::{Reads, Taken, page};
@@ -55,7 +55,7 @@ pub async fn run_replica<S, I, N, C>(
     clock: C,
 ) -> Result<(), TaskError>
 where
-    S: Storage<Image = Option<I>, Write = WriteOp>,
+    S: LearnedStorage<Image = Option<I>>,
     I: ReplicaImage,
     N: Network,
     C: Clock,
@@ -69,6 +69,7 @@ where
     };
     config.tunables.assert_valid();
     let id = replica_node_id(index);
+    storage.keep_recent(config.core_limits().window_bytes);
     let Some(image) = storage.load().await.map_err(TaskError::Storage)? else {
         return Err(TaskError::Blank(id));
     };
@@ -156,7 +157,7 @@ struct Replica<'a, S, N> {
 
 impl<S, N> Replica<'_, S, N>
 where
-    S: Storage<Write = WriteOp>,
+    S: LearnedStorage,
     N: Network,
 {
     /// The loop: drain the core, then a beat when one is due, or the next
@@ -168,10 +169,11 @@ where
             // One page of an apply walk after each batch, as a node opens
             // one page of its recovery: packets that keep coming never
             // hold the walk back, and the replica beats between two pages.
-            let more = self.drain(&clock).await?;
+            let mut more = self.drain(&clock).await?;
             if more {
                 self.core.advance_recovery();
             }
+            more |= self.recall().await?;
             let wait = next_beat.saturating_sub(clock.now());
             if wait.is_zero() {
                 self.beat(&clock).await?;
@@ -266,6 +268,23 @@ where
         }
         let durable = self.storage.persist(writes).await;
         durable.map_err(TaskError::Storage)?;
+        Ok(true)
+    }
+
+    /// Reads from the disk the old learned records that the core waits for, a
+    /// bounded part of them, and steps them in. Whether it waited for some.
+    async fn recall(&mut self) -> Result<bool, TaskError> {
+        let slots = self.core.recalls();
+        if slots.is_empty() {
+            return Ok(false);
+        }
+        let budget = self.config.core_limits().page_bytes;
+        let records = self.storage.recall(&slots, budget).await;
+        probe!(
+            reachable,
+            "paros-journal: a replica reads old records from its disk"
+        );
+        self.core.recalled(records.map_err(TaskError::Storage)?);
         Ok(true)
     }
 
@@ -379,9 +398,12 @@ where
         }
         for read in served {
             if let Some((reply_to, ask)) = self.reads.served(read) {
-                let answer = page(&self.config.tunables, ask, |max, bytes| {
-                    self.core.read_log(ask.from, max, bytes)
-                });
+                let core = &self.core;
+                let from_core =
+                    |old: &Records, max, bytes| core.read_log_with(old, ask.from, max, bytes);
+                let tunables = &self.config.tunables;
+                let answer = page(tunables, ask, &mut self.storage, from_core).await;
+                let answer = answer.map_err(TaskError::Storage)?;
                 let packet = Packet::Answer { id: read.1, answer };
                 let _ = self.network.send(&reply_to, packet).await;
             }
@@ -421,18 +443,21 @@ mod tests {
     use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
+    use paros_consensus::contract::message::ReadAt;
     use paros_consensus::contract::{MemStorage, Party};
-    use paros_consensus::journal::{Command, JournalId};
-    use paros_consensus::membership::{MatchmakerId, ReplicaId};
-    use paros_consensus::{Ballot, Message, NodeId, Slot, Storage as _, WriteOp};
+    use paros_consensus::journal::{
+        Command, Control, Entry, JournalId, LeaderUuid, Op, Request, Seq,
+    };
+    use paros_consensus::membership::{MatchmakerId, ReaderId, ReplicaId};
+    use paros_consensus::{Ballot, Message, NodeId, Slot, Storage as _, Value, WriteOp};
 
     use super::{Replica, boot};
     use crate::config::{Address, AddressBook, JournalConfig, endpoint_of, replica_node_id};
-    use crate::ports::{Clock, Network, Scrub, Scrubbed, Storage};
+    use crate::ports::{Clock, LearnedStorage, Network, Records, Scrub, Scrubbed, Storage};
     use crate::task::reads::Reads;
     use crate::task::relaxed::Relaxed;
     use crate::task::rests::Rests;
-    use crate::wire::Packet;
+    use crate::wire::{ClientAnswer, Packet, PageAsk};
 
     /// A store that takes every batch and holds nothing.
     struct Taken;
@@ -451,6 +476,18 @@ mod tests {
 
         fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrub>> {
             std::future::ready(Ok(Scrub::UNCHECKED))
+        }
+    }
+
+    impl LearnedStorage for Taken {
+        fn keep_recent(&mut self, _bytes: u64) {}
+
+        fn recall(
+            &mut self,
+            _slots: &[Slot],
+            _max_bytes: u64,
+        ) -> impl Future<Output = io::Result<Records>> {
+            std::future::ready(Err(io::Error::other("this test reads no old record")))
         }
     }
 
@@ -552,6 +589,23 @@ mod tests {
 
         fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrub>> {
             std::future::ready(Ok(Scrub::UNCHECKED))
+        }
+    }
+
+    impl LearnedStorage for Disk {
+        fn keep_recent(&mut self, bytes: u64) {
+            self.0.borrow_mut().keep_recent(bytes);
+        }
+
+        fn recall(
+            &mut self,
+            slots: &[Slot],
+            _max_bytes: u64,
+        ) -> impl Future<Output = io::Result<Records>> {
+            let disk = self.0.borrow();
+            let read = slots.iter().map(|slot| Some((*slot, disk.learned(*slot)?)));
+            let read: Option<Records> = read.collect();
+            std::future::ready(read.ok_or_else(|| io::Error::other("a damaged record")))
         }
     }
 
@@ -691,6 +745,114 @@ mod tests {
         assert_eq!(first_missing(&disk), Slot(3));
     }
 
+    /// A network that keeps every packet that leaves.
+    struct Sent(RefCell<Vec<Packet>>);
+
+    impl Network for &Sent {
+        fn send(&self, _to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            self.0.borrow_mut().push(packet);
+            std::future::ready(Ok(()))
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            std::future::pending()
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    /// The command of `slot`: a leader takes the journal, then each slot writes
+    /// one record.
+    fn command(slot: u64) -> Command {
+        let leader = LeaderUuid(7);
+        Command::single(Request::anonymous(match slot.checked_sub(1) {
+            None => Op::Control(Control::SetLeader {
+                new: Some(leader),
+                old: None,
+            }),
+            Some(seq) => Op::Write(Entry {
+                leader,
+                seq: Seq(seq),
+                records: vec![Value::from(seq.to_be_bytes().to_vec())],
+            }),
+        }))
+    }
+
+    /// A replica with no room in memory serves a reader and a peer that is
+    /// behind from its disk.
+    #[test]
+    fn a_replica_serves_old_records_from_its_disk() {
+        let mut config = journal([1, 2, 3]);
+        config.limits.window_bytes = 0;
+        let disk = Disk(Rc::new(RefCell::new(MemStorage::new(
+            config.replica_config(0),
+        ))));
+        let network = Sent(RefCell::default());
+        let image = disk.0.borrow().clone();
+        let mut replica = booted(&config, &image, (disk.clone(), &network));
+        for slot in 0..4 {
+            replica.core.step(Message::Commit {
+                from: Party::Node(NodeId(1)),
+                ballot: BALLOT,
+                slot: Slot(slot),
+                command: command(slot),
+            });
+        }
+        replica.core.step(heartbeat(3, 1));
+        let settle = |replica: &mut Replica<'_, Disk, &Sent>| {
+            while ended(replica.drain(&Stopped(START))).expect("the disk works")
+                || ended(replica.recall()).expect("the disk works")
+            {}
+        };
+        settle(&mut replica);
+        assert_eq!(replica.core.replica().window(), Slot(4), "all is on disk");
+
+        network.0.borrow_mut().clear();
+        let ask = PageAsk {
+            ctx: 9,
+            from: Seq(1),
+            max: 2,
+        };
+        ended(replica.take(Packet::Read {
+            reply_to: Address::from("handle"),
+            message: Message::Read {
+                reply_to: ReaderId(5),
+                ctxs: vec![9],
+                at: ReadAt::AtLeast(None),
+            },
+            pages: vec![ask],
+        }));
+        settle(&mut replica);
+        let sent = network.0.borrow_mut().drain(..).collect::<Vec<_>>();
+        let page = sent.iter().find_map(|packet| match packet {
+            Packet::Answer {
+                id: 9,
+                answer: ClientAnswer::Records { from, records, .. },
+            } => Some((*from, records.clone())),
+            _ => None,
+        });
+        let record = |seq: u64| Value::from(seq.to_be_bytes().to_vec());
+        assert_eq!(page, Some((Seq(1), vec![record(1), record(2)])));
+
+        replica.core.step(Message::CatchUpRequest {
+            from: NodeId(2),
+            from_slot: Slot(0),
+            table_from: None,
+        });
+        settle(&mut replica);
+        let sent = network.0.borrow();
+        let served = sent.iter().find_map(|packet| match packet {
+            Packet::Peer {
+                message: Message::CatchUpResponse { entries, .. },
+                ..
+            } => Some(entries.iter().map(|(slot, ..)| *slot).collect::<Vec<_>>()),
+            _ => None,
+        });
+        assert_eq!(served, Some((0..4).map(Slot).collect()));
+    }
+
     /// A time that each scrub of [`Whole`] moves by 10 ms.
     struct Time<'a>(&'a Cell<Duration>);
 
@@ -727,6 +889,18 @@ mod tests {
             self.scrubs.set(self.scrubs.get() + 1);
             let found = Scrubbed::Pass;
             std::future::ready(Ok(Scrub { read: true, found }))
+        }
+    }
+
+    impl LearnedStorage for Whole<'_> {
+        fn keep_recent(&mut self, _bytes: u64) {}
+
+        fn recall(
+            &mut self,
+            _slots: &[Slot],
+            _max_bytes: u64,
+        ) -> impl Future<Output = io::Result<Records>> {
+            std::future::ready(Err(io::Error::other("this test reads no old record")))
         }
     }
 

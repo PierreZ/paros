@@ -125,6 +125,8 @@
 //! batch, the driver asks [`ColocatedNode::recalls`] for the slots whose
 //! records the node needs back, reads them from its disk, and gives them with
 //! [`ColocatedNode::recalled`]. Without it, the node waits for them for ever.
+//! A storage can leave old records on the disk at a restart too
+//! ([`contract::storage::Storage::learned_window`]).
 //!
 //! A restart is [`ColocatedNode::new`] on the storage that the crash left. A
 //! node always boots as a follower: leadership is never durable.

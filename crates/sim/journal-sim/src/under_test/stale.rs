@@ -30,7 +30,7 @@ use paros_consensus::contract::{AcceptorWrite, Party};
 use paros_consensus::journal::command_fingerprint;
 use paros_consensus::{Ballot, Message, NodeId, Slot, WriteOp};
 use paros_journal::config::{Address, JournalConfig, Role};
-use paros_journal::ports::{Network, Scrub, Storage};
+use paros_journal::ports::{LearnedStorage, Network, Records, Scrub, Storage};
 use paros_journal::wire::Packet;
 
 /// How many accepts [`StaleAccepts`] keeps: the oldest goes first.
@@ -71,6 +71,8 @@ impl Durable {
 pub struct SharedStorage<S> {
     store: Arc<AsyncMutex<S>>,
     durable: Arc<Mutex<Durable>>,
+    /// What the next load leaves in memory.
+    recent_bytes: u64,
 }
 
 impl<S> Clone for SharedStorage<S> {
@@ -78,6 +80,7 @@ impl<S> Clone for SharedStorage<S> {
         Self {
             store: Arc::clone(&self.store),
             durable: Arc::clone(&self.durable),
+            recent_bytes: self.recent_bytes,
         }
     }
 }
@@ -88,6 +91,7 @@ impl<S> SharedStorage<S> {
         Self {
             store: Arc::new(AsyncMutex::new(store)),
             durable: Arc::default(),
+            recent_bytes: u64::MAX,
         }
     }
 
@@ -98,14 +102,18 @@ impl<S> SharedStorage<S> {
 
 impl<S, I> Storage for SharedStorage<S>
 where
-    S: Storage<Image = Option<I>, Write = WriteOp>,
+    S: LearnedStorage<Image = Option<I>>,
     I: paros_consensus::Storage,
 {
     type Image = Option<I>;
     type Write = WriteOp;
 
     async fn load(&mut self) -> io::Result<Option<I>> {
-        let image = self.store.lock().await.load().await?;
+        let image = {
+            let mut store = self.store.lock().await;
+            store.keep_recent(self.recent_bytes);
+            store.load().await?
+        };
         let mut durable = Durable::default();
         if let Some(image) = &image {
             durable.promise = image.initial_state().0.max_promised_ballot;
@@ -136,6 +144,20 @@ where
 
     async fn scrub(&mut self, soon: bool) -> io::Result<Scrub> {
         self.store.lock().await.scrub(soon).await
+    }
+}
+
+impl<S, I> LearnedStorage for SharedStorage<S>
+where
+    S: LearnedStorage<Image = Option<I>>,
+    I: paros_consensus::Storage,
+{
+    fn keep_recent(&mut self, bytes: u64) {
+        self.recent_bytes = bytes;
+    }
+
+    async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        self.store.lock().await.recall(slots, max_bytes).await
     }
 }
 
@@ -176,7 +198,7 @@ impl<N, S> StaleAccepts<N, S> {
 impl<N, S, I> StaleAccepts<N, S>
 where
     N: Network,
-    S: Storage<Image = Option<I>, Write = WriteOp>,
+    S: LearnedStorage<Image = Option<I>>,
     I: paros_consensus::Storage,
 {
     /// Writes and answers `message` when it is an accept below the durable
@@ -246,7 +268,7 @@ where
 impl<N, S, I> Network for StaleAccepts<N, S>
 where
     N: Network,
-    S: Storage<Image = Option<I>, Write = WriteOp>,
+    S: LearnedStorage<Image = Option<I>>,
     I: paros_consensus::Storage,
 {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {

@@ -20,7 +20,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use moonpool_sim::{assert_always, assert_sometimes};
 use paros_consensus::{Slot, WriteOp};
-use paros_journal::ports::{Scrub, Storage};
+use paros_journal::ports::{LearnedStorage, Records, Scrub, Storage};
+
+use super::translate;
 
 /// The learned slots on one disk.
 #[derive(Debug, Default)]
@@ -47,7 +49,7 @@ impl Held {
         let first = image.learned_first();
         held.raise(first.0);
         let end = image.learned_last().map_or(first.0, |last| last.0 + 1);
-        for slot in (first.0..end).filter(|slot| image.learned(Slot(*slot)).is_some()) {
+        for slot in (first.0..end).filter(|slot| translate::holds(image, Slot(*slot))) {
             held.learn(slot);
         }
         held
@@ -207,6 +209,31 @@ impl<S: Storage<Write = WriteOp>> Storage for HeldBack<S> {
 
     async fn scrub(&mut self, soon: bool) -> io::Result<Scrub> {
         self.inner.scrub(soon).await
+    }
+}
+
+impl<S: LearnedStorage> LearnedStorage for HeldBack<S> {
+    fn keep_recent(&mut self, bytes: u64) {
+        self.inner.keep_recent(bytes);
+    }
+
+    async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        // The task does not know that a slot it learned is late.
+        let late = |slot: &Slot| {
+            self.late.iter().find_map(|write| match write {
+                WriteOp::Learned {
+                    slot: at,
+                    ballot,
+                    command,
+                } if at == slot => Some((*slot, (*ballot, command.clone()))),
+                _ => None,
+            })
+        };
+        let late: Records = slots.iter().map_while(late).collect();
+        if !late.is_empty() {
+            return Ok(late);
+        }
+        self.inner.recall(slots, max_bytes).await
     }
 }
 

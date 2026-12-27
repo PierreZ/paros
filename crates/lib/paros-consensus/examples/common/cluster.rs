@@ -702,16 +702,16 @@ impl Cluster {
     /// the first position that the journal still holds, as text.
     pub fn journal(&mut self, id: NodeId) -> Vec<String> {
         let first = self.node(id).replica().journal().view().first_seq;
-        let page = self.node(id).read_log(first, usize::MAX, usize::MAX);
-        let LogRead::OnDisk(slots) = page else {
-            return texts(id, page);
-        };
-        let old = read(self.disk(id), &slots);
-        texts(
-            id,
-            self.node(id)
-                .read_log_with(&old, first, usize::MAX, usize::MAX),
-        )
+        let mut old = BTreeMap::new();
+        loop {
+            let page = self
+                .node(id)
+                .read_log_with(&old, first, usize::MAX, usize::MAX);
+            let LogRead::OnDisk(slots) = page else {
+                return texts(id, page);
+            };
+            old.extend(read(self.disk(id), &slots));
+        }
     }
 
     /// The journal as replica `id` serves it to a reader.

@@ -14,8 +14,8 @@ use crate::journal::{
 use crate::membership::ReplicaId;
 use crate::replica::{ChosenLog, Committed, LogRead};
 use crate::replica_node::ReplicaNode;
-use crate::types::{Ballot, NodeId, Slot, Value, Weigh};
-use std::collections::BTreeMap;
+use crate::types::{Ballot, NodeId, Slot, Value};
+use std::collections::{BTreeMap, BTreeSet};
 
 const SMALL: Limits = Limits {
     window_bytes: 0,
@@ -58,6 +58,14 @@ impl OnDisk {
         }
     }
 
+    /// Stop, and start again on the disk with only the newest records in
+    /// memory.
+    fn reboot(&mut self, limits: Limits) {
+        self.disk.keep_recent(limits.window_bytes);
+        self.replica = ReplicaNode::new(ReplicaId(0), &self.disk, limits);
+        self.drain();
+    }
+
     fn step(&mut self, message: Message) {
         self.replica.step(message);
         self.drain();
@@ -71,6 +79,21 @@ impl OnDisk {
             )
         };
         slots.iter().map(read).collect()
+    }
+
+    /// Learn the first record that the replica lacks again from `log`: a
+    /// damaged one, or one above the chosen index, where a boot reports no
+    /// damage. Whether it was below the window, or `None` when it lacks none.
+    fn heal(&mut self, log: &[Command]) -> Option<bool> {
+        let faulty = self.replica.log.faulty().first().copied();
+        let held = self.replica.replica().chosen();
+        let end = self.replica.replica().first_unchosen();
+        let mut above = (end.0..log.len() as u64).map(Slot);
+        let slot = faulty.or_else(|| above.find(|slot| !held.contains(slot)))?;
+        let old = slot < self.replica.replica().window();
+        let at = usize::try_from(slot.0).expect("an index");
+        self.step(commit(slot.0, &log[at]));
+        Some(old)
     }
 
     /// Answer at most `page` of the slots that the replica waits for. Whether
@@ -112,7 +135,7 @@ impl OnDisk {
                     from = Seq(from.0 + page.records.len() as u64);
                     all.extend(page.records);
                 }
-                LogRead::OnDisk(slots) => recalled = self.records(&slots[..1]),
+                LogRead::OnDisk(slots) => recalled.extend(self.records(&slots[..1])),
                 other => panic!("a read of a retained position, not {other:?}"),
             }
         }
@@ -210,12 +233,25 @@ fn next_command(rng: &mut u64, slot: u64, (first, next): (u64, u64), old: &[Comm
 /// base, client table and records as its twin, and so does its reboot.
 #[test]
 fn a_replica_with_little_memory_agrees_with_its_twin() {
+    agrees_with_its_twin(false);
+}
+
+/// The same, where the replica also restarts at any time, with damaged records
+/// that a peer sends again later. A boot reads only the newest records into
+/// memory, and folds the older ones from its disk.
+#[test]
+fn a_replica_that_restarts_with_little_memory_agrees_with_its_twin() {
+    agrees_with_its_twin(true);
+}
+
+fn agrees_with_its_twin(restarts: bool) {
+    let mut old_heals = 0;
     let (mut fold_waits, mut cuts, mut same_floor) = (0, 0, 0);
     for seed in 0..200 {
         let mut rng = seed;
         // No memory for old records, or a few bytes.
         let limits = Limits {
-            window_bytes: [0, 40, 150, 400][usize::try_from(seed % 4).expect("an index")],
+            window_bytes: [0, 300, 1100, 3000][usize::try_from(seed % 4).expect("an index")],
             ..Limits::DEFAULT
         };
         let (mut whole, mut small) = (OnDisk::new(Limits::DEFAULT), OnDisk::new(limits));
@@ -231,6 +267,17 @@ fn a_replica_with_little_memory_agrees_with_its_twin() {
             if draw(&mut rng, 3) == 0 {
                 small.recall(1 + usize::try_from(draw(&mut rng, 3)).expect("a page"));
             }
+            if restarts && draw(&mut rng, 8) == 0 {
+                let floor = small.disk.learned_first().0;
+                let slot = Slot(floor + draw(&mut rng, (slot + 1 - floor).max(1)));
+                if draw(&mut rng, 2) == 0 && small.disk.learned(slot).is_some() {
+                    small.disk.rot_learned(slot);
+                }
+                small.reboot(limits);
+            }
+            if draw(&mut rng, 4) == 0 {
+                old_heals += u64::from(small.heal(&log) == Some(true));
+            }
             let view = whole.replica.replica().journal_view();
             log.push(next_command(
                 &mut rng,
@@ -239,12 +286,13 @@ fn a_replica_with_little_memory_agrees_with_its_twin() {
                 &log,
             ));
         }
-        small.recall_all(2);
+        while small.recall(2) || small.heal(&log[..80]).is_some() {}
         small.step(heartbeat(0, 1, Some(Slot(79)), None, None));
-        assert_eq!(
-            small.applied, whole.applied,
-            "seed {seed}: one verdict for each slot"
-        );
+        let slots = |twin: &OnDisk| -> Vec<Slot> { twin.applied.iter().map(|c| c.slot).collect() };
+        assert_eq!(slots(&small), slots(&whole), "seed {seed}: one walk");
+        for (one, other) in small.applied.iter().zip(&whole.applied) {
+            assert_eq!(one, other, "seed {seed}: one verdict for each slot");
+        }
         assert_eq!(
             small.replica.replica().journal(),
             whole.replica.replica().journal(),
@@ -267,17 +315,23 @@ fn a_replica_with_little_memory_agrees_with_its_twin() {
             whole.read_all(),
             "seed {seed}: one journal"
         );
-        let rebooted = ReplicaNode::new(ReplicaId(0), &small.disk, limits);
+        for reboot in [false, true] {
+            assert!(
+                small.replica.retained_bytes() <= limits.window_bytes,
+                "seed {seed}: the memory is inside its limit"
+            );
+            if !reboot {
+                small.reboot(limits);
+            }
+        }
+        small.recall_all(2);
         assert_eq!(
-            rebooted.replica().journal(),
+            small.replica.replica().journal(),
             whole.replica.replica().journal(),
             "seed {seed}"
         );
-        assert!(
-            small.replica.retained_bytes() <= limits.window_bytes,
-            "seed {seed}: the memory is inside its limit"
-        );
     }
+    assert_eq!(old_heals > 0, restarts, "a peer heals an old record");
     assert!(fold_waits > 0, "a fold waits for an old record");
     assert!(cuts > 0, "a truncation waits for an old record");
     assert!(same_floor > 150, "most cuts land at one floor");
@@ -464,7 +518,7 @@ fn a_fold_keeps_the_part_that_the_disk_gave() {
 fn the_window_stays_while_the_fold_waits() {
     let write = |seq| Command::single(Request::anonymous(write_at(seq, 0)));
     let mut small = OnDisk::new(Limits {
-        window_bytes: 2 * write(0).weight(),
+        window_bytes: 2 * write(0).footprint(),
         ..Limits::DEFAULT
     });
     small.step(commit(0, &claim()));
@@ -501,4 +555,112 @@ fn a_replica_learns_a_slot_below_the_window_again() {
     assert_eq!(small.replica.counters().relearned, before + 1);
     assert_eq!(small.replica.replica().window(), window);
     assert_eq!(small.replica.recalls(), waits);
+}
+
+/// A replica with no memory for old records, after a restart on a disk where
+/// the record of slot 4 of 8 is damaged. Its fold stops there.
+fn stopped_at_a_damaged_slot() -> OnDisk {
+    let mut small = OnDisk::new(SMALL);
+    small.step(commit(0, &claim()));
+    for slot in 1..=8 {
+        let write = Command::single(Request::anonymous(write_at(slot - 1, 0)));
+        small.step(commit(slot, &write));
+        small.step(heartbeat(0, 1, Some(Slot(slot)), None, None));
+    }
+    small.disk.rot_learned(Slot(4));
+    small.reboot(SMALL);
+    small.recall_all(64);
+    assert!(small.replica.log.faulty().contains(&Slot(4)));
+    small
+}
+
+/// No step asks the disk for a record that the replica knows damaged: the
+/// store would fail the read, and stop the process each time a peer asks.
+#[test]
+fn a_peer_makes_no_replica_read_a_damaged_record() {
+    let pull = |slot| Message::CatchUpRequest {
+        from: NodeId(1),
+        from_slot: Slot(slot),
+        table_from: None,
+    };
+    let mut small = stopped_at_a_damaged_slot();
+    small.step(pull(2));
+    assert_eq!(small.replica.recalls(), [Slot(2), Slot(3)]);
+    small.recall_all(64);
+    small.step(pull(4));
+    assert_eq!(small.replica.recalls(), [], "a peer has the record");
+}
+
+/// A record learned again is in memory until its write is durable, so no
+/// journal read asks the disk for it.
+#[test]
+fn a_read_takes_a_healed_record_from_memory() {
+    let mut small = stopped_at_a_damaged_slot();
+    let write = Command::single(Request::anonymous(write_at(3, 0)));
+    small.replica.step(commit(4, &write));
+    assert_eq!(
+        *small.replica.healed(),
+        BTreeSet::from([Slot(4)]),
+        "no fsync covers it yet"
+    );
+    while !small.replica.recalls().is_empty() {
+        let records = small.records(&small.replica.recalls());
+        small.replica.recalled(records);
+    }
+    let page = small.replica.read_log(Seq(0), 100, 1 << 20);
+    let LogRead::OnDisk(slots) = page else {
+        panic!("the first records are on disk: {page:?}");
+    };
+    assert_eq!(slots, [1, 2, 3].map(Slot), "up to the record in memory");
+    // The driver already has slot 2, and the first record is still to read.
+    let recalled = small.records(&[Slot(2)]);
+    let page = small.replica.read_log_with(&recalled, Seq(0), 100, 1 << 20);
+    assert_eq!(page, LogRead::OnDisk(vec![Slot(1)]), "slot 2 is there");
+}
+
+/// The same for a truncation that waits: its range holds the record that was
+/// learned again, which is in memory, so the disk is asked for the slots
+/// before it, and then for the ones after it.
+#[test]
+fn a_truncation_takes_a_healed_record_from_memory() {
+    let mut small = stopped_at_a_damaged_slot();
+    let write = Command::single(Request::anonymous(write_at(3, 0)));
+    small.replica.step(commit(4, &write));
+    let give = |small: &mut OnDisk| {
+        let records = small.records(&small.replica.recalls());
+        small.replica.recalled(records);
+    };
+    while !small.replica.recalls().is_empty() {
+        give(&mut small);
+    }
+    let cut = Command::single(Request::anonymous(truncate(6)));
+    small.replica.step(commit(9, &cut));
+    small
+        .replica
+        .step(heartbeat(0, 1, Some(Slot(9)), None, None));
+    assert_eq!(
+        *small.replica.healed(),
+        BTreeSet::from([Slot(4)]),
+        "no fsync covers it yet"
+    );
+    assert_eq!(small.replica.recalls(), [0, 1, 2, 3].map(Slot));
+    give(&mut small);
+    assert_eq!(small.replica.recalls(), [5, 6].map(Slot));
+    give(&mut small);
+    assert_eq!(small.replica.recalls(), [], "the truncation is done");
+    assert_eq!(small.replica.first_slot(), Slot(7));
+}
+
+/// An old record learned again stays in memory until a batch with an fsync
+/// goes out. The batch that writes it has none, and a report has one.
+#[test]
+fn a_healed_record_waits_for_an_fsync() {
+    let mut small = stopped_at_a_damaged_slot();
+    let write = Command::single(Request::anonymous(write_at(3, 0)));
+    small.step(commit(4, &write));
+    let healed = BTreeSet::from([Slot(4)]);
+    assert_eq!(*small.replica.healed(), healed, "no fsync covers it yet");
+    small.recall_all(64);
+    small.step(heartbeat(0, 1, Some(Slot(8)), None, None));
+    assert!(small.replica.healed().is_empty(), "the record is durable");
 }

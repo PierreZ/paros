@@ -11,8 +11,9 @@ use moonpool_journal::{
 use paros_consensus::contract::{AcceptorWrite, RetireMark, StoredConfig};
 use paros_consensus::journal::Command;
 use paros_consensus::journal::state::JournalState;
+use paros_consensus::types::Weigh;
 use paros_consensus::{Ballot, Config, HardState, NodeId, Slot, Storage as CoreStorage, WriteOp};
-use paros_journal::ports::{ReplicaImage, Scrub, Scrubbed, Storage};
+use paros_journal::ports::{LearnedStorage, Records, ReplicaImage, Scrub, Scrubbed, Storage};
 use serde::{Deserialize, Serialize};
 
 use super::files;
@@ -21,6 +22,9 @@ use super::files::{
     refused, scrub,
 };
 use super::{SCRUB_BUDGET, SCRUB_EVERY};
+use recent::{PART_BYTES, Recent};
+
+mod recent;
 
 /// The metainfo of a node store: its identity mark and its scalars.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +66,18 @@ impl NodeMeta {
             won: Ballot::zero(),
             retire: RetireMark::default(),
             stored: None,
+        }
+    }
+
+    /// The first slot whose learned record a load always leaves in memory: the
+    /// first one that is not chosen, and on a node of the pool the first one
+    /// whose vote is kept, because the core compares the two.
+    fn window_end(&self) -> Slot {
+        let end = self.hard.chosen_index.map_or(Slot(0), |ci| Slot(ci.0 + 1));
+        if self.config.pool().contains(&self.config.id) {
+            end.min(self.first)
+        } else {
+            end
         }
     }
 
@@ -372,8 +388,7 @@ pub struct NodeImage {
     sealed: Sealed,
     log: BTreeMap<Slot, (Ballot, Command)>,
     faulty: Vec<(Slot, Ballot)>,
-    learned: BTreeMap<Slot, (Ballot, Command)>,
-    learned_faulty: Vec<Slot>,
+    learned: Recent,
     /// A vote is above the promise of the metainfo.
     vote_ahead: bool,
     /// Slots above an old sealed state are gone ([`Self::sealed_outrun`]).
@@ -478,7 +493,7 @@ impl CoreStorage for NodeImage {
     }
 
     fn learned(&self, slot: Slot) -> Option<(Ballot, Command)> {
-        self.learned.get(&slot).cloned()
+        self.learned.records.get(&slot).cloned()
     }
 
     fn learned_first(&self) -> Slot {
@@ -486,12 +501,24 @@ impl CoreStorage for NodeImage {
     }
 
     fn learned_last(&self) -> Option<Slot> {
-        let readable = self.learned.keys().next_back().copied();
-        readable.max(self.learned_faulty.iter().max().copied())
+        let Recent {
+            records,
+            faulty,
+            window,
+            ..
+        } = &self.learned;
+        // The slot before the window is a record too, on the disk.
+        let old = (*window > self.meta.learned_first).then(|| Slot(window.0 - 1));
+        let readable = records.keys().next_back().copied();
+        readable.max(faulty.last().copied()).max(old)
+    }
+
+    fn learned_window(&self) -> Slot {
+        self.learned.window
     }
 
     fn learned_faulty(&self) -> Vec<Slot> {
-        self.learned_faulty.clone()
+        self.learned.faulty.clone()
     }
 
     fn sealed_state(&self) -> JournalState {
@@ -604,6 +631,9 @@ pub struct NodeStore<P: LocalStorageProvider> {
     dir: String,
     id: JournalId,
     config: JournalConfig,
+    /// The bytes of learned records that a load leaves in memory
+    /// ([`LearnedStorage::keep_recent`]).
+    recent_bytes: u64,
     /// The open journal and the metainfo it holds, from the last load.
     open: Option<(Journal<P>, NodeMeta)>,
     /// The learned slot below which this store cleared the learned log's
@@ -653,6 +683,7 @@ impl<P: LocalStorageProvider> NodeStore<P> {
             dir: dir.to_string(),
             id,
             config,
+            recent_bytes: u64::MAX,
             open: None,
             cleared: Slot(0),
             lost: None,
@@ -794,8 +825,6 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         let sealed = load_sealed(&mut journal, &mut meta).await?;
         let mut log = BTreeMap::new();
         let mut faulty = Vec::new();
-        let mut learned = BTreeMap::new();
-        let mut learned_faulty = Vec::new();
         let votes = journal
             .replay(meta.first.0..LEARNED, u64::MAX)
             .await
@@ -804,10 +833,8 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         let floor = meta.learned_first;
         let outrun = sealed.outrun.unwrap_or(floor).0..floor.0;
         let outrun = outrun.into_iter().any(gone);
-        let records = journal
-            .replay(learned_key(floor)..INTERIM, u64::MAX)
-            .await
-            .map_err(|e| device_failed("the learned log of a node does not read", &e, &e))?;
+        let kept = (floor, meta.window_end());
+        let learned = Recent::load(&mut journal, kept, self.recent_bytes, PART_BYTES).await?;
         for (position, read) in votes.entries {
             let slot = Slot(position);
             match read {
@@ -821,29 +848,12 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                 }
             }
         }
-        for (position, read) in records.entries {
-            let slot = Slot(position - LEARNED);
-            match read {
-                Ok(entry) => {
-                    learned.insert(slot, record_of(&entry)?);
-                }
-                // The replica pulls the record again.
-                Err(ReadError::Damaged { .. }) => learned_faulty.push(slot),
-                Err(failed) => {
-                    return Err(read_failed(
-                        "a learned record of a node does not read",
-                        failed,
-                    ));
-                }
-            }
-        }
         let mut image = NodeImage {
             meta,
             sealed,
             log,
             faulty,
             learned,
-            learned_faulty,
             vote_ahead: false,
             outrun,
         };
@@ -1069,6 +1079,41 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             self.open = None;
         }
         scrubbed
+    }
+}
+
+impl<P: LocalStorageProvider> LearnedStorage for NodeStore<P> {
+    fn keep_recent(&mut self, bytes: u64) {
+        self.recent_bytes = bytes;
+    }
+
+    async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        let Some((journal, _)) = &mut self.open else {
+            return Err(refused("a node store", "it reads a record before a load"));
+        };
+        let mut records = Records::new();
+        let mut weight = 0;
+        for slot in slots {
+            let record = match journal.read(learned_key(*slot)).await {
+                Ok(entry) => record_of(&entry)?,
+                Err(error) => {
+                    // No later scrub reports the record again. The next load
+                    // does, and the core learns the slot from a peer.
+                    self.open = None;
+                    let what = "an old learned record of a node does not read";
+                    return Err(match error {
+                        ReadError::Damaged { .. } => files::failed(what, error),
+                        error => read_failed(what, error),
+                    });
+                }
+            };
+            weight += record.1.weight();
+            if !records.is_empty() && weight > max_bytes {
+                break;
+            }
+            records.insert(*slot, record);
+        }
+        Ok(records)
     }
 }
 
