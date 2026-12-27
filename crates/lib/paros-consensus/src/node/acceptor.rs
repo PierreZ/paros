@@ -6,7 +6,7 @@
 //! the reply and keeps the node's volatile leadership consistent with it.
 
 use super::{
-    Ballot, ColocatedNode, Command, Message, NodeId, NodeRole, Party, Slot, WriteOp,
+    Ballot, ColocatedNode, Command, Message, NextCampaign, NodeId, NodeRole, Party, Slot, WriteOp,
     command_fingerprint,
 };
 use crate::acceptor::{AcceptOutcome, PrepareOutcome};
@@ -97,7 +97,7 @@ impl ColocatedNode {
                 }
                 if self.prepare_restarts_clock(ballot, config.as_ref()) {
                     self.election_elapsed = 0;
-                    self.campaign_soon = false;
+                    self.next_campaign = NextCampaign::OnTimeout;
                 }
                 // The configuration this ballot was registered with: what this
                 // node's own next campaign registers (a matchmaker deployment).
@@ -235,6 +235,7 @@ impl ColocatedNode {
                 } else {
                     self.leader = Some(leader);
                     self.election_elapsed = 0;
+                    self.next_campaign = NextCampaign::OnTimeout;
                 }
                 // A delegation carries the configuration for its proxy; an
                 // acceptor-bound `Accept` carries none, and a plain node

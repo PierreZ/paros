@@ -1,4 +1,6 @@
-use super::{Ballot, ColocatedNode, Message, NodeId, NodeRole, PULL_FALLBACK_BEATS, Slot};
+use super::{
+    Ballot, ColocatedNode, Message, NextCampaign, NodeId, NodeRole, PULL_FALLBACK_BEATS, Slot,
+};
 use crate::contract::message::Audience;
 use crate::membership::{AcceptorConfig, ProxyId};
 
@@ -18,9 +20,9 @@ pub const HEARTBEAT_TICKS: u64 = 1;
 // `tick` beats unconditionally, so the cadence is one tick by definition.
 const _: () = assert!(HEARTBEAT_TICKS == 1);
 
-/// How long a member waits with no leader before it campaigns, when a jump
-/// past its acceptor floor ended its own campaign or leadership
-/// (`ColocatedNode::end_past_floor`): the least election timeout of the
+/// How long a member waits with no leader before it campaigns, when its next
+/// campaign need not wait its election timeout
+/// (`NextCampaign::Soon`): the least election timeout of the
 /// driver contract (`2 * HEARTBEAT_TICKS`), so a live leader beats before it
 /// fires. A shorter election timeout of the driver wins.
 pub(super) const SOON_TICKS: u64 = HEARTBEAT_TICKS + HEARTBEAT_TICKS;
@@ -124,7 +126,7 @@ impl ColocatedNode {
             if self.role == NodeRole::Follower {
                 self.leader = Some(from);
                 self.election_elapsed = 0;
-                self.campaign_soon = false;
+                self.next_campaign = NextCampaign::OnTimeout;
             } else {
                 self.become_follower(Some(from));
             }
