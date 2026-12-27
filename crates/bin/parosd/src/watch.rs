@@ -1,10 +1,9 @@
 //! What a program sees of the disk and of the tasks of its machine.
 
 use paros_client::election::Registers;
-use paros_consensus::WriteOp;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
 use paros_control::cell::{Description, MachineId, Step, Task, View};
-use paros_journal::ports::{Network, Storage};
+use paros_journal::ports::{LearnedStorage, Network, Storage};
 use paros_journal_moonpool::storage::NodeImage;
 use paros_metrics::Metrics;
 use paros_replicated_state_machine::journal::Journal;
@@ -45,14 +44,14 @@ pub trait Watch {
     fn opened(&self, machine: MachineId, found: Found);
 
     /// The store of a node.
-    type Node<S>: Storage<Image = Option<NodeImage>, Write = WriteOp>
+    type Node<S>: LearnedStorage<Image = Option<NodeImage>>
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+        S: LearnedStorage<Image = Option<NodeImage>>;
 
     /// The store of a replica.
-    type Replica<S>: Storage<Image = Option<NodeImage>, Write = WriteOp>
+    type Replica<S>: LearnedStorage<Image = Option<NodeImage>>
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+        S: LearnedStorage<Image = Option<NodeImage>>;
 
     /// The store of a matchmaker.
     type Matchmaker<S>: Storage<Image = S::Image, Write = MatchmakerWriteOp>
@@ -80,14 +79,14 @@ pub trait Watch {
     /// [`Watch::network`].
     fn node<S>(&self, task: Task, store: S) -> Self::Node<S>
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+        S: LearnedStorage<Image = Option<NodeImage>>;
 
     /// `task`, a replica, runs from its `store`. It has the type of the store of
     /// a node, and it holds the chosen records and no vote. The machine calls it
     /// before [`Watch::network`].
     fn replica<S>(&self, task: Task, store: S) -> Self::Replica<S>
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+        S: LearnedStorage<Image = Option<NodeImage>>;
 
     /// `task` runs from its `store`. The machine calls it before
     /// [`Watch::network`].
@@ -136,12 +135,12 @@ impl<F: Fn(MachineId, Found), M: Metrics> Watch for Reports<F, M> {
     type Node<S>
         = S
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+        S: LearnedStorage<Image = Option<NodeImage>>;
 
     type Replica<S>
         = S
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+        S: LearnedStorage<Image = Option<NodeImage>>;
 
     type Matchmaker<S>
         = S
@@ -165,14 +164,14 @@ impl<F: Fn(MachineId, Found), M: Metrics> Watch for Reports<F, M> {
 
     fn node<S>(&self, _: Task, store: S) -> S
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+        S: LearnedStorage<Image = Option<NodeImage>>,
     {
         store
     }
 
     fn replica<S>(&self, _: Task, store: S) -> S
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+        S: LearnedStorage<Image = Option<NodeImage>>,
     {
         store
     }

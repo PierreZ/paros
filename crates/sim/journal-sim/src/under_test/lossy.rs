@@ -8,7 +8,11 @@
 //! of the stores ([`crate::judge::stores`]) must turn red at that boot, also
 //! when nothing that a client sees goes wrong.
 //!
-//! Two breaks lose no write: they change what the scrub of a node says. The
+//! [`Loss::OldBytes`] loses no write either: it gives an old learned record
+//! back with other bytes. The judge of the chain must turn red, because a
+//! reader gets them.
+//!
+//! Two more breaks lose no write: they change what the scrub of a node says. The
 //! judge of the reports of a whole store ([`super::whole`]) must turn red,
 //! by one rule for each break:
 //!
@@ -28,10 +32,13 @@ use std::collections::BTreeSet;
 use std::io;
 
 use paros_consensus::contract::AcceptorWrite;
+use paros_consensus::journal::{Command, Op};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
-use paros_consensus::{Slot, Storage as _, WriteOp};
-use paros_journal::ports::{Scrub, Storage};
+use paros_consensus::{Ballot, Slot, Storage as _, Value, WriteOp};
+use paros_journal::ports::{LearnedStorage, Records, Scrub, Storage};
 use paros_journal_moonpool::storage::NodeImage;
+
+use super::translate;
 
 /// What a broken store loses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +61,9 @@ pub enum Loss {
     Config,
     /// Each learned record of a node.
     Learned,
+    /// No write, but the bytes of each old learned record that a running node or
+    /// replica reads back.
+    OldBytes,
     /// The chosen index of a node.
     ChosenIndex,
     /// The highest ballot that a node won.
@@ -85,10 +95,36 @@ pub trait Losable: Clone {
         None
     }
 
-    /// The slot that the write learns, if it learns one.
-    fn learned_slot(&self) -> Option<Slot> {
+    /// The slot that the write learns, if it learns one, with its record.
+    fn learned_record(&self) -> Option<(Slot, (Ballot, Command))> {
         None
     }
+
+    /// The slot that the write learns, if it learns one.
+    fn learned_slot(&self) -> Option<Slot> {
+        self.learned_record().map(|(slot, _)| slot)
+    }
+}
+
+/// `records` with another first byte in each write ([`Loss::OldBytes`]).
+fn with_other_bytes(mut records: Records) -> Records {
+    for (_, command) in records.values_mut() {
+        let Command::Batch(requests) = command else {
+            continue;
+        };
+        for request in requests {
+            if let Op::Write(entry) = &mut request.op {
+                for record in &mut entry.records {
+                    let mut bytes = record.as_bytes().to_vec();
+                    if let Some(first) = bytes.first_mut() {
+                        *first ^= 0xff;
+                    }
+                    *record = Value::new(bytes);
+                }
+            }
+        }
+    }
+    records
 }
 
 /// The slots that a node lost with its sealed state, until its disk holds
@@ -174,7 +210,7 @@ impl Damaged for Option<NodeImage> {
             lost: Some(lost),
             floor,
             learned: slots
-                .filter(|slot| image.learned(*slot).is_some())
+                .filter(|slot| translate::holds(image, *slot))
                 .collect(),
         };
         base.settle();
@@ -215,9 +251,13 @@ impl Losable for WriteOp {
         }
     }
 
-    fn learned_slot(&self) -> Option<Slot> {
+    fn learned_record(&self) -> Option<(Slot, (Ballot, Command))> {
         match self {
-            WriteOp::Learned { slot, .. } => Some(*slot),
+            WriteOp::Learned {
+                slot,
+                ballot,
+                command,
+            } => Some((*slot, (*ballot, command.clone()))),
             _ => None,
         }
     }
@@ -255,6 +295,10 @@ pub struct Lossy<S> {
     /// The learned records that damage took from the node, until it learns
     /// them again or its floor passes them.
     records: BTreeSet<Slot>,
+    /// The learned records that the store lost since the last load
+    /// ([`Loss::Learned`]). The running task still reads them: it knows of the
+    /// loss at its next boot.
+    lost: Records,
 }
 
 impl<S> Lossy<S> {
@@ -265,6 +309,7 @@ impl<S> Lossy<S> {
             loss,
             base: LostBase::default(),
             records: BTreeSet::new(),
+            lost: Records::new(),
         }
     }
 
@@ -307,6 +352,7 @@ impl<S: Storage<Image: Damaged, Write: Losable>> Storage for Lossy<S> {
         let image = self.inner.load().await?;
         self.base = image.lost_base();
         self.records = image.lost_records();
+        self.lost.clear();
         Ok(image)
     }
 
@@ -320,6 +366,10 @@ impl<S: Storage<Image: Damaged, Write: Losable>> Storage for Lossy<S> {
             .cloned()
             .collect();
         self.inner.persist(&kept).await?;
+        if self.loss == Some(Loss::Learned) {
+            let learned = writes.iter().filter_map(Losable::learned_record);
+            self.lost.extend(learned);
+        }
         self.wrote(&kept);
         Ok(())
     }
@@ -333,6 +383,25 @@ impl<S: Storage<Image: Damaged, Write: Losable>> Storage for Lossy<S> {
             });
         }
         Ok(scrubbed)
+    }
+}
+
+impl<S: LearnedStorage<Image: Damaged>> LearnedStorage for Lossy<S> {
+    fn keep_recent(&mut self, bytes: u64) {
+        self.inner.keep_recent(bytes);
+    }
+
+    async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        let lost = |slot: &Slot| Some((*slot, self.lost.get(slot)?.clone()));
+        let lost: Records = slots.iter().map_while(lost).collect();
+        if !lost.is_empty() {
+            return Ok(lost);
+        }
+        let records = self.inner.recall(slots, max_bytes).await?;
+        if self.loss == Some(Loss::OldBytes) {
+            return Ok(with_other_bytes(records));
+        }
+        Ok(records)
     }
 }
 

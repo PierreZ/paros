@@ -39,6 +39,7 @@ mod seats;
 use std::collections::BTreeSet;
 use std::io;
 use std::pin::pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -95,6 +96,12 @@ impl<'a, P: RpcProviders, W: Watch> Machinery<'a, P, W> {
     /// The caller of `request`, which came now.
     pub(crate) fn caller_of(&self, request: &impl Called) -> CallerOf<'a, P, W> {
         Caller::of(request, self.providers.time(), self.watch.metrics())
+    }
+
+    /// This machine says that it is the controller, until the value goes away.
+    fn takes_office(&self) -> Office<paros_metrics::Held<&'a W::Metrics>> {
+        let watch: &'a W = self.watch;
+        Office::take(CONTROLLER.hold(watch.metrics(), [], 1))
     }
 }
 
@@ -267,7 +274,9 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
     /// A lease that ran out does not end the reign: a slow journal can
     /// show the turn late, and the session is still open. The reign does
     /// nothing until the election gives the same term again. Then nobody else
-    /// had the turn, and the controller goes on.
+    /// had the turn, and the controller goes on. Meanwhile another machine can
+    /// reign, so this one does not say that it is the controller, and does not
+    /// ask the machines how they are.
     async fn term<T: Journal, R: Registers>(
         &mut self,
         election: &mut Election<P, T, R>,
@@ -280,23 +289,25 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
         {
             let (checks, on) = (Checks::default(), self.on);
             let reigning = Reigning::new(self, &holding, &checks);
-            let reign = async {
-                match future::select(pin!(reigning.run()), pin!(checks.run(on))).await {
-                    Either::Left((resigned, _)) => resigned,
-                    Either::Right((error, _)) => Err(error),
-                }
-            };
-            let mut reign = pin!(reign);
+            let office = Arc::clone(&reigning.office);
+            let mut reign = pin!(reigning.run());
             loop {
                 // The reign is first: a call that it may make goes before the
                 // round of the election of the same moment.
-                match future::select(reign.as_mut(), pin!(term.lost())).await {
-                    Either::Left((resigned, _)) => break resigned?,
-                    Either::Right((lost, _)) => match lost.map_err(ended)? {
-                        Lost::Ended => return Ok(()),
-                        Lost::Silent => {}
-                    },
+                {
+                    // The rounds end with this block.
+                    let rounds = pin!(checks.run(on));
+                    let works = future::select(reign.as_mut(), rounds);
+                    match future::select(works, pin!(term.lost())).await {
+                        Either::Left((Either::Left((resigned, _)), _)) => break resigned?,
+                        Either::Left((Either::Right((error, _)), _)) => return Err(error),
+                        Either::Right((lost, _)) => match lost.map_err(ended)? {
+                            Lost::Ended => return Ok(()),
+                            Lost::Silent => {}
+                        },
+                    }
                 }
+                let served = in_office(&office).take().is_some();
                 match future::select(reign.as_mut(), pin!(election.lead())).await {
                     // Its session can still be the first in line.
                     Either::Left((resigned, _)) => break resigned?,
@@ -308,11 +319,23 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
                     return Ok(());
                 }
                 holding.goes_on(term.lease());
+                // The reign can wait for a request, so it does not say it again.
+                if served {
+                    in_office(&office).get_or_insert_with(|| on.takes_office());
+                }
             }
         }
         let gave_up = Box::pin(busy(self.on, &mut self.server, election.resign())).await?;
         gave_up.map_err(ended)
     }
+}
+
+/// What a reign has while its machine says that it is the controller: from the
+/// first time that it serves, while it has the lease.
+type InOffice<'a, M> = Option<Office<paros_metrics::Held<&'a M>>>;
+
+fn in_office<T>(office: &Mutex<T>) -> MutexGuard<'_, T> {
+    office.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The reign of one term.
@@ -330,8 +353,7 @@ struct Reigning<'a, P: RpcProviders, W: Watch, J> {
     /// The new journal of that request, declared to a simulation, while the
     /// state does not show its booking.
     declared: Option<Declared>,
-    /// Set from the first time that this reign serves.
-    office: Option<Office<paros_metrics::Held<&'a W::Metrics>>>,
+    office: Arc<Mutex<InOffice<'a, W::Metrics>>>,
     /// The last checkpoint or truncate did not end well: the time of the next
     /// try.
     compact_at: Option<Duration>,
@@ -371,7 +393,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             ),
             asked: None,
             declared: None,
-            office: None,
+            office: Arc::default(),
             compact_at: None,
             whole_at: None,
             seated: BTreeSet::new(),
@@ -416,9 +438,8 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                     self.rules.ended(Answer::Done, self.now());
                 }
                 Step::Serve => {
-                    let metrics = self.on.watch.metrics();
-                    self.office
-                        .get_or_insert_with(|| Office::take(CONTROLLER.hold(metrics, [], 1)));
+                    let on = self.on;
+                    in_office(&self.office).get_or_insert_with(|| on.takes_office());
                     self.serve().await?;
                 }
                 Step::Resign => {

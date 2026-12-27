@@ -149,3 +149,35 @@ fn promised(mut disk: MemStorage) -> MemStorage {
     }))]);
     disk
 }
+
+/// The window holds exactly the newest records that fit the limit.
+#[test]
+fn the_window_of_a_boot_is_exact() {
+    let mut disk = store(4);
+    let ballot = Ballot {
+        round: 1,
+        node: NodeId(1),
+        step: 0,
+    };
+    let learned = (0..4).map(|slot| WriteOp::Learned {
+        slot: Slot(slot),
+        ballot,
+        command: Command::Noop,
+    });
+    let mut writes: Vec<WriteOp> = learned.collect();
+    writes.push(WriteOp::SetChosenIndex(Slot(3)));
+    writes.push(WriteOp::AcceptorFloor(Slot(4)));
+    disk.apply(&writes);
+    let one = Command::Noop.footprint();
+    for (limit, window) in [
+        (4 * one, 0),
+        (4 * one - 1, 1),
+        (2 * one, 2),
+        (one, 3),
+        (one - 1, 4),
+        (0, 4),
+    ] {
+        disk.keep_recent(limit);
+        assert_eq!(disk.learned_window(), Slot(window), "limit {limit}");
+    }
+}

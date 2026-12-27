@@ -1,7 +1,9 @@
 //! The **window** of a replica: the line below which its records are only on
 //! disk (#2208 (memory of a journal)).
 //!
-//! `floor <= window <= folded`. A record at or above the window is in memory.
+//! `floor <= window <= folded`, except after a restart: the boot reads only the
+//! newest records into memory, and the fold goes from the floor through the
+//! older ones, a part at a time, until it passes the window. A record at or above the window is in memory.
 //! One below it is in the durable learned log alone, and a step that needs it
 //! waits: the deployment names the slots to its driver
 //! ([`ColocatedNode::recalls`](crate::ColocatedNode::recalls)), and the driver
@@ -9,8 +11,9 @@
 //! ([`ColocatedNode::recalled`](crate::ColocatedNode::recalled)). Three things
 //! can wait:
 //!
-//! - the **fold**, at a slot with a retry, which it compares with the record
-//!   at the same position;
+//! - the **fold**, at a slot whose own record is on disk (after a restart), or
+//!   at a slot with a retry, which it compares with the record at the same
+//!   position;
 //! - a **cut**: a truncation whose floor is below the window, because the
 //!   client table there comes from the slots that it drops;
 //! - an answer to a learner that is behind ([`OldPulls`]).
@@ -25,7 +28,7 @@ use super::{ChosenLog, Replica, chosen_command, lowest_retry};
 use crate::contract::limits::CATCHUP_BATCH;
 use crate::journal::state::{Executed, Outcome};
 use crate::journal::{ClientId, Command, Request};
-use crate::types::{NodeId, Slot};
+use crate::types::{Ballot, NodeId, Slot};
 
 /// A truncation that waits for records below the window: the client table
 /// after each slot below `rolled`, on its way to the new floor `first`.
@@ -75,9 +78,10 @@ pub(crate) struct InMemory<'a> {
 
 impl Replica {
     /// The chosen slots at or above the window. Every slot from the floor up
-    /// to the window is chosen.
-    pub(crate) fn chosen_in_memory(&self) -> InMemory<'_> {
+    /// to the window is chosen, and held unless it is one of `faulty`.
+    pub(crate) fn chosen_in_memory(&self, faulty: &BTreeSet<Slot>) -> InMemory<'_> {
         let below = usize::try_from(self.window.0 - self.floor.0).unwrap_or(usize::MAX);
+        let below = below.saturating_sub(faulty.range(..self.window).count());
         let mut slots = self.chosen.range(self.window..);
         InMemory {
             first: slots.next(),
@@ -86,8 +90,8 @@ impl Replica {
         }
     }
 
-    /// The first slot whose record is in memory. Every slot from the floor up
-    /// to it is folded, and its record is only on disk.
+    /// The first slot whose record is in memory. The records from the floor up
+    /// to it are only on disk.
     #[must_use]
     pub fn window(&self) -> Slot {
         self.window
@@ -118,17 +122,60 @@ impl Replica {
             .collect()
     }
 
-    /// Whether `log` holds every record that the fold of `command`, at the
-    /// fold's head, reads. When it does not, the fold waits.
-    pub(super) fn may_fold<L: ChosenLog + ?Sized>(&mut self, log: &L, command: &Command) -> bool {
-        let reads = self.reads_of(command);
+    /// The record at the fold's head, when `log` holds it and every record
+    /// that its fold reads. When it does not, the fold waits.
+    ///
+    /// # Panics
+    ///
+    /// If the head is not chosen, or its record is in memory and missing.
+    pub(super) fn may_fold<'a, L: ChosenLog + ?Sized>(
+        &mut self,
+        log: &'a L,
+    ) -> Option<(Ballot, &'a Command)> {
+        let head = self.folded;
+        assert!(
+            self.chosen.contains(&head),
+            "the fold reads only a chosen slot"
+        );
+        if log.record(head).is_none() {
+            assert!(
+                head < self.window,
+                "a chosen slot from the window on has its record in memory"
+            );
+            probe!(reachable, "window: a fold reads its own slots from disk");
+            // The slots up to a hole: the fold stops there.
+            let next = old_slots(head, self.window.min(self.held_to));
+            self.fold_reads = next.into_iter().collect();
+            return None;
+        }
+        let record = chosen_command(log, head);
+        let mut reads = self.reads_of(record.1);
         if reads.iter().all(|slot| log.record(*slot).is_some()) {
             self.fold_reads.clear();
-            return true;
+            return Some(record);
         }
         probe!(reachable, "window: a fold waits for an old record");
+        // The records that came back with the head's own stay for it.
+        let next = old_slots(head, self.window).into_iter();
+        reads.extend(next.take_while(|slot| log.record(*slot).is_some()));
         self.fold_reads = reads;
-        false
+        None
+    }
+
+    /// The fold reached the window from below, after a restart: its client
+    /// table is the one after every slot below the window.
+    pub(super) fn note_window_table(&mut self) {
+        if self.folded == self.window {
+            assert!(
+                self.window > self.floor,
+                "a slot was folded, so its end is above the floor"
+            );
+            assert!(
+                self.aged.is_none(),
+                "a fold passes the window from below once"
+            );
+            self.aged = Some(self.state.clients.clone());
+        }
     }
 
     /// The slots that the fold reads below the window while it waits.
@@ -145,7 +192,7 @@ impl Replica {
             return fold;
         }
         let cut = self.cut.as_ref();
-        cut.map_or_else(Vec::new, |cut| old_slots(cut.rolled, cut.first))
+        cut.map_or_else(Vec::new, |cut| slots_on_disk(log, cut.rolled, cut.first))
     }
 
     /// Raise the window to `to`, whose records below the caller then drops
@@ -161,10 +208,10 @@ impl Replica {
     /// If `to` is outside `[window, folded]`, or the fold noted a wrong retry.
     pub(crate) fn raise_window<L: ChosenLog + ?Sized>(&mut self, log: &L, to: Slot) {
         assert!(to >= self.window, "the window never moves backward");
-        assert!(to <= self.folded, "only a folded slot leaves the window");
         if to == self.window || self.fold_waits() {
             return;
         }
+        assert!(to <= self.folded, "only a folded slot leaves the window");
         let aged = self.aged.take();
         let mut clients = aged.unwrap_or_else(|| self.base.clients.clone());
         for slot in (self.window.0..to.0).map(Slot) {
@@ -178,12 +225,14 @@ impl Replica {
         probe!(reachable, "window: old records leave the memory");
     }
 
-    /// Let the oldest records of `log` go until it weighs at most `limit`
-    /// bytes, or the next one is not folded or not below `durable`.
+    /// Let the oldest records of `log` go until it takes at most `limit`
+    /// bytes, or the next one is not folded or not below `durable`. A record that
+    /// healed an old slot goes when an fsync covers it.
     pub(crate) fn shrink(&mut self, log: &mut LearnedLog, limit: u64, durable: Slot) {
         let to = log.window_for(limit, self.window, durable.min(self.folded));
         self.raise_window(log, to);
         log.let_go(self.window);
+        log.forget_recalled(&self.fold_reads);
     }
 
     /// The client table after every slot below the window.
@@ -229,6 +278,7 @@ impl Replica {
     /// needs the client table there: this rolls it past each record that `log`
     /// holds, and the cut waits for the rest.
     pub(crate) fn may_cut<L: ChosenLog + ?Sized>(&mut self, log: &L, first: Slot) -> bool {
+        assert!(first <= self.folded, "a cut lies at or below the fold");
         if first >= self.window {
             self.cut = None;
             return true;
@@ -277,12 +327,20 @@ impl Replica {
     /// The invariants of the window.
     pub(super) fn assert_window_invariants(&self) {
         assert!(
-            self.floor <= self.window && self.window <= self.folded,
-            "the window lies between the floor and the fold"
+            self.floor <= self.window && self.window <= self.first_unchosen(),
+            "the window lies between the floor and the first unchosen slot"
         );
         assert!(
-            self.aged.is_some() || self.window == self.floor,
+            self.folded >= self.window || self.aged.is_none(),
+            "a fold below the window did not reach its client table"
+        );
+        assert!(
+            self.folded < self.window || self.aged.is_some() || self.window == self.floor,
             "a window above the floor has its own client table"
+        );
+        assert!(
+            self.folded <= self.held_to && !self.chosen.contains(&self.held_to),
+            "the held slots from the fold on end at the first one not held"
         );
         assert!(
             self.fold_reads.last().is_none_or(|s| *s < self.window),
@@ -364,15 +422,23 @@ impl OldPulls {
         if own.is_empty()
             && let Some(from) = oldest()
         {
-            return old_slots(from, replica.window());
+            return slots_on_disk(log, from, replica.window());
         }
         own
     }
 }
 
-/// Whether the record of `slot` is retained, and only on disk.
+/// Whether the record of `slot` is retained, and only on disk. A damaged one
+/// waits for a peer, and not for the disk: the answer stops at it.
 fn waits(replica: &Replica, log: &LearnedLog, slot: Slot) -> bool {
-    (log.floor()..replica.window()).contains(&slot) && log.record(slot).is_none()
+    (log.floor()..replica.window()).contains(&slot) && log.on_disk(slot)
+}
+
+/// The first of [`old_slots`] whose records a driver can read from its disk, up
+/// to one that it can not ([`ChosenLog::on_disk`]).
+pub(super) fn slots_on_disk<L: ChosenLog + ?Sized>(log: &L, from: Slot, end: Slot) -> Vec<Slot> {
+    let slots = old_slots(from, end).into_iter();
+    slots.take_while(|slot| log.on_disk(*slot)).collect()
 }
 
 /// The slots from `from` up to `end`, at most one catch-up answer of them.

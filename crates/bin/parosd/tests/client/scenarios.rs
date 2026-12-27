@@ -25,6 +25,7 @@ use paros_protocol::{
     WhereRequest,
 };
 use parosctl::status::{Duty, FACTS, JournalFact, JournalLine, RoleLine, gather, report};
+use parosd::metrics::{CONTROLLER, MACHINES as MACHINES_SEEN};
 
 use crate::cell::{
     self, Creates, HEALS, MACHINES, Machines, POLL, failed, on_journal, parosctl, socket, untimed,
@@ -103,6 +104,13 @@ enum Case {
     Heals,
     /// `journal_goes_on_with_no_controller`
     NoController,
+    /// `a_controller_with_no_lease_leaves_its_office`,
+    /// `a_controller_that_gets_its_term_again_says_so`
+    CutController {
+        /// The controller is cut until another machine has its place; else only
+        /// its reads of the journal of the election have no answer.
+        takeover: bool,
+    },
     /// `status_keeps_the_members_when_its_time_ends`
     StatusTime,
     /// `a_map_that_no_machine_has_ends_the_call_in_time`
@@ -155,6 +163,7 @@ impl Workload for Program {
                 }
                 Case::Heals => heals(ctx, machines, client).await,
                 Case::NoController => no_controller(ctx, machines, client).await,
+                Case::CutController { takeover } => cut_controller(ctx, machines, takeover).await,
                 Case::StatusTime => status_time(ctx, client).await,
                 Case::LostMap => lost_map(ctx, universe).await,
                 Case::SlowStore { candidate_waits } => {
@@ -944,6 +953,82 @@ async fn lost_map(ctx: &SimContext, universe: &Universe<SimProviders>) -> Simula
     Ok(())
 }
 
+/// Waits until the machines that say that they are the controller, and the ones that
+/// count the machines, are what `holds` asks for.
+async fn office(
+    ctx: &SimContext,
+    machines: &Machines,
+    what: &str,
+    holds: impl Fn(&[String], &[String]) -> bool,
+) -> SimulationResult<()> {
+    let end = ctx.time().now() + HEALS;
+    loop {
+        let controllers = machines.say(CONTROLLER.definition());
+        let counting = machines.say(MACHINES_SEEN.definition());
+        if holds(&controllers, &counting) {
+            return Ok(());
+        }
+        if ctx.time().now() >= end {
+            return Err(failed(format!(
+                "{what}: {controllers:?} say that they are the controller, and \
+                 {counting:?} count the machines"
+            )));
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+}
+
+/// The controller loses its lease in silence, and nobody asks it for anything. With
+/// `takeover` it is cut from the other machines until another machine has its place.
+/// Else its beats go on and only its reads of the journal of the election have no
+/// answer, so its session stays open and it gets its term again. Then only one machine
+/// says that it is the controller, and counts the machines.
+async fn cut_controller(
+    ctx: &SimContext,
+    machines: &Machines,
+    takeover: bool,
+) -> SimulationResult<()> {
+    let old = machines.lock().led.last().cloned();
+    let old = old.expect("a controller made the tenant");
+    let others = sockets().map(ip).filter(|other| *other != old);
+    let pairs: Vec<_> = others.map(|other| (old.clone(), other)).collect();
+    if takeover {
+        machines.cut(ctx, pairs.clone(), LONG).await?;
+    } else {
+        machines.lock().blind = Some(old.clone());
+    }
+    office(ctx, machines, "no lease", |controllers, counting| {
+        !controllers.contains(&old) && !counting.contains(&old)
+    })
+    .await?;
+    let alone = |one: &String, controllers: &[String], counting: &[String]| {
+        [controllers, counting]
+            .iter()
+            .all(|says| *says == [one.clone()])
+    };
+    if takeover {
+        office(ctx, machines, "takeover", |controllers, counting| {
+            let new = machines.lock().led.last().cloned();
+            new.is_some_and(|new| new != old && alone(&new, controllers, counting))
+        })
+        .await?;
+        return machines.cut(ctx, pairs, Duration::ZERO).await;
+    }
+    let led = machines.lock().led.clone();
+    machines.lock().blind = None;
+    office(ctx, machines, "the same term", |controllers, counting| {
+        alone(&old, controllers, counting)
+    })
+    .await?;
+    let now = machines.lock().led.clone();
+    if now != led {
+        return Err(failed(format!(
+            "cut controller: {now:?} asked for the control journal, and it was {led:?}"
+        )));
+    }
+    Ok(())
+}
+
 /// The disk of the machine of the controller takes longer than a term lives to make a
 /// store of a new journal. The machine waits for it, and its controller goes on in
 /// its term.
@@ -1226,6 +1311,16 @@ fn open_while_the_journal_heals() {
 #[test]
 fn journal_goes_on_with_no_controller() {
     holds(Case::NoController);
+}
+
+#[test]
+fn a_controller_with_no_lease_leaves_its_office() {
+    holds(Case::CutController { takeover: true });
+}
+
+#[test]
+fn a_controller_that_gets_its_term_again_says_so() {
+    holds(Case::CutController { takeover: false });
 }
 
 #[test]

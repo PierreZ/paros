@@ -239,6 +239,14 @@ pub(crate) fn false_number(
     if says(&controller) != 1 {
         return Some("a machine says that it is more than one controller".to_owned());
     }
+    for (ip, numbers) in machines {
+        let Some(kept) = &numbers.kept else { continue };
+        if says(&kept) == 0 && kept.total(MACHINES.definition()) != 0 {
+            return Some(format!(
+                "{ip} counts the machines, and it is not the controller"
+            ));
+        }
+    }
     let up = machines.len() as i128;
     let in_service = cell.machines().values().filter(|one| one.in_service);
     let there = [up, in_service.count() as i128 - up, 0].map(Some);

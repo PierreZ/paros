@@ -24,13 +24,12 @@ use paros_client::{
     Client, JournalError, JournalName, LeaderUuid, Namespace, Patience, Seq, Universe, Value,
     connect::{Connected, connect},
 };
-use paros_consensus::WriteOp;
 use paros_consensus::journal::JournalView;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
 use paros_control::cell::{Cell, Command, Description, MachineId, Step, Task, View};
-use paros_journal::ports::{Network, Storage};
+use paros_journal::ports::{LearnedStorage, Network, Storage};
 use paros_journal_moonpool::storage::NodeImage;
-use paros_metrics::NoMetrics;
+use paros_metrics::{Definition, MemoryMetrics};
 use paros_protocol::{BeatReply, BeatRequest};
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 use paros_replicated_state_machine::{StateMachine, record::Record};
@@ -108,8 +107,12 @@ pub struct Faults {
     /// A planted break: no record that puts other registers of the election in force
     /// reaches its journal.
     pub keeps_registers: bool,
+    /// A machine whose reads of the journal of the election have no answer.
+    pub blind: Option<String>,
     /// The machine of each step that asked for the control journal, in order.
     pub led: Vec<String>,
+    /// The numbers of each machine.
+    metrics: BTreeMap<String, Arc<MemoryMetrics>>,
 }
 
 /// What a record of the control journal creates.
@@ -130,6 +133,20 @@ impl Machines {
     /// Whether a cut that a test asked for is still in force.
     pub fn is_cut(&self) -> bool {
         !self.lock().cuts.is_empty()
+    }
+
+    /// The machines that say more than zero for `metric`.
+    pub fn say(&self, metric: &Definition) -> Vec<String> {
+        let faults = self.lock();
+        let machines = faults.metrics.iter();
+        let machines = machines.filter(|(_, numbers)| numbers.total(metric) != 0);
+        machines.map(|(me, _)| me.clone()).collect()
+    }
+
+    /// The numbers of the machine `me`.
+    fn numbers_of(&self, me: &str) -> Arc<MemoryMetrics> {
+        let mut faults = self.lock();
+        Arc::clone(faults.metrics.entry(me.to_owned()).or_default())
     }
 
     /// Waits until `holds`.
@@ -225,6 +242,7 @@ impl Process for Machine {
             time: ctx.time().clone(),
             machines: &self.0,
             me,
+            metrics: self.0.numbers_of(me),
         };
         let lives = async {
             loop {
@@ -251,18 +269,19 @@ struct Watched<'a> {
     time: SimTimeProvider,
     machines: &'a Machines,
     me: &'a str,
+    metrics: Arc<MemoryMetrics>,
 }
 
 impl<'a> Watch for Watched<'a> {
     type Node<S>
         = S
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+        S: LearnedStorage<Image = Option<NodeImage>>;
 
     type Replica<S>
         = S
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+        S: LearnedStorage<Image = Option<NodeImage>>;
 
     type Matchmaker<S>
         = S
@@ -276,24 +295,24 @@ impl<'a> Watch for Watched<'a> {
 
     type Registers<R: Registers> = Beating<'a, R>;
 
-    type Metrics = NoMetrics;
+    type Metrics = MemoryMetrics;
 
-    fn metrics(&self) -> &NoMetrics {
-        &NoMetrics
+    fn metrics(&self) -> &MemoryMetrics {
+        &self.metrics
     }
 
     fn opened(&self, _: MachineId, _: Found) {}
 
     fn node<S>(&self, _: Task, store: S) -> S
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+        S: LearnedStorage<Image = Option<NodeImage>>,
     {
         store
     }
 
     fn replica<S>(&self, _: Task, store: S) -> S
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+        S: LearnedStorage<Image = Option<NodeImage>>,
     {
         store
     }
@@ -365,6 +384,14 @@ impl<J> Watching<'_, J> {
             candidate_waits(&self.time, self.machines, &self.me).await;
         }
     }
+
+    /// The fault [`Faults::blind`].
+    async fn waits_for_an_answer(&self) {
+        while !self.control && self.machines.lock().blind.as_ref() == Some(&self.me) {
+            // It fails only when the run ends.
+            let _ = self.time.sleep(POLL).await;
+        }
+    }
 }
 
 /// The candidate of the machine `me` waits while the planted break
@@ -433,6 +460,7 @@ impl<J: Journal> Journal for Watching<'_, J> {
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
         self.waits_for_disk().await;
+        self.waits_for_an_answer().await;
         let last = || self.last.lock().expect("no test thread panicked");
         let read = self.inner.read(from, max);
         let trusts = self.control && self.machines.lock().trusts_silence.as_ref() == Some(&self.me);

@@ -12,6 +12,7 @@ use paros_consensus::matchmaker::{
     MatchmakerHardState, MatchmakerWriteOp, Registration, RegistryStorage,
 };
 use paros_consensus::{Ballot, Slot, Storage as _, WriteOp};
+use paros_journal::ports::Records;
 use paros_journal_moonpool::storage;
 
 use super::recorded::ballot;
@@ -100,8 +101,27 @@ fn records(
         .collect()
 }
 
-/// What a node read back at a boot.
-pub(super) fn node_image(image: &storage::NodeImage) -> NodeImage {
+/// Whether the store of `image` holds a readable learned record at `slot`: in
+/// the image, or only on the disk
+/// (`paros_consensus::Storage::learned_window`).
+pub(super) fn holds(image: &impl paros_consensus::Storage, slot: Slot) -> bool {
+    let old = image.learned_first()..image.learned_window();
+    let on_disk = old.contains(&slot) && !image.learned_faulty().contains(&slot);
+    on_disk || image.learned(slot).is_some()
+}
+
+/// The slots whose record `image` left on the disk, in order.
+pub(super) fn left_on_disk(image: &impl paros_consensus::Storage) -> Vec<Slot> {
+    let old = image.learned_first().0..image.learned_window().0;
+    let faulty = image.learned_faulty();
+    old.map(Slot)
+        .filter(|slot| !faulty.contains(slot))
+        .collect()
+}
+
+/// What a node read back at a boot: `image`, and the `old` records that it
+/// left on the disk.
+pub(super) fn node_image(image: &storage::NodeImage, old: &Records) -> NodeImage {
     let (hard_state, identity) = image.initial_state();
     NodeImage {
         identity: fingerprint(&identity),
@@ -124,7 +144,7 @@ pub(super) fn node_image(image: &storage::NodeImage) -> NodeImage {
         state_damaged: image.sealed_damaged(),
         lost: image.lost_floor().map(|slot| slot.0),
         learned: records(image.learned_first(), image.learned_last(), |slot| {
-            image.learned(slot)
+            image.learned(slot).or_else(|| old.get(&slot).cloned())
         }),
         damaged_learned: image.learned_faulty().iter().map(|slot| slot.0).collect(),
         chosen: hard_state.chosen_index.map(|slot| slot.0),
