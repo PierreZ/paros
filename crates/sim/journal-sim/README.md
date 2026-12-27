@@ -107,6 +107,18 @@ rule.
   ends `Unknown` then is red (#1844 (batcher walks through dead nodes),
   #2043 (a read asks spares before members)).
 
+A campaign in waves (`Campaign::waves`, #1870 (several chaos windows))
+runs three windows of faults with a quiet gap of 120 to 150 s between two
+of them (moonpool's `chaos_rounds`). At the end of each window but the
+last, the workload waits until the journal settles, by the rules of the
+settle judge, within the shortest gap; the next window then starts on the
+journal that settled. The other rules of the quiet tail (the last write,
+the many writers, the last reads) run only in the tail of the last
+window. The quiet tail of the last window is the one of
+every run. The walk `the_journal_settles_between_waves_of_faults` runs the
+top level in waves, and its red control is a move that never ends
+(`a_move_that_never_ends_turns_red_in_a_quiet_gap`).
+
 The fault levels stay inside what the journal can heal (Pierre,
 2026-12-12: no excuses, and the system always converges), but at the edge
 of what its F allows. No process is lost for good at any level, and moonpool

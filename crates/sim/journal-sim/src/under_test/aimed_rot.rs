@@ -259,7 +259,7 @@ async fn lagging_vote(
     }
     // The journal must write through the leader and the voter now; the
     // lagging node then misses the slots that they vote while it is down.
-    let started = Registry::of(ctx.state(), journal).since(0).len();
+    let started = Registry::of(ctx.state(), journal).read(0, <[_]>::len);
     if ctx.is_dead(&topology.processes[voter.process])
         || newest_shared_vote(
             ctx,
@@ -335,26 +335,24 @@ fn newest_shared_vote(
     leader: TaskId,
 ) -> Option<u64> {
     let mut by_slot: BTreeMap<u64, (Option<Ballot>, Option<Ballot>)> = BTreeMap::new();
-    for stamped in Registry::of(ctx.state(), journal)
-        .since(0)
-        .iter()
-        .skip(started)
-    {
-        if let Event::Vote {
-            acceptor,
-            slot,
-            ballot,
-            ..
-        } = &stamped.event
-        {
-            let entry = by_slot.entry(*slot).or_default();
-            if acceptor.0 == u64::from(voter.0) {
-                entry.0 = Some(*ballot);
-            } else if acceptor.0 == u64::from(leader.0) {
-                entry.1 = Some(*ballot);
+    Registry::of(ctx.state(), journal).read(started, |events| {
+        for stamped in events {
+            if let Event::Vote {
+                acceptor,
+                slot,
+                ballot,
+                ..
+            } = &stamped.event
+            {
+                let entry = by_slot.entry(*slot).or_default();
+                if acceptor.0 == u64::from(voter.0) {
+                    entry.0 = Some(*ballot);
+                } else if acceptor.0 == u64::from(leader.0) {
+                    entry.1 = Some(*ballot);
+                }
             }
         }
-    }
+    });
     by_slot
         .iter()
         .rev()
@@ -383,22 +381,23 @@ pub(super) fn last_leading(
     ctx: &FaultContext,
     journal: JournalRef,
 ) -> Option<(TaskId, Vec<TaskId>)> {
-    Registry::of(ctx.state(), journal)
-        .since(0)
-        .iter()
-        .rev()
-        .find_map(|stamped| match &stamped.event {
-            Event::NodeReport { acceptor, report } if report.leading.is_some() => {
-                let leader = u16::try_from(acceptor.0).ok().map(TaskId)?;
-                let members = report
-                    .members
-                    .iter()
-                    .filter_map(|id| u16::try_from(id.0).ok().map(TaskId))
-                    .collect();
-                Some((leader, members))
-            }
-            _ => None,
-        })
+    Registry::of(ctx.state(), journal).read(0, |events| {
+        events
+            .iter()
+            .rev()
+            .find_map(|stamped| match &stamped.event {
+                Event::NodeReport { acceptor, report } if report.leading.is_some() => {
+                    let leader = u16::try_from(acceptor.0).ok().map(TaskId)?;
+                    let members = report
+                        .members
+                        .iter()
+                        .filter_map(|id| u16::try_from(id.0).ok().map(TaskId))
+                        .collect();
+                    Some((leader, members))
+                }
+                _ => None,
+            })
+    })
 }
 
 /// The case of a learned record ([module docs](self)): whether the moment

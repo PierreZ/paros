@@ -19,6 +19,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The campaigns of faults in waves: the job `journal-sim-waves` runs them.
+  WAVES: package(journal-sim) & binary(paros_journal) & test(/^(the_journal_settles_between_waves_of_faults|a_move_that_never_ends_turns_red_in_a_quiet_gap)$/)
 
 jobs:
   # The test binaries, built once and kept as one nextest archive. Each shard
@@ -56,6 +58,28 @@ jobs:
   # step that runs out of its time fails, and a job that runs out of time is
   # only cancelled. With more shards a pull request ends sooner and takes more
   # of the 40 jobs of the account.
+  # The campaigns of faults in waves (`Campaign::waves`) run in a job of
+  # their own: each seed lives through three windows of faults and their quiet
+  # gaps, so the two tests fill four cores for about 10 to 15 minutes and
+  # would push a shard of `journal-sim` past its step limit. `WAVES` names them;
+  # the shards run every other test.
+  journal-sim-waves:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    name: journal-sim (waves)
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/nix
+      - uses: actions/download-artifact@v4
+        with:
+          name: campaigns
+      - name: Run the campaigns
+        timeout-minutes: 50
+        env:
+          FILTER: ${{ inputs.filter }}
+        run: nix develop --command cargo nextest run --profile ci --archive-file campaigns.tar.zst -E "($FILTER) & ($WAVES)"
+
   journal-sim:
     needs: build
     runs-on: ubuntu-latest
@@ -75,4 +99,4 @@ jobs:
         timeout-minutes: 50
         env:
           FILTER: ${{ inputs.filter }}
-        run: nix develop --command cargo nextest run --profile ci --archive-file campaigns.tar.zst -E "$FILTER" --partition slice:${{ matrix.shard }}/10
+        run: nix develop --command cargo nextest run --profile ci --archive-file campaigns.tar.zst -E "($FILTER) & !($WAVES)" --partition slice:${{ matrix.shard }}/10
