@@ -459,6 +459,7 @@ node).
 | count | `shard faults refused` | the fault engine refuses a fault that would take a shard below its rule |
 | mark | `journal-sim: a leader declares a prior configuration` | the declared check reads a leader whose garbage collection of a move is not effective |
 | mark | `journal-sim: a node store refused on damage` | rot that the fault engine allowed loses a node's state, and the journal heals onto a spare |
+| mark | `journal-sim: a read or a commit of a store refuses on damage` | a record of a store that runs loses its entry and its hint record: the read or the commit that needs it refuses the store, before any load |
 | mark | `journal-sim: a node boots with a faulty record` | rot keeps the ballot of a vote or the slot of a learned record and loses its value: the node reports a faulty entry and heals it from its peers (CTRL) |
 | mark | `journal-sim: every node holds a faulty slot at once` | helical damage: each node of the configuration in force holds a faulty slot at the same time, each slot keeps a majority of clean copies, and the journal heals after the faults stop (#1765) |
 | mark | `phase1: a fresh leader heals a faulty chosen slot from its promise quorum` | a faulty entry is repaired in place by a new leader (rule 8) |

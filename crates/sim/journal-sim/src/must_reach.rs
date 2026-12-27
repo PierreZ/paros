@@ -976,6 +976,10 @@ pub const MUST_REACH: &[Must] = &[
         "rot that the fault engine allowed loses a node's state, and the journal heals onto a spare",
     ),
     mark(
+        "journal-sim: a read or a commit of a store refuses on damage",
+        "a record of a store that runs loses its entry and its hint record: the read or the commit that needs it refuses the store, before any load",
+    ),
+    mark(
         "journal-sim: a node boots with a faulty record",
         "rot keeps the ballot of a vote or the slot of a learned record and loses its value: the node reports a faulty entry and heals it from its peers (CTRL)",
     ),

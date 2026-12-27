@@ -1,5 +1,6 @@
 //! The record rot: a nemesis of the rot levels that rots every location of
-//! one record of one node, then crashes that node for a short time.
+//! one record of one node, then crashes that node for a short time, or lets it
+//! run on.
 //!
 //! A node store declares each entry as a record of the shard of the nodes
 //! (`record!`), so random rot mostly hits one location of a record: the
@@ -7,13 +8,15 @@
 //! heals it from its peers. Rot on every location of one record is rarer:
 //! the store has nothing on its disk that gives the entry back, refuses on
 //! the damage, and the node loses its state. The controller then replaces
-//! it with a spare.
+//! it with a spare. A node that crashed finds the damage when it loads its
+//! store. A node that runs on finds it at the read, the commit, the merge or
+//! the scrub that needs the record first.
 //!
 //! The strike knows no disk format: it reads the locations of the records
 //! that the store declared on the machine (`FaultContext::record_copies`),
 //! and damages each one. Every damage goes through the fault engine of
 //! moonpool, which refuses a damage where the copy may not be lost: a
-//! refused damage is not placed, and the crash is then a plain restart. So
+//! refused damage is not placed, and the crash, if any, is then a plain restart. So
 //! a strike stays inside what the journal can heal.
 
 use std::time::Duration;
@@ -113,13 +116,17 @@ fn strike(ctx: &FaultContext, journal: JournalRef) -> SimulationResult<()> {
         let after = ctx.durable_bytes(ip, path).ok();
         ruined &= before.is_some() && before != after;
     }
-    // Every location of the record changed: the node refuses at its next
-    // load. The disk is gone from now on, not only once the node reads
+    // Every location of the record changed: the node refuses once
+    // it reads the record. The disk is gone from now on, not only once the node reads
     // it, so that no move books the node in between ([`Disks::ruin`]).
     if ruined {
         Disks::of(ctx.state(), journal).ruin(*task);
     }
-    // The node loads its store again, and reads the damage.
+    // Half of the nodes run on, and find the damage under their work.
+    if ctx.random().random_bool(0.5) {
+        return Ok(());
+    }
+    // The others load their store again, and read the damage.
     let short = ctx.random().random_range(50..1_000u64);
     ctx.crash_for(ip, Duration::from_millis(short))?;
     Ok(())

@@ -14,7 +14,7 @@ use paros_consensus::{
 };
 use paros_journal::ports::{ReplicaImage, Scrubbed, Storage};
 
-use super::super::{INTERIM, NodeMeta, NodeRecord, SEALED, restate};
+use super::super::{INTERIM, NodeMeta, NodeRecord, SEALED, load_sealed, restate};
 use super::{Dir, ID, accept, ballot, ballot_id, config, damage, formatted, learn, run, write};
 use super::{NodeImage, NodeStore, damage_everywhere, learned_key, same_as};
 
@@ -718,6 +718,35 @@ fn a_left_interim_state_is_cleared() {
             assert_eq!(loaded(&mut store).await.sealed_state(), state(3, 9));
         });
     }
+}
+
+/// An interim state that lost both of its copies after the open is a lost
+/// store, also beside a good entry at `SEALED`: the load never goes on from
+/// that entry as if the interim state were not there.
+#[test]
+fn a_double_fault_of_the_interim_state_refuses_beside_a_good_base() {
+    let dir = Dir::new("node-sealed-interim-double-fault");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        loaded(&mut store).await;
+        store.persist(&[jump(9)]).await.expect("persist");
+        let (journal, meta) = store.open.as_mut().expect("an open store");
+        let lost = ballot(0x0123_4567_89ab_cdef, 1);
+        let mut batch = Batch::new();
+        batch.put(INTERIM, 5, ballot_id(lost), sealed_at(4));
+        journal.commit(batch).await.expect("commit");
+        // Later batches close the stretch of the interim state, so a read
+        // of it needs its hint record.
+        for slot in 20..25 {
+            let mut batch = Batch::new();
+            batch.put(slot, 1, ballot_id(ballot(1, 1)), b"later".to_vec());
+            journal.commit(batch).await.expect("commit");
+        }
+        assert_eq!(damage_everywhere(&dir, &ballot_id(lost)), 2);
+        let refused = load_sealed(journal, meta).await;
+        let refused = refused.expect_err("a double fault refuses");
+        assert!(crate::storage::is_damage(&refused), "{refused}");
+    });
 }
 
 /// moonpool writes the metainfo after the entries of a batch, so a crash

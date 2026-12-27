@@ -20,8 +20,8 @@
 //! damaged ([`Disks::damage`]): it lost its state as on a wiped disk, and
 //! it never runs again under its id. Its stores are never formatted again.
 //! A node whose every location of one record the record rot damaged is
-//! ruined ([`Disks::ruin`]) from the strike on: it refuses at its next
-//! load, so it is lost for good before it reads the damage.
+//! ruined ([`Disks::ruin`]) from the strike on: it refuses once it reads the
+//! record, so it is lost for good before it reads the damage.
 //!
 //! A replica of the replica tier is the one exception: it holds no promise
 //! and no vote, so a replica whose store a wipe or damage took gets a new
@@ -285,7 +285,7 @@ impl Disks {
 
     /// Is node `task`, on the process at `ip`, lost for good: wiped (the
     /// wipe may not have reached its next boot yet), blank, damaged, or
-    /// ruined (the damage may not have reached its next load yet)?
+    /// ruined (the node may not have read the damage yet)?
     #[must_use]
     pub fn gone(&self, ctx: &SimContext, task: TaskId, ip: &str) -> bool {
         self.blank(task) || self.damaged(task) || self.ruined(task) || self.wiped(ctx, task, ip)
@@ -293,7 +293,7 @@ impl Disks {
 
     /// Records that the record rot damaged every location of one record of
     /// node `task`. The node has not read the damage yet: it refuses on it
-    /// at its next load and loses its state ([`Disks::damage`]). Until then
+    /// at its next load, or before when it needs the record, and loses its state ([`Disks::damage`]). Until then
     /// the node still runs and answers, but its disk is gone for good, so
     /// [`Disks::gone`] counts it: an operator that books it would move the
     /// journal onto a copy that the fault engine already counts as lost.

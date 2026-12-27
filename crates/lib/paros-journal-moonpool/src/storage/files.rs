@@ -14,6 +14,9 @@ use paros_consensus::journal::JournalId as ParosJournal;
 
 use super::MERGE_BUDGET;
 
+/// The bytes on the disk that a load reads at once, one entry at least.
+pub(super) const PART_BYTES: u64 = 1024 * 1024;
+
 /// The kind of a store, a part of the id of its moonpool journal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
