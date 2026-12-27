@@ -497,7 +497,7 @@ fn a_load_reads_more_votes_than_one_part_holds() {
         store.load().await.expect("load");
         let mut reference = MemStorage::new(config());
         for slot in 0..VOTES {
-            let vote = accept(slot, ballot(1, 1), write(slot, &[7; BYTES]));
+            let vote = accept(slot, ballot(1, 1), write(slot, &vec![7; BYTES]));
             let batch = [vote];
             store.persist(&batch).await.expect("persist");
             reference.apply(&batch);

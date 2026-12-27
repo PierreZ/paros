@@ -130,8 +130,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     (memory grows with each write)). A node and a replica each keep their newest records in
     memory, up to `WINDOW_BYTES` (8 MiB, `JournalConfig::limits`), and read an older one from
     the disk. A restart keeps the same ones. What stays for each older write until a
-    truncation is its place: the position and the slot in the core, and the key in the index of
-    moonpool-journal, about 0.2 kB in a node and 0.2 kB in a replica.
+    truncation is its place in the core, the position and the slot: about 0.12 kB for each write
+    on a machine with a node and a replica. The index of moonpool-journal keeps one entry for a
+    run of slots, not one for each slot. The row of each client is apart from this (L31).
     Two cases keep more in memory. A record stays until it is folded, reported durable and
     below the acceptor floor. And a load that finds no sealed state that it can read keeps every record,
     until the node has a base again. After a restart the fold reads the older records from the

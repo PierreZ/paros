@@ -222,8 +222,8 @@ fn a_load_reads_more_registrations_than_one_part_holds() {
                 ballot: ballot(round),
                 registration: registration(&members),
             };
-            store.persist(&[write.clone()]).await.expect("persist");
             reference.apply(&write);
+            store.persist(&[write]).await.expect("persist");
         }
         same_as(&store.load().await.expect("load"), &reference);
     });

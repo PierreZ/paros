@@ -160,9 +160,10 @@ parosctl status cell                      # The cell is available.
   node again and ends the open shells.
 - `docker stats`: the CPU and the memory of each node.
   A node keeps the newest records of a journal in memory (8 MiB for each role that holds
-  them) and reads the older ones from its disk. Each older write still costs a node up to
-  0.5 kB, for its place on the disk. Many records in one command cost far less for each
-  record, because they share their writes.
+  them) and reads the older ones from its disk. Each older write still costs a node about
+  0.12 kB, for its place in the journal, and each `parosctl` that wrote costs about 0.5 kB,
+  because a node never forgets a client. Many records in one command cost far less for each
+  record, because they share both.
 - `http://10.213.45.11:5500/metrics`, to `10.213.45.15`: the numbers of each machine
   for a Prometheus server on this host (on Linux: Docker on macOS does not give the
   host these addresses). `paros_cell_controller` is 1 on one machine,
