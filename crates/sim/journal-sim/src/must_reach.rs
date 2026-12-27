@@ -10,15 +10,16 @@
 //! - a **mark** ([`Seen::Mark`]): the message of a coverage mark that
 //!   moonpool counts, a `probe!` of paros-journal or of paros-consensus, or
 //!   an `assert_sometimes!` of journal-sim. The marks share one table, and
-//!   the campaign asks moonpool's report for each listed mark by its whole
-//!   message (`SimulationReport::reached`);
+//!   moonpool gives the seeds that reached each one by its whole message
+//!   (`SimulationReport::reach`);
 //! - a **count** ([`Seen::Count`]): a kind of answer, of event or of input
 //!   that the workload counts ([`crate::campaign::Report::answers`]): an
 //!   answer that a client or the operator got, an event that the system
 //!   under test recorded, a `shard!` declaration that moonpool saw.
 //!
 //! Every input class of [`crate::inputs::CLASSES`] is a count of the list
-//! too ([`unreached`] reads them).
+//! too ([`seeds_of`] reads them). A night also shows the entries that the
+//! fewest seeds reached ([`crate::night`]).
 //!
 //! No entry is optional, and no list names an entry that a night may miss
 //! (the absolute rule of the root `AGENTS.md`). An entry that no seed
@@ -26,9 +27,8 @@
 //! paros-journal is an entry (the test `tests/must_reach.rs` fails when one
 //! is missing, or when an entry names a message that no source holds).
 
-use std::collections::BTreeSet;
+use moonpool_sim::SeedReach;
 
-use crate::campaign::Report;
 use crate::inputs::CLASSES;
 
 /// How the simulation sees that an entry held.
@@ -37,7 +37,7 @@ pub enum Seen {
     /// A coverage mark of moonpool held at least once: its message.
     Mark(&'static str),
     /// The workload counted at least one of this kind
-    /// ([`Report::answered`]).
+    /// ([`answered`](crate::campaign::Report::answered)).
     Count(&'static str),
 }
 
@@ -1081,23 +1081,8 @@ pub const MUST_REACH: &[Must] = &[
     ),
 ];
 
-/// What one run reached: the marks that held and the kinds that it
-/// counted.
-#[must_use]
-pub fn hits(report: &Report) -> BTreeSet<String> {
-    let marks = report
-        .reached
-        .iter()
-        .map(|message| format!("mark {message}"));
-    let counts = report
-        .answers
-        .iter()
-        .filter(|(_, n)| **n > 0)
-        .map(|(kind, _)| format!("count {kind}"));
-    marks.chain(counts).collect()
-}
-
-/// The line of `seen` in the hits of [`hits`].
+/// The name of `seen` in the reach of a campaign
+/// ([`Report::reach`](crate::campaign::Report::reach)).
 #[must_use]
 pub fn line(seen: Seen) -> String {
     match seen {
@@ -1106,14 +1091,15 @@ pub fn line(seen: Seen) -> String {
     }
 }
 
-/// Every entry of [`MUST_REACH`] and every class of [`CLASSES`] that is not
-/// in `hits` (the union of the hits of every run of a night).
+/// How many seeds of `reach` (the sum of every run of a night) reached each
+/// entry of [`MUST_REACH`] and each class of [`CLASSES`], 0 when none did.
+/// The night fails on an entry with 0.
 #[must_use]
-pub fn unreached(hits: &BTreeSet<String>) -> Vec<Seen> {
+pub fn seeds_of(reach: &SeedReach) -> Vec<(Seen, u64)> {
     MUST_REACH
         .iter()
         .map(|must| must.seen)
         .chain(CLASSES.iter().map(|class| Seen::Count(class)))
-        .filter(|seen| !hits.contains(&line(*seen)))
+        .map(|seen| (seen, reach.of(&line(seen))))
         .collect()
 }

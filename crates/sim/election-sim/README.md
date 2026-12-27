@@ -68,7 +68,7 @@ by hand, and `tests/campaigns.rs` turns each one red with a planted break.
 The judges of votes and of the client table of `journal-sim` run on the
 journal below too.
 
-A campaign also fails when no seed did one of the moves of `unreached`
+A campaign also fails when no seed did one of the moves of `must_reach`
 (`src/lib.rs`): a judge that reads no such move proves nothing about it.
 Three of them happen inside the 45 s of the faults: a candidate wins the turn, the
 journal lets records go, and all of the work ends.
@@ -81,4 +81,6 @@ target/campaigns/election-campaign run cuts 30
 target/campaigns/election-campaign replay cuts <seed>
 ```
 
-The runner draws the seeds. No test names one.
+The runner draws the seeds. No test names one. With a file name after the seeds, `run`
+also writes how many seeds did each move to that file: every night shows the moves that the
+fewest seeds did (`crates/sim/journal-sim/README.md`, "The nightly run").

@@ -27,6 +27,8 @@
 //!   and the run of many seeds at one level.
 //! - [`must_reach`]: the rare paths that the nightly run must reach on
 //!   some seed, each with the rule it proves.
+//! - [`night`]: how many seeds of each night reached each entry, and the
+//!   entries that the fewest reached.
 //! - [`under_test`]: the system under test, one journal of `paros-journal`,
 //!   or several on the same machines ([`under_test::journals`]), on the storage and the network of paros-journal-moonpool.
 //!
@@ -42,6 +44,7 @@ pub mod inputs;
 pub mod judge;
 pub mod level;
 pub mod must_reach;
+pub mod night;
 pub mod operation;
 pub mod runner;
 pub mod system;
