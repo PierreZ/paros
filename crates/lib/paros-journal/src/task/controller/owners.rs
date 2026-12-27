@@ -320,8 +320,8 @@ impl<'a> World<'a> {
             })
             .map(|(id, _)| *id)
             .collect();
-        let before = &known[&MatchmakerGeneration(chosen.generation.0 - 1)];
         if !chosen.has_quorum(&serving) {
+            let before = &known[&MatchmakerGeneration(chosen.generation.0 - 1)];
             assert!(
                 ledger.keeps_quorum(before, &every(before)),
                 "no quorum of {chosen:?} serves it: {before:?} keeps a quorum: {:?}",
@@ -1599,4 +1599,118 @@ fn a_new_run_takes_no_wait_from_the_last_one() {
     let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
     done(controller.beat_handover(&Mixed(std::cell::Cell::new(1))));
     assert!(!world.queue.borrow().is_empty(), "the stop goes out again");
+}
+
+/// Two members of a set of five are gone for good, and a handover replaces
+/// one member. The first handover brings a set that still names a lost
+/// member, waits for it, and is given up: the next one, which replaces that
+/// member, starts with the first patience and not with twice as much. The
+/// shards keep a quorum of the chosen set after each packet.
+#[test]
+fn a_handover_that_waited_for_a_lost_member_does_not_slow_the_next_one() {
+    let config = journal_of_five();
+    let stall = config.tunables.handover_stall_ticks;
+    let first = MatchmakerSet::new(MatchmakerGeneration(0), (0..5).map(MatchmakerId).collect());
+    let mut world = World::recorded(&config);
+    world.down = [3, 4].map(MatchmakerId).to_vec();
+    world.boot(100, 1);
+    // One beat with the reports of the first set, as before each handover.
+    world.settle(0);
+    world.run(100, &first, [0, 1, 2, 4, 5]);
+    world.settle(0);
+    let second = world.chosen();
+    assert_eq!(second.members(), [0, 1, 2, 4, 5].map(MatchmakerId));
+    let patience = |world: &World<'_>| world.controllers[&NodeId(100)].patience;
+    assert_eq!(patience(&world), stall, "the handover brought a newer set");
+
+    world.run(100, &second, [0, 1, 2, 5, 6]);
+    world.settle(0);
+    assert_eq!(
+        world.chosen_at(2).members(),
+        [0, 1, 2, 5, 6].map(MatchmakerId)
+    );
+}
+
+/// Who is gone, for the patience: a member whose last feedback is older than
+/// the limit of the policy, or that says that it lost its store. A member
+/// whose last feedback is as old as the limit is still there.
+#[test]
+fn a_member_with_old_feedback_or_a_lost_store_is_gone_for_the_patience() {
+    let config = journal_of_five();
+    let stall = config.tunables.handover_stall_ticks;
+    let first = MatchmakerSet::new(MatchmakerGeneration(0), (0..5).map(MatchmakerId).collect());
+    for (age, lost, expected) in [
+        (POLICY.max_age, false, 2 * stall),
+        (POLICY.max_age + 1, false, stall),
+        (0, true, stall),
+    ] {
+        let mut world = World::new(&config);
+        world.boot(100, 1);
+        world.settle(0);
+        let mut feedback = world.matchmakers[&MatchmakerId(4)].feedback();
+        feedback.lost = lost;
+        let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
+        controller.view.observe_matchmaker(feedback);
+        for _ in 0..age {
+            controller.view.tick();
+        }
+        world.down = [3, 4].map(MatchmakerId).to_vec();
+        world.run(100, &first, [0, 1, 2, 4, 5]);
+        world.settle(0);
+        assert_eq!(world.chosen().generation, MatchmakerGeneration(1));
+        let patience = world.controllers[&NodeId(100)].patience;
+        assert_eq!(patience, expected, "age {age}, lost {lost}");
+    }
+}
+
+/// The packets to matchmaker 2 that bring it a set are lost: it answers, and
+/// it does not serve a new set.
+fn sets_to_2(to: &Address, packet: &Packet) -> bool {
+    to.0 == "mm-2"
+        && matches!(
+            packet,
+            Packet::ToMatchmaker {
+                request: ToMatchmaker::Reconfigure(ReconfigureRequest {
+                    purpose: ReconfigurePurpose::Bootstrap { .. }
+                        | ReconfigurePurpose::Chosen { .. },
+                    ..
+                }),
+                ..
+            }
+        )
+}
+
+/// A member of the new set answers and does not serve the set in time, so it
+/// may only be slow. The handover is given up, and the next one is more
+/// patient, or a slow member never serves.
+#[test]
+fn a_handover_that_waited_for_a_live_member_doubles_the_patience() {
+    let config = journal();
+    let stall = config.tunables.handover_stall_ticks;
+    let mut world = World::new(&config);
+    world.boot(100, 1);
+    world.settle(0);
+    world.lose = sets_to_2;
+    world.run(100, &first_set(), [0, 1, 2]);
+    world.settle(0);
+    let patience = world.controllers[&NodeId(100)].patience;
+    assert_eq!(patience, 2 * stall, "member 2 may only be slow");
+}
+
+/// A handover that is given up with no newer set doubles the patience: its
+/// steps may take longer than that.
+#[test]
+fn a_handover_that_brings_no_set_doubles_the_patience() {
+    let config = journal();
+    let stall = config.tunables.handover_stall_ticks;
+    let mut world = World::new(&config);
+    world.down = [1, 2].map(MatchmakerId).to_vec();
+    world.boot(100, 1);
+    world.settle(0);
+    for give_ups in 1..=2 {
+        world.run(100, &first_set(), [0, 3, 4]);
+        world.settle(0);
+        let patience = world.controllers[&NodeId(100)].patience;
+        assert_eq!(patience, stall << give_ups, "no newer set came");
+    }
 }
