@@ -92,6 +92,7 @@ pub mod full_disk;
 pub mod held;
 pub mod helpers;
 pub mod journals;
+pub mod large_files;
 pub mod late_move;
 pub mod lossy;
 mod offers;
@@ -492,11 +493,24 @@ pub struct ParosJournal {
     /// The least size of a record that one write always holds, in bytes:
     /// the write limits of a seed are raised to it.
     record_floor: u64,
-    /// Every machine has a hard disk ([`ParosJournal::on_hard_disks`]).
-    hard_disks: bool,
+    /// The disks of the machines, and the files of the stores on them.
+    storage: Storage,
     /// Each watermark reaches the readers late, once the faults stopped
     /// ([`slow_watermarks`]).
     watermarks: Option<Watermarks>,
+}
+
+/// The disks of the machines of a journal, and the files of the stores on them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Storage {
+    /// The disks that each seed draws, with small files.
+    #[default]
+    Small,
+    /// Hard disks, with small files ([`ParosJournal::on_hard_disks`]).
+    HardDisks,
+    /// The disks that each seed draws, with the files of parosd
+    /// ([`ParosJournal::with_shipped_stores`]).
+    Shipped,
 }
 
 /// The operations that a hard disk does each second.
@@ -667,8 +681,11 @@ impl ParosJournal {
                 recorder: recorder.clone(),
                 inner: Planted::new(
                     Starving::new(slowed, state, self.journal, task),
-                    self.planted
-                        .filter(|planted| *planted != Break::Lag || id == LAGS),
+                    self.planted.filter(|planted| match planted {
+                        Break::Lag => id == LAGS,
+                        Break::ReplicaLag => false,
+                        _ => true,
+                    }),
                 ),
                 shards: ctx.shards(),
                 hosts: Self::declared_hosts(config),
@@ -777,8 +794,30 @@ impl ParosJournal {
     #[must_use]
     pub fn on_hard_disks(self) -> Self {
         Self {
-            hard_disks: true,
+            storage: Storage::HardDisks,
             ..self
+        }
+    }
+
+    /// The same journal on stores with the file sizes that parosd ships: a file
+    /// pair of 64 MiB, a growth step of 256 KiB, an open that reads 1 MiB of
+    /// hints at once. The other journals have pairs of 64 KiB, so that a run fills
+    /// many.
+    #[must_use]
+    pub fn with_shipped_stores(self) -> Self {
+        Self {
+            storage: Storage::Shipped,
+            ..self
+        }
+    }
+
+    /// The disks of the tasks of this journal.
+    fn disks(self, ctx: &SimContext) -> Disks {
+        let disks = Disks::of(ctx.state(), self.journal);
+        if self.storage == Storage::Shipped {
+            disks.with_files(storage::JournalConfig::default())
+        } else {
+            disks
         }
     }
 
@@ -859,7 +898,7 @@ impl ParosJournal {
             .with_replicas(replicas);
         let floor = usize::try_from(self.record_floor).expect("a record of a few bytes");
         config.tunables.write_bytes = config.tunables.write_bytes.max(floor);
-        if self.hard_disks {
+        if self.storage == Storage::HardDisks {
             config.limits.window_bytes = 0;
         }
         // The break of a lost page needs a bootstrap of more than one page.
@@ -2092,15 +2131,21 @@ impl ParosJournal {
     ) -> Result<(), Stop> {
         let config = self.config(ctx, topology);
         let index = stateless_index(topology, task);
-        let disks = Disks::of(ctx.state(), self.journal);
+        let disks = self.disks(ctx);
         let (driver, network) = runtime(ctx, &config, &task.address, &task_address(task)).await?;
         let held = Learners::of(ctx.state(), self.journal).judge(task.id);
         let network =
             RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {})).holding(held.clone());
+        let planted = self
+            .planted
+            .filter(|planted| *planted == Break::ReplicaLag && index == 0);
+        let network = Planted::new(network, planted);
         let _serving = recorder.serves();
         let replica = async {
             let mut lost = false;
             loop {
+                // Until the store loads, the replica holds nothing.
+                recorder.replica_holds(0);
                 let (inner, again) = disks
                     .replica(ctx, task.id, index, &config, lost)
                     .await
@@ -2109,6 +2154,7 @@ impl ParosJournal {
                     inner,
                     again,
                     held: held.clone(),
+                    recorder: recorder.clone(),
                 };
                 let store = HeldBack::new(store, self.late());
                 let clock = MoonpoolClock(ctx.time().clone());
@@ -2160,7 +2206,7 @@ impl ParosJournal {
         config: &JournalConfig,
     ) -> Result<Ended, Stop> {
         let config = config.clone();
-        let disks = Disks::of(ctx.state(), self.journal);
+        let disks = self.disks(ctx);
         let retired = Retired::of(ctx.state(), self.journal);
         let node = task.role == NODE || task.role == SPARE;
         let matchmaker = task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER;
@@ -2336,7 +2382,7 @@ impl ParosJournal {
             let ended = {
                 let run = std::pin::pin!(async {
                     if n > 0 && !joined.lock().contains(&node.id) {
-                        let disks = Disks::of(ctx.state(), self.journal);
+                        let disks = self.disks(ctx);
                         for lost in &previous {
                             disks.clear_node(ctx, lost.id).await.map_err(disk)?;
                         }
@@ -2426,7 +2472,7 @@ impl ParosJournal {
                 config.matchmakers.insert(id, task_address(&matchmaker));
                 if !joined.lock().contains(&matchmaker.id) {
                     let previous: Vec<Task> = (0..n).map(|m| incarnation(task, m)).collect();
-                    let disks = Disks::of(ctx.state(), self.journal);
+                    let disks = self.disks(ctx);
                     for lost in &previous {
                         disks.clear_matchmaker(ctx, lost.id).await.map_err(disk)?;
                     }
@@ -2660,6 +2706,13 @@ impl System for ParosJournal {
         )
     }
 
+    fn replicas(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
+        let topology = Topology::drawn(ctx.state())?;
+        let tasks = topology.tasks.iter();
+        let replicas = tasks.filter(|task| task.role == REPLICA);
+        Some(replicas.map(|task| task.id).collect())
+    }
+
     fn stale_shards(&self, ctx: &SimContext) -> Vec<String> {
         let shards = ctx.shards();
         let nodes = paros_journal::shard::nodes(self.id());
@@ -2801,15 +2854,15 @@ impl System for ParosJournal {
             Members::Five(aim) => Some(aim),
         };
         let builder = nemeses(builder, self.level, &[self.journal], aim);
-        if self.hard_disks {
-            builder.tune_storage_chaos(|disk| disk.iops = HARD_DISK)
-        } else {
-            builder
+        match self.storage {
+            Storage::Small => builder,
+            Storage::HardDisks => builder.tune_storage_chaos(|disk| disk.iops = HARD_DISK),
+            Storage::Shipped => builder.fault_factory(|| Box::new(large_files::LargeFiles)),
         }
     }
 
     fn reads_beside_writes(&self) -> bool {
-        self.hard_disks
+        self.storage == Storage::HardDisks
     }
 
     async fn connect(&self, ctx: &SimContext) -> SimulationResult<Connection> {

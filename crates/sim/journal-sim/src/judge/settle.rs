@@ -74,8 +74,8 @@
 //!    configuration since the faults stopped, and books it until then. So
 //!    a retirement that waits for the
 //!    matchmakers' check for ever is unsettled.
-//! 8. Each task of the write path (each batcher, each unbatcher and each
-//!    proxy leader, [`Event::WritePath`]) runs: its last event is
+//! 8. Each task of the write path (each batcher, each unbatcher, each
+//!    proxy leader and each replica, [`Event::WritePath`]) runs: its last event is
 //!    [`Event::Serves`], not [`Event::Stops`]. A client sends each write through one batcher and
 //!    gets each reply through one unbatcher, as the clients of
 //!    Compartmentalized Paxos do, and never around them. The handle passes
@@ -101,6 +101,13 @@
 //!    the crash loses both. A catch-up that stalls for ever leaves one copy
 //!    fewer than the configuration says, and the next fault then costs more
 //!    than it should.
+//!
+//! 10. Each replica of the replica tier ([`Event::Replicas`]) learned the log:
+//!     its store holds each slot up to the highest chosen index that a store of
+//!     a node held when the faults stopped, and then up to the one of rule 9
+//!     ([`Event::ReplicaHolds`]). A replica answers a client only for a slot
+//!     that it applied, and it applies them in order. So a tier that still
+//!     copies its state gives no answer, although the leader chooses each write.
 //!
 //! **Steady.** Settled at one moment is not a stable state: a journal that
 //! keeps electing new leaders is settled whenever two polls land in calm
@@ -189,6 +196,18 @@ pub struct Settle {
     /// The leadership that the journal settled in, and the time of the
     /// first poll that found it settled in it, while it stays so.
     steady: Option<(Lead, u64)>,
+    /// The leadership in which the journal owes each call an answer
+    /// ([`Self::answers_now`]).
+    answers: Option<Lead>,
+    /// The replicas of the replica tier ([`Event::Replicas`]).
+    replicas: BTreeSet<crate::topology::TaskId>,
+    /// The end of what the store of each replica holds
+    /// ([`Event::ReplicaHolds`]).
+    replicated: BTreeMap<crate::topology::TaskId, u64>,
+    /// Whether a poll found that the replicas alone were behind.
+    waited_for_a_replica: bool,
+    /// [`Self::highest`] when the faults stopped: each replica must reach it.
+    chosen_at_quiet: Option<u64>,
     /// The chosen index that the store of each node holds.
     chosen: BTreeMap<AcceptorId, u64>,
     /// The chosen index in the batch that each node hands to its store.
@@ -227,8 +246,10 @@ impl Settle {
         self.quiet = None;
         self.polled = None;
         self.steady = None;
+        self.answers = None;
         self.written = false;
         self.learn_to = None;
+        self.chosen_at_quiet = None;
     }
 
     /// Is `node` live: not wiped, not retired?
@@ -321,12 +342,14 @@ impl Settle {
         self.polled.map(|polled| polled.saturating_sub(*from))
     }
 
-    /// Is the journal settled in one leadership now: the last poll after
-    /// the faults stopped found it settled, and no report changed that
-    /// leadership since?
+    /// Does the journal owe each call an answer now? It does from the first
+    /// poll after the faults stopped that finds it settled, until a report
+    /// changes the leadership or a poll finds a rule open. Rule 10 only
+    /// starts this time and never ends it: each acknowledged write gives the
+    /// replicas one more slot to learn, and that excuses no other call.
     #[must_use]
-    pub fn settled_now(&self) -> bool {
-        self.steady.is_some()
+    pub fn answers_now(&self) -> bool {
+        self.answers.is_some()
     }
 
     /// Did the journal stay settled in one leadership for
@@ -372,7 +395,7 @@ impl Settle {
         !self.retired.is_empty()
     }
 
-    /// Why the journal is not settled now, empty when it is (rules 1 to 9
+    /// Why the journal is not settled now, empty when it is (rules 1 to 10
     /// of the module). The quiet tail waits until it is empty.
     #[must_use]
     pub fn unsettled(&self) -> Vec<String> {
@@ -390,6 +413,7 @@ impl Settle {
         self.judge_heal(&members, &mut why);
         self.judge_whole(&members, &mut why);
         self.judge_learned(&members, &mut why);
+        self.judge_replicas(&mut why);
         self.judge_matchmakers(&mut why);
         let down: Vec<u16> = self
             .write_path
@@ -545,6 +569,38 @@ impl Settle {
         }
     }
 
+    /// Rule 10: each replica of the replica tier learned the log.
+    fn judge_replicas(&self, why: &mut Vec<String>) {
+        let Some((learn_to, behind)) = self.replicas_behind() else {
+            return;
+        };
+        why.push(format!(
+            "replicas {behind:?} (task, first slot that it lacks) did not learn the log up to \
+             slot {learn_to}"
+        ));
+    }
+
+    /// The slot that each replica must learn, and each replica that did not,
+    /// with the first slot that it lacks; `None` when every replica did.
+    fn replicas_behind(&self) -> Option<(u64, Vec<(u16, u64)>)> {
+        let learn_to = self.chosen_at_quiet.max(self.learn_to)?;
+        let behind: Vec<(u16, u64)> = self
+            .replicas
+            .iter()
+            .map(|replica| (replica.0, self.replicated.get(replica).copied()))
+            .map(|(replica, end)| (replica, end.unwrap_or_default()))
+            .filter(|(_, end)| *end <= learn_to)
+            .collect();
+        (!behind.is_empty()).then_some((learn_to, behind))
+    }
+
+    /// Did a poll find that the journal waited for a replica alone: every
+    /// other rule held?
+    #[must_use]
+    pub fn waited_for_a_replica(&self) -> bool {
+        self.waited_for_a_replica
+    }
+
     /// Reads the chosen index of `acceptor` in a batch that it hands to its
     /// store. A replica that takes the trimmed state of a peer holds what
     /// every slot below its new floor chose.
@@ -559,6 +615,28 @@ impl Settle {
         if let Some(chosen) = chosen.max() {
             self.choosing.insert(acceptor, chosen);
         }
+    }
+
+    /// The quiet tail looks at the journal at `now`: is it settled, and since
+    /// when in this leadership?
+    fn poll(&mut self, now: u64) {
+        self.polled = Some(now);
+        let open = self.unsettled();
+        let replicas_alone = open.len() == 1 && self.replicas_behind().is_some();
+        self.waited_for_a_replica |= replicas_alone;
+        if !open.is_empty() && !replicas_alone {
+            self.answers = None;
+        }
+        self.steady = if open.is_empty() {
+            let lead = self.lead().expect("a settled journal has one leader");
+            self.answers = Some(lead.clone());
+            match self.steady.take() {
+                Some((steady, from)) if steady == lead => Some((steady, from)),
+                _ => Some((lead, now)),
+            }
+        } else {
+            None
+        };
     }
 
     /// Rule 5: no wiped member.
@@ -580,13 +658,11 @@ impl Settle {
     /// leadership or of the matchmaker set in force between two polls, even
     /// when the next poll finds the journal settled in the old one.
     fn unsteady_on_change(&mut self) {
-        if self
-            .steady
-            .as_ref()
-            .is_some_and(|(lead, _)| self.lead().as_ref() != Some(lead))
-        {
-            self.steady = None;
-        }
+        let lead = self.lead();
+        self.steady
+            .take_if(|(steady, _)| lead.as_ref() != Some(steady));
+        self.answers
+            .take_if(|answers| lead.as_ref() != Some(answers));
     }
 
     /// The matchmaker set in force: the highest generation that a
@@ -719,23 +795,15 @@ impl Judge for Settle {
         self.last = event.seq;
         self.calls.observe(event);
         match &event.event {
-            Event::Quiet | Event::Gap => self.quiet = Some(event.seq),
+            Event::Quiet | Event::Gap => {
+                self.quiet = Some(event.seq);
+                self.chosen_at_quiet = self.highest;
+            }
             Event::Resume => self.resume(),
             // A window of no time is no window: a journal is never steady
             // over it.
             Event::Pace { window_ms } => self.window_ms = (*window_ms > 0).then_some(*window_ms),
-            Event::Poll if self.quiet.is_some() => {
-                self.polled = Some(event.time_ms);
-                self.steady = if self.unsettled().is_empty() {
-                    let lead = self.lead().expect("a settled journal has one leader");
-                    match self.steady.take() {
-                        Some((steady, from)) if steady == lead => Some((steady, from)),
-                        _ => Some((lead, event.time_ms)),
-                    }
-                } else {
-                    None
-                };
-            }
+            Event::Poll if self.quiet.is_some() => self.poll(event.time_ms),
             Event::NodeReport { acceptor, report } => {
                 // Only a leader names a configuration that a campaign won
                 // (#1718 (a spare stays a spare)).
@@ -796,6 +864,10 @@ impl Judge for Settle {
                 };
             }
             Event::WritePath(tasks) => self.write_path.extend(tasks.iter().copied()),
+            Event::Replicas(replicas) => self.replicas.extend(replicas.iter().copied()),
+            Event::ReplicaHolds { replica, end } => {
+                self.replicated.insert(*replica, *end);
+            }
             Event::Serves { task } => {
                 *self.serving.entry(*task).or_default() += 1;
             }

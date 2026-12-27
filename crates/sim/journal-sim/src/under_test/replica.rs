@@ -17,6 +17,7 @@ use paros_journal::wire::Packet;
 use paros_journal_moonpool::storage::NodeImage;
 
 use super::held::HeldSlots;
+use crate::runner::Recorder;
 
 /// The network of a runtime, lent to one run of the replica: the next run,
 /// on a new store, takes the same network.
@@ -46,6 +47,15 @@ pub struct Relearned<S> {
     pub again: bool,
     /// The judge of the watermarks, which the network of the replica shares.
     pub held: HeldSlots,
+    /// Records what the store holds, for the judge of the quiet tail.
+    pub recorder: Recorder,
+}
+
+impl<S> Relearned<S> {
+    /// Records what the store holds.
+    fn holds(&self) {
+        self.recorder.replica_holds(self.held.end());
+    }
 }
 
 impl<S> Storage for Relearned<S>
@@ -59,13 +69,18 @@ where
         let image = self.inner.load().await?;
         if let Some(image) = &image {
             self.held.opened(image);
+            self.holds();
         }
         Ok(image)
     }
 
     async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
         self.inner.persist(writes).await?;
+        let before = self.held.end();
         self.held.persisted(writes);
+        if self.held.end() != before {
+            self.holds();
+        }
         if self.again
             && writes
                 .iter()

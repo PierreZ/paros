@@ -1,7 +1,7 @@
 //! The rules of the seats: the machine that replaces a lost one takes its
 //! seats, in each journal.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
 use paros_consensus::NodeId;
@@ -12,7 +12,7 @@ use paros_control::cell::state::Missing;
 use paros_control::cell::{
     Booking, Cell, CellId, CellIds, Command, Creation, Description, Done, Entry, IndexSeat,
     JournalName, MachineId, Manifest, NamespacePath, Plan, Refusal, RequestId, Shape, Start, Task,
-    TenantId, TenantName, UniverseId, WriteLimits, lost, work,
+    TenantId, TenantName, UniverseId, WriteLimits, lost, stops, work,
 };
 use paros_journal::config::Role;
 use paros_replicated_state_machine::StateMachine;
@@ -158,7 +158,10 @@ fn a_replacement_takes_the_seats_of_the_lost_machine() {
         assert_eq!(before.matchmakers.members, after.matchmakers.members);
         let old: BTreeSet<_> = before.tasks().collect();
         let new: BTreeSet<_> = after.tasks().collect();
-        assert!(old.is_subset(&new));
+        // A helper keeps nothing on disk: only the machine that has it now is there.
+        let helper = |role| IndexSeat::of(role).is_some_and(|seat| seat.role.keeps_nothing());
+        let mut left = old.difference(&new);
+        assert!(left.all(|(role, on)| helper(*role) && *on == MachineId(5)));
         assert!(new.difference(&old).all(|(_, on)| *on == MachineId(50)));
         let [nodes, matchmakers, controllers] = live(&cell, after);
         assert_eq!(
@@ -623,6 +626,50 @@ fn an_empty_machine_runs_the_tasks_with_no_disk_of_its_address() {
     assert!(all.iter().all(|task| again[task].start == Start::Again));
 }
 
+/// An empty machine runs a helper of the machine that had its address, and its manifest
+/// does not name the journal. The machine stops it when the cell gives it to another one.
+#[test]
+fn an_inherited_task_that_moves_stops() {
+    let mut cell = cell(6, 1);
+    let booking = cell.bookings().last().expect("a journal").clone();
+    let mut holders = booking.holders();
+    let helper = holders.find(|(seat, _, _)| seat.role.keeps_nothing());
+    let (seat, gone, generation) = helper.expect("a helper");
+    let mut manifest = Manifest::new(MachineId(50), cell.machines()[&gone].socket);
+    manifest.take(plan(6)).expect("no plan before");
+    let task = Task {
+        tenant: booking.tenant,
+        journal: booking.journal,
+        role: seat.task(),
+    };
+    let runs = work(&manifest, Some(&cell));
+    assert_eq!(runs[&task].start, Start::Inherited);
+    assert!(!stops(&runs, &task, generation));
+
+    let has_role: BTreeSet<_> = booking
+        .holders()
+        .filter(|(one, _, _)| one.role == seat.role)
+        .map(|(_, on, _)| on)
+        .collect();
+    let mut others = cell.machines().keys().copied();
+    let other = others.find(|on| !has_role.contains(on));
+    let places = BTreeMap::from([(seat, other.expect("another machine"))]);
+    let command = Command::Replace {
+        tenant: booking.tenant,
+        journal: booking.journal,
+        gone,
+        places,
+        controller: None,
+    };
+    done(&mut cell, command);
+    assert_eq!(
+        manifest.news(&cell),
+        [],
+        "its disk does not carry the journal"
+    );
+    assert!(stops(&work(&manifest, Some(&cell)), &task, generation));
+}
+
 /// A machine runs no task of another address, and a task that another machine
 /// at its own address had runs one time.
 #[test]
@@ -721,12 +768,12 @@ fn a_machine_keeps_the_newest_description_of_its_journals() {
         seat_all(&mut cell);
     }
     let news = manifest.news(&cell);
-    let grew: BTreeSet<JournalId> = news.iter().map(|one| one.booking().journal).collect();
+    let grew: BTreeSet<JournalId> = news.iter().map(|one| one.now.booking().journal).collect();
     let carries = manifest.tasks().keys().map(|task| task.journal);
     assert_eq!(grew, carries.chain([CONTROL, ELECTION]).collect());
     for journal in news {
-        entries.push(Entry::Seats(journal.clone()));
-        manifest.grew(journal);
+        entries.push(Entry::Seats(journal.now.clone()));
+        manifest.grew(journal.now);
     }
     assert!(manifest.news(&cell).is_empty(), "each one is on the disk");
     // An older description changes nothing.

@@ -10,10 +10,12 @@
 //!   unbatchers that the machine before it had, with no controller of the cell. It asks for its place in
 //!   the cell after it started them, so each of them ran before the control
 //!   journal names the machine.
-//! - After the faults stop, each address that ever carried a task of a journal
-//!   has a machine in service that carries a task of the same role. So the
-//!   journal has three controllers, and as many nodes and matchmakers that can
-//!   run as at its birth.
+//! - After the faults stop, each address that ever carried a node, a matchmaker or
+//!   a replica of a journal has a machine in service that carries a task of the same
+//!   role. So the journal has as many of them that can run as at its birth.
+//! - Each batcher, unbatcher and proxy leader of a journal has its place on a machine
+//!   in service then, and the journal has three controllers there. They can leave
+//!   their first address. `Record::homeless` asks that these machines also run.
 //!
 //! The judge of the end ("the cell settles") looks at the members in force.
 //!
@@ -69,18 +71,32 @@ pub fn member_on(booking: &Booking, lost: &BTreeSet<MachineId>) -> Option<String
 }
 
 /// Each role of a journal of `cell` that an address carried, and that no machine
-/// in service carries there now.
+/// in service carries there now. For the tasks that keep nothing on disk, each place
+/// that no machine in service has.
 #[must_use]
 pub fn missed(cell: &Cell) -> Vec<String> {
     let mut missed = Vec::new();
     for booking in cell.bookings() {
         let mut runs: BTreeMap<(&str, SocketAddr), bool> = BTreeMap::new();
-        for (role, on) in booking.tasks() {
+        let id = booking.journal.0;
+        let (homeless, stores): (Vec<_>, Vec<_>) =
+            booking.tasks().partition(|(role, _)| diskless(*role));
+        let serves = |on: &MachineId| cell.machines()[on].in_service;
+        // A controller on a lost machine stays in the booking, beside the new one.
+        let (controllers, helpers): (Vec<_>, Vec<_>) = homeless
+            .into_iter()
+            .partition(|(role, _)| matches!(role, Role::Controller(_)));
+        let controllers = controllers.iter().filter(|(_, on)| serves(on)).count();
+        if controllers != Shape::CONTROLLERS {
+            missed.push(format!("{id:x} has {controllers} controllers"));
+        }
+        let lost = helpers.iter().filter(|(_, on)| !serves(on));
+        missed.extend(lost.map(|(role, _)| format!("{id:x} has no {role:?}")));
+        for (role, on) in stores {
             let machine = &cell.machines()[&on];
             *runs.entry((role.name(), machine.socket)).or_default() |= machine.in_service;
         }
         let gone = runs.into_iter().filter(|(_, runs)| !runs);
-        let id = booking.journal.0;
         missed.extend(gone.map(|((role, at), _)| format!("{id:x} has no {role} at {at}")));
     }
     missed

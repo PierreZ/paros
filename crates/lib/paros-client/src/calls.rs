@@ -254,6 +254,13 @@ pub struct Calls<P: RpcProviders> {
     cell: Arc<Kept>,
 }
 
+/// The same calls: a clone learns the cell with the others.
+impl<P: RpcProviders> Clone for Calls<P> {
+    fn clone(&self) -> Self {
+        self.reaching(self.machines.clone(), self.patience)
+    }
+}
+
 /// The cell that some calls keep to.
 #[derive(Default)]
 struct Kept {
@@ -294,6 +301,12 @@ impl<P: RpcProviders> Calls<P> {
             cell: self.cell.clone(),
             ..Self::new(providers, rpc, machines, patience)
         }
+    }
+
+    /// The next call asks another machine first.
+    pub(crate) fn turns(&mut self) {
+        let count = self.machines.len();
+        self.machines.rotate_left(1.min(count));
     }
 
     /// The cell of these calls, once it is known.

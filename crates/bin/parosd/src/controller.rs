@@ -34,6 +34,7 @@ mod create;
 mod health;
 mod held;
 mod register;
+mod replace;
 mod seats;
 
 use std::collections::BTreeSet;
@@ -61,6 +62,7 @@ use paros_replicated_state_machine::{Error, Member, Tunables, WriterMode};
 use prost::Message;
 
 use crate::events::Office;
+use crate::helpers::Helpers;
 use crate::machine::{MachineError, Settings};
 use crate::metrics::{CONTROLLER, Called, Caller};
 use crate::place::Maps;
@@ -83,6 +85,8 @@ pub struct Machinery<'a, P: RpcProviders, W> {
     pub calls: &'a Calls<P>,
     /// The newest map of the universe that the machine has.
     pub maps: &'a Maps,
+    /// Where the helpers of each journal are.
+    pub(crate) helpers: &'a Helpers,
     /// How the machine runs.
     pub settings: &'a Settings,
     /// What sees the calls of the controller.
@@ -143,7 +147,8 @@ pub async fn run_cell_controller<P: RpcProviders, W: Watch>(
     };
     let cell = on.calls.cell().expect("a controller has a cell");
     let patience = on.settings.limits.tunables().call_timeout;
-    let machines = booked.machines().values().copied();
+    // The same machines in each candidate, whatever description it has.
+    let machines = booked.team();
     let named = (cell, booked.booking().journal);
     let registers = RpcRegisters::new(on.rpc.clone(), named, machines, patience);
     let registers = on.watch.registers(registers);
@@ -359,10 +364,13 @@ struct Reigning<'a, P: RpcProviders, W: Watch, J> {
     compact_at: Option<Duration>,
     /// The state at this position misses no seat.
     whole_at: Option<Seq>,
+    /// The state at this position moves no task after this many rounds of the health
+    /// check.
+    still_at: Option<(Seq, u64)>,
     /// The journals that got the seats that they missed, since the last time
     /// that none missed any.
     seated: BTreeSet<JournalId>,
-    /// This reign gave a seat, and no request had its turn since then.
+    /// This reign gave a seat or moved tasks, and no request had its turn since then.
     gave_a_seat: bool,
     /// Where the last checkpoint starts, and about how many records it has.
     last_run: Option<(Seq, u64)>,
@@ -396,6 +404,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             office: Arc::default(),
             compact_at: None,
             whole_at: None,
+            still_at: None,
             seated: BTreeSet::new(),
             gave_a_seat: false,
             last_run: None,
@@ -494,6 +503,9 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             return Ok(());
         };
         let read = busy(self.on, self.server, self.member.sync()).await?;
+        if let Err(Error::Fold(error)) = read {
+            return Err(error.into());
+        }
         let mut bookings = self.member.state().into_iter().flat_map(Cell::bookings);
         if read.is_ok() && !bookings.any(|one| one.journal == declared.journal) {
             declared.sent = false;
@@ -509,15 +521,17 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         }
     }
 
-    /// The next request. `None` when none comes before the next try of a
-    /// truncate, or when none waits while a journal misses a seat.
+    /// The next request. `None` when none comes before the next round of the
+    /// health check or the next try of a truncate, or when none waits while a
+    /// journal misses a seat or a task must move.
     async fn request(&mut self) -> Result<Option<Request<'a, P, W>>, MachineError> {
         let now = self.now();
-        let at = self.missing().map(|_| now).or(self.compact_at);
+        // A machine can be silent since the last round.
+        let round = now + self.on.settings.health;
+        let at = self.compact_at.map_or(round, |at| at.min(round));
+        let is_whole = self.missing().is_none() && self.move_of().is_none();
+        let at = if is_whole { at } else { now };
         let next = self.server.next(self.on);
-        let Some(at) = at else {
-            return next.await.map(Some).ok_or_else(gone);
-        };
         let pause = self.on.providers.time().sleep(at.saturating_sub(now));
         match future::select(pin!(next), pin!(pause)).await {
             Either::Left((request, _)) => request.map(Some).ok_or_else(gone),
@@ -526,9 +540,10 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     }
 
     /// Does one thing for the cell: the request that waits, a seat that a
-    /// journal misses, a call that makes the control journal shorter, or the
-    /// next request. After a seat, a request goes first: a machine that comes
-    /// back in a large cell does not stop the creations.
+    /// journal misses, the tasks of a silent machine, a call that makes the control
+    /// journal shorter, or the next request. After a seat or a move, a request goes
+    /// first: a machine that comes back in a large cell, or that leaves it, does not
+    /// stop the creations.
     async fn serve(&mut self) -> Result<(), MachineError> {
         if let Some(cell) = self.member.state() {
             self.checks.follow(cell, self.on.settings.silent_after);
@@ -536,7 +551,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         if let Some(asked) = self.asked.take() {
             return self.carry_out(asked).await;
         }
-        if !self.gave_a_seat && self.seat().await? {
+        if !self.gave_a_seat && (self.seat().await? || self.replace().await?) {
             self.gave_a_seat = true;
             return Ok(());
         }

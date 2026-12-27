@@ -389,7 +389,9 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   of votes that it got itself, and the client table runs each request once (D9). A task with an old list
   loses time, since its packets go to a machine that is gone. Check: journal-sim loses these
   tasks for good and moves them while the clients write; its judge `places` is red with the
-  control `Break::KeepsOldList`.
+  control `Break::KeepsOldList`. In a cell, the control journal books the new place (`cell.md`, "The
+  tasks of a silent machine"): parosd-sim stops machines one after the other, and its judge "whole
+  again" is red with the control `Break::NeverReplaces`.
 
 ## Matchmaker Paxos
 

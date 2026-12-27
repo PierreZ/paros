@@ -4,14 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
-use paros_journal::config::{Address, JournalConfig, Role};
+use paros_journal::config::{Address, JournalConfig, Place, Role};
 
 use super::bytes::{Reader, Writer};
 use super::id::MachineId;
 use super::machine::Task;
 use super::placement::Booking;
 use super::plan::WriteLimits;
-use super::shape::IndexRole;
+use super::shape::{IndexRole, IndexSeat};
 
 /// A booking with the addresses of its machines: enough to run a task of
 /// the journal, or to open a handle on it.
@@ -26,8 +26,8 @@ pub struct Description {
 
 impl Description {
     /// The description, or `None` when `booking` has a wrong shape or a
-    /// machine with no address, when a task with an index has two addresses, or
-    /// when `limits` are not valid.
+    /// machine with no address, when a replica has two addresses, or when
+    /// `limits` are not valid.
     pub(super) fn new(
         booking: Booking,
         sockets: BTreeMap<MachineId, SocketAddr>,
@@ -39,7 +39,8 @@ impl Description {
             let mut pairs = on.windows(2);
             pairs.all(|pair| sockets.get(&pair[0]) == sockets.get(&pair[1]))
         };
-        if !booking.places.values().all(one_address) {
+        let mut places = booking.places.iter();
+        if !places.all(|(seat, on)| seat.role.keeps_nothing() || one_address(on)) {
             return None;
         }
         limits.valid().then_some(Self {
@@ -56,11 +57,11 @@ impl Description {
         self
     }
 
-    /// Whether this describes the same journal as `other` at a later time: a
-    /// booking only grows.
+    /// Whether this describes the same journal as `other` at a later time
+    /// ([`Booking::version`]).
     #[must_use]
     pub fn is_newer(&self, other: &Self) -> bool {
-        self.booking.tasks().count() > other.booking.tasks().count()
+        self.booking.version() > other.booking.version()
     }
 
     /// The ids of the journal and the machines that carry it.
@@ -73,6 +74,15 @@ impl Description {
     #[must_use]
     pub fn machines(&self) -> &BTreeMap<MachineId, SocketAddr> {
         &self.sockets
+    }
+
+    /// The addresses of the nodes, the spares included: the same ones for the whole
+    /// life of the journal, in each description of it. A helper or a controller can
+    /// be on another machine ([`Description::machines`]).
+    #[must_use]
+    pub fn team(&self) -> BTreeSet<SocketAddr> {
+        let nodes = self.booking.nodes.all();
+        nodes.map(|(_, on)| self.sockets[&on]).collect()
     }
 
     /// The configuration of the journal. This is the one place that builds
@@ -96,8 +106,7 @@ impl Description {
         let booking = &self.booking;
         let at = |role, machine| self.address(role, machine);
         let runs = |machine: MachineId| !self.gone.contains(&machine);
-        // Each machine of a task with an index has the same address, so the last
-        // one names the task as well as the others.
+        // The last machine of a task has its place.
         let places = |wanted: IndexRole| {
             let places = booking.places.iter();
             let places = places.filter(move |(seat, _)| seat.role == wanted);
@@ -122,7 +131,34 @@ impl Description {
         .with_proxy_leaders(places(IndexRole::ProxyLeader))
         .with_batchers(places(IndexRole::Batcher), places(IndexRole::Unbatcher));
         config.tunables = self.limits.tunables();
+        self.tell(&config);
         config
+    }
+
+    /// Tells `config`, a configuration of this journal, where each helper is now.
+    /// Every task and every handle that shares its places
+    /// ([`JournalConfig::places`]) goes on with the new ones. A place that `config`
+    /// knows from a newer description stays.
+    pub fn tell(&self, config: &JournalConfig) {
+        let helpers = self.booking.holders();
+        for (seat, on, generation) in helpers.filter(|(seat, ..)| seat.role.keeps_nothing()) {
+            let role = seat.task();
+            let address = self.address(role, on);
+            let place = Place {
+                generation,
+                address,
+            };
+            // `false` for a place that `config` knows already.
+            let _ = config.move_helper(role, place);
+        }
+    }
+
+    /// The generation of the place of the task `role`. A task with an id has one
+    /// place for ever.
+    #[must_use]
+    pub fn generation(&self, role: Role) -> u64 {
+        let place = IndexSeat::of(role).and_then(|seat| self.booking.places.get(&seat));
+        place.map_or(1, |on| on.len() as u64)
     }
 
     /// The configuration that the task `role` runs with: [`Self::config`], and

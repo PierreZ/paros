@@ -53,6 +53,7 @@ use crate::ledger::Ledger;
 use crate::load::Lives;
 use crate::machine::Pace;
 use crate::neighbour::{self, NEIGHBOUR};
+use crate::newer::Newer;
 use crate::numbers::Numbers;
 use crate::program::waves;
 use crate::reigns::Reigns;
@@ -60,6 +61,9 @@ use crate::whole::{Longest, keep_longest};
 use crate::{GROUP, seats, shape, socket};
 
 const KEY: &str = "parosd-sim record";
+
+/// The machine was away while another one got its task.
+pub(crate) const MOVED: &str = "machine ran a task that another machine has now";
 
 /// The count of the calls `register` that a controller refused, because the
 /// address of the machine answers with another id.
@@ -150,6 +154,7 @@ struct Inner {
     story: Vec<String>,
     /// The numbers of each machine that runs.
     numbers: BTreeMap<String, Arc<Numbers>>,
+    newer: Newer,
     /// See [`Record::seal`].
     seal: Option<u64>,
 }
@@ -417,6 +422,11 @@ impl Record {
     /// The numbers of each machine that runs.
     pub(crate) fn numbers(&self) -> BTreeMap<String, Arc<Numbers>> {
         self.lock().numbers.clone()
+    }
+
+    /// What the machines did with the record of a newer version.
+    pub(crate) fn newer<T>(&self, look: impl FnOnce(&mut Newer) -> T) -> T {
+        look(&mut self.lock().newer)
     }
 
     /// Seals all that happened up to now, with its times: two runs with one seal
@@ -1107,14 +1117,21 @@ impl Record {
         self.note(ctx, format_args!("runs {}", task.name()));
         let me = ctx.my_ip();
         let created = self.created(task.journal);
+        let described = self.reigns().described(task.journal);
         let run = self.begin(task, me);
         let mut inner = self.lock();
         if let Some(journal) = created {
-            let mut tasks = journal.booking().tasks();
-            let on = tasks.find_map(|(role, on)| (role == task.role).then_some(on));
-            let booked = on.is_some_and(|on| journal.machines()[&on] == socket(me));
+            // A machine that was away runs its old tasks until it reads that they
+            // moved. `Record::left_over` asks that it stops them then.
+            let booked = described
+                .iter()
+                .any(|(_, journal)| shape::was_on(journal, task.role, socket(me)));
             if booked && journal.booking().tenant == task.tenant {
                 *inner.counts.entry("task of a created journal").or_default() += 1;
+                let now = described.last().map(|(_, journal)| journal);
+                if now.is_some_and(|now| !shape::is_on(now, task.role, socket(me))) {
+                    *inner.counts.entry(MOVED).or_default() += 1;
+                }
             } else {
                 let why = format!("booked: {me} runs {}, which is not its task", task.name());
                 inner.reds.push(why);
@@ -1210,6 +1227,46 @@ impl Record {
             Some((machine.id?, machine.running.contains_key(task)))
         };
         shape::stopped(cell, now).collect()
+    }
+
+    /// Each task of `cell` that keeps nothing on disk and has its place on a machine
+    /// that cannot run: the cell must give it to another one. A controller that a
+    /// machine lost with its disk has another one in its place.
+    #[must_use]
+    pub fn homeless(&self, cell: &Cell) -> Vec<Task> {
+        let inner = self.lock();
+        let is_away = |on: MachineId| {
+            let machine = &cell.machines()[&on];
+            machine.in_service && !inner.can_run(&machine.socket.ip().to_string())
+        };
+        let all = cell.bookings().flat_map(|booking| {
+            let tasks = booking.tasks();
+            let tasks = tasks.filter(|(role, on)| shape::diskless(*role) && is_away(*on));
+            tasks.map(|(role, _)| task(booking, role))
+        });
+        all.collect()
+    }
+
+    /// Each task that keeps nothing on disk, that a machine runs, and that `cell`
+    /// gives to another address.
+    #[must_use]
+    pub fn left_over(&self, cell: &Cell) -> Vec<Task> {
+        let booked: BTreeSet<(Task, SocketAddr)> = (cell.bookings())
+            .flat_map(|booking| {
+                let tasks = booking.tasks();
+                tasks.map(|(role, on)| (task(booking, role), cell.machines()[&on].socket))
+            })
+            .collect();
+        let inner = self.lock();
+        let up = inner
+            .machines
+            .iter()
+            .filter(|(ip, _)| inner.up.contains(*ip));
+        let runs = up.flat_map(|(ip, one)| one.running.keys().map(|task| (*task, socket(ip))));
+        let left = runs
+            .filter(|(task, _)| shape::diskless(task.role))
+            .filter(|one| !booked.contains(one));
+        left.map(|(task, _)| task).collect()
     }
 
     /// Whether a journal of `plan` lost more of its first nodes, or of its first

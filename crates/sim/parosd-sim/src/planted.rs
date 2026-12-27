@@ -1,10 +1,11 @@
 //! The breaks that a judge must turn red. A break of the format rule changes
 //! the manifest or the stores of a machine before it starts, as a wrong machine
 //! would leave them. [`Break::StopsReading`], [`Break::StopsOnRefusal`],
-//! [`Break::NeverSilent`], [`Break::NeverTruncates`] and
+//! [`Break::NeverSilent`], [`Break::NeverReplaces`], [`Break::NeverTruncates`] and
 //! [`Break::TruncatesAtOnce`] change the settings of the machine.
 //! [`Break::NoDiskless`], [`Break::WaitsForSeat`], [`Break::TwoProxyLeaders`]
 //! and [`Break::TwoReplicas`] give a task a network that carries nothing.
+//! With [`Break::KeepsMovedTasks`], a task runs for the record until its machine ends.
 //! [`Break::StopsWithNoFault`] ends the machine from
 //! outside. [`Break::StoresAnotherValue`] changes what a store writes,
 //! [`Break::ForgetsARecord`] what a node answers (`journals.rs`), and
@@ -14,6 +15,7 @@
 //! [`Break::PastTheEdge`] stops more machines than a journal can lose, and
 //! [`Break::InitTrustsMachines`] takes their disks (`program.rs`). [`Break::MatchmakersStay`] loses what the controllers of a
 //! journal send, and [`Break::RetiresNodes`] adds a call to it (`watch.rs`).
+//! [`Break::PassesOverARecord`] changes a record that a machine reads (`line.rs`).
 //! The breaks of `status` change what
 //! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
 //! read (`status.rs`). The breaks of the clients of a created journal are in `chain.rs` and `chain/open.rs`,
@@ -64,7 +66,8 @@ pub enum Break {
     /// it starts again with the seat.
     WaitsForSeat,
     /// The first proxy leader of each journal hears and sends nothing, so a
-    /// journal has two. The loss of the machines of both ends its writes.
+    /// journal has two. The loss of the machines of both ends its writes, because the
+    /// controller of the cell gives their places to no other machine.
     TwoProxyLeaders,
     /// A machine forgets that it formatted the stores of its replicas, so it
     /// formats them again.
@@ -190,6 +193,14 @@ pub enum Break {
     /// No record of a controller that gives seats lands, and the controller gets
     /// no answer.
     NeverSeats,
+    /// The controller of the cell never writes the record that gives the tasks of a
+    /// silent machine to other ones.
+    NeverReplaces,
+    /// A machine passes over a record of the control journal that it cannot read.
+    PassesOverARecord,
+    /// A machine never stops a task that keeps nothing on disk, also when another
+    /// machine has its place.
+    KeepsMovedTasks,
     /// No record that creates a journal lands, and the controller gets no answer.
     NeverBooks,
     /// Once the faults stopped, no record of a controller lands, and the
@@ -345,6 +356,9 @@ impl Break {
             | Self::PlacesTooEarly
             | Self::LeavesDeclared
             | Self::NeverSeats
+            | Self::NeverReplaces
+            | Self::KeepsMovedTasks
+            | Self::PassesOverARecord
             | Self::NeverBooks
             | Self::StopsAfterTheFaults
             | Self::NeverEnds

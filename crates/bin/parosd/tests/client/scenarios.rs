@@ -2,26 +2,30 @@
 //!
 //! Each control breaks one rule, and the scenario must name it.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::future::{join, try_join};
+use futures::future::{Either, join, select, try_join};
 use moonpool_rpc::{AccessClass, BootstrapAddress, ErrorReason, RpcHandle, WellKnownRef};
 use moonpool_sim::{
     RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider, Workload,
 };
 use paros_client::election::Config;
 use paros_client::{
-    Client, ClientError, Journal, JournalError, JournalId, JournalName, Namespace, NamespaceName,
-    NamespacePath, Owner, Patience, RequestId, Seq, TenantName, Universe, Value, WriteLimits,
+    Client, ClientError, Journal, JournalError, JournalHandle, JournalId, JournalName, Namespace,
+    NamespaceName, NamespacePath, Owner, Patience, RequestId, Seq, TenantName, Universe, Value,
+    WriteLimits,
 };
 use paros_control::cell::{Description, MachineId, Task};
+use paros_journal::config::Role;
 use paros_protocol::{
-    Beat, BeatRequest, CatalogPlan, CatalogRef, PlanRequest, REGISTER, Status, WHERE_IS, WhereIs,
-    WhereRequest,
+    Beat, BeatRequest, CatalogPlan, CatalogRef, OpenRequest, PlanRequest, REGISTER, Status,
+    WHERE_IS, WhereIs, WhereRequest,
 };
 use parosctl::status::{Duty, FACTS, JournalFact, JournalLine, RoleLine, gather, report};
 use parosd::metrics::{CONTROLLER, MACHINES as MACHINES_SEEN};
@@ -127,6 +131,13 @@ enum Case {
         /// controller gives its turn up for nothing.
         keeps_registers: bool,
     },
+    /// `an_open_journal_goes_on_when_each_batcher_moved`
+    BatchersMove {
+        /// The handle never hears of a new place.
+        keeps_places: bool,
+        /// The handle asks a machine first that reads nothing new.
+        first_is_stale: bool,
+    },
 }
 
 /// The one client process of a run.
@@ -175,6 +186,10 @@ impl Workload for Program {
                     machines.lock().keeps_registers = keeps_registers;
                     two_die(ctx, machines, client).await
                 }
+                Case::BatchersMove {
+                    keeps_places,
+                    first_is_stale,
+                } => batchers_move(ctx, machines, client, keeps_places, first_is_stale).await,
             };
             done?;
             quiet(ctx, machines, client).await
@@ -223,6 +238,63 @@ async fn create(
     created.await?.map_err(failed)
 }
 
+/// The names of the tasks that the machine at `at` runs. The network can lose a call,
+/// so it asks until the machine answers. `None` for a machine that is down, and for
+/// one with no answer before `end`.
+async fn tasks_at(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    at: SocketAddr,
+    end: Duration,
+) -> SimulationResult<Option<BTreeSet<String>>> {
+    while !machines.lock().down.contains(&ip(at)) {
+        let report = client.calls().report(at, Patience::DEFAULT.call).await;
+        if let Some(report) = report {
+            return Ok(Some(report.tasks.into_keys().collect()));
+        }
+        if ctx.time().now() >= end {
+            break;
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+    Ok(None)
+}
+
+/// A task that `journals` book on a machine that is up, and that does not run there.
+async fn not_started(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    journals: &[Description],
+    end: Duration,
+) -> SimulationResult<Option<String>> {
+    let mut runs = BTreeMap::new();
+    for journal in journals {
+        let booking = journal.booking();
+        for (role, on) in booking.tasks() {
+            let at = journal.machines()[&on];
+            if let Entry::Vacant(asked) = runs.entry(at) {
+                asked.insert(tasks_at(ctx, machines, client, at, end).await?);
+            }
+            if machines.lock().down.contains(&ip(at)) {
+                continue;
+            }
+            let task = Task {
+                tenant: booking.tenant,
+                journal: booking.journal,
+                role,
+            };
+            let task = task.name();
+            let known = runs[&at].as_ref();
+            if !known.is_some_and(|tasks| tasks.contains(&task)) {
+                return Ok(Some(format!("{at} does not run {task}")));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Waits until each machine that is up runs every task that `journals` book
 /// on it.
 async fn started(
@@ -232,38 +304,20 @@ async fn started(
     journals: &[Description],
 ) -> SimulationResult<()> {
     let end = ctx.time().now() + HEALS;
-    for journal in journals {
-        let booking = journal.booking();
-        for (role, on) in booking.tasks() {
-            let at = journal.machines()[&on];
-            let task = Task {
-                tenant: booking.tenant,
-                journal: booking.journal,
-                role,
-            };
-            let task = task.name();
-            while !machines.lock().down.contains(&ip(at)) {
-                let report = client.calls().report(at, Patience::DEFAULT.call).await;
-                if report.is_some_and(|report| report.tasks.contains_key(&task)) {
-                    break;
-                }
-                if ctx.time().now() >= end {
-                    return Err(failed(format!("{at} does not run {task}")));
-                }
-                ctx.time().sleep(POLL).await.map_err(failed)?;
-            }
+    while let Some(why) = not_started(ctx, machines, client, journals, end).await? {
+        if ctx.time().now() >= end {
+            return Err(failed(why));
         }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
     }
     Ok(())
 }
 
-/// The end of a run: every journal of the cell runs on its machines. The
-/// fault engine fails a run that stops while a journal lacks a copy.
-async fn quiet(
+/// Every journal that the cell holds now.
+async fn every_journal(
     ctx: &SimContext,
-    machines: &Machines,
     client: &Client<SimProviders>,
-) -> SimulationResult<()> {
+) -> SimulationResult<Vec<Description>> {
     let mut journals = Vec::new();
     let tenants = settled(ctx, || client.tenants()).await?.map_err(failed)?;
     for tenant in tenants.into_iter().map(|one| one.name) {
@@ -280,7 +334,28 @@ async fn quiet(
             }
         }
     }
-    started(ctx, machines, client, &journals).await
+    Ok(journals)
+}
+
+/// The end of a run: every journal of the cell runs on its machines. The
+/// fault engine fails a run that stops while a journal lacks a copy. A task can move
+/// meanwhile, so each look asks the cell again.
+async fn quiet(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+) -> SimulationResult<()> {
+    let end = ctx.time().now() + HEALS;
+    loop {
+        let journals = every_journal(ctx, client).await?;
+        let Some(why) = not_started(ctx, machines, client, &journals, end).await? else {
+            return Ok(());
+        };
+        if ctx.time().now() >= end {
+            return Err(failed(why));
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
 }
 
 /// Writes `record` to `name` as its one writer, and gives the whole journal.
@@ -1157,6 +1232,112 @@ async fn two_die(
     Ok(())
 }
 
+/// Each machine with a batcher of a journal stops, one after the other, until the cell
+/// gave its batcher to another one. In the end no batcher is where it was when the program
+/// opened the journal. The program writes with the handle that it has.
+async fn batchers_move(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    keeps_places: bool,
+    first_is_stale: bool,
+) -> SimulationResult<()> {
+    let of = client.namespace(NamespacePath::default_of(acme()));
+    let name = orders();
+    create(ctx, &of, &name).await?;
+    let describe = || of.describe(&name);
+    let born = settled(ctx, describe).await?.map_err(failed)?;
+    // A client that has the newest description waits for the next one, as soon as the
+    // machine that it asks read the journal.
+    let asked = OpenRequest {
+        tenant: acme().to_string(),
+        namespace: NamespaceName::default().to_string(),
+        name: name.to_string(),
+        known: Some(born.booking().version()),
+        ..OpenRequest::default()
+    };
+    let end = ctx.time().now() + HEALS;
+    loop {
+        let from = ctx.time().now();
+        let answer = client.calls().catalog(|at| at.open(), &asked).await;
+        answer.map_err(failed)?;
+        let now = ctx.time().now();
+        if now.saturating_sub(from) >= Patience::DEFAULT.call / 2 {
+            break;
+        }
+        if now >= end {
+            return Err(failed("batchers: an open with nothing new does not wait"));
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+    // The place of each batcher, by its index.
+    let of_batchers = |journal: &Description| -> Vec<SocketAddr> {
+        let tasks = journal.booking().tasks();
+        let batchers = tasks.filter(|(role, _)| matches!(role, Role::Batcher(_)));
+        batchers.map(|(_, on)| journal.machines()[&on]).collect()
+    };
+    let all: Vec<_> = (1..=MACHINES).map(socket).collect();
+    let has_one = of_batchers(&born);
+    let stale = all.iter().find(|at| !has_one.contains(at));
+    let stale = *stale.expect("a machine with no batcher");
+    let others = all.iter().filter(|at| **at != stale);
+    // The test itself asks no stale machine.
+    let looks = client.reaching(others.clone().copied().collect(), Patience::DEFAULT);
+    let looks_at = looks.namespace(NamespacePath::default_of(acme()));
+    let describe = || looks_at.describe(&name);
+    let work = async |handle: &JournalHandle<SimProviders>| {
+        let first = handle.append(vec![value("one")]).await;
+        first.map_err(|error| failed(format!("batchers: {error:?}")))?;
+        if first_is_stale {
+            machines.lock().stale = Some(ip(stale));
+        }
+        for (index, at) in of_batchers(&born).into_iter().enumerate() {
+            // The one before comes back only now: a machine that starts runs its old
+            // batcher until it reads that it moved, so the last one stays away.
+            machines.lock().down.clear();
+            whole(ctx, machines, &looks).await?;
+            machines.lock().down.insert(ip(at));
+            let end = ctx.time().now() + HEALS;
+            loop {
+                let now = settled(ctx, describe).await?.map_err(failed)?;
+                if of_batchers(&now)[index] != at {
+                    break;
+                }
+                if ctx.time().now() >= end {
+                    return Err(failed(format!("batchers: {at} keeps its batcher")));
+                }
+                ctx.time().sleep(POLL).await.map_err(failed)?;
+            }
+            whole(ctx, machines, &looks).await?;
+        }
+        let end = ctx.time().now() + HEALS;
+        while handle.append(vec![value("two")]).await.is_err() {
+            if ctx.time().now() >= end {
+                return Err(failed("batchers: the open journal takes no write"));
+            }
+        }
+        machines.lock().down.clear();
+        machines.lock().stale = None;
+        Ok(())
+    };
+    if keeps_places {
+        let (handle, receiver) = client.handle(born.config()).map_err(failed)?;
+        return match select(pin!(work(&handle)), pin!(receiver.run())).await {
+            Either::Left((ended, _)) => ended,
+            Either::Right((error, _)) => Err(failed(error)),
+        };
+    }
+    let list = [stale].into_iter().chain(others.copied()).collect();
+    let its_own = client.reaching(list, Patience::DEFAULT);
+    let its_own = its_own.namespace(NamespacePath::default_of(acme()));
+    let of = if first_is_stale { &its_own } else { &of };
+    on_journal(of, &name, async |journal| {
+        let handle = journal.handle().map_err(failed)?.clone();
+        work(&handle).await
+    })
+    .await
+}
+
 /// Waits until no machine that is down holds a member in force of a journal of the
 /// cell.
 async fn whole(
@@ -1183,7 +1364,7 @@ async fn whole(
             return Ok(());
         }
         if ctx.time().now() >= end {
-            return Err(failed(format!("two die: {down:?} are still in force")));
+            return Err(failed(format!("{down:?} are still in force")));
         }
         ctx.time().sleep(POLL).await.map_err(failed)?;
     }
@@ -1346,4 +1527,31 @@ fn an_election_whose_new_registers_never_land_turns_red() {
         keeps_registers: true,
     };
     turns_red(case, "two die: after loss 2");
+}
+
+#[test]
+fn an_open_journal_goes_on_when_each_batcher_moved() {
+    holds(Case::BatchersMove {
+        keeps_places: false,
+        first_is_stale: false,
+    });
+}
+
+/// The machine that the client asks first answers, with the places that it read before
+/// its reads of the control journal got no answer.
+#[test]
+fn an_open_journal_goes_on_when_its_first_machine_is_stale() {
+    holds(Case::BatchersMove {
+        keeps_places: false,
+        first_is_stale: true,
+    });
+}
+
+#[test]
+fn a_handle_that_keeps_the_old_batchers_turns_red() {
+    let case = Case::BatchersMove {
+        keeps_places: true,
+        first_is_stale: false,
+    };
+    turns_red(case, "batchers: the open journal takes no write");
 }

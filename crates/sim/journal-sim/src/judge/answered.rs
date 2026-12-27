@@ -2,10 +2,10 @@
 //! every read is answered within one call timeout.
 //!
 //! After the faults stop, the journal settles in one leader
-//! ([`Settle`]), and each batcher, unbatcher and proxy leader runs
-//! (settle rule 8). From
-//! the first poll that finds it settled, and while it stays settled in that
-//! leadership, nothing stops a write: a handle sends it to a batcher drawn
+//! ([`Settle`]), each batcher, unbatcher, proxy leader and replica runs
+//! (settle rule 8), and each replica learned the log (settle rule 10). From
+//! the first poll that finds it settled, and while it stays in that
+//! leadership ([`Settle::answers_now`]), nothing stops a write: a handle sends it to a batcher drawn
 //! at random among the ones that are not silent (to the leader it believes when the journal has no batcher),
 //! a batcher that does not know the leader asks every node, and the leader
 //! answers. A read with no page asks one more node each re-send period, the
@@ -49,7 +49,7 @@ impl Judge for Answered {
             return verdict.clone();
         }
         self.settle.observe(event);
-        if !self.settle.settled_now() {
+        if !self.settle.answers_now() {
             self.waiting.clear();
         }
         match &event.event {
@@ -59,7 +59,7 @@ impl Judge for Answered {
                 call,
                 op: op @ (Operation::Write { .. } | Operation::Read { .. }),
                 ..
-            } if self.settle.settled_now() => {
+            } if self.settle.answers_now() => {
                 self.waiting.insert(*call, op.kind());
             }
             Event::Answer { call, answer, .. } => {

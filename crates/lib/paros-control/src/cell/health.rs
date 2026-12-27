@@ -2,9 +2,10 @@
 //!
 //! The controller asks every machine in service for a [`Report`], again and
 //! again. One time around is a **round**. The [`View`] keeps what the rounds
-//! found. It is for two things: a new journal goes to machines that answer
-//! ([`Cell::create`]), and a person sees the cell. Nothing heals because of
-//! it: each journal heals itself.
+//! found. It is for three things: a new journal goes to machines that answer
+//! ([`Cell::create`]), the helpers and the controllers of a journal leave a machine
+//! that does not ([`Cell::replace`]), and a person sees the cell. A journal moves its
+//! nodes and its matchmakers itself.
 //!
 //! A machine answers when the process at its address gives its id. No answer
 //! in time is a miss, and so is another id: the machine lost its disk, and
@@ -23,7 +24,7 @@ use paros_journal::task::Kind;
 
 use super::id::MachineId;
 use super::load::Load;
-use super::shape::Shape;
+use super::shape::{IndexSeat, Shape};
 use super::state::Cell;
 
 /// A machine is silent after this many misses, one after the other.
@@ -63,6 +64,10 @@ pub struct Decided {
     /// How long the controller has decided this, about one of these members. A
     /// controller that starts again counts from zero.
     pub lasts: Duration,
+    /// The tasks with an index that do not answer the controller, each with the
+    /// generation of the place that it asked
+    /// ([`Silent`](paros_journal::task::Silent)).
+    pub silent: BTreeMap<IndexSeat, u64>,
 }
 
 /// What a machine says about itself.

@@ -26,7 +26,7 @@ pub trait Registers: Clone {
     async fn beat(&self, register: usize, request: BeatRequest) -> Option<BeatReply>;
 }
 
-/// The registers of a cell, one on each machine that carries the journal of the
+/// The registers of a cell, one on each machine with a node of the journal of the
 /// election, as calls of moonpool-rpc.
 #[derive(Clone)]
 pub struct RpcRegisters<P: RpcProviders> {
@@ -40,15 +40,15 @@ pub struct RpcRegisters<P: RpcProviders> {
 
 impl<P: RpcProviders> RpcRegisters<P> {
     /// The registers of the election on the journal `election` of `cell`, at the
-    /// addresses `machines`: the ones of [`Description::machines`] of that journal. A call waits for
+    /// addresses `machines`: the ones of [`Description::team`] of that journal. A call waits for
     /// `patience` at most.
     ///
-    /// The journal heals on spares at its own addresses, and a new machine takes the
-    /// place of a lost one at the same address. So each description of the journal, an
+    /// The nodes of the journal heal on spares at their own addresses, and a new
+    /// machine takes the place of a lost one at the same address. So each description of the journal, an
     /// old one too, gives the same registers. A machine that lost its disk has a new
     /// id at its old address, and the address counts once.
     ///
-    /// [`Description::machines`]: paros_control::cell::Description::machines
+    /// [`Description::team`]: paros_control::cell::Description::team
     #[must_use]
     pub fn new(
         rpc: RpcHandle<P>,

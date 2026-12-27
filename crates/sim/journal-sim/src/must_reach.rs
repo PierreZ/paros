@@ -344,6 +344,10 @@ pub const MUST_REACH: &[Must] = &[
         "a replica whose store a wipe or damage took starts empty under its index and learns the log from the nodes",
     ),
     mark(
+        "journal-sim: the journal waits for a replica alone",
+        "after the faults stop, every rule of the settle judge holds but the one of the replicas: one still learns the log",
+    ),
+    mark(
         "batcher: a held batch goes to a new leader",
         "a batch that a node gave back goes to the next leader",
     ),
@@ -502,6 +506,10 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "journal-sim: a reader reads the journal while a program writes",
         "the quiet tail reads old records from hard disks beside steady small writes",
+    ),
+    mark(
+        "journal-sim: a store writes a file of 1 MiB",
+        "a store has the file sizes of parosd: the other stores start a new file after 64 KiB",
     ),
     mark(
         "window: a fold waits for an old record",

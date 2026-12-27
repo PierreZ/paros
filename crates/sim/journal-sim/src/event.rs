@@ -482,10 +482,24 @@ pub enum Event {
     /// learns that from the `Members` answers.
     FirstMembers(Vec<crate::topology::TaskId>),
     /// The tasks of the write path, as the topology of the seed draws
-    /// them: the batchers, the unbatchers and the proxy leaders. The
-    /// workload records it
-    /// once, before its first call. A stream without it has no such task.
+    /// them: the batchers, the unbatchers, the proxy leaders and the
+    /// replicas. The workload records it once, before its first call. A
+    /// stream without it has no such task.
     WritePath(Vec<crate::topology::TaskId>),
+    /// The replicas of the replica tier, as the topology of the seed draws
+    /// them. The workload records it once, before its first call. A stream
+    /// without it has no replica tier.
+    Replicas(Vec<crate::topology::TaskId>),
+    /// A replica of the tier starts, and holds nothing until its store opens;
+    /// or its store opened; or a batch is durable on it, and what it holds
+    /// changed.
+    ReplicaHolds {
+        /// The replica.
+        replica: crate::topology::TaskId,
+        /// The store holds each slot below this one, or the state that it
+        /// folded to.
+        end: u64,
+    },
     /// A task of the write path started to run.
     Serves {
         /// The task.
@@ -637,6 +651,7 @@ impl Event {
             Event::SetChosen { .. } => Some("set chosen"),
             Event::Serves { .. } => Some("write path task runs"),
             Event::Stops { .. } => Some("write path task stops"),
+            Event::ReplicaHolds { .. } => Some("replica learned"),
             Event::Reply { .. } => Some("reply"),
             Event::Sent { .. } => Some("request on the wire"),
             Event::HelperMoved { helper, .. } => Some(match helper.role {
@@ -662,6 +677,7 @@ impl Event {
             | Event::MatchmakerDown { .. }
             | Event::FirstMembers(_)
             | Event::WritePath(_)
+            | Event::Replicas(_)
             | Event::Writers(_)
             | Event::Pace { .. }
             | Event::Poll

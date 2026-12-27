@@ -112,7 +112,8 @@ fn open(
     let network = journals.network(&journal(), &me).map_err(failed)?;
     let clock = MoonpoolClock(ctx.time().clone());
     let random = MoonpoolRandom(ctx.random().clone());
-    Ok(Handle::new(journal(), me, network, clock, &random))
+    let (handle, receiver) = Handle::new(journal(), me, network, clock, &random);
+    Ok((handle, receiver.into()))
 }
 
 /// The candidate of machine `n`: it leads once.

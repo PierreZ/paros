@@ -27,6 +27,7 @@
 //! - [`description`]: how to reach a journal, and its configuration.
 //! - [`health`]: which machines answer, [`View`].
 //! - [`load`]: how busy a machine is, [`Load`].
+//! - [`replace`]: where the tasks of a silent machine go, [`Cell::replace`].
 //! - [`reign`]: when the controller may write, [`Reign`].
 //! - [`plan`]: what a cell is formed from, [`Plan`].
 //! - [`id`]: the names and the ids.
@@ -45,6 +46,7 @@ pub mod machine;
 pub mod placement;
 pub mod plan;
 pub mod reign;
+pub mod replace;
 pub mod shape;
 pub mod state;
 pub mod team;
@@ -60,7 +62,7 @@ pub use id::{
     TenantName, UniverseId,
 };
 pub use load::{Load, Room};
-pub use machine::{Entry, Manifest, Start, Task, Work, lost, work};
+pub use machine::{Entry, Manifest, News, Start, Task, Work, lost, stops, work};
 pub use placement::{Booking, Seats};
 pub use plan::{CellIds, Plan, WriteLimits};
 pub use reign::{Answer, Reign, Step, Turn};

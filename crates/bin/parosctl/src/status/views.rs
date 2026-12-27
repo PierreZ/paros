@@ -5,7 +5,7 @@
 //! `null` in the JSON. The load of a node is what it
 //! measured (`load.rs`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
 use paros_client::{Description, NamespacePath, TenantName};
@@ -674,15 +674,22 @@ fn issues(report: &Report) -> Vec<String> {
     }
     // Nobody passes over a silent replica or a silent unbatcher: the client
     // waits for its own re-send.
-    let slow = |line: &&JournalLine| {
-        let waits = [IndexRole::Replica, IndexRole::Unbatcher];
-        line.state != JournalState::Unavailable && waits.iter().any(|role| line.down.contains(role))
+    let waits = |line: &JournalLine| {
+        let waits = [
+            (IndexRole::Replica, "a replica"),
+            (IndexRole::Unbatcher, "an unbatcher"),
+        ];
+        waits.map(|(role, name)| line.down.contains(&role).then_some(name))
     };
-    if let slow @ 1.. = report.journals.iter().filter(slow).count() {
-        let who = count(slow, "journal", "journals");
-        issues.push(format!(
-            "Some writes are slow: a replica or an unbatcher of {who} is down."
-        ));
+    let slow = report.journals.iter();
+    let slow = slow.filter(|line| line.state != JournalState::Unavailable);
+    let slow = slow.map(waits).filter(|down| *down != [None; 2]);
+    let slow: Vec<_> = slow.collect();
+    if !slow.is_empty() {
+        let who = count(slow.len(), "journal", "journals");
+        let down: BTreeSet<&str> = slow.into_iter().flatten().flatten().collect();
+        let down = down.into_iter().collect::<Vec<_>>().join(" or ");
+        issues.push(format!("Some writes are slow: {down} of {who} is down."));
     }
     issues.extend(no_spare_left(report));
     // The line of a node that is down says it already.

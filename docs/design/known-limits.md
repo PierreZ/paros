@@ -320,23 +320,29 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   the longest range can still be restarted by the campaigns of other members (a `Prepare` of a
   node outside the configuration does not restart a member's clock). The first range comes back once a
   leader lasts.
-- **L36. The failure contract is not kept in five places** (`failure-contract.md`, decided by
+- **L36. The failure contract is not kept in six places** (`failure-contract.md`, decided by
   Pierre on 2026-12-23). The contract says what a journal owes when a role stops answering. The
   code differs:
-  - No cell replaces a proxy leader, a batcher or an unbatcher. The journal controller names each
-    one that is silent, and the tasks and the handles of a journal take a new place while they run
-    (D21 of `paper-departures.md`), but parosd books no new place (#2286 (replace dead roles)). In
-    a cell, a machine that is lost for good leaves one fewer of each.
   - A replica tier is fixed for the life of the journal (D15 of `paper-departures.md`): the core
     has no rule for a learner that leaves the tier (L35). A replica that lost its disk starts
     again empty under its index.
-  - The cell gives the seats of a lost machine only to a new machine at the same address
-    (`cell.md`, decision 4). A machine that is gone for good leaves its journal controllers and
-    its spares with no replacement.
+  - The cell gives the seats with a store of a lost machine only to a new machine at the same
+    address (`cell.md`, decision 4). A machine that is gone for good leaves its replicas and its
+    spares with no replacement. The other tasks go to another machine (`cell.md`, "The tasks of a
+    silent machine").
+  - A running task or handle does not learn the address of a journal controller that moved to
+    another machine. It asks the controllers only when it hears no node, and it still has every
+    matchmaker that it knows. So it can stay without members until its machine starts it again,
+    but only when each controller and each matchmaker of its start is gone.
+  - A machine that answers, and that no longer reads the control journal, can get the place of a
+    helper. It never starts it, and the cell controller finds the machine well, so nothing moves the
+    helper again. The other two do its work.
   - The journal controller finds a replica silent after `Tunables::replica_silence`, and nothing
     acts on it.
-  - Only four rules have a simulation judge tied to their row. In journal-sim: the new place of a
-    helper (the judge `places`, with the control `Break::KeepsOldList`, D21). In consensus-sim: the skip of a
+  - Only five rules have a simulation judge tied to their row. In journal-sim: the new place of a
+    helper (the judge `places`, with the control `Break::KeepsOldList`, D21). In parosd-sim: the
+    booking of a new helper and of a new journal controller (the judge "whole again", with the
+    control `Break::NeverReplaces`). In consensus-sim: the skip of a
     proxy leader (the walk `lost-proxy`, D14), the skip of a column by a leader (the walk
     `lost-member`, with the controls `AnswersForTheLost`, `PairColumn`,
     `SkipsEveryRound` and `DeafToTheReturnedMember`, and the walk `lost-member-direct`, with the
@@ -345,7 +351,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     `ForgetsAtLeadership` and `DeafToTheReturned`, D5).
 
   What would decide each point: its rule, with a simulation judge and a red control. The
-  steps that are left are in #2286: the cell, the replicas, then the spares.
+  steps that are left are in #2286 (replace dead roles): the replicas, then the spares.
 - **L37. A leader is silent until it beats at a new ballot** (#2144 (a slow disk ends the leader)).
   A leader repeats its beat while it waits for its disk, but only a beat that it sent before. A
   node that just won has none until its first batch is durable. On a slow disk that write can

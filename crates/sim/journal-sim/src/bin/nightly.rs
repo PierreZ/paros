@@ -27,6 +27,10 @@
 //!   hard disks that readers read while a program writes
 //!   ([`ParosJournal::on_hard_disks`]), at a level with storage faults.
 //!   `nightly replay-hard-disks <level> <seed>` replays one.
+//! - `nightly shipped-stores <level> <seeds> <hits>`: as `run`, for a journal on
+//!   stores with the file sizes of parosd
+//!   ([`ParosJournal::with_shipped_stores`]).
+//!   `nightly replay-shipped-stores <level> <seed>` replays one.
 //! - `nightly replay-waves <level> <seed>`: replays a seed of a campaign in
 //!   waves ([`Campaign::waves`]).
 //! - `nightly judge <hits>...`: reads the hits of every run of the night,
@@ -59,6 +63,7 @@ fn main() -> ExitCode {
         ["run", level, seeds, hits] => run(level, seeds, hits, ParosJournal::default),
         ["old-base", level, seeds, hits] => run(level, seeds, hits, old_base),
         ["hard-disks", level, seeds, hits] => run(level, seeds, hits, hard_disks),
+        ["shipped-stores", level, seeds, hits] => run(level, seeds, hits, shipped_stores),
         ["canary", level, seeds] => canary(level, seeds),
         ["judge", "--sum", sum, files @ ..] if !files.is_empty() => judge(files, Some(sum)),
         ["judge", files @ ..] if !files.is_empty() => judge(files, None),
@@ -84,6 +89,9 @@ fn main() -> ExitCode {
         ["replay-hard-disks", level, seed] => {
             replay(level, seed, |level| Campaign::new(hard_disks(), level))
         }
+        ["replay-shipped-stores", level, seed] => {
+            replay(level, seed, |level| Campaign::new(shipped_stores(), level))
+        }
         ["replay-waves", level, seed] => replay(level, seed, |level| {
             Campaign::new(ParosJournal::default(), level).waves()
         }),
@@ -101,6 +109,8 @@ fn main() -> ExitCode {
                  | nightly replay-old-base <level> <seed> \
                  | nightly hard-disks <level> <seeds> <hits> \
                  | nightly replay-hard-disks <level> <seed> \
+                 | nightly shipped-stores <level> <seeds> <hits> \
+                 | nightly replay-shipped-stores <level> <seed> \
                  | nightly replay-waves <level> <seed>"
             );
             ExitCode::FAILURE
@@ -117,6 +127,11 @@ fn old_base() -> ParosJournal {
 /// A journal on hard disks, read while a program writes.
 fn hard_disks() -> ParosJournal {
     ParosJournal::default().on_hard_disks()
+}
+
+/// A journal on stores with the file sizes of parosd.
+fn shipped_stores() -> ParosJournal {
+    ParosJournal::default().with_shipped_stores()
 }
 
 fn level_named(name: &str) -> Option<Level> {

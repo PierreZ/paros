@@ -48,6 +48,7 @@ use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written}
 
 use crate::ledger::Ledger;
 use crate::machine::restart_delay;
+use crate::newer::{self, Newer};
 use crate::planted::Break;
 use crate::record::Record;
 use crate::reigns::{
@@ -490,6 +491,8 @@ impl<J: Journal> Line<J> {
                 if self.is_control {
                     self.record.count("control write");
                     self.judge(self.record.control(written.seq, &records));
+                    let last = (written.seq.0 + records.len() as u64).saturating_sub(1);
+                    self.record.newer(|newer| newer.wrote(last));
                     for _ in records.iter().filter(|one| registers(one.as_bytes())) {
                         self.record.count("machine registered");
                     }
@@ -579,7 +582,7 @@ impl<J: Journal> Journal for Line<J> {
                     .count("machine with a new id starts at a checkpoint");
             }
         }
-        let page = page?;
+        let mut page = page?;
         let reigns = self.record.reigns();
         if !self.is_control {
             reigns.hears(self.life, sent);
@@ -588,6 +591,13 @@ impl<J: Journal> Journal for Line<J> {
         }
         self.judge(self.record.control(page.from, &page.records));
         self.judge(reigns.sees(&page.view));
+        let newer = |newer: &mut Newer| newer.reads(self.ctx.my_ip(), page.from, &page.records);
+        let newer = self.record.newer(newer);
+        if self.planted == Some(Break::PassesOverARecord) {
+            for at in newer {
+                page.records[at] = newer::nothing();
+            }
+        }
         if self.planted == Some(Break::LeadsLate)
             && let Some(Step::Lead(new)) = reigns.last_step(self.life)
         {

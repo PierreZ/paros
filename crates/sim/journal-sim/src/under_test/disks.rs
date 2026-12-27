@@ -68,6 +68,9 @@ enum Disk {
 pub struct Disks {
     journal: JournalRef,
     stores: Stores,
+    /// How each store writes its files: files that roll every 64 KiB, so a run rolls
+    /// and merges its stores, unless [`Disks::with_files`] gives others.
+    files: JournalConfig,
 }
 
 /// The part of [`Disks`] in the state of the iteration.
@@ -82,12 +85,6 @@ pub type NodeDisk = NodeStore<Provider>;
 
 /// The store of a matchmaker on the simulated disk.
 pub type MatchmakerDisk = MatchmakerStore<Provider>;
-
-/// The configuration of each moonpool journal: files that roll every
-/// 64 KiB, so a run rolls and merges its stores.
-fn store_config() -> JournalConfig {
-    JournalConfig::small()
-}
 
 pub(super) fn node_dir(journal: JournalRef, task: TaskId) -> String {
     format!("journal-{}/node-{}", journal.0, task.0)
@@ -137,7 +134,14 @@ impl Disks {
         Self {
             journal,
             stores: of_journal(state, DISKS, journal),
+            files: JournalConfig::small(),
         }
+    }
+
+    /// The same disks, with stores that write their files as `files` says.
+    #[must_use]
+    pub fn with_files(self, files: JournalConfig) -> Self {
+        Self { files, ..self }
     }
 
     /// The id of the journal, for the ids of its stores.
@@ -181,7 +185,7 @@ impl Disks {
             provider,
             &node_dir(self.journal, task),
             node,
-            store_config(),
+            self.files.clone(),
         ))
     }
 
@@ -222,12 +226,12 @@ impl Disks {
             paros_journal::shard::lose_replica(journal, index);
             self.clear_node(ctx, task).await?;
             let config = journal.replica_config(index);
-            NodeStore::format(provider(ctx), &dir, id, store_config(), config).await?;
+            NodeStore::format(provider(ctx), &dir, id, self.files.clone(), config).await?;
             let wipes = wipes(ctx, ctx.my_ip());
             self.lock().insert(task, Disk::Formatted { wipes });
         }
         Ok((
-            NodeStore::new(provider(ctx), &dir, id, store_config()),
+            NodeStore::new(provider(ctx), &dir, id, self.files.clone()),
             again,
         ))
     }
@@ -261,7 +265,7 @@ impl Disks {
             provider,
             &node_dir(self.journal, task),
             journal_id(self.journal_id(), StoreKind::Node, u64::from(task.0)),
-            store_config(),
+            self.files.clone(),
             node,
         )
         .await?;
@@ -388,7 +392,7 @@ impl Disks {
                 provider.clone(),
                 &matchmaker_dir(self.journal, task),
                 id,
-                store_config(),
+                self.files.clone(),
             )
             .await?;
             self.lock().insert(task, Disk::Matchmaker { wipes });
@@ -397,7 +401,7 @@ impl Disks {
             provider,
             &matchmaker_dir(self.journal, task),
             id,
-            store_config(),
+            self.files.clone(),
         ))
     }
 }

@@ -5,7 +5,7 @@
 //! a machine. A record that holds no command that this version reads is one
 //! (`READS_ALL` of [`Cell`](super::Cell)).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::SocketAddr;
 
@@ -93,6 +93,24 @@ pub enum Command {
         /// The tasks with an index that it takes.
         places: BTreeSet<IndexSeat>,
     },
+    /// Other machines take the tasks that keep nothing on disk from the machine
+    /// `gone`, in one journal. `gone` does not answer, and can come back: it then
+    /// reads this record and stops them. The controller builds it with
+    /// [`Cell::replace`](super::Cell::replace).
+    Replace {
+        /// The tenant of the journal.
+        tenant: TenantId,
+        /// The journal.
+        journal: JournalId,
+        /// The machine that has the tasks. The fold refuses the record when
+        /// another one has them by then.
+        gone: MachineId,
+        /// The new machine of each helper that moves.
+        places: BTreeMap<IndexSeat, MachineId>,
+        /// The controller that takes the place of the one of `gone`, with a new
+        /// id, and its machine.
+        controller: Option<(NodeId, MachineId)>,
+    },
 }
 
 /// Something that a record created.
@@ -119,6 +137,8 @@ pub enum Done {
     Created(Created<JournalId>),
     /// The machine has the seats.
     Seated,
+    /// The tasks have their new machines.
+    Moved,
 }
 
 /// Why a command changed nothing.
@@ -152,8 +172,9 @@ pub enum Refusal {
     /// Another machine registered at the same address later: the machine
     /// lost its disk, and never comes back.
     Replaced,
-    /// The machine in service at the address is not the one that the record
-    /// replaces: another record landed before. Look at the cell again.
+    /// The machine in service at the address, or the one that has the task, is not
+    /// the one that the record replaces: another record landed before. Look at the
+    /// cell again.
     Stale,
     /// The machine misses no such seat: it has one already, or no lost
     /// machine had one at its address.
@@ -175,7 +196,7 @@ impl fmt::Display for Refusal {
             Self::UnknownMachine(machine) => write!(f, "the cell does not know {machine}"),
             Self::Moved => f.write_str("the machine registered at another address before"),
             Self::Replaced => f.write_str("another machine took the address of this one"),
-            Self::Stale => f.write_str("another machine took the address before this record"),
+            Self::Stale => f.write_str("another machine took the place before this record"),
             Self::Seated => f.write_str("the machine misses no such seat"),
         }
     }
@@ -188,6 +209,7 @@ const CREATE: u8 = 2;
 const CREATE_TENANT: u8 = 3;
 const SEAT: u8 = 4;
 const CREATE_NAMESPACE: u8 = 5;
+const REPLACE: u8 = 6;
 
 impl Command {
     /// The bytes of the command in a record.
@@ -255,6 +277,23 @@ impl Command {
                 out.optional(controller.map(|id| id.0));
                 out.index_seats(places);
             }
+            Self::Replace {
+                tenant,
+                journal,
+                gone,
+                places,
+                controller,
+            } => {
+                out.u8(REPLACE);
+                out.u64(tenant.0);
+                out.u64(journal.0);
+                out.u64(gone.0);
+                out.new_places(places);
+                out.optional(controller.map(|(id, _)| id.0));
+                if let Some((_, on)) = controller {
+                    out.u64(on.0);
+                }
+            }
         }
         out.finish()
     }
@@ -293,6 +332,16 @@ impl Command {
                 matchmaker: input.optional(MatchmakerId)?,
                 controller: input.optional(NodeId)?,
                 places: input.index_seats()?,
+            },
+            REPLACE => Self::Replace {
+                tenant: TenantId(input.u64()?),
+                journal: JournalId(input.u64()?),
+                gone: MachineId(input.u64()?),
+                places: input.new_places()?,
+                controller: match input.optional(NodeId)? {
+                    Some(id) => Some((id, MachineId(input.u64()?))),
+                    None => None,
+                },
             },
             _ => return None,
         };

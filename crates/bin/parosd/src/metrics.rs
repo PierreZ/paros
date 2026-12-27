@@ -43,7 +43,7 @@ pub static CALLS: Counter<2> = Counter::new(
 /// `paros.cell.call.time`
 pub static CALL_TIME: Counter<1> = Counter::new(
     "paros.cell.call.time",
-    "Time of the calls of the cell on this machine, from the request to the answer.",
+    "Time of the calls of the cell on this machine, from the request to the answer. An `open` can wait on purpose for a newer description.",
     Unit::Nanoseconds,
     &["call"],
 );
@@ -107,7 +107,7 @@ pub static TASKS: UpDown<1> = UpDown::new(
 /// `paros.tasks.ended`
 pub static TASKS_ENDED: Counter<2> = Counter::new(
     "paros.tasks.ended",
-    "Tasks that ended while their machine went on: retired (its journal replaced it), or its store is lost or damaged.",
+    "Tasks that ended while their machine went on: retired (its journal replaced it), moved (the cell gave it a new place), or its store is lost or damaged.",
     Unit::Count,
     &["role", "reason"],
 );
@@ -463,7 +463,7 @@ pub(crate) fn read(metrics: &impl Metrics, cell: &Cell) {
 /// A task of `role` starts: the ends that an alert looks for are there from now
 /// on, because an alert does not see the first value of a series.
 pub(crate) fn can_end(metrics: &impl Metrics, role: &'static str) {
-    for reason in ["retired", "lost", "damaged"] {
+    for reason in ["retired", "moved", "lost", "damaged"] {
         TASKS_ENDED.add(metrics, [role, reason], 0);
     }
 }
@@ -472,6 +472,7 @@ pub(crate) fn can_end(metrics: &impl Metrics, role: &'static str) {
 pub(crate) fn ended(metrics: &impl Metrics, role: &'static str, why: Ended) {
     let reason = match why {
         Ended::Retired => "retired",
+        Ended::Moved => "moved",
         Ended::Lost | Ended::StartsEmpty { damaged: false } => "lost",
         Ended::Damaged | Ended::StartsEmpty { damaged: true } => "damaged",
     };

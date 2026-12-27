@@ -6,14 +6,17 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
 
-use paros_consensus::journal::Seq;
-use paros_control::cell::{Booking, Cell, Manifest, Task};
+use paros_consensus::journal::{JournalId, Seq};
+use paros_control::cell::{Booking, Cell, MachineId, Manifest, Task};
 
 /// Why a task ended while its machine goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ended {
     /// Its journal replaced it.
     Retired,
+    /// Another machine has its place. When this machine has it under a new
+    /// generation, the task starts again.
+    Moved,
     /// Its store is gone.
     Lost,
     /// Its store is damaged, and the machine deleted what was left.
@@ -26,6 +29,7 @@ impl fmt::Display for Ended {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Retired => "the journal replaced it",
+            Self::Moved => "the cell gave it a new place",
             Self::Lost => "its store is lost",
             Self::Damaged => "its store is damaged",
             Self::StartsEmpty { damaged: false } => {
@@ -51,7 +55,18 @@ fn journal(manifest: &Manifest, cell: Option<&Cell>, task: Task) -> Option<Strin
             return Some("the election journal".to_owned());
         }
     }
-    cell?.tenants().iter().find_map(|(tenant, held)| {
+    named(cell?, is)
+}
+
+/// The name of the journal that `cell` books as `is` says.
+fn named(cell: &Cell, is: impl Fn(&Booking) -> bool) -> Option<String> {
+    if is(cell.control()) {
+        return Some("the control journal".to_owned());
+    }
+    if is(cell.election()) {
+        return Some("the election journal".to_owned());
+    }
+    cell.tenants().iter().find_map(|(tenant, held)| {
         let (_, name, _) = held.journals().find(|(_, _, entry)| is(&entry.booking))?;
         Some(format!("{tenant}/{name}"))
     })
@@ -98,7 +113,7 @@ pub(crate) fn ended(manifest: &Manifest, cell: Option<&Cell>, task: Task, why: E
     let name = name.unwrap_or_else(|| "a journal whose name it did not read yet".to_owned());
     let role = task.role.name();
     match why {
-        Ended::Retired => tracing::info!("the {role} of {name} ended: {why}"),
+        Ended::Retired | Ended::Moved => tracing::info!("the {role} of {name} ended: {why}"),
         Ended::Lost | Ended::Damaged | Ended::StartsEmpty { .. } => {
             tracing::warn!("the {role} of {name} ended: {why}");
         }
@@ -130,6 +145,17 @@ pub(crate) fn seated(journals: usize) {
             "the new machines take the places of the lost ones in {journals} journals"
         ),
     }
+}
+
+/// This controller gave the tasks `roles` of `journal`, which were on the silent machine
+/// `gone`, to other machines.
+pub(crate) fn moved(cell: &Cell, journal: JournalId, gone: MachineId, roles: &[&str]) {
+    let gone = cell.machines().get(&gone);
+    let gone = gone.map_or_else(String::new, |one| format!(" at {}", one.socket));
+    let name = named(cell, |booking| booking.journal == journal);
+    let name = name.unwrap_or_else(|| "a journal with no name".to_owned());
+    let roles = roles.join(", ");
+    tracing::info!("the machine{gone} is silent: other machines run its tasks for {name}: {roles}");
 }
 
 /// This controller truncated the control journal to its last checkpoint, at
