@@ -2362,8 +2362,14 @@ impl Runtime {
         loop {
             // Tasks move while this waits.
             let cell = &self.cell();
+            // In this control no task gets a new place, and the write of a journal that
+            // lost both proxy leaders must turn red.
+            let homeless = match self.planted {
+                Some(Break::TwoProxyLeaders) => Vec::new(),
+                _ => self.record.homeless(cell),
+            };
             let wrong = [
-                ("has no machine that runs", self.record.homeless(cell)),
+                ("has no machine that runs", homeless),
                 ("does not run", self.record.stopped(cell)),
                 (
                     "runs on, and another machine has its place",

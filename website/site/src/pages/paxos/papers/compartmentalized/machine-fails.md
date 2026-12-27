@@ -49,5 +49,5 @@ paros adds rules ([the departures](https://github.com/PierreZ/paros/blob/main/do
 - D9: a batcher follows a hint to the new leader, and sends a repeated request to every node.
 - D2: a late replica learns from a peer.
 - A stalled log entry gets [a new round](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/recover.rs).
-- [The failure contract](https://github.com/PierreZ/paros/blob/main/docs/design/failure-contract.md) has gaps: nothing replaces a
-  replica whose machine is gone for good ([L36](https://github.com/PierreZ/paros/blob/main/docs/design/known-limits.md#the-consensus-core)).
+- [The failure contract](https://github.com/PierreZ/paros/blob/main/docs/design/failure-contract.md) has gaps: nothing replaces a lost
+  replica ([L36](https://github.com/PierreZ/paros/blob/main/docs/design/known-limits.md#the-consensus-core)).
