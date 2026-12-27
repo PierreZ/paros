@@ -392,31 +392,6 @@ impl News {
     }
 }
 
-/// Whether the task `role` of `journal`, which the machine of `manifest` runs with
-/// `generation` of its place, runs on. `journal` is a newer description than the
-/// one that it started with.
-///
-/// Only a task that keeps nothing on disk stops. A helper stops when its place is at
-/// another address, or has another generation: a task reads its generation at its
-/// start, so the machine then runs it again.
-#[must_use]
-pub fn runs_on(manifest: &Manifest, journal: &Description, role: Role, generation: u64) -> bool {
-    match role {
-        Role::Node(_) | Role::Matchmaker(_) | Role::Replica(_) => true,
-        Role::Controller(id) => {
-            let on = journal.booking().controllers.get(&id);
-            on == Some(&manifest.machine)
-        }
-        Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
-            let mut holders = journal.booking().holders();
-            holders.any(|(seat, on, now)| {
-                let is_here = journal.machines()[&on] == manifest.socket;
-                seat.task() == role && now == generation && is_here
-            })
-        }
-    }
-}
-
 /// How a task starts: see the module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
@@ -487,6 +462,23 @@ pub fn work(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Work> {
         }
     }
     work
+}
+
+/// Whether a machine that must run `work` now stops `task`, which it runs with
+/// `generation` of its place.
+///
+/// Only a task that keeps nothing on disk stops: when it is not in `work`, or when its
+/// place has another generation. A task reads its generation at its start, so the
+/// machine then runs it again.
+#[must_use]
+pub fn stops(work: &BTreeMap<Task, Work>, task: &Task, generation: u64) -> bool {
+    match task.role {
+        Role::Node(_) | Role::Matchmaker(_) | Role::Replica(_) => false,
+        Role::Controller(_) | Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
+            let now = work.get(task).map(|one| one.journal.generation(task.role));
+            now != Some(generation)
+        }
+    }
 }
 
 fn task(journal: &Description, role: Role) -> Task {

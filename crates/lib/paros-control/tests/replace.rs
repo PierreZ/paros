@@ -13,7 +13,7 @@ use paros_control::cell::replace::CONTROLLER_SILENT_AFTER;
 use paros_control::cell::{
     Booking, Cell, CellId, CellIds, Command, Decided, Done, Entry, IndexRole, IndexSeat, Load,
     MachineId, Manifest, Plan, Refusal, Report, Start, Task, TenantId, UniverseId, View,
-    WriteLimits, runs_on, work,
+    WriteLimits, stops, work,
 };
 use paros_journal::config::Role;
 use paros_journal::task::Kind;
@@ -400,13 +400,18 @@ fn a_machine_that_comes_back_does_not_run_what_moved() {
     // The description of the cell is news, and a restart then stops nothing more.
     let news = manifest.news(&cell);
     assert_eq!(news.len(), 2);
+    let must_run = work(&manifest, Some(&cell));
     for journal in news {
         // Its controller never runs again, and nothing that moved runs on.
         assert_eq!(journal.left().count(), 1);
         for (role, on) in journal.before.booking().tasks() {
-            let runs = runs_on(&manifest, &journal.now, role, 1);
+            let task = Task {
+                tenant: CELL,
+                journal: journal.now.booking().journal,
+                role,
+            };
             let has_store = matches!(role, Role::Node(_) | Role::Matchmaker(_) | Role::Replica(_));
-            assert_eq!(runs, has_store, "{role:?} {on}");
+            assert_eq!(stops(&must_run, &task, 1), !has_store, "{role:?} {on}");
         }
         manifest.grew(journal.now);
     }

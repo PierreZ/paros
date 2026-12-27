@@ -29,7 +29,7 @@ paros-journal for `JournalConfig` and its types, never for a task.
 - `src/cell/team.rs` → `TEAMS_PER_MACHINE` and the choice of the team of a new
   journal. A team is read back from the bookings by address, never stored.
 - `src/cell/machine.rs` → `Manifest`, `Task`, `Work`, `work`. `work` never
-  leaves out a task of the manifest that has a store. `runs_on` says which task stops.
+  leaves out a task of the manifest that has a store. `stops` says which task stops.
 - `src/cell/replace.rs` → `Cell::replace`, which tasks leave a silent machine, and
   `Free::take`, the one place that chooses the machine that gets one.
 - `src/cell/reign.rs` → `Reign`, `Step`, `Answer`, `Rules`: the rules R1 to R4

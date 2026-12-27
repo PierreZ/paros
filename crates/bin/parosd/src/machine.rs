@@ -77,7 +77,7 @@ use paros_control::cell::health::{SILENT_AFTER, TaskHealth};
 use paros_control::cell::reign::Rules;
 use paros_control::cell::replace::CONTROLLER_SILENT_AFTER;
 use paros_control::cell::{
-    Cell, CellId, Description, IndexSeat, News, Plan, Start, Task, WriteLimits, lost, runs_on, work,
+    Cell, CellId, Description, IndexSeat, News, Plan, Start, Task, WriteLimits, lost, stops, work,
 };
 use paros_journal::config::{Role, Tunables};
 use paros_journal::task::{Policy, TaskError};
@@ -726,27 +726,27 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         self.start(on.calls).await
     }
 
-    /// Tells everything that runs where the helpers of the journals of `news` are,
+    /// Tells everything that runs where the helpers of the journals of the machine are,
     /// stops the tasks that have another place now, and starts the helpers that have
     /// theirs here. A helper keeps nothing on disk, so it does not wait for the
-    /// manifest.
+    /// manifest. The journal of an inherited helper is not in `news`.
     fn moves<P: RpcProviders, W: Watch>(&mut self, news: &[News], on: &Machinery<'_, P, W>) {
         for journal in news {
             on.helpers.tell(&journal.now);
         }
         let manifest = self.disk.manifest();
-        let journal_of = |task: &Task| {
-            let mut news = news.iter().map(|one| &one.now);
-            news.find(|one| {
-                let booking = one.booking();
-                (booking.tenant, booking.journal) == (task.tenant, task.journal)
-            })
-        };
-        let stops = |task: &Task, one: &mut Running| {
-            let journal = journal_of(task);
-            journal.is_some_and(|now| !runs_on(manifest, now, task.role, one.generation))
-        };
-        let stopped: Vec<_> = self.running.extract_if(.., stops).collect();
+        let work = work(manifest, self.cell.as_ref());
+        let journals: BTreeMap<_, _> = work
+            .iter()
+            .map(|(task, work)| ((task.tenant, task.journal), &work.journal))
+            .collect();
+        for journal in journals.into_values() {
+            on.helpers.tell(journal);
+        }
+        let stopped = self
+            .running
+            .extract_if(.., |task, one| stops(&work, task, one.generation));
+        let stopped: Vec<_> = stopped.collect();
         for (task, running) in stopped {
             running.stop.abort();
             self.decisions.forget(task);
@@ -763,8 +763,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             let seat = IndexSeat::of(task.role);
             seat.is_some_and(|seat| seat.role.keeps_nothing())
         };
-        let work = work(manifest, self.cell.as_ref()).into_iter();
-        for (task, work) in work.filter(|(task, _)| is_helper(task)) {
+        for (task, work) in work.into_iter().filter(|(task, _)| is_helper(task)) {
             if !self.running.contains_key(&task) {
                 self.run(task, work.journal, false);
                 self.unnamed.push(task);
