@@ -1602,6 +1602,38 @@ fn a_handover_that_waited_for_a_lost_member_does_not_slow_the_next_one() {
     );
 }
 
+/// Who is gone, for the patience: a member whose last feedback is older than
+/// the limit of the policy, or that says that it lost its store. A member
+/// whose last feedback is as old as the limit is still there.
+#[test]
+fn a_member_with_old_feedback_or_a_lost_store_is_gone_for_the_patience() {
+    let config = journal_of_five();
+    let stall = config.tunables.handover_stall_ticks;
+    let first = MatchmakerSet::new(MatchmakerGeneration(0), (0..5).map(MatchmakerId).collect());
+    for (age, lost, expected) in [
+        (POLICY.max_age, false, 2 * stall),
+        (POLICY.max_age + 1, false, stall),
+        (0, true, stall),
+    ] {
+        let mut world = World::new(&config);
+        world.boot(100, 1);
+        world.settle(0);
+        let mut feedback = world.matchmakers[&MatchmakerId(4)].feedback();
+        feedback.lost = lost;
+        let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
+        controller.view.observe_matchmaker(feedback);
+        for _ in 0..age {
+            controller.view.tick();
+        }
+        world.down = [3, 4].map(MatchmakerId).to_vec();
+        world.run(100, &first, [0, 1, 2, 4, 5]);
+        world.settle(0);
+        assert_eq!(world.chosen().generation, MatchmakerGeneration(1));
+        let patience = world.controllers[&NodeId(100)].patience;
+        assert_eq!(patience, expected, "age {age}, lost {lost}");
+    }
+}
+
 /// The packets to matchmaker 2 that bring it a set are lost: it answers, and
 /// it does not serve a new set.
 fn sets_to_2(to: &Address, packet: &Packet) -> bool {
