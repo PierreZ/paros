@@ -55,7 +55,7 @@ struct Flight {
     /// Two waits send copies of the request at once.
     shared: bool,
     /// Each batcher that got a copy.
-    asked: BTreeSet<usize>,
+    asked: BTreeSet<(usize, u64)>,
 }
 
 /// What a handle knows of one batcher, as the wire shows it.
@@ -136,16 +136,20 @@ impl SilentBatchers {
             return;
         };
         // Two waits: the reply can go to the wait of any of the copies.
-        let mut answers = BTreeSet::from([flight.batcher]);
+        // A batcher that moved got no part of the reply to an old copy.
+        let mut answers = BTreeSet::from([(flight.batcher, flight.generation)]);
         if flight.shared {
             answers.extend(&flight.asked);
         }
-        for batcher in &answers {
-            if let Some(seen) = self.seen.get_mut(&(flight.connection, *batcher)) {
+        for (batcher, generation) in &answers {
+            if let Some(seen) = self.seen.get_mut(&(flight.connection, *batcher))
+                && seen.generation == *generation
+            {
                 seen.silent = None;
             }
         }
         if let Some(seen) = self.seen.get_mut(&(flight.connection, flight.batcher))
+            && seen.generation == flight.generation
             && now.saturating_sub(flight.sent) < flight.resend / 4
             && let Some(open) = seen.open.get_mut(&flight.sent)
         {
@@ -185,7 +189,7 @@ impl Judge for SilentBatchers {
                     resend,
                     waits,
                     shared: false,
-                    asked: BTreeSet::from([batcher]),
+                    asked: BTreeSet::from([(batcher, generation)]),
                 };
                 let verdict = self.copy(event.seq, wire, copy, batchers);
                 if verdict.is_red() {

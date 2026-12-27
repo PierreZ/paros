@@ -242,11 +242,11 @@ mod tests {
         ToMatchmaker,
     };
     use paros_consensus::membership::{
-        AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem, ReaderId,
-        UnbatcherId,
+        AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, ProxyId, QuorumSystem,
+        ReaderId, UnbatcherId,
     };
     use paros_consensus::{Ballot, Message, NodeId, Slot, Value};
-    use paros_journal::config::{Address, Tunables, endpoint_of};
+    use paros_journal::config::{Address, Place, Tunables, endpoint_of};
     use paros_journal::wire::{ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk};
     use prost::Message as _;
 
@@ -395,6 +395,16 @@ mod tests {
             from: NodeId(u64::MAX),
             message,
         };
+        let accept = |reply_to| Message::Accept {
+            reply_to,
+            leader: NodeId(u64::MAX),
+            ballot: ballot(),
+            slot: Slot(u64::MAX),
+            command: command(tunables, write.clone()),
+            config: Some(whole.clone()),
+            chosen: Slot(u64::MAX),
+            column: None,
+        };
         vec![
             peer(Message::Promise {
                 from: NodeId(u64::MAX),
@@ -417,16 +427,15 @@ mod tests {
                 start: Some(ClientId(u64::MAX - 1)),
                 next: Some(ClientId(u64::MAX)),
             }),
-            peer(Message::Accept {
-                reply_to: Party::Node(NodeId(u64::MAX)),
-                leader: NodeId(u64::MAX),
-                ballot: ballot(),
-                slot: Slot(u64::MAX),
-                command: command(tunables, write.clone()),
-                config: Some(whole.clone()),
-                chosen: Slot(u64::MAX),
-                column: None,
-            }),
+            peer(accept(Party::Node(NodeId(u64::MAX)))),
+            Packet::FromProxy {
+                from: ProxyId(u64::MAX),
+                at: Place {
+                    generation: u64::MAX,
+                    address: reply_to.clone(),
+                },
+                message: accept(Party::Proxy(ProxyId(u64::MAX))),
+            },
             Packet::Submit {
                 request: batch(tunables, write.clone()).swap_remove(0),
                 copy: u32::MAX,

@@ -5194,3 +5194,29 @@ fn a_copy_to_the_new_place_of_a_silent_batcher_is_green() {
     );
     h.assert_green();
 }
+
+/// The reply to a copy that went to the old place of a batcher says nothing of
+/// the new one, which stays silent.
+#[test]
+fn a_reply_from_the_old_place_does_not_end_the_silence_of_the_new_one() {
+    let copy = |time_ms, request, batcher, generation| Event::Copy {
+        connection: 0,
+        wire: (request, 0),
+        batcher,
+        generation,
+        batchers: 2,
+        resend: Duration::from_millis(RESEND_MS),
+        at: Duration::from_millis(time_ms),
+        waits: 0,
+    };
+    let mut h = History::default();
+    // Request 1 goes to batcher 0, which moves then and leaves request 2 with
+    // no reply. Batcher 1 answers.
+    h.push_at(1000, copy(1000, 1, 0, 1));
+    h.push_at(1010, copy(1010, 2, 0, 2));
+    h.push_at(1510, copy(1510, 2, 1, 1));
+    h.replied(1520, 2);
+    h.replied(1530, 1);
+    let at = h.push_at(1540, copy(1540, 3, 0, 2));
+    h.assert_red("silent batchers", at, "had no reply, and batcher 1 answers");
+}

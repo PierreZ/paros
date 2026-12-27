@@ -497,7 +497,7 @@ where
             {
                 probe!(
                     reachable,
-                    "paros-journal: a node learns where a proxy leader is from its message"
+                    "paros-journal: a proxy leader tells a node its new place"
                 );
             }
         }

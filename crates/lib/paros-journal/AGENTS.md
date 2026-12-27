@@ -12,6 +12,7 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
 | Concern | File |
 |---|---|
 | the configuration of a journal, its limits and tunables, the address of each node | `src/config.rs`, `src/config/address_book.rs` |
+| where each batcher, unbatcher and proxy leader runs now | `src/config/places.rs` |
 | the storage, network, clock and random values that a program gives | `src/ports.rs` |
 | the numbers of a disk and of a network, and the answers to clients | `src/measured.rs` |
 | the numbers of a node and of a controller | `src/numbers.rs` |
@@ -19,6 +20,7 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
 | what the journal declares to a simulation (`shard!`), and when a declaration ends | `src/shard.rs` |
 | one loop for each role: node, matchmaker, controller, batcher, unbatcher | `src/task.rs`, `src/task/` |
 | the handover of the matchmaker set, which only a controller runs | `src/task/controller/handover.rs` |
+| the helpers and the replicas that answer no controller | `src/task/controller/silence.rs` |
 | the calls of a client and of an operator, the tickets | `src/handle.rs` |
 | the must-reach marks | `src/probe.rs` |
 
@@ -31,6 +33,9 @@ ports in memory, a small executor and the machines. The `checks` job runs each o
 
 - **Every task and the handle reach a node through an `AddressBook`.** Never read
   `JournalConfig::nodes` to reach a node: the pool grows after the journal starts.
+- **Every task and the handle reach a batcher, an unbatcher or a proxy leader through
+  `JournalConfig::place`**, read just before the packet leaves. The lists of `JournalConfig` and
+  `JournalConfig::address` hold only the first places.
 - **Each shard has one caller**, because the last `shard!` call is the whole truth. Several
   callers are right only when each one declares the shared state of the run (`Ledger`), as for
   the node pool and the replica tier.

@@ -458,12 +458,12 @@ mod tests {
     use paros_consensus::{Ballot, Message, NodeId, Slot, Storage as _, Value, WriteOp};
 
     use super::{Replica, boot};
-    use crate::config::{Address, AddressBook, JournalConfig, endpoint_of, replica_node_id};
+    use crate::config::{Address, AddressBook, JournalConfig, Role, endpoint_of, replica_node_id};
     use crate::ports::{Clock, LearnedStorage, Network, Records, Scrub, Scrubbed, Storage};
     use crate::task::reads::Reads;
     use crate::task::relaxed::Relaxed;
     use crate::task::rests::Rests;
-    use crate::wire::{ClientAnswer, Packet, PageAsk};
+    use crate::wire::{ClientAnswer, Feedback, Packet, PageAsk};
 
     /// A store that takes every batch and holds nothing.
     struct Taken;
@@ -857,6 +857,28 @@ mod tests {
             _ => None,
         });
         assert_eq!(served, Some((0..4).map(Slot).collect()));
+    }
+
+    /// The controller counts a replica that answers none of its asks as silent.
+    #[test]
+    fn a_replica_answers_a_controller() {
+        let config = journal([1, 2, 3]);
+        let image = MemStorage::new(config.replica_config(0));
+        let disk = Disk(Rc::new(RefCell::new(image.clone())));
+        let network = Sent(RefCell::default());
+        let mut replica = booted(&config, &image, (disk, &network));
+        ended(replica.take(Packet::AskFeedback {
+            reply_to: Address::from("controller"),
+            ask: 7,
+        }));
+        let answer = Packet::Feedback {
+            ask: 7,
+            feedback: Feedback::Alive {
+                role: Role::Replica(0),
+                generation: 1,
+            },
+        };
+        assert_eq!(network.0.take(), [answer]);
     }
 
     /// A time that each scrub of [`Whole`] moves by 10 ms.

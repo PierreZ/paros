@@ -281,7 +281,7 @@ pub const MUST_REACH: &[Must] = &[
         "a controller names a batcher, an unbatcher, a proxy leader or a replica that answered none of its asks for a whole window (#2286 (replace dead roles))",
     ),
     mark(
-        "paros-journal: a node learns where a proxy leader is from its message",
+        "paros-journal: a proxy leader tells a node its new place",
         "an acceptor whose list is old answers a proxy leader at the place that its message names",
     ),
     count(
@@ -309,12 +309,12 @@ pub const MUST_REACH: &[Must] = &[
         "a running leader hands a slot to the new place of a proxy leader",
     ),
     mark(
-        "journal-sim: a write is acknowledged under faults after a helper moved",
+        "journal-sim: a write lands under faults after a helper moved",
         "clients write while helpers move",
     ),
     mark(
         "journal-sim: a helper that was replaced runs beside the new one",
-        "two helpers under one index are safe",
+        "the old helper of an index still runs when the new one starts: the judges hold with both",
     ),
     mark(
         "paros-journal: a client asks every node on a resend",

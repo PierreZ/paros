@@ -388,6 +388,9 @@ pub struct RecordedNetwork<N> {
     /// The task is a controller. The feedback of a matchmaker that it sends
     /// is one that it passes on, and no report.
     pub controller: bool,
+    /// The program of a node, which learns of a place when the node takes the
+    /// message of a proxy leader ([`RecordedNetwork::telling`]).
+    program: Option<Program>,
 }
 
 impl<N> RecordedNetwork<N> {
@@ -402,6 +405,7 @@ impl<N> RecordedNetwork<N> {
             whole: None,
             held: None,
             controller: false,
+            program: None,
         }
     }
 
@@ -410,6 +414,18 @@ impl<N> RecordedNetwork<N> {
     pub fn of_controller(self) -> Self {
         Self {
             controller: true,
+            ..self
+        }
+    }
+
+    /// The same network, of a node of `program`. The node learns where a proxy
+    /// leader is when it takes its message, and not when the message leaves the
+    /// wire: a slow link inside this wrapper can hold it back
+    /// ([`Slowed`](super::slow_leaver::Slowed)).
+    #[must_use]
+    pub(super) fn telling(self, program: Program) -> Self {
+        Self {
+            program: Some(program),
             ..self
         }
     }
@@ -593,7 +609,11 @@ impl<N: Network> Network for RecordedNetwork<N> {
     }
 
     async fn receive(&self) -> io::Result<Packet> {
-        self.inner.receive().await
+        let packet = self.inner.receive().await?;
+        if let Some(program) = &self.program {
+            program.received(&packet);
+        }
+        Ok(packet)
     }
 
     fn host(&self, address: &Address) -> String {
@@ -663,9 +683,7 @@ impl<N: Network> Network for Framed<N> {
     }
 
     async fn receive(&self) -> io::Result<Packet> {
-        let packet = self.inner.receive().await?;
-        self.program.received(&packet);
-        Ok(packet)
+        self.inner.receive().await
     }
 
     fn host(&self, address: &Address) -> String {

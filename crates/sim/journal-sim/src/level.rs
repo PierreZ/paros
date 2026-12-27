@@ -35,9 +35,7 @@
 //! ([`Level::kinds`]).
 //!
 //! No process is lost for good at any level (Pierre, 2026-12-11): a process
-//! always restarts. A task that holds no data is: from [`Level::Reboot`] on, a
-//! batcher, an unbatcher or a proxy leader never answers at its address again,
-//! and a new one takes its place (`under_test::helpers`). Below [`Level::Wipe`] it restarts with its data. From
+//! always restarts. Below [`Level::Wipe`] it restarts with its data. From
 //! [`Level::Wipe`] on (step 5 of the plan, and #1770 (matchmaker faults in
 //! journal-sim) for the matchmakers), a process may restart with an empty disk:
 //! a regime of its own draws only wipes, as many processes at a time as the
@@ -45,6 +43,11 @@
 //! draws. Each surface runs in swarm mode: each seed turns on a subset of
 //! the families that its level allows, so a seed with only one family
 //! happens as often as a seed with all of them (swarm testing).
+//!
+//! Only a task that holds no data is lost for good. From [`Level::Reboot`] on,
+//! a part of the seeds loses a batcher, an unbatcher or a proxy leader: it never
+//! answers at its address again, and a new one takes its place
+//! (`under_test::helpers`).
 
 use std::ops::Range;
 

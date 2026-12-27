@@ -274,7 +274,7 @@ impl<N: Network> Network for Writers<N> {
                 let accepted = matches!(reply.outcome, Outcome::Accepted { .. });
                 assert_sometimes!(
                     accepted && !self.registry.quiet() && self.booked.any(),
-                    "journal-sim: a write is acknowledged under faults after a helper moved"
+                    "journal-sim: a write lands under faults after a helper moved"
                 );
                 self.record(Event::Replied {
                     wire: (reply.client.0, reply.id.0),

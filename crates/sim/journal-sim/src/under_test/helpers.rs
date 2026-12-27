@@ -224,8 +224,8 @@ pub(super) async fn leaves(
     let registry = Registry::of(ctx.state(), journal);
     let booked = Booked::of(ctx.state(), journal);
     booked.runs(role, generation);
-    let lives = loses && ctx.random().random_bool(0.5);
-    let mut left = lives.then(|| Duration::from_millis(ctx.random().random_range(LIFE_MS)));
+    let is_lost = loses && ctx.random().random_bool(0.5);
+    let mut left = is_lost.then(|| Duration::from_millis(ctx.random().random_range(LIFE_MS)));
     let look = Duration::from_millis(LOOK_MS);
     loop {
         // A sleep fails when the run stops: no time passes any more.
@@ -393,8 +393,8 @@ impl Program {
         }
     }
 
-    /// A task of the program received `packet`: the message of a proxy leader
-    /// tells where it runs.
+    /// A node of the program takes `packet`: the message of a proxy leader tells
+    /// it where that one runs.
     pub(super) fn received(&self, packet: &Packet) {
         if let Packet::FromProxy {
             from: ProxyId(index),

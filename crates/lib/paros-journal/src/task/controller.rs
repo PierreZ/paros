@@ -1887,6 +1887,50 @@ mod tests {
         assert!(controller.network.0.borrow().is_empty());
     }
 
+    /// The controller names the helpers and the replicas that answer none of its
+    /// asks for a whole window. An answer to an ask of an earlier run of the
+    /// controller says nothing of now.
+    #[test]
+    fn a_controller_names_the_tasks_that_do_not_answer() {
+        let mut config = journal()
+            .with_batchers(
+                ["b-0", "b-1", "b-2"].map(Address::from),
+                ["u-0", "u-1"].map(Address::from),
+            )
+            .with_replicas(["r-0", "r-1"].map(Address::from));
+        let window = config.tunables.controller_tick * 4;
+        config.tunables.helper_silence = window;
+        config.tunables.replica_silence = window;
+        let mut controller = controller(&config);
+        let alive = |ask, role| Packet::Feedback {
+            ask,
+            feedback: Feedback::Alive {
+                role,
+                generation: 1,
+            },
+        };
+        let live = [Role::Batcher(0), Role::Unbatcher(0), Role::Replica(0)];
+        let mut silent = Silent::new();
+        for _ in 0..5 {
+            assert!(silent.is_empty(), "too early: {silent:?}");
+            (_, silent) = done(controller.beat(&Counter::default()));
+            let asked = controller.asked;
+            for role in live {
+                take(&mut controller, alive(asked, role));
+            }
+            let earlier = controller.first_ask - 1;
+            take(&mut controller, alive(earlier, Role::Batcher(1)));
+            take(&mut controller, alive(asked + 1, Role::Batcher(2)));
+        }
+        let named = [
+            Role::Batcher(1),
+            Role::Batcher(2),
+            Role::Unbatcher(1),
+            Role::Replica(1),
+        ];
+        assert_eq!(silent, named.map(|role| (role, 1)).into());
+    }
+
     /// A matchmaker that joined the journal under a new id announces
     /// itself: the controller asks it for feedback from then on, offers it
     /// as a spare matchmaker, and a handover onto it names its address

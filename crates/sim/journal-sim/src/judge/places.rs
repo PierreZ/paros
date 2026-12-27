@@ -1,5 +1,5 @@
 //! The judge of the places: a task that knows where a helper runs now sends
-//! it nothing at an old place (#2286 (replace dead roles)).
+//! it no work and no ask at an old place (#2286 (replace dead roles)).
 //!
 //! A batcher, an unbatcher or a proxy leader whose machine is gone runs again
 //! on another machine, at a place of the next generation

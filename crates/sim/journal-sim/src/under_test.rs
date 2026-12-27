@@ -621,6 +621,18 @@ impl ParosJournal {
         }
     }
 
+    /// The configuration that a node reads. With the break of a kept list, the
+    /// news of the program reach another one.
+    fn config_of_node(self, config: JournalConfig) -> JournalConfig {
+        match self.planted {
+            Some(Break::KeepsOldList) => JournalConfig {
+                places: Places::default(),
+                ..config
+            },
+            _ => config,
+        }
+    }
+
     /// The network of a node, as the run sees it: the planted break of a
     /// change, the check that every configuration in force is declared,
     /// and the recorder of its promises, votes and reports.
@@ -2129,15 +2141,7 @@ impl ParosJournal {
             }
             ran
         } else {
-            // The break of a kept list: the news of the program reach a
-            // configuration that the node does not read.
-            let config = match self.planted {
-                Some(Break::KeepsOldList) => JournalConfig {
-                    places: Places::default(),
-                    ..config
-                },
-                _ => config,
-            };
+            let config = self.config_of_node(config);
             let id = node_id(task.id);
             let storage = self
                 .node_store(ctx, &disks, task, &config, &recorder)
@@ -2155,6 +2159,7 @@ impl ParosJournal {
             };
             let network = self
                 .node_network(id, network, ctx, &config, recorder.clone(), retiring)
+                .telling(driver.program.clone())
                 .judging(storage.whole.clone())
                 .holding(storage.held.clone());
             let storage = HeldBack::new(storage, self.late());

@@ -61,7 +61,7 @@ rule.
 - **places**: a batcher, an unbatcher or a proxy leader that answers no
   controller for a whole window gets a new place, as a cell gives it another
   machine (`src/under_test/helpers.rs`). A task that knows the new place sends
-  nothing to an old one, and each move goes up by one generation (#2286
+  no work and no ask to an old one (an answer goes to the task that asked), and each move goes up by one generation (#2286
   (replace dead roles)).
 - **writers**: on a journal with many writers, each write lands once and
   whole, at the position that its answer names, and after every write that
@@ -274,15 +274,15 @@ node).
 | mark | `paros-journal: a client sends a request again` | a client with no reply sends the same request again, to another batcher or node |
 | mark | `paros-journal: a client passes over a silent batcher` | a client sends no copy to a batcher that left one with no reply, while another one is not silent |
 | mark | `paros-journal: controller: finds a helper or a replica silent` | a controller names a batcher, an unbatcher, a proxy leader or a replica that answered none of its asks for a whole window (#2286 (replace dead roles)) |
-| mark | `paros-journal: a node learns where a proxy leader is from its message` | an acceptor whose list is old answers a proxy leader at the place that its message names |
+| mark | `paros-journal: a proxy leader tells a node its new place` | an acceptor whose list is old answers a proxy leader at the place that its message names |
 | count | `batcher moved` | a batcher that is silent gets a place on another machine |
 | count | `unbatcher moved` | an unbatcher that is silent gets a place on another machine |
 | count | `proxy leader moved` | a proxy leader that is silent gets a place on another machine |
 | mark | `journal-sim: a batcher at a new place gets a request` | a running client sends its requests to the new place of a batcher |
 | mark | `journal-sim: an unbatcher at a new place gets results` | a running leader or replica sends results to the new place of an unbatcher |
 | mark | `journal-sim: a proxy leader at a new place gets a slot` | a running leader hands a slot to the new place of a proxy leader |
-| mark | `journal-sim: a write is acknowledged under faults after a helper moved` | clients write while helpers move |
-| mark | `journal-sim: a helper that was replaced runs beside the new one` | two helpers under one index are safe |
+| mark | `journal-sim: a write lands under faults after a helper moved` | clients write while helpers move |
+| mark | `journal-sim: a helper that was replaced runs beside the new one` | the old helper of an index still runs when the new one starts: the judges hold with both |
 | mark | `paros-journal: a client asks every node on a resend` | a client with no batcher and no reply sends the request again to every node |
 | mark | `paros-journal: a client reads again at the next node` | a client with no page within a read window reads at the next node |
 | mark | `journal: a client's last request is answered from the table` | a copy of a request that ran is answered from the client table, and runs no second time |
