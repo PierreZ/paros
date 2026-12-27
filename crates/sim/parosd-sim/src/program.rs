@@ -92,7 +92,7 @@ use crate::shape::{self, diskless};
 use crate::status::{self, InForce, Looker, Positions, Seen};
 use crate::wall::{self, Stranger};
 use crate::whole::Part;
-use crate::{LIMITS, failed, socket};
+use crate::{LIMITS, MACHINES, failed, socket};
 use crate::{replacements, seats};
 
 /// The longest time that one late call of `register` goes on: a cell gives
@@ -570,6 +570,13 @@ impl Program {
             Err(SimulationError::InvalidState(reds.join("; ")))
         }
     }
+}
+
+/// The machines that have the proxy leaders of `booking` now.
+fn proxy_leaders(booking: &Booking) -> BTreeSet<MachineId> {
+    let holders = booking.holders();
+    let leaders = holders.filter(|(seat, _, _)| seat.role == IndexRole::ProxyLeader);
+    leaders.map(|(_, on, _)| on).collect()
 }
 
 /// Waits until the last window of faults is over.
@@ -1643,6 +1650,10 @@ impl Runtime {
         let idle = self.stays_idle(&cell, &creator, self.far());
         self.step(Part::Controller, "an idle cell writes nothing", idle)
             .await?;
+        let two = Box::pin(self.two_stop_at_one_time());
+        self.step(Part::Journals, "two machines stop at one time", two)
+            .await?;
+        let cell = self.cell();
         let health = self.true_health(&cell);
         self.step(Part::Health, "the health check says the truth", health)
             .await?;
@@ -2876,6 +2887,84 @@ impl Runtime {
         2 * left.count() > set.len()
     }
 
+    /// In a cell of more than five machines, two machines that have a proxy leader of
+    /// one created journal stop at one time, and stay away until a client wrote to it.
+    /// So the journal takes a write with one proxy leader, or with the new ones that the
+    /// cell gives it when the write comes late. The two start again, and the cell is
+    /// whole again. The control journal goes on too: a client needs it to open a journal.
+    async fn two_stop_at_one_time(&self) -> SimulationResult<()> {
+        let cell = self.cell();
+        let in_service = cell.machines().values().filter(|one| one.in_service);
+        if self.level < Level::Reboot || in_service.count() <= MACHINES {
+            return Ok(());
+        }
+        let is_away = |on: &MachineId| self.is_on_the_departed(&cell, *on);
+        let mut can_stop = Vec::new();
+        for one in journals(&cell) {
+            let booking = &one.entry.booking;
+            let on = proxy_leaders(booking);
+            // With two of them on one machine, no pair leaves one.
+            if on.len() != 3 || on.iter().any(is_away) {
+                continue;
+            }
+            for stays in &on {
+                let two: Vec<MachineId> = on.iter().copied().filter(|on| on != stays).collect();
+                let departed = cell.machines().keys().copied().filter(is_away);
+                let gone = departed.chain(two.iter().copied()).collect();
+                let goes_on = |booking| {
+                    self.goes_on_without(&cell, booking, &gone)
+                        && self.keeps_set_without(&cell, booking, &gone)
+                };
+                if goes_on(booking) && goes_on(cell.control()) {
+                    can_stop.push((one.clone(), two));
+                }
+            }
+        }
+        if can_stop.is_empty() {
+            return Ok(());
+        }
+        let any = self.ctx.random().random_range(0..can_stop.len());
+        let (one, two) = can_stop.swap_remove(any);
+        let two = two
+            .iter()
+            .map(|on| cell.machines()[on].socket.ip().to_string());
+        let two: Vec<String> = two.collect();
+        let id = one.entry.booking.journal;
+        let chain = self.chain(id, one.path);
+        for ip in &two {
+            self.record.hold(ip);
+        }
+        let end = self.far();
+        while chain.one_proxy_leader().is_none() {
+            if self.over(end) {
+                return Err(failed("whole: two machines stopped, and they run"));
+            }
+            self.ctx.time().sleep(POLL).await.map_err(failed)?;
+        }
+        let client = chain::without_patience(&self.client);
+        loop {
+            let wrote = chain.on_journal(&client, async |mut writer| writer.write_one(end).await);
+            if wrote.await? == Some(true) {
+                break;
+            }
+            if self.over(end) {
+                let why = format!(
+                    "liveness: journal {:x} takes no write while two of its proxy leaders are away",
+                    id.0
+                );
+                return Err(failed(why));
+            }
+        }
+        for ip in &two {
+            self.record.give_back(ip);
+        }
+        let bookings: Vec<Booking> = self.cell().bookings().cloned().collect();
+        let none = (BTreeSet::new(), BTreeSet::new());
+        self.each_journal(&self.cell(), &bookings, &none.0, &none.1)
+            .await?;
+        self.whole_again(self.far()).await
+    }
+
     /// Stops one machine that every journal can heal without, or, short of a
     /// spare node, go on without. It stops one on half of the calls while no
     /// machine was replaced, and always when one was, or when some journals heal
@@ -3061,9 +3150,6 @@ impl Runtime {
         // Only then can the next machine stop: the journals lost a task of a role.
         Part::Journals.piece(self.whole_again(self.far())).await?;
         let (cell, bookings) = &self.as_now(bookings);
-        if !self.record.with_one_proxy_leader(cell).is_empty() {
-            self.record.count("journal went on with one proxy leader");
-        }
         let is_down = |on: &&MachineId| {
             is_held(on) || cell.machines()[on].in_service && self.is_on_the_departed(cell, **on)
         };
@@ -3232,7 +3318,7 @@ impl Runtime {
 
     /// The clients of the created journal `id` of the namespace `path`.
     fn chain(&self, id: JournalId, path: NamespacePath) -> Chain {
-        Chain::new(&self.ctx, self.record.ledger(id), path, self.planted)
+        Chain::new(&self.ctx, id, path, self.planted)
     }
 
     /// [`Runtime::settles`], or [`Runtime::goes_on_alone`] when the journal is

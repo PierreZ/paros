@@ -297,6 +297,11 @@ journal can heal (`go_on_without`). After each stop, the judge "whole again" wai
 every batcher, unbatcher, proxy leader and journal controller has its place on a machine
 that runs, runs there, and runs on no other machine. Only then the next machine stops.
 
+Before that, in a cell of more than five machines where machines restart, two machines
+stop at one time (`two_stop_at_one_time`). Both have a proxy leader of one created journal,
+and they stay away until a client wrote to it: a journal that takes no write is red. Then
+both start again, and the cell must be whole again.
+
 At the levels with rot, `src/rot.rs` also damages every copy of one record of
 a node. The store of that node then refuses to load, and its machine must
 answer that the node is lost. The fault engine seldom allows it, because a lost
