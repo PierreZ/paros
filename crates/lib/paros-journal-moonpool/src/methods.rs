@@ -591,6 +591,25 @@ mod tests {
         }
     }
 
+    /// The place of a proxy leader is the last field of its message: a reader
+    /// that knows only the sender and the message reads them right, and never
+    /// takes the bytes of an address for a message.
+    #[test]
+    fn the_place_of_a_proxy_leader_comes_last() {
+        let mut messages = 0;
+        for packet in reads() {
+            let Packet::FromProxy { from, message, .. } = &packet else {
+                continue;
+            };
+            let bytes = encode(&packet).expect("it encodes");
+            let known = postcard::to_allocvec(&(from, message)).expect("they encode");
+            // The first byte names the kind of the packet.
+            assert!(bytes[1..].starts_with(&known));
+            messages += 1;
+        }
+        assert!(messages > 0);
+    }
+
     #[test]
     fn a_packet_of_another_kind_or_bad_bytes_is_dropped() {
         for packet in packets() {

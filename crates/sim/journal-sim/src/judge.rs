@@ -19,7 +19,7 @@
 //! | [`settle::Settle`] | after the faults stop, a change of members that started never ends (a move, a retirement, a handover of the matchmakers, the heal of a wiped node), the journal does not settle in one leader and one configuration, or no write is acknowledged any more |
 //! | [`agreement::Agreement`] | two tasks hold two things where the protocol allows one: the value of a slot and ballot, the chosen value of a slot, the configuration of a ballot, the matchmaker set of a generation |
 //! | [`views::Views`] | an answer does not agree with the view that it carries: a truncate that trimmed nothing, a refusal with no reason, a refused write that lands, a journal that forgot that it has a leader |
-//! | [`places::Places`] | a task sends a packet to an old place of a batcher, an unbatcher or a proxy leader, once it knows the new one |
+//! | [`places::Places`] | a task sends work or an ask to an old place of a batcher, an unbatcher or a proxy leader, once it knows the new one |
 //! | [`silent_batchers::SilentBatchers`] | a handle sends a copy to a batcher that just left one with no reply, while another batcher answers |
 //! | [`answered::Answered`] | a write or a read sent while the journal is settled in one leadership gets no answer within the call timeout |
 //!

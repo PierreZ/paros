@@ -2159,20 +2159,22 @@ impl ParosJournal {
             };
             let network = self
                 .node_network(id, network, ctx, &config, recorder.clone(), retiring)
-                .telling(driver.program.clone())
                 .judging(storage.whole.clone())
                 .holding(storage.held.clone());
             let storage = HeldBack::new(storage, self.late());
+            let program = driver.program.clone();
             let random = MoonpoolRandom(ctx.random().clone());
             let node = async {
                 let ran = if self.early == Some(Early::StaleAccept) {
                     let storage = SharedStorage::new(storage);
                     let network = StaleAccepts::new(network, storage.clone(), id, &config);
+                    let network = program.hears(network);
                     Box::pin(run_node(
                         &config, id, storage, network, clock, random, NoMetrics,
                     ))
                     .await
                 } else {
+                    let network = program.hears(network);
                     Box::pin(run_node(
                         &config, id, storage, network, clock, random, NoMetrics,
                     ))

@@ -28,6 +28,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -35,6 +36,7 @@ use moonpool_sim::{RandomProvider, SimContext, StateHandle, TimeProvider, assert
 use paros_consensus::Message;
 use paros_consensus::membership::ProxyId;
 use paros_journal::config::{Address, JournalConfig, Place, Role};
+use paros_journal::ports::Network;
 use paros_journal::task::Silent;
 use paros_journal::wire::Packet;
 
@@ -393,9 +395,21 @@ impl Program {
         }
     }
 
+    /// `network` of a node of the program: the node learns where a proxy leader
+    /// is when it takes its message. No wrapper goes around this one: a wrapper
+    /// can hold a message back, as a slow link does
+    /// ([`Slowed`](super::slow_leaver::Slowed)), and the node knows nothing of
+    /// it meanwhile.
+    pub(super) fn hears<N>(self, network: N) -> Hears<N> {
+        Hears {
+            inner: network,
+            program: self,
+        }
+    }
+
     /// A node of the program takes `packet`: the message of a proxy leader tells
     /// it where that one runs.
-    pub(super) fn received(&self, packet: &Packet) {
+    fn received(&self, packet: &Packet) {
         if let Packet::FromProxy {
             from: ProxyId(index),
             at,
@@ -405,5 +419,28 @@ impl Program {
         {
             self.tells(Role::ProxyLeader(index), at.generation);
         }
+    }
+}
+
+/// The network of a node whose program notes what the node learns
+/// ([`Program::hears`]).
+pub struct Hears<N> {
+    inner: N,
+    program: Program,
+}
+
+impl<N: Network> Network for Hears<N> {
+    async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        self.inner.send(to, packet).await
+    }
+
+    async fn receive(&self) -> io::Result<Packet> {
+        let packet = self.inner.receive().await?;
+        self.program.received(&packet);
+        Ok(packet)
+    }
+
+    fn host(&self, address: &Address) -> String {
+        self.inner.host(address)
     }
 }

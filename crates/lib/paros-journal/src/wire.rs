@@ -176,13 +176,14 @@ pub enum Packet {
     FromProxy {
         /// The sender.
         from: ProxyId,
+        /// The message of the core.
+        message: Message,
         /// Where the sender runs. An acceptor answers there, as the
         /// acceptor of the paper answers the sender of its message: its own
         /// list may still name the machine that this proxy leader replaced
-        /// (#2286 (replace dead roles)).
+        /// (#2286 (replace dead roles)). The last field: a reader that does
+        /// not know it decodes the message all the same.
         at: Place,
-        /// The message of the core.
-        message: Message,
     },
 }
 
