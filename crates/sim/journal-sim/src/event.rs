@@ -490,8 +490,9 @@ pub enum Event {
     /// them. The workload records it once, before its first call. A stream
     /// without it has no replica tier.
     Replicas(Vec<crate::topology::TaskId>),
-    /// The store of a replica of the tier opened, or a batch is durable on it,
-    /// and what it holds changed.
+    /// A replica of the tier starts, and holds nothing until its store opens;
+    /// or its store opened; or a batch is durable on it, and what it holds
+    /// changed.
     ReplicaHolds {
         /// The replica.
         replica: crate::topology::TaskId,
