@@ -20,9 +20,9 @@ use paros_journal::{measured, numbers};
 use paros_journal_moonpool::Traffic;
 use paros_metrics::{Counter, Definition, Gauge, Held, Metrics, Unit, UpDown};
 use paros_protocol::{
-    CatalogRequest, CellControllerRequest, CreateReply, FormReply, FormationRequest, HealthReply,
-    IdentifyReply, ListReply, MachinesReply, MapReply, OpenReply, PlanReply, RegisterReply,
-    ReportReply, Status, WhereReply,
+    BeatReply, CatalogRequest, CellControllerRequest, CreateReply, FormReply, FormationRequest,
+    HealthReply, IdentifyReply, ListReply, MachinesReply, MapReply, OpenReply, PlanReply,
+    RegisterReply, ReportReply, Status, WhereReply,
 };
 
 use crate::events::Ended;
@@ -318,6 +318,7 @@ macro_rules! ends_with_its_status {
 }
 
 ends_with_its_status!(
+    BeatReply,
     CreateReply,
     FormReply,
     HealthReply,

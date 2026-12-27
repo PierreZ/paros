@@ -6,6 +6,7 @@ crate has no rule and depends on no other crate of paros.
 | Service | Where | Calls |
 |---|---|---|
 | `WhereIs` | a fixed endpoint, on every machine | where the others are |
+| `Beat` | a fixed endpoint, on every machine | which candidates of the election are alive |
 | `Catalog` | every machine | `open`, `list`, `list_namespaces`, `list_tenants`, `plan`, `report`, `machines` |
 | `Formation` | every machine | `identify`, `form` |
 | `CellController` | the machine of the controller | `create_tenant`, `create_namespace`, `create`, `register`, `health` |

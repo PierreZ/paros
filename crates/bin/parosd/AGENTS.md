@@ -28,6 +28,8 @@ paros-client, because a machine finds the controller as a client does.
   was sent. `src/controller/register.rs` → what a registration checks first.
   `src/controller/seats.rs` → the seats of a lost machine.
   `src/controller/compact.rs` → the checkpoint and the truncate.
+- `src/register.rs` → the register of the election, in memory, beside the loop that waits
+  for the disk.
 - `src/journal.rs` → `open`, for the reader, the controller and the election.
 - `src/tasks.rs` → one future for each task. `src/watch.rs` → `Watch`, the
   place where a simulation sees the ports of each task, the journals of the

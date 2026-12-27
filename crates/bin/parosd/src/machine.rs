@@ -45,6 +45,9 @@
 //! (`candidate`), because that loop waits for the disk: a slow check of the
 //! manifest or a slow new store must not cost the candidate its lease.
 //!
+//! **The register.** Every machine that has the plan answers the beats of the
+//! candidates from its memory (`src/register.rs`), also beside that loop.
+//!
 //! **Nothing stops a task.** A read of the control journal that fails changes
 //! nothing: the machine keeps the state that it has, and reads again
 //! (`src/follow.rs`).
@@ -95,7 +98,7 @@ use crate::metrics::{self, BEATS};
 use crate::place::Maps;
 use crate::tasks::{Job, Runner};
 use crate::watch::Watch;
-use crate::{answer, copies, join};
+use crate::{answer, copies, join, register};
 
 /// How a machine runs.
 #[derive(Clone, Debug)]
@@ -336,11 +339,13 @@ async fn life<P: RpcProviders, W: Watch>(
         )
         .fuse()
     );
+    let register = pin!(register::run(&on).fuse());
     let (mut driver, mut tasks, mut candidate) = (driver, tasks, candidate);
-    let (mut served, mut sampled) = (served, sampled);
+    let (mut register, mut served, mut sampled) = (register, served, sampled);
     futures::select_biased! {
         error = driver => Err(MachineError::Failed(error)),
         error = tasks => Err(error),
+        error = register => Err(error),
         error = candidate => Err(error),
         ended = served => ended,
         never = sampled => match never {},
