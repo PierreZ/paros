@@ -156,7 +156,7 @@ impl Writer<'_> {
                     }
                     end != End::Unknown
                 }
-                Move::Claim => self.claim().await?,
+                Move::Claim => self.claim(clients).await?,
                 Move::Release => {
                     self.release_any().await?;
                     true
@@ -281,7 +281,7 @@ impl Writer<'_> {
 
     /// Claims the journal and writes alone. `false` when this client leaves and does
     /// not release it.
-    async fn claim(&mut self) -> SimulationResult<bool> {
+    async fn claim(&mut self, clients: usize) -> SimulationResult<bool> {
         let chain = self.chain.clone();
         let takes = chain.ledger.takes();
         if chain.breaks(Break::ClaimsWithOneId) {
@@ -303,6 +303,8 @@ impl Writer<'_> {
         let mut next = view.next_seq;
         let random = chain.ctx.random();
         for _ in 0..random.random_range(0..ALONE + 1) {
+            // So the others have the time to be refused, and to end this claim.
+            self.rests(clients).await?;
             let count = random.random_range(1..BLOCKS + 1);
             let records = self.new_blocks(count);
             let values = records.iter().cloned().map(Value::from).collect();
