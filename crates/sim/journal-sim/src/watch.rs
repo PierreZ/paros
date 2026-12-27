@@ -37,22 +37,20 @@ pub const SEEDS_FILE: &str = "JOURNAL_SIM_SEEDS_FILE";
 /// Prints `line`, and adds it to the file of [`SEEDS_FILE`].
 fn say(line: &str) {
     eprintln!("{line}");
-    keep(line);
+    keep(line).expect("the file of the seeds takes a line");
 }
 
-fn keep(line: &str) {
+fn keep(line: &str) -> std::io::Result<()> {
     let Some(path) = std::env::var_os(SEEDS_FILE) else {
-        return;
+        return Ok(());
     };
     // Many tests write here at once: one write for the whole line keeps the
     // lines apart.
     let mut file = std::fs::File::options()
         .append(true)
         .create(true)
-        .open(path)
-        .expect("the file of the seeds opens");
+        .open(path)?;
     file.write_all(format!("{line}\n").as_bytes())
-        .expect("the file of the seeds takes a line");
 }
 
 /// The seeds that a campaign runs now.
@@ -120,7 +118,8 @@ impl Watch {
                 // Not `eprintln!`: the harness of `cargo test` keeps that for
                 // the end of the test, which does not come.
                 let _ = writeln!(std::io::stderr(), "{line}");
-                keep(&line);
+                // The program ends also when a write fails.
+                let _ = keep(&line);
                 std::process::exit(1);
             }
         }
@@ -141,13 +140,14 @@ impl Watch {
                 || "its workload never started".to_owned(),
                 Registry::last_of_all,
             );
-            let replay = if self.in_waves {
-                "replay-waves"
+            // Other campaigns have a command each, which the watch cannot know.
+            let waves = if self.in_waves {
+                " (nightly replay-waves)"
             } else {
-                "replay"
+                ""
             };
             Some(format!(
-                "journal-sim red seed: {} {}: it did not end in {:?} (nightly {replay}): {last}",
+                "journal-sim red seed: {} {}: it did not end in {:?}{waves}: {last}",
                 self.level, running.seed, self.limit,
             ))
         })

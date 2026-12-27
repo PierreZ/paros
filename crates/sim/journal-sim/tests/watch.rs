@@ -66,9 +66,7 @@ fn a_seed_that_never_ends_is_red_and_has_a_name() {
         })
         .expect("the line of the start names the seed");
     assert!(!text.contains(&format!("seed {seed} ended")), "{text}");
-    let red = format!(
-        "journal-sim red seed: calm {seed}: it did not end in 20s (nightly replay): the last of "
-    );
+    let red = format!("journal-sim red seed: calm {seed}: it did not end in 20s: the last of ");
     let red = text.lines().find(|line| line.starts_with(&red));
     let red = red.unwrap_or_else(|| panic!("no red line names the seed: {text}"));
     assert!(red.contains(" is event "), "no last event: {red}");
