@@ -132,12 +132,12 @@ crash. A batch that fails stops the task, and its process starts again from what
 
 A disk is full for a node when a vote does not fit in the space that its files already hold.
 The node then stops at each vote and starts again. A promise still fits, because it writes over
-the metainfo. One full disk
-costs one copy, and the journal goes on. When fewer nodes than a Phase-2 quorum have room, the
-journal stops: a truncate is a chosen command, so it needs votes too, and each new leader first
-proposes again the writes that were in flight. Only room that comes from outside the journal ends
-that state today ([#2292 (full disks and the truncate)](https://github.com/PierreZ/paros/issues/2292)).
-No record is lost.
+the metainfo. One full disk costs one copy, and the journal goes on. When fewer nodes than a
+Phase-2 quorum have room, the journal stops: a truncate is a chosen command, so it needs votes
+too, and each new leader first proposes again the writes that were in flight. Only room that
+comes from outside the journal ends that state today
+([#2292 (full disks and the truncate)](https://github.com/PierreZ/paros/issues/2292)). No record
+is lost.
 
 A slow disk should not cost the leadership. A node of paros-journal is one task: it waits for its
 disk before it sends, so one call that outlasts the election timeout would depose a leader that
@@ -223,7 +223,7 @@ etcd-raft's.
 - [Multi-Paxos log](multi-paxos-log.md): one durable write per acceptor per command.
 - [Catch-up](catch-up.md): how a lost relaxed chosen index heals.
 - [Corrupted storage recovery](corrupted-storage-recovery.md): torn tails, faulty records and
-  quarantine.
+  failed writes.
 - [Boot safety](boot-safety.md): the format marker lands before the first promise.
 
 ## 12. Sources
