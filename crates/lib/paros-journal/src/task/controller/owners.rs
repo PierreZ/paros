@@ -950,6 +950,35 @@ fn an_owner_whose_stop_meets_a_member_that_moved_on_tells_the_later_set() {
     }
 }
 
+/// The handover from {0, 1, 2} to {1, 2, 3} chose its set, 1 and 3 serve it,
+/// and 2 holds its bootstrap and missed the `Chosen`. The owner stopped, and
+/// 0 and 1 are lost. The stop of {0, 1, 2} never closes, and its only member
+/// left serves nothing: only the feedback of 3, which was never a member of
+/// {0, 1, 2}, says that {1, 2, 3} is chosen. The next owner tells 2 that set,
+/// and then a majority serves it.
+#[test]
+fn an_owner_whose_stop_meets_no_member_that_moved_on_tells_the_set_a_new_member_serves() {
+    let config = journal();
+    let mut world = World::recorded(&config);
+    world.lose = |to, packet| to.0 == "mm-2" && is_chosen(packet);
+    world.boot(100, 1);
+    world.run(100, &first_set(), [1, 2, 3]);
+    while world.deliver(false) {}
+    world.stop(100);
+    let serves = |world: &World<'_>, member| {
+        let feedback = world.matchmakers[&MatchmakerId(member)].feedback();
+        feedback.active && feedback.set.generation == MatchmakerGeneration(1)
+    };
+    assert!(serves(&world, 1) && serves(&world, 3), "1 and 3 serve it");
+    assert!(!serves(&world, 2), "2 missed it");
+    world.down.extend([0, 1].map(MatchmakerId));
+    world.boot(101, 1_000);
+    world.run(101, &first_set(), [1, 2, 3]);
+    world.lose = |_, _| false;
+    world.settle(0);
+    assert!(serves(&world, 2), "the owner tells 2 the set that 3 serves");
+}
+
 /// Matchmaker 2 missed the `Chosen` of {1, 2, 3}, and holds only the
 /// bootstrap of that set. The next handover chose {1, 2, 4}, only 1 serves
 /// it, and 4 is lost. The stop of {1, 2, 3} needs 2 and 3, so the owner

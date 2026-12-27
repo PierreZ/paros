@@ -702,6 +702,10 @@ pub const MUST_REACH: &[Must] = &[
         "a stop that meets a member of the chosen set tells the other members of that set",
     ),
     mark(
+        "paros-journal: handover: a stop tells the set of a new member",
+        "a stop tells the chosen set that only the feedback of a member shows",
+    ),
+    mark(
         "paros-journal: handover: a frozen gc answer waits",
         "a node whose gc meets a frozen set waits for the controller",
     ),
