@@ -2,7 +2,9 @@
 //!
 //! A machine takes no order. It keeps a [`Manifest`] on its disk, folds
 //! the control journal, and starts what [`work`] names and it does not run
-//! yet. A task that started once stays: nothing here stops a task.
+//! yet. A task with a store that started once stays. A helper or a controller of a
+//! journal that `work` does not name any more has another machine now
+//! ([`Command::Replace`](super::Command::Replace)): the machine stops it.
 //!
 //! For each task of [`work`] that does not run, the machine does this, in
 //! this order:
@@ -18,7 +20,7 @@
 //!    machine at the address of this one carried it, and the task keeps
 //!    nothing on disk. When the cell gives its seat to this machine, the
 //!    answer becomes [`Start::First`]: the machine then writes the task in the
-//!    manifest, and leaves the one that runs as it is.
+//!    manifest, and runs it again with the new generation of its place.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -279,16 +281,19 @@ impl Manifest {
     }
 
     /// The descriptions that the machine must write, [`Entry::Seats`], once it
-    /// read `cell`: the ones that grew of the journals that it carries, and of
+    /// read `cell`: the newer ones of the journals that it carries, and of
     /// the two journals of the cell. Without them, a machine that restarts
     /// after each first machine was replaced knows only lost tasks.
     #[must_use]
-    pub fn news(&self, cell: &Cell) -> Vec<Description> {
+    pub fn news(&self, cell: &Cell) -> Vec<News> {
         let known = self.newest(None);
         let grew = cell.bookings().filter_map(|booking| {
             let held = known.get(&key(booking))?;
             let journal = cell.describe(booking);
-            journal.is_newer(held).then_some(journal)
+            journal.is_newer(held).then(|| News {
+                before: held.clone(),
+                now: journal,
+            })
         });
         grew.collect()
     }
@@ -367,6 +372,51 @@ impl Manifest {
     }
 }
 
+/// A journal that changed ([`Manifest::news`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct News {
+    /// The description that the disk of the machine has.
+    pub before: Description,
+    /// The one of the cell.
+    pub now: Description,
+}
+
+impl News {
+    /// The controllers that the journal does not have any more: another machine has
+    /// their place, under another id. They never run again.
+    pub fn left(&self) -> impl Iterator<Item = Task> + '_ {
+        let now = &self.now.booking().controllers;
+        let before = self.before.booking().controllers.keys();
+        let left = before.filter(|id| !now.contains_key(id));
+        left.map(|id| task(&self.now, Role::Controller(*id)))
+    }
+}
+
+/// Whether the task `role` of `journal`, which the machine of `manifest` runs with
+/// `generation` of its place, runs on. `journal` is a newer description than the
+/// one that it started with.
+///
+/// Only a task that keeps nothing on disk stops. A helper stops when its place is at
+/// another address, or has another generation: a task reads its generation at its
+/// start, so the machine then runs it again.
+#[must_use]
+pub fn runs_on(manifest: &Manifest, journal: &Description, role: Role, generation: u64) -> bool {
+    match role {
+        Role::Node(_) | Role::Matchmaker(_) | Role::Replica(_) => true,
+        Role::Controller(id) => {
+            let on = journal.booking().controllers.get(&id);
+            on == Some(&manifest.machine)
+        }
+        Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
+            let mut holders = journal.booking().holders();
+            holders.any(|(seat, on, now)| {
+                let is_here = journal.machines()[&on] == manifest.socket;
+                seat.task() == role && now == generation && is_here
+            })
+        }
+    }
+}
+
 /// How a task starts: see the module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
@@ -404,12 +454,10 @@ impl Work {
 /// `cell` is the fold of the control journal, or `None` when the machine
 /// did not read it yet: the machine then runs what its own disk names, so
 /// a cell that restarts as a whole comes back. A task that the manifest
-/// names is always in the answer. Each task has the newest description of its
-/// journal: only the pool of a journal grows, so a task that starts again runs
-/// the same journal.
-///
-/// A task with an index stays at its address for ever, so an old `cell` names
-/// no address that a newer one takes back.
+/// names is always in the answer, unless it keeps nothing on disk and the newest
+/// description gives it to another machine. Each task has the newest description of
+/// its journal: a journal keeps its quorum system and its first members, so a task
+/// that starts again runs the same journal.
 #[must_use]
 pub fn work(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Work> {
     let newest = manifest.newest(cell);
@@ -429,8 +477,8 @@ pub fn work(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Work> {
             work.insert(task, Work { journal, start });
         }
         for (seat, machines) in &journal.booking().places {
-            let mut at = machines.iter().map(|on| journal.machines()[on]);
-            if seat.role.keeps_nothing() && at.any(|at| at == manifest.socket) {
+            let here = |on: &MachineId| journal.machines()[on] == manifest.socket;
+            if seat.role.keeps_nothing() && machines.last().is_some_and(here) {
                 work.entry(task(journal, seat.task())).or_insert(Work {
                     journal: journal.clone(),
                     start: Start::Inherited,

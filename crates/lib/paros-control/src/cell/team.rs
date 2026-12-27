@@ -88,7 +88,7 @@ impl Now {
     }
 
     /// The machine in service at the address of `machine`.
-    fn at(&self, machine: MachineId) -> MachineId {
+    pub(super) fn at(&self, machine: MachineId) -> MachineId {
         self.replaces(machine).unwrap_or(machine)
     }
 }
@@ -186,7 +186,7 @@ impl Loads {
     }
 
     /// The machines that answer.
-    fn answering(&self) -> impl Iterator<Item = MachineId> + '_ {
+    pub(super) fn answering(&self) -> impl Iterator<Item = MachineId> + '_ {
         let answering = self.0.iter().filter(|(_, load)| load.answers);
         answering.map(|(machine, _)| *machine)
     }

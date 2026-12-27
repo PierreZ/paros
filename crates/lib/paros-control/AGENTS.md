@@ -19,7 +19,8 @@ paros-journal for `JournalConfig` and its types, never for a task.
   `Birth`), and a record makes each other entry. `restore` refuses a state that
   breaks one of these.
 - `src/cell/placement.rs` → `Booking`, `Seats`, `Fault`, `place`. A booking
-  is never withdrawn. It grows, always at the addresses of its birth:
+  is never withdrawn. Its stores stay at the addresses of its birth, and its helpers
+  and controllers can leave them:
   `check_birth` has the counts of a new one, `check` the ones that hold for ever. The ids of the tasks come from one counter
   of the cell, the ones of the tenants and journals from the caller, at random.
 - `src/cell/shape.rs` → `Shape`, `IndexRole`, `IndexSeat`: the quorum system and the
@@ -28,7 +29,9 @@ paros-journal for `JournalConfig` and its types, never for a task.
 - `src/cell/team.rs` → `TEAMS_PER_MACHINE` and the choice of the team of a new
   journal. A team is read back from the bookings by address, never stored.
 - `src/cell/machine.rs` → `Manifest`, `Task`, `Work`, `work`. `work` never
-  leaves out a task of the manifest.
+  leaves out a task of the manifest that has a store. `runs_on` says which task stops.
+- `src/cell/replace.rs` → `Cell::replace`, which tasks leave a silent machine, and
+  `Free::take`, the one place that chooses the machine that gets one.
 - `src/cell/reign.rs` → `Reign`, `Step`, `Answer`, `Rules`: the rules R1 to R4
   of the controller. The loop of `parosd` does each `Step` and decides nothing.
   Time comes in as a value.

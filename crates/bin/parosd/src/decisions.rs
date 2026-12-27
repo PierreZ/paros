@@ -1,18 +1,21 @@
-//! What the controllers of the journals of this machine decided last. A person
-//! sees it in `parosctl status journal`.
+//! What the controllers of the journals of this machine decided last, and which
+//! helpers do not answer them. A person sees it in `parosctl status journal`, and the
+//! controller of the cell gives a helper to another machine because of it.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use paros_control::cell::{Decided, Task};
-use paros_journal::task::Decision;
+use paros_control::cell::{Decided, IndexSeat, Task};
+use paros_journal::task::{Decision, Silent};
 
 /// The last decision of one controller.
 struct Last {
     decision: Decision,
     /// When the first decision like it came, with no other one since.
     since: Duration,
+    /// The tasks that did not answer at the last beat.
+    silent: BTreeMap<IndexSeat, u64>,
 }
 
 /// The last decision of each controller of a journal that runs here.
@@ -24,16 +27,27 @@ impl Decisions {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The controller `task` made `decision` at `now`.
-    pub(crate) fn take(&self, task: Task, decision: &Decision, now: Duration) {
+    /// The controller `task` made `decision` at `now`, and found `silent`.
+    pub(crate) fn take(&self, task: Task, decision: &Decision, silent: &Silent, now: Duration) {
+        let silent = silent.iter();
+        let silent = silent.filter_map(|(role, generation)| {
+            let seat = IndexSeat::of(*role)?;
+            Some((seat, *generation))
+        });
         let mut all = self.lock();
         let before = all.get(&task);
         let before = before.filter(|last| goes_on(&last.decision, decision));
         let last = Last {
             decision: decision.clone(),
             since: before.map_or(now, |last| last.since),
+            silent: silent.collect(),
         };
         all.insert(task, last);
+    }
+
+    /// The controller `task` stopped, and never decides again.
+    pub(crate) fn forget(&self, task: Task) {
+        self.lock().remove(&task);
     }
 
     /// What each controller decided, at `now`.
@@ -45,6 +59,7 @@ impl Decisions {
                 nodes: last.decision.nodes(),
                 matchmakers: last.decision.matchmakers(),
                 lasts: now.saturating_sub(last.since),
+                silent: last.silent.clone(),
             };
             (*task, decided)
         });
@@ -102,7 +117,7 @@ mod tests {
             (10, lost(&[9])),
             (12, Decision::Steady),
         ] {
-            decisions.take(task, &decision, second(at));
+            decisions.take(task, &decision, &Silent::new(), second(at));
             let decided = decisions.at(second(at + 1)).remove(&task);
             let decided = decided.expect("a decision");
             seen.push((decided.kind, decided.nodes, decided.lasts.as_secs()));

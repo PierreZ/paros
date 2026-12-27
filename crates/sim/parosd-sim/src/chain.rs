@@ -181,7 +181,7 @@ impl Chain {
                         writer.live(moves, clients, is_rival).await
                     }
                 });
-                self.until(end, life).await?;
+                Box::pin(self.until(end, life)).await?;
             }
             Ok(())
         });

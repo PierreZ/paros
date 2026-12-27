@@ -477,6 +477,32 @@ fn a_controller_that_gives_no_seat_turns_red() {
     );
 }
 
+/// The machine that stops at the end keeps its helpers and its controllers of
+/// journals for ever.
+#[test]
+fn a_controller_that_replaces_no_silent_task_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::NeverReplaces,
+        &[
+            "whole: every journal: whole again:",
+            "has no machine that runs",
+        ],
+    );
+}
+
+/// On four machines a journal is short of a node without one of them, so the machine that
+/// stopped comes back with its disk, and starts the tasks that moved.
+#[test]
+fn a_machine_that_keeps_the_tasks_that_moved_turns_red() {
+    turns_red_with(
+        4,
+        Level::Calm,
+        Break::KeepsMovedTasks,
+        &["whole again:", "runs on, and another machine has its place"],
+    );
+}
+
 #[test]
 fn a_controller_that_books_no_journal_turns_red() {
     turns_red(Level::Calm, Break::NeverBooks, &["whole: a new journal: "]);

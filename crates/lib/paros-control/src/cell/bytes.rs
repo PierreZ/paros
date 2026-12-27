@@ -155,6 +155,15 @@ impl Writer {
             self.index_seat(*seat);
         }
     }
+
+    /// The new machine of each task with an index, in order.
+    pub(crate) fn new_places(&mut self, places: &BTreeMap<IndexSeat, MachineId>) {
+        self.count(places.len());
+        for (seat, on) in places {
+            self.index_seat(*seat);
+            self.u64(on.0);
+        }
+    }
 }
 
 pub(crate) struct Reader<'a>(&'a [u8]);
@@ -336,6 +345,23 @@ impl<'a> Reader<'a> {
             seats.insert(seat);
         }
         Some(seats)
+    }
+
+    /// The new machine of each task with an index. A repeated task, or one out
+    /// of order, is no value.
+    pub(crate) fn new_places(&mut self) -> Option<BTreeMap<IndexSeat, MachineId>> {
+        let mut places = BTreeMap::new();
+        for _ in 0..self.u32()? {
+            let (seat, on) = (self.index_seat()?, MachineId(self.u64()?));
+            if places
+                .last_key_value()
+                .is_some_and(|(last, _)| *last >= seat)
+            {
+                return None;
+            }
+            places.insert(seat, on);
+        }
+        Some(places)
     }
 
     /// The machines of the tasks with an index, in the order of the tasks.

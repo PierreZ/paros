@@ -25,8 +25,10 @@ use super::{Address, JournalConfig};
 /// and every one learned since. It only grows: a task never changes its
 /// address, and the first address known for a task stays. It also knows
 /// where each replica of the tier is ([`JournalConfig::replicas`]), a list
-/// that never changes, and where each controller is
-/// ([`JournalConfig::controllers`]), a list that never changes either.
+/// that never changes, and where each controller was when the task started
+/// ([`JournalConfig::controllers`]). A controller that moves to another machine
+/// gets a new id, and this book does not learn it (L36 of
+/// `docs/design/known-limits.md`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AddressBook {
     nodes: BTreeMap<NodeId, Address>,
@@ -67,8 +69,8 @@ impl AddressBook {
 
     /// Whom a task that hears no node asks where the members are: every
     /// known matchmaker, then every controller. Each known matchmaker may be
-    /// lost for good, as each known node may. A controller that restarts keeps
-    /// its address, and passes on what the live matchmakers told it.
+    /// lost for good, as each known node may. A controller that restarts on its
+    /// machine keeps its address, and passes on what the live matchmakers told it.
     #[must_use]
     pub fn guides(&self) -> Vec<Address> {
         let matchmakers = self.matchmakers.values();

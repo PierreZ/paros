@@ -13,9 +13,12 @@
 //! of the journal. They never pass through the cell.
 
 use std::fmt;
+use std::io;
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use futures::future::{self, Either};
 use moonpool_core::{LocalProviders, RandomProvider};
 use moonpool_rpc::{RpcConfig, RpcHandle, RpcProviders};
 use paros_consensus::NodeId;
@@ -34,14 +37,46 @@ use paros_protocol::{
 };
 
 use crate::calls::{CallError, Calls, NOT_HERE, NOT_READY, OTHER_CELL, Patience};
+use crate::follower::Follower;
 use crate::init::{Formed, InitError, init};
 use crate::journal::{Journal, Receiving};
 
 /// The handle of a journal on the network of the client.
 pub type JournalHandle<P> = Handle<RpcNetwork<P>, MoonpoolClock<<P as LocalProviders>::Time>>;
 
-/// What the program runs beside the calls of a [`JournalHandle`].
-pub type JournalReceiver<P> = Receiver<RpcNetwork<P>, MoonpoolClock<<P as LocalProviders>::Time>>;
+/// What the program runs beside the calls of a [`JournalHandle`]: it brings each
+/// answer of the journal to its call, and it learns from the cell where the helpers
+/// of the journal are now.
+pub struct JournalReceiver<P: RpcProviders> {
+    receiver: Receiver<RpcNetwork<P>, MoonpoolClock<<P as LocalProviders>::Time>>,
+    /// None for a handle that knows no name of its journal ([`Client::handle`]).
+    follower: Option<Box<Follower<P>>>,
+}
+
+impl<P: RpcProviders> JournalReceiver<P> {
+    /// Runs until the network of the program stops.
+    pub async fn run(self) -> io::Error {
+        let Some(follower) = self.follower else {
+            return self.receiver.run().await;
+        };
+        match future::select(pin!(self.receiver.run()), Box::pin(follower.run())).await {
+            Either::Left((error, _)) => error,
+            Either::Right((never, _)) => match never {},
+        }
+    }
+}
+
+/// A handle that a program built itself: it stays on the places of its configuration.
+impl<P: RpcProviders> From<Receiver<RpcNetwork<P>, MoonpoolClock<<P as LocalProviders>::Time>>>
+    for JournalReceiver<P>
+{
+    fn from(receiver: Receiver<RpcNetwork<P>, MoonpoolClock<<P as LocalProviders>::Time>>) -> Self {
+        Self {
+            receiver,
+            follower: None,
+        }
+    }
+}
 
 /// One append of a [`JournalHandle`], which the program can wait for again.
 pub(crate) type JournalTicket<P> =
@@ -240,7 +275,8 @@ impl<P: RpcProviders> Client<P> {
         let network = network.map_err(ClientError::Runtime)?;
         let clock = MoonpoolClock(self.calls.providers().time().clone());
         let random = MoonpoolRandom(self.calls.providers().random().clone());
-        Ok(Handle::new(config, me, network, clock, &random))
+        let (handle, receiver) = Handle::new(config, me, network, clock, &random);
+        Ok((handle, receiver.into()))
     }
 
     /// Forms the cell of the machines of this client, which are its first
@@ -517,14 +553,19 @@ impl<'a, P: RpcProviders> Namespace<'a, P> {
         Ok(self.find(name).await?.description)
     }
 
-    async fn find(&self, name: &JournalName) -> Result<Found, ClientError> {
-        let request = OpenRequest {
+    /// The request of `open` for the journal `name`.
+    fn asks(&self, name: &JournalName) -> OpenRequest {
+        OpenRequest {
             tenant: self.path.tenant.to_string(),
             namespace: self.path.namespace.to_string(),
             name: name.to_string(),
             position: self.client.position(),
             ..OpenRequest::default()
-        };
+        }
+    }
+
+    async fn find(&self, name: &JournalName) -> Result<Found, ClientError> {
+        let request = self.asks(name);
         let reply = self.client.calls.catalog(|at| at.open(), &request).await?;
         Ok(Found {
             description: Description::from_bytes(&reply.description).ok_or(ClientError::Version)?,
@@ -572,8 +613,16 @@ impl<'a, P: RpcProviders> Namespace<'a, P> {
         name: &JournalName,
     ) -> Result<((JournalHandle<P>, JournalReceiver<P>), Owner), ClientError> {
         let found = self.find(name).await?;
-        let opened = self.client.handle(found.description.config())?;
-        Ok((opened, found.owner))
+        // The handle and the follower share the places of this configuration.
+        let config = found.description.config();
+        let (handle, mut receiver) = self.client.handle(config.clone())?;
+        receiver.follower = Some(Box::new(Follower {
+            calls: self.client.calls.clone(),
+            request: self.asks(name),
+            known: found.description,
+            config,
+        }));
+        Ok(((handle, receiver), found.owner))
     }
 }
 

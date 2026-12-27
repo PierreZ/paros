@@ -302,6 +302,7 @@ impl LostCaller {
                 namespace: NamespaceName::default().to_string(),
                 name: journal_name().to_string(),
                 position: None,
+                known: None,
             }
         );
         ask!(

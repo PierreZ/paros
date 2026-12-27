@@ -91,7 +91,8 @@ The write and the read work: the four acceptors of the journal are a grid of two
 rows and two columns, and it goes on without any one of them. `status`
 needs two to four seconds when one node is silent, and up to ten with more. Then the
 journal can be `SHORT`: a replica, a proxy leader, a batcher or an unbatcher was on
-that node, and it has no spare. While a replica or an unbatcher is down, about every
+that node. After about 15 seconds the cell gives the last three to other nodes. A replica
+waits for its node. While a replica is down, about every
 second `parosctl journal write` takes half a second more, or one second, and none is
 lost ([#2090](https://github.com/PierreZ/paros/issues/2090)).
 `docker compose start parosd2` brings the node back, and `status cell` says

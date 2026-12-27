@@ -1494,7 +1494,8 @@ async fn wrong_calls(
                 tenant: tenant(),
                 namespace: tenant(),
                 name: tenant(),
-                position: None
+                position: None,
+                known: None
             }
         );
         refused!(

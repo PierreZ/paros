@@ -1,9 +1,10 @@
-//! The tasks of a machine: each one runs beside the others until the
-//! process ends.
+//! The tasks of a machine: each one runs beside the others, until the machine
+//! stops it or the process ends.
 
 use std::pin::pin;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
+use futures::future::{AbortRegistration, Abortable};
 use futures::stream::{FuturesUnordered, StreamExt};
 use moonpool_core::{LocalStorageProvider, LocalTimeProvider};
 use moonpool_rpc::RpcProviders;
@@ -25,6 +26,7 @@ use crate::copies;
 use crate::decisions::Decisions;
 use crate::disk::{format_replica, store_dir};
 use crate::events::Ended;
+use crate::helpers::Helpers;
 use crate::machine::MachineError;
 use crate::metrics::{self, Exact, SLOW_WRITE, TASKS};
 use crate::watch::Watch;
@@ -35,6 +37,9 @@ pub(crate) struct Job {
     pub(crate) journal: Description,
     /// The store of the node is lost with an earlier life of the machine.
     pub(crate) lost: bool,
+    /// Ends the task: the machine does it only to a task that keeps nothing on
+    /// disk.
+    pub(crate) stop: AbortRegistration,
 }
 
 /// What every task of the machine needs.
@@ -48,6 +53,8 @@ pub(crate) struct Runner<'a, P: RpcProviders, S, W> {
     pub(crate) watch: &'a W,
     /// Gets what each controller of a journal decides.
     pub(crate) decisions: &'a Decisions,
+    /// Where the helpers of each journal are.
+    pub(crate) helpers: &'a Helpers,
     /// Gets each task that ended, and why.
     pub(crate) ended: UnboundedSender<(Task, Ended)>,
 }
@@ -59,10 +66,13 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
         loop {
             futures::select_biased! {
                 job = jobs.next() => match job {
-                    Some(job) => running.push(self.one(job)),
+                    Some(job) => {
+                        let (task, stop) = self.one(job);
+                        running.push(Abortable::new(task, stop));
+                    }
                     None => return MachineError::Broken("the machine stopped".to_owned()),
                 },
-                ended = running.select_next_some() => if let Err(error) = ended {
+                ended = running.select_next_some() => if let Ok(Err(error)) = ended {
                     return error;
                 },
             }
@@ -72,13 +82,19 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
     /// Runs one task. It returns when the task has nothing more to do: a
     /// node that retired, or a matchmaker whose store is lost. A replica whose
     /// store is lost runs again.
-    async fn one(&self, job: Job) -> Result<(), MachineError> {
-        let Job {
-            task,
-            journal,
-            lost,
-        } = job;
-        let config = journal.config_of(task.role).expect("a task of its journal");
+    fn one(
+        &self,
+        job: Job,
+    ) -> (
+        impl Future<Output = Result<(), MachineError>>,
+        AbortRegistration,
+    ) {
+        (self.task(job.task, job.journal, job.lost), job.stop)
+    }
+
+    async fn task(&self, task: Task, journal: Description, lost: bool) -> Result<(), MachineError> {
+        let config = self.helpers.config_of(&journal, task.role);
+        let config = config.expect("a task of its journal");
         let me = config.address(task.role).expect("a task of its journal");
         // The next network of a task takes the place of the one before.
         let network = || {
@@ -136,12 +152,14 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 let time = self.providers.time();
                 let observer = Observer {
                     metrics: self.watch.metrics(),
-                    decided: |decision: &_, _: &_| self.decisions.take(task, decision, time.now()),
+                    decided: |decision: &_, silent: &_| {
+                        self.decisions.take(task, decision, silent, time.now());
+                    },
                 };
                 let run = run_controller(&config, id, network()?, clock, random, policy, observer);
                 Ok(Box::pin(run).await?)
             }
-            // These three keep nothing on disk: they end only with the process.
+            // These three keep nothing on disk: only the machine stops them.
             Role::Batcher(index) => {
                 let _runs = runs();
                 Ok(Box::pin(run_batcher(&config, index, network()?, clock)).await?)

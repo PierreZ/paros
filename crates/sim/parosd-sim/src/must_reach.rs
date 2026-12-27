@@ -18,6 +18,7 @@ use crate::load::{IDLE, NO_WINDOW, OF_A_WINDOW, OF_THE_CPU, OF_THE_SPACE};
 use crate::neighbour;
 use crate::numbers::{OF_A_CELL, OF_A_LIFE, OF_A_WAIT, OF_THE_JOURNALS};
 use crate::program::DONE_UNDER_FAULTS;
+use crate::record::MOVED;
 use crate::status::OF_A_STUCK_JOURNAL;
 use crate::whole::Part;
 
@@ -200,6 +201,7 @@ const WANTED: [Wanted; 12] = [
             "late register refused while faults ran",
             "machine with a matchmaker in force held down",
             "cell settled with its machine back",
+            MOVED,
             "register of a machine that left before its new id",
         ],
     },
@@ -227,6 +229,7 @@ const WANTED: [Wanted; 12] = [
             OF_A_STUCK_JOURNAL,
             "machine with a matchmaker in force held down",
             "cell settled with its machine back",
+            MOVED,
             "too few machines for a new journal",
             "journal created when machines came back",
         ],

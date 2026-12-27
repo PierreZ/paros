@@ -158,7 +158,10 @@ fn a_replacement_takes_the_seats_of_the_lost_machine() {
         assert_eq!(before.matchmakers.members, after.matchmakers.members);
         let old: BTreeSet<_> = before.tasks().collect();
         let new: BTreeSet<_> = after.tasks().collect();
-        assert!(old.is_subset(&new));
+        // A helper keeps nothing on disk: only the machine that has it now is there.
+        let helper = |role| IndexSeat::of(role).is_some_and(|seat| seat.role.keeps_nothing());
+        let mut left = old.difference(&new);
+        assert!(left.all(|(role, on)| helper(*role) && *on == MachineId(5)));
         assert!(new.difference(&old).all(|(_, on)| *on == MachineId(50)));
         let [nodes, matchmakers, controllers] = live(&cell, after);
         assert_eq!(
@@ -721,12 +724,12 @@ fn a_machine_keeps_the_newest_description_of_its_journals() {
         seat_all(&mut cell);
     }
     let news = manifest.news(&cell);
-    let grew: BTreeSet<JournalId> = news.iter().map(|one| one.booking().journal).collect();
+    let grew: BTreeSet<JournalId> = news.iter().map(|one| one.now.booking().journal).collect();
     let carries = manifest.tasks().keys().map(|task| task.journal);
     assert_eq!(grew, carries.chain([CONTROL, ELECTION]).collect());
     for journal in news {
-        entries.push(Entry::Seats(journal.clone()));
-        manifest.grew(journal);
+        entries.push(Entry::Seats(journal.now.clone()));
+        manifest.grew(journal.now);
     }
     assert!(manifest.news(&cell).is_empty(), "each one is on the disk");
     // An older description changes nothing.

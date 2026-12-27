@@ -4,8 +4,9 @@
 //! in rounds. The rounds run beside the reign, and only change the [`View`] in
 //! memory. A new reign starts with a new view, which knows nothing.
 //!
-//! The view is for two things: a new journal goes to machines that answer, and
-//! a person sees the cell. Nothing heals because of it.
+//! The view is for three things: a new journal goes to machines that answer, the
+//! helpers and the controllers of a journal leave a machine that does not
+//! (`controller/replace.rs`), and a person sees the cell.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -32,6 +33,8 @@ pub(super) struct Checks {
 /// What the rounds found, and whom the next one asks.
 struct Seen {
     view: View,
+    /// How many rounds ended.
+    rounds: u64,
     in_service: BTreeMap<MachineId, SocketAddr>,
 }
 
@@ -57,6 +60,7 @@ impl Checks {
             None => {
                 *seen = Some(Seen {
                     view: View::new(cell, silent_after),
+                    rounds: 0,
                     in_service,
                 });
             }
@@ -65,7 +69,18 @@ impl Checks {
 
     /// The view now. `None` before the controller read the cell.
     pub(super) fn view(&self) -> Option<View> {
-        self.lock().as_ref().map(|seen| seen.view.clone())
+        self.look(View::clone)
+    }
+
+    /// What `at` gives for the view now. `None` before the controller read the
+    /// cell.
+    pub(super) fn look<T>(&self, at: impl FnOnce(&View) -> T) -> Option<T> {
+        self.lock().as_ref().map(|seen| at(&seen.view))
+    }
+
+    /// How many rounds ended. The view changes with a round, or with the cell.
+    pub(super) fn rounds(&self) -> u64 {
+        self.lock().as_ref().map_or(0, |seen| seen.rounds)
     }
 
     /// The answer to `health`.
@@ -90,6 +105,7 @@ impl Checks {
                     let round = ask(on, machines).await;
                     if let Some(seen) = &mut *self.lock() {
                         seen.view.round(round);
+                        seen.rounds += 1;
                         on.watch.round(&seen.view);
                         counts.round(&seen.view);
                     }

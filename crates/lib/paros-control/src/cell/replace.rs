@@ -1,0 +1,168 @@
+//! Where a task that keeps nothing on disk goes when its machine is silent for
+//! long (#2286 (replace dead roles)).
+//!
+//! A batcher, an unbatcher, a proxy leader and a controller of a journal keep
+//! nothing on disk, so another machine can run them at once. The machine can come
+//! back later: it reads the record ([`Command::Replace`]) and stops them.
+//!
+//! - **Two witnesses for a helper.** A controller of the journal finds the task
+//!   silent ([`Decided::silent`](super::Decided::silent)), and the controller of the
+//!   cell finds the machine silent. A slow machine, or a cut between two machines
+//!   alone, moves nothing.
+//! - **The controller of the cell alone for a controller of a journal.** No other
+//!   task judges it, so its machine must miss more rounds
+//!   ([`CONTROLLER_SILENT_AFTER`]).
+//! - **One record for a journal and a lost machine**, the control journal first,
+//!   then the journal of the election: the others need both.
+//! - The new machine answers, and has no task of the same role in the journal. A
+//!   machine that carries the journal goes first, then the one with the fewest
+//!   tasks. When there is no such machine, the task waits.
+//!
+//! `Free::take` is the one place that chooses a machine for a task here.
+
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
+
+use paros_consensus::NodeId;
+use paros_journal::config::Role;
+
+use super::command::Command;
+use super::health::{Health, View};
+use super::id::MachineId;
+use super::machine::Task;
+use super::placement::Booking;
+use super::shape::IndexSeat;
+use super::state::Cell;
+use super::team::{Loads, Now};
+
+/// A machine loses its controllers of journals after this many rounds with no
+/// answer, one after the other. With a round each second, it is the window in which
+/// a journal calls a helper silent
+/// ([`Tunables::helper_silence`](paros_journal::config::Tunables::helper_silence)).
+pub const CONTROLLER_SILENT_AFTER: u32 = 10;
+
+impl Cell {
+    /// The record that gives the tasks of a silent machine to others, as `view`
+    /// shows the machines: see the module. A machine loses its controllers after
+    /// `rounds` with no answer, [`CONTROLLER_SILENT_AFTER`] in a cell. `None` when
+    /// no task must move, or when no machine is free for one.
+    ///
+    /// The controller writes one, then looks again.
+    #[must_use]
+    pub fn replace(&self, view: &View, rounds: u32) -> Option<Command> {
+        let machines = view.machines().iter();
+        let silent: Vec<(MachineId, bool)> = machines
+            .filter(|(_, seen)| seen.health() == Health::Silent)
+            .map(|(id, seen)| (*id, seen.missed() >= rounds))
+            .collect();
+        if silent.is_empty() {
+            return None;
+        }
+        // Few journals have a task to move, and the loads look at every journal.
+        let (now, loads) = (self.now(), OnceCell::new());
+        let loads = || {
+            loads.get_or_init(|| {
+                let answer = view.machines().keys().map(|id| (*id, view.answers(*id)));
+                Loads::new(answer, self.bookings(), &now)
+            })
+        };
+        let of = |booking| {
+            let mut silent = silent.iter();
+            silent.find_map(|(gone, is_long)| {
+                let tasks = self.tasks_to_move(booking, *gone, *is_long, view);
+                if tasks.is_empty() {
+                    return None;
+                }
+                let mut free = Free {
+                    booking,
+                    loads: loads(),
+                    now: &now,
+                    taken: BTreeMap::new(),
+                };
+                let mut places = BTreeMap::new();
+                let mut controller = None;
+                for role in tasks {
+                    let Some(on) = free.take(role) else {
+                        continue;
+                    };
+                    match (role, IndexSeat::of(role)) {
+                        (Role::Controller(id), _) => controller = Some((id, on)),
+                        (_, Some(seat)) => drop(places.insert(seat, on)),
+                        (_, None) => {}
+                    }
+                }
+                (!places.is_empty() || controller.is_some()).then_some(Command::Replace {
+                    tenant: booking.tenant,
+                    journal: booking.journal,
+                    gone: *gone,
+                    places,
+                    controller,
+                })
+            })
+        };
+        self.bookings().find_map(of)
+    }
+
+    /// The tasks of `booking` that leave the machine `gone`: the helpers that a
+    /// controller of the journal finds silent, and its controller, under a new id,
+    /// when it `is_long` silent.
+    fn tasks_to_move(
+        &self,
+        booking: &Booking,
+        gone: MachineId,
+        is_long: bool,
+        view: &View,
+    ) -> Vec<Role> {
+        let helpers = booking.holders().filter(|(seat, on, generation)| {
+            *on == gone && seat.role.keeps_nothing() && is_silent(booking, view, *seat, *generation)
+        });
+        let runs_one = booking.controllers.values().any(|on| *on == gone);
+        let controller = (is_long && runs_one).then_some(Role::Controller(NodeId(self.next_id)));
+        let helpers = helpers.map(|(seat, ..)| seat.task());
+        helpers.chain(controller).collect()
+    }
+}
+
+/// Whether a controller of the journal of `booking`, on a machine that answers now,
+/// finds the helper `seat` silent at the place of `generation`.
+fn is_silent(booking: &Booking, view: &View, seat: IndexSeat, generation: u64) -> bool {
+    booking.controllers.iter().any(|(id, on)| {
+        let task = Task {
+            tenant: booking.tenant,
+            journal: booking.journal,
+            role: Role::Controller(*id),
+        };
+        let seen = view.machines().get(on);
+        let report = seen.filter(|seen| seen.missed() == 0);
+        let report = report.and_then(|seen| seen.last());
+        let decided = report.and_then(|report| report.decided.get(&task.name()));
+        decided.is_some_and(|decided| decided.silent.get(&seat) == Some(&generation))
+    })
+}
+
+/// The machines that can take a task of one journal.
+struct Free<'a> {
+    booking: &'a Booking,
+    loads: &'a Loads,
+    now: &'a Now,
+    /// How many tasks of the record each machine takes.
+    taken: BTreeMap<MachineId, usize>,
+}
+
+impl Free<'_> {
+    /// The machine for the task `role` of a silent one: see the module. A rule that
+    /// some machines carry only some roles is one more condition here.
+    fn take(&mut self, role: Role) -> Option<MachineId> {
+        let tasks = || self.booking.tasks();
+        let same = tasks().filter(|(other, _)| other.name() == role.name());
+        let has_one: BTreeSet<MachineId> = same.map(|(_, on)| self.now.at(on)).collect();
+        let carries: BTreeSet<MachineId> = tasks().map(|(_, on)| self.now.at(on)).collect();
+        let free = self.loads.answering().filter(|on| !has_one.contains(on));
+        let on = free.min_by_key(|on| {
+            let taken = self.taken.get(on).copied().unwrap_or(0);
+            (!carries.contains(on), self.loads.tasks(*on) + taken, *on)
+        })?;
+        *self.taken.entry(on).or_default() += 1;
+        Some(on)
+    }
+}

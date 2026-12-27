@@ -57,6 +57,8 @@ pub struct Watched {
     judges: Mutex<BTreeMap<Task, (Option<WholeReports>, HeldSlots)>>,
     /// What this start records, and what passes at its ports.
     numbers: Arc<Numbers>,
+    /// The tasks that never stop ([`Break::KeepsMovedTasks`]).
+    kept: Mutex<Vec<Run>>,
 }
 
 /// The stores that a start of a machine opened, by their task: `false`
@@ -93,6 +95,7 @@ impl Watched {
             served_before: record.reigns().served_before(ctx.my_ip()),
             judges: Mutex::default(),
             numbers,
+            kept: Mutex::default(),
         }
     }
 
@@ -325,6 +328,11 @@ impl Watch for Watched {
             self.record.count(INHERITS);
         }
         let run = self.record.runs(task, &self.ctx);
+        if self.planted == Some(Break::KeepsMovedTasks) && diskless(task.role) {
+            self.record.count("planted break");
+            let kept = self.record.runs(task, &self.ctx);
+            self.kept.lock().expect("no panic").push(kept);
+        }
         if self.mute && diskless(task.role) {
             // The run ends here, as the one of a task that returns.
             self.record.count("planted break");

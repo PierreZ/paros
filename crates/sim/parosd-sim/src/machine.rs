@@ -15,6 +15,7 @@ use paros_client::Patience;
 use paros_client::election::Config;
 use paros_control::cell::health::SILENT_AFTER;
 use paros_control::cell::reign::Rules;
+use paros_control::cell::replace::CONTROLLER_SILENT_AFTER;
 use paros_journal::config::Tunables;
 use paros_journal_moonpool::storage::{JournalConfig, clear};
 use parosd::{MachineError, Settings};
@@ -173,6 +174,11 @@ fn settings(ctx: &SimContext, record: &Record, planted: Option<Break>) -> Settin
         silent_after: match planted {
             Some(Break::NeverSilent) => u32::MAX,
             _ => SILENT_AFTER,
+        },
+        // Else a journal gets a third proxy leader when it loses both.
+        replace_after: match planted {
+            Some(Break::NeverReplaces | Break::TwoProxyLeaders) => None,
+            _ => Some(CONTROLLER_SILENT_AFTER),
         },
         ..Settings::new(socket(me), DIR, others)
     }

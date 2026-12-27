@@ -384,6 +384,7 @@ fn a_report_names_each_task_and_the_position_of_the_cell() {
         kind: Kind::Steady,
         nodes: Vec::new(),
         matchmakers: Vec::new(),
+        silent: BTreeMap::new(),
         lasts: Duration::from_secs(3),
     };
     let decided = BTreeMap::from([(one, steady.clone())]);
