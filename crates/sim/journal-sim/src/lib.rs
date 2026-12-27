@@ -47,5 +47,6 @@ pub mod runner;
 pub mod system;
 pub mod topology;
 pub mod under_test;
+pub mod watch;
 pub mod workload;
 pub mod writes;

@@ -729,6 +729,30 @@ impl Registry {
             .clone()
     }
 
+    /// The last event of each journal of a run, for a run that never ends.
+    /// Another thread asks, so it waits for no lock of the run.
+    pub(crate) fn last_of_all(state: &StateHandle) -> String {
+        let last = |registry: &Self| {
+            let events = registry.events.try_lock().ok()?;
+            let Stamped {
+                seq,
+                time_ms,
+                event,
+            } = events.last()?;
+            let event: String = format!("{event:?}").chars().take(300).collect();
+            Some(format!("event {seq} at {time_ms} ms, {event}"))
+        };
+        let registries = Self::registries(state);
+        let Ok(registries) = registries.try_lock() else {
+            return "the run holds its registries".to_owned();
+        };
+        let lines = registries.iter().map(|(journal, registry)| {
+            let last = last(registry).unwrap_or_else(|| "no event to read".to_owned());
+            format!("the last of {journal:?} is {last}")
+        });
+        lines.collect::<Vec<_>>().join("; ")
+    }
+
     fn registries(state: &StateHandle) -> Registries {
         state.get::<Registries>(REGISTRIES).unwrap_or_else(|| {
             let registries = Registries::default();
