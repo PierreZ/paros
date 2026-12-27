@@ -1,6 +1,6 @@
 //! The clients of a journal that everyone writes. Two or three of them append
-//! beside each other, until the last fault. In most of these journals they also
-//! claim it at times:
+//! beside each other until the last fault, and then one goes on. In most of these
+//! journals they also claim it at times:
 //!
 //! - a client appends one to four blocks. After no answer, or after it stopped to
 //!   wait in the middle, it asks for the outcome again ([`Journal::settle`]). A few
@@ -16,14 +16,13 @@
 //! only when another one released or took it. The judges of [`crate::calls`] read
 //! the same calls on the side of the machines.
 
+use std::collections::BTreeSet;
 use std::sync::{MutexGuard, PoisonError};
-
-use paros_client::LeaderUuid;
 
 use super::{
     BLOCKS, Block, Break, CallError, Chain, Digest, Duration, Journal, JournalError, LEAVES_IN,
-    RandomProvider, Seq, SimProviders, SimulationResult, TimeProvider, Value, Writer, failed,
-    known,
+    LeaderUuid, RandomProvider, Seq, SimProviders, SimulationResult, TimeProvider, Value, Writer,
+    failed, known,
 };
 
 /// How many times a client asks for the outcome of one append.
@@ -62,16 +61,29 @@ enum End {
 pub(super) struct Shared {
     /// The appends in flight.
     appends: usize,
-    /// A client released the journal, and no append landed since.
+    /// A client released the journal, and no append sent after that landed since.
     released: bool,
+    /// Each claim whose client knows that it won.
+    claims: BTreeSet<LeaderUuid>,
+}
+
+impl Shared {
+    fn claimed_by(&mut self, writer: LeaderUuid) {
+        self.claims.insert(writer);
+        self.released = false;
+    }
 }
 
 /// An append in flight, until it is dropped.
-struct InFlight(Chain);
+struct InFlight {
+    chain: Chain,
+    /// The journal was released before this append.
+    after_release: bool,
+}
 
 impl Drop for InFlight {
     fn drop(&mut self) {
-        self.0.shared().appends -= 1;
+        self.chain.shared().appends -= 1;
     }
 }
 
@@ -109,7 +121,10 @@ impl Chain {
         if shared.appends > 1 {
             self.record.count("open: two appends at one time");
         }
-        InFlight(self.clone())
+        InFlight {
+            chain: self.clone(),
+            after_release: shared.released,
+        }
     }
 }
 
@@ -200,7 +215,7 @@ impl Writer<'_> {
         let chain = self.chain.clone();
         let records = self.new_blocks(count);
         let values: Vec<Value> = records.iter().cloned().map(Value::from).collect();
-        let _in_flight = chain.begins_append();
+        let in_flight = chain.begins_append();
         let journal = &mut self.journal;
         let first = async {
             // The planted break never uses the request of the append again.
@@ -229,7 +244,7 @@ impl Writer<'_> {
                 ended => {
                     if let Some(at) = known("append", ended)? {
                         chain.ledger.appended(at.0, &records).map_err(failed)?;
-                        self.counts_append(settles > 0);
+                        self.counts_append(settles > 0, in_flight.after_release);
                         return Ok(End::Landed);
                     }
                 }
@@ -251,7 +266,7 @@ impl Writer<'_> {
     }
 
     /// An append landed, and its outcome came with a second question or not.
-    fn counts_append(&self, was_settled: bool) {
+    fn counts_append(&self, was_settled: bool, after_release: bool) {
         let record = &self.chain.record;
         if was_settled {
             record.count("open: an append with no answer settled");
@@ -259,7 +274,7 @@ impl Writer<'_> {
         if record.has_faults() {
             record.count("open: append while the faults run");
         }
-        if std::mem::take(&mut self.chain.shared().released) {
+        if after_release && std::mem::take(&mut self.chain.shared().released) {
             record.count("open: an append after a release");
         }
     }
@@ -283,6 +298,8 @@ impl Writer<'_> {
         drop(takes);
         chain.record.count("open: a client claimed the journal");
         let me = self.journal.writer().expect("it claimed the journal");
+        self.claimed = Some(me);
+        chain.shared().claimed_by(me);
         let mut next = view.next_seq;
         let random = chain.ctx.random();
         for _ in 0..random.random_range(0..ALONE + 1) {
@@ -337,6 +354,8 @@ impl Writer<'_> {
         };
         if let Some(writer) = view.leader
             && self.release(writer).await?
+            && self.claimed != Some(writer)
+            && self.chain.shared().claims.contains(&writer)
         {
             self.chain.record.count("open: released by another client");
         }

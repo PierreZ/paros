@@ -38,7 +38,7 @@ use moonpool_sim::{
     RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider, in_chaos,
 };
 use paros_client::{
-    Client, ClientError, Journal, JournalError, NamespacePath, Patience, Seq, Value,
+    Client, ClientError, Journal, JournalError, LeaderUuid, NamespacePath, Patience, Seq, Value,
 };
 use paros_journal::handle::CallError;
 
@@ -112,6 +112,8 @@ pub(crate) struct Writer<'a> {
     /// The digest after the last block that this client wrote, for a planted
     /// break.
     wrote: Option<Digest>,
+    /// The claim that this client made last, in a journal that everyone writes.
+    claimed: Option<LeaderUuid>,
 }
 
 impl Chain {
@@ -219,6 +221,7 @@ impl Chain {
             place: None,
             sent: None,
             wrote: None,
+            claimed: None,
         };
         match future::select(pin!(work(writer)), pin!(receiving.run())).await {
             Either::Left((ended, _)) => ended.map(Some),
@@ -297,7 +300,11 @@ impl Writer<'_> {
                 "chain: a client lost its place, and no other took it",
             ));
         }
-        self.chain.record.count("chain: a client lost its place");
+        self.chain.record.count(if self.chain.is_open() {
+            "open: a claim ended by another client"
+        } else {
+            "chain: a client lost its place"
+        });
         Ok(())
     }
 
@@ -522,10 +529,12 @@ impl Writer<'_> {
         let read: Vec<Vec<u8>> = read.iter().map(|one| one.as_bytes().to_vec()).collect();
         let judged = chain.ledger.judge_range(&before, from.0..to.0, &read);
         judged.map_err(failed)?;
-        if !chain.is_open() {
+        if chain.is_open() {
+            chain.record.count("open: range read");
+        } else {
             judge(from.0, &read).map_err(failed)?;
+            chain.record.count("chain: range read");
         }
-        chain.record.count("chain: range read");
         Ok(())
     }
 

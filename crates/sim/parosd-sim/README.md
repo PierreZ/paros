@@ -22,7 +22,7 @@ requests again, also after their answer, and leaves some calls just before their
 answer. Each machine reads the control journal
 and runs its tasks.
 
-One to three clients then write one hash chain on each journal, through
+On about three journals of five, one to three clients then write one hash chain, through
 `paros_client::Journal` (`src/chain.rs`). They take the place of the writer from
 each other, read ranges, truncate below the last block, and leave in the middle
 of a write. About half of them have no patience: after one call with
@@ -196,7 +196,8 @@ state.
   from the calls that its machines get and answer): a journal takes a write or a
   truncate of anyone while one program claimed it, or of a writer after its release.
   Or a refusal does not agree with the view that it carries. Or a writer whose lead
-  ended leads again: each claim has a new uuid.
+  ended leads again: each claim has a new uuid. Only a claim that got no answer and
+  that its client made again can win two times, with a release between.
 - **Writers** (`src/calls.rs`, on each created journal): a write or an append lands two
   times or in pieces, lands after its refusal, or lands before a write that was
   acknowledged before it was sent. The clients judge their side too: each
@@ -219,7 +220,7 @@ state.
   journal of the other cell after the faults stop.
 - **Ledger**: a journal gives a record more times than it was sent, gives one
   that nobody sent, or loses an acknowledged one.
-- **Chain**: a block of a created journal does not carry its position, or does
+- **Chain**: a block of a created journal whose clients write a chain does not carry its position, or does
   not link to the block before it. Or a write that ended with "another program
   took the journal" is there, or a client lost its place and no other client
   tried to take it. Or a write with no answer changes its end after a client took
@@ -376,7 +377,7 @@ again and links to the last block that it wrote. `ChainTrustsSilence` is one tha
 takes a write with no answer for one that landed. `AppendsAgain` is one that
 appends the records again after no answer, and `ClaimsWithOneId` one that claims a
 journal with the same uuid each time. `ForgetsTheClaim` is a node that answers an
-append as if nobody had claimed the journal. `RegistersUnasked` writes the
+append, or the refusal of a write, as if nobody had claimed the journal. `RegistersUnasked` writes the
 registration of an id that no machine has. `StopsWithNoFault` is a
 machine that stops as if its disk had failed. `NeverSeats` loses
 each record that gives the seats of a lost machine. `NeverBooks` loses each record

@@ -22,7 +22,7 @@ use crate::program::DONE_UNDER_FAULTS;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 60] = [
+const ALWAYS: [&str; 62] = [
     "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
@@ -35,6 +35,8 @@ const ALWAYS: [&str; 60] = [
     "open: an append refused by a claim",
     "open: an append after a release",
     "open: released by another client",
+    "open: a claim ended by another client",
+    "open: range read",
     "open: a client left and released nothing",
     "cell formed",
     "journal created",
