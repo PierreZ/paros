@@ -1227,8 +1227,8 @@ async fn two_die(
         sleep.await.map_err(failed)?;
         if nth == lost.len() {
             // Now just a majority of the registers is left. A controller that cannot
-            // change them gives its turn up again and again, after a few seconds at most.
-            // On a slow disk a creation needs a controller that stays longer.
+            // change them gives its turn up again and again, often after a few seconds. So
+            // on a slow disk a creation seldom ends in one term.
             machines.lock().writes_wait = Duration::from_secs(5);
         }
         let name = tenant(&format!("after-{nth}"));
