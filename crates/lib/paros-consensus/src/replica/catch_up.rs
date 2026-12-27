@@ -15,7 +15,7 @@ pub(crate) mod serve;
 
 use std::collections::BTreeMap;
 
-use crate::contract::limits::TABLE_ANSWER;
+use crate::contract::limits::{Limits, TABLE_ANSWER};
 use crate::journal::ClientId;
 use crate::journal::state::JournalState;
 use crate::replica::catch_up::serve::answer_pages;
@@ -107,7 +107,7 @@ impl Pages {
     /// as one answer holds ([`answer_pages`]). The count is of the pages
     /// taken, not of the pages since a request: a pull of the beat, to this
     /// peer or to another one, then moves no end.
-    fn take(mut self: Box<Self>, page: EarlyPage) -> (Option<Box<Self>>, Page) {
+    fn take(mut self: Box<Self>, page: EarlyPage, most: usize) -> (Option<Box<Self>>, Page) {
         let (mut page, mut next) = page;
         let mut ended = false;
         loop {
@@ -120,7 +120,7 @@ impl Pages {
                 break;
             }
             self.taken += 1;
-            ended |= self.taken.is_multiple_of(answer_pages(rows));
+            ended |= self.taken.is_multiple_of(answer_pages(rows, most));
             self.next = next;
             let Some(cursor) = next else {
                 return (None, Page::Whole(self.state));
@@ -282,6 +282,29 @@ impl CatchUp {
         self.table.as_ref().and_then(|pages| pages.next)
     }
 
+    /// Whether a page of `rows` rows of the trim point `point`, which starts at
+    /// `start`, begins a push that ends before the page that this learner waits
+    /// for. A push always starts at the first page, so it cannot bring that page
+    /// however often it comes: the learner asks for it. Not twice in one batch.
+    /// Every node of one deployment cuts its table in pages of the same rows
+    /// ([`Limits`]), so the taken pages count
+    /// as the pages of the push.
+    pub(crate) fn push_falls_short(
+        &self,
+        point: Slot,
+        start: Option<ClientId>,
+        rows: usize,
+        limits: &Limits,
+    ) -> bool {
+        !self.asked_in_batch
+            && start.is_none()
+            && self.table.as_ref().is_some_and(|pages| {
+                pages.point == point
+                    && pages.next.is_some()
+                    && pages.taken >= answer_pages(rows, limits.table_answer)
+            })
+    }
+
     /// A page of the client table of the trim point `point`: `state` holds
     /// the rows from `start` on, and `next` is the first client of the next
     /// page.
@@ -297,7 +320,7 @@ impl CatchUp {
     /// moves up): its first page starts the gathering again, and a later page
     /// of it asks for its first page ([`Page::Restart`]). A lower point is
     /// ignored while a peer serves the held one. The only peer at the held
-    /// point can be lost for good, so after `patience` answers of lower
+    /// point can be lost for good, so after [`Limits::table_patience`] answers of lower
     /// points with no page of the held point the learner drops what it holds
     /// and takes the point that its peers serve ([`Page::Restart`]). A
     /// learner that holds no first page takes the first page of any point.
@@ -309,7 +332,7 @@ impl CatchUp {
         state: JournalState,
         start: Option<ClientId>,
         next: Option<ClientId>,
-        patience: u32,
+        limits: &Limits,
     ) -> Page {
         let in_range = state.clients.keys().all(|client| {
             start.is_none_or(|start| *client >= start) && next.is_none_or(|next| *client < next)
@@ -341,7 +364,7 @@ impl CatchUp {
             // as the answer of a peer at a lower point.
             if start.is_none() || start == pages.next {
                 pages.lower += 1;
-                if pages.lower >= patience {
+                if pages.lower >= limits.table_patience {
                     probe!(
                         reachable,
                         "catch-up: a learner gives up a trim point that no peer serves"
@@ -358,7 +381,7 @@ impl CatchUp {
             Some(_) => start == pages.next,
         };
         if is_next && (pages.taken == 0 || pages.state.scalars() == state.scalars()) {
-            let (held, took) = pages.take((state, next));
+            let (held, took) = pages.take((state, next), limits.table_answer);
             self.table = held;
             return took;
         }

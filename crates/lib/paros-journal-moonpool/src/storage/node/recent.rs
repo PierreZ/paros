@@ -18,9 +18,6 @@ use paros_consensus::{Ballot, Slot};
 use super::super::files::{device_failed, read_failed};
 use super::{INTERIM, LEARNED, learned_key, record_of};
 
-/// The bytes on the disk that a load reads at once, one entry at least.
-pub(super) const PART_BYTES: u64 = 1024 * 1024;
-
 /// What a load keeps of the learned log.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Recent {
@@ -37,7 +34,7 @@ pub(super) struct Recent {
 
 impl Recent {
     /// Reads the learned log of `journal` from `floor` on, at most `part` bytes
-    /// of the disk at once ([`PART_BYTES`]). The oldest records
+    /// of the disk at once ([`PART_BYTES`](super::super::files::PART_BYTES)). The oldest records
     /// leave the memory while all of them take more than `limit` bytes, but
     /// none at or above `end`.
     pub(super) async fn load<P: LocalStorageProvider>(

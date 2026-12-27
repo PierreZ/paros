@@ -11,7 +11,7 @@ use paros_consensus::{Ballot, Config, NodeId, Slot, Storage as CoreStorage, Valu
 use paros_journal::ports::{LearnedStorage, Records, Scrub, Scrubbed, Storage};
 
 use super::recent::Recent;
-use super::{NodeImage, NodeRecord, NodeStore, ballot_id, id_ballot, learned_key};
+use super::{NodeImage, NodeRecord, NodeStore, PART_BYTES, ballot_id, id_ballot, learned_key};
 use crate::storage::{MERGE_BUDGET, SCRUB_BUDGET, SCRUB_EVERY, StoreKind, journal_id};
 
 mod full_disk;
@@ -484,6 +484,32 @@ fn a_load_in_parts_misses_no_record() {
     });
 }
 
+/// A load reads the votes in parts: votes that take more bytes than one part
+/// all come back.
+#[test]
+fn a_load_reads_more_votes_than_one_part_holds() {
+    const VOTES: u64 = 30;
+    const BYTES: usize = 100_000;
+    let dir = Dir::new("node-votes-parts");
+    assert!(VOTES * BYTES as u64 > 2 * PART_BYTES);
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let mut reference = MemStorage::new(config());
+        for slot in 0..VOTES {
+            let vote = accept(slot, ballot(1, 1), write(slot, &vec![7; BYTES]));
+            let batch = [vote];
+            store.persist(&batch).await.expect("persist");
+            reference.apply(&batch);
+        }
+        let image = store.load().await.expect("load").expect("a mark");
+        assert_eq!(image.last_slot(), Some(Slot(VOTES - 1)));
+        for slot in (0..VOTES).map(Slot) {
+            assert_eq!(image.accepted(slot), reference.accepted(slot), "{slot:?}");
+        }
+    });
+}
+
 /// A slot that the log misses below the chosen index is no damage of a
 /// record: the window stays at it, so the core sees the hole at its boot.
 #[test]
@@ -555,6 +581,83 @@ fn a_double_fault_of_the_last_batch_refuses_as_damage() {
             JournalConfig::small(),
         );
         let refused = store.load().await.expect_err("a double fault refuses");
+        assert!(crate::storage::is_damage(&refused), "{refused}");
+    });
+}
+
+/// A store that runs, with each record of 5 slots in a batch of its own, whose
+/// record of slot 1 then lost its entry and its hint record.
+async fn lost_under_a_run(dir: &Dir) -> NodeStore<TokioStorageProvider> {
+    let mut store = formatted(dir, JournalConfig::small()).await;
+    store.load().await.expect("load");
+    for slot in 0..5 {
+        let batch = [learn(slot, lost_ballot(slot), write(slot, b"a record"))];
+        store.persist(&batch).await.expect("persist");
+    }
+    assert_eq!(damage_everywhere(dir, &ballot_id(lost_ballot(1))), 2);
+    store
+}
+
+/// A ballot of slot `slot` whose bytes are nowhere else in the store.
+fn lost_ballot(slot: u64) -> Ballot {
+    ballot(0x0123_4567_89ab_cd00 + slot, 2)
+}
+
+/// A record that lost both of its copies while the store runs refuses the
+/// store as damage at the read that needs it, and not only at the next load.
+/// A record beside it still reads.
+#[test]
+fn a_double_fault_under_a_run_refuses_the_read_as_damage() {
+    let dir = Dir::new("node-double-fault-read");
+    run(async {
+        let mut store = lost_under_a_run(&dir).await;
+        let beside = store.recall(&[Slot(0), Slot(2)], u64::MAX).await;
+        assert_eq!(beside.expect("they read").len(), 2);
+        let refused = store.recall(&[Slot(1)], u64::MAX).await;
+        let refused = refused.expect_err("a double fault refuses");
+        assert!(crate::storage::is_damage(&refused), "{refused}");
+        let again = store.load().await.expect_err("the load refuses too");
+        assert!(crate::storage::is_damage(&again), "{again}");
+    });
+}
+
+/// The same for a commit that needs the lost record: a floor that takes a
+/// part of the run of slots where it is.
+#[test]
+fn a_double_fault_under_a_run_refuses_the_commit_as_damage() {
+    let dir = Dir::new("node-double-fault-commit");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        // One batch, so one stretch holds the slots, and more batches close it.
+        let slots = 0..20;
+        let batch: Vec<_> = slots
+            .map(|slot| learn(slot, lost_ballot(slot), write(slot, b"a record")))
+            .collect();
+        store.persist(&batch).await.expect("persist");
+        for slot in 20..25 {
+            let batch = [learn(slot, lost_ballot(slot), write(slot, b"later"))];
+            store.persist(&batch).await.expect("persist");
+        }
+        assert_eq!(damage_everywhere(&dir, &ballot_id(lost_ballot(8))), 2);
+        // Slot 5 is written again: the commit needs what is beside it.
+        let batch = [learn(5, lost_ballot(5), write(5, b"again"))];
+        let refused = store.persist(&batch).await;
+        let refused = refused.expect_err("a double fault refuses");
+        assert!(crate::storage::is_damage(&refused), "{refused}");
+    });
+}
+
+/// The same for the load itself, when the damage lands after the journal
+/// opened: a lost record is no faulty record that a peer heals.
+#[test]
+fn a_double_fault_after_the_open_refuses_the_load_as_damage() {
+    let dir = Dir::new("node-double-fault-load");
+    run(async {
+        let mut store = lost_under_a_run(&dir).await;
+        let (journal, _) = store.open.as_mut().expect("the load opened it");
+        let refused = Recent::load(journal, (Slot(0), Slot(5)), u64::MAX, 1).await;
+        let refused = refused.expect_err("a double fault refuses");
         assert!(crate::storage::is_damage(&refused), "{refused}");
     });
 }

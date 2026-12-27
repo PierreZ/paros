@@ -11,7 +11,7 @@ use paros_consensus::membership::{AcceptorConfig, MatchmakerGeneration, QuorumSy
 use paros_consensus::{Ballot, NodeId};
 use paros_journal::ports::Storage;
 
-use super::MatchmakerStore;
+use super::{MatchmakerStore, PART_BYTES};
 use crate::storage::{is_damage, is_gone, refuses};
 
 struct Dir(PathBuf);
@@ -200,6 +200,30 @@ fn every_write_reads_back_as_the_reference_holds_it() {
         store.load().await.expect("load");
         for batch in &batches {
             store.persist(batch).await.expect("persist");
+        }
+        same_as(&store.load().await.expect("load"), &reference);
+    });
+}
+
+/// A load reads the registrations in parts: more of them than one part holds
+/// all come back.
+#[test]
+fn a_load_reads_more_registrations_than_one_part_holds() {
+    let dir = Dir::new("mm-parts");
+    run(async {
+        let mut store = formatted(&dir).await;
+        store.load().await.expect("load");
+        let mut reference = MemRegistry::formatted();
+        // Ids that take ten bytes each on the disk.
+        let members: Vec<u64> = (0..10_000).map(|n| u64::MAX - n).collect();
+        let batches = 2 * PART_BYTES / (10 * 10_000) + 1;
+        for round in 1..=batches {
+            let write = MatchmakerWriteOp::Register {
+                ballot: ballot(round),
+                registration: registration(&members),
+            };
+            reference.apply(&write);
+            store.persist(&[write]).await.expect("persist");
         }
         same_as(&store.load().await.expect("load"), &reference);
     });

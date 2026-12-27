@@ -13,7 +13,8 @@ use paros_journal::ports::{Scrub, Storage};
 
 use super::files;
 use super::files::{
-    clear, commit, commit_failed, device_failed, gone, open_failed, read_failed, refused,
+    PART_BYTES, clear, commit, commit_failed, device_failed, gone, open_failed, read_failed,
+    refused,
 };
 use super::node::{ballot_id, id_ballot};
 
@@ -160,24 +161,28 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
         let mut registrations = BTreeMap::new();
         let mut positions = BTreeMap::new();
         let mut next = 0;
-        let replayed = journal
-            .replay(.., u64::MAX)
-            .await
-            .map_err(|e| device_failed("the store of a matchmaker does not read", &e, &e))?;
-        for (position, read) in replayed.entries {
-            // A damaged record of a matchmaker loses its state: the store
-            // refuses, and never repairs the record in place.
-            let entry =
-                read.map_err(|e| read_failed("a record of a matchmaker does not read", e))?;
-            if position == SCALARS {
-                scalars = decode(&entry.payload)?;
-            } else {
-                let ballot = id_ballot(&entry.id);
-                let registration: Registration = decode(&entry.payload)?;
-                registrations.insert(ballot, registration);
-                positions.insert(ballot, position);
-                next = position + 1;
+        let mut part = Some(0);
+        while let Some(from) = part {
+            let replayed = journal
+                .replay(from.., PART_BYTES)
+                .await
+                .map_err(|e| device_failed("the store of a matchmaker does not read", &e, &e))?;
+            for (position, read) in replayed.entries {
+                // A damaged record of a matchmaker loses its state: the store
+                // refuses, and never repairs the record in place.
+                let entry =
+                    read.map_err(|e| read_failed("a record of a matchmaker does not read", e))?;
+                if position == SCALARS {
+                    scalars = decode(&entry.payload)?;
+                } else {
+                    let ballot = id_ballot(&entry.id);
+                    let registration: Registration = decode(&entry.payload)?;
+                    registrations.insert(ballot, registration);
+                    positions.insert(ballot, position);
+                    next = position + 1;
+                }
             }
+            part = replayed.next;
         }
         let registry = MemRegistry::new(scalars, registrations);
         self.open = Some(Open {

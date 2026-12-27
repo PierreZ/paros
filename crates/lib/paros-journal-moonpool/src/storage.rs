@@ -61,7 +61,9 @@
 //! key. Every other damage loses the
 //! state of the task: a damaged record of a matchmaker, and any evidence
 //! that moonpool refuses to open on (both copies of a header or of the
-//! metainfo, a lost batch, a hint and its entry both damaged). The store
+//! metainfo, a lost batch, a hint and its entry both damaged). Damage of a
+//! hint and its entry also shows while the store runs, at the read, the commit
+//! or the merge that needs that record. The store
 //! then refuses with an error that [`is_damage`]: the task does not run
 //! again under its id, as on a wiped disk. The store of a matchmaker with no
 //! journal refuses with [`is_gone`], and is lost in the same way to a program

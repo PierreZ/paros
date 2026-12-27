@@ -18,11 +18,11 @@ use serde::{Deserialize, Serialize};
 
 use super::files;
 use super::files::{
-    clear, commit, commit_failed, damaged_keys, device_failed, merge, open_failed, read_failed,
-    refused, scrub,
+    PART_BYTES, clear, commit, commit_failed, damaged_keys, device_failed, merge, open_failed,
+    read_failed, refused, scrub,
 };
 use super::{SCRUB_BUDGET, SCRUB_EVERY};
-use recent::{PART_BYTES, Recent};
+use recent::Recent;
 
 mod recent;
 
@@ -282,6 +282,14 @@ async fn load_sealed<P: LocalStorageProvider>(
                 unread.push(NodeRecord::of(key));
             }
             Err(_) => {}
+        }
+        // Both copies of an entry lost: the store is lost, also when the other
+        // entry gives a base.
+        if let Err(error @ ReadError::DoubleFault { .. }) = read {
+            return Err(read_failed(
+                "the sealed state of a node does not read",
+                error,
+            ));
         }
         if key == SEALED {
             sealed = Some(read);
@@ -825,28 +833,32 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         let sealed = load_sealed(&mut journal, &mut meta).await?;
         let mut log = BTreeMap::new();
         let mut faulty = Vec::new();
-        let votes = journal
-            .replay(meta.first.0..LEARNED, u64::MAX)
-            .await
-            .map_err(|e| device_failed("the log of a node does not read", &e, &e))?;
         let gone = |slot| journal.state(learned_key(Slot(slot))) == State::Empty;
         let floor = meta.learned_first;
         let outrun = sealed.outrun.unwrap_or(floor).0..floor.0;
         let outrun = outrun.into_iter().any(gone);
         let kept = (floor, meta.window_end());
         let learned = Recent::load(&mut journal, kept, self.recent_bytes, PART_BYTES).await?;
-        for (position, read) in votes.entries {
-            let slot = Slot(position);
-            match read {
-                Ok(entry) => {
-                    log.insert(slot, record_of(&entry)?);
-                }
-                // The value is lost and the ballot is not: a faulty vote.
-                Err(ReadError::Damaged { id, .. }) => faulty.push((slot, id_ballot(&id))),
-                Err(failed) => {
-                    return Err(read_failed("a vote of a node does not read", failed));
+        let mut next = Some(meta.first.0);
+        while let Some(from) = next {
+            let votes = journal
+                .replay(from..LEARNED, PART_BYTES)
+                .await
+                .map_err(|e| device_failed("the log of a node does not read", &e, &e))?;
+            for (position, read) in votes.entries {
+                let slot = Slot(position);
+                match read {
+                    Ok(entry) => {
+                        log.insert(slot, record_of(&entry)?);
+                    }
+                    // The value is lost and the ballot is not: a faulty vote.
+                    Err(ReadError::Damaged { id, .. }) => faulty.push((slot, id_ballot(&id))),
+                    Err(failed) => {
+                        return Err(read_failed("a vote of a node does not read", failed));
+                    }
                 }
             }
+            next = votes.next;
         }
         let mut image = NodeImage {
             meta,
@@ -1097,8 +1109,9 @@ impl<P: LocalStorageProvider> LearnedStorage for NodeStore<P> {
             let record = match journal.read(learned_key(*slot)).await {
                 Ok(entry) => record_of(&entry)?,
                 Err(error) => {
-                    // No later scrub reports the record again. The next load
-                    // does, and the core learns the slot from a peer.
+                    // No later scrub reports a damaged record again. The next
+                    // load does, and the core learns the slot from a peer. With
+                    // both copies of the record lost, the store is lost.
                     self.open = None;
                     let what = "an old learned record of a node does not read";
                     return Err(match error {

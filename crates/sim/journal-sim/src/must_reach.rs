@@ -702,6 +702,10 @@ pub const MUST_REACH: &[Must] = &[
         "a stop that meets a member of the chosen set tells the other members of that set",
     ),
     mark(
+        "paros-journal: handover: a stop tells the set in a feedback",
+        "a stop tells the chosen set that a feedback shows, before a refusal names it",
+    ),
+    mark(
         "paros-journal: handover: a frozen gc answer waits",
         "a node whose gc meets a frozen set waits for the controller",
     ),
@@ -978,6 +982,10 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "journal-sim: a node store refused on damage",
         "rot that the fault engine allowed loses a node's state, and the journal heals onto a spare",
+    ),
+    mark(
+        "journal-sim: a read or a commit of a store refuses on damage",
+        "a record of a store that runs loses its entry and its hint record: the read or the commit that needs it refuses the store, before any load",
     ),
     mark(
         "journal-sim: a node boots with a faulty record",

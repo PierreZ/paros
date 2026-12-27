@@ -130,7 +130,8 @@ where
     async fn persist(&mut self, writes: &[MatchmakerWriteOp]) -> io::Result<()> {
         self.recorder
             .matchmaker_persists(writes.iter().map(translate::matchmaker_write).collect());
-        self.inner.persist(writes).await?;
+        let persisted = self.inner.persist(writes).await;
+        self.agreement.judge_running(persisted)?;
         self.recorder.matchmaker_persisted();
         for write in writes {
             match write {
@@ -272,7 +273,8 @@ where
     async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
         self.recorder
             .persists(writes.iter().filter_map(translate::node_write).collect());
-        self.inner.persist(writes).await?;
+        let persisted = self.inner.persist(writes).await;
+        self.agreement.judge_running(persisted)?;
         self.recorder.persisted();
         self.whole.persisted(writes);
         self.held.persisted(writes);
@@ -357,7 +359,7 @@ where
         );
         let records = self.inner.recall(slots, max_bytes).await;
         assert_sometimes!(records.is_err(), "journal-sim: an old record does not read");
-        self.agreement.judge(records)
+        self.agreement.judge_running(records)
     }
 }
 
