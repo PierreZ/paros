@@ -11,30 +11,45 @@
 //! So a server answers one learner at one trim point until the learner needs a
 //! slot at or past that point. It keeps the journal state there when its floor
 //! moves on. The learner jumps, and asks again from the point: the next one is
-//! nearer to the floor. The state at a point never changes, so an old point is
+//! the floor of that moment. So its watermark rises, also while the clients
+//! truncate faster than it follows. The state at a point never changes, so an old point is
 //! as safe as the floor.
 //!
 //! The cost is one more journal state (its scalars and its client table) for
-//! each held point below the floor: at most one for each learner, and none
-//! while no learner gathers. A learner that asks nothing for [`HOLD_TICKS`]
-//! ticks loses its point.
+//! each held point below the floor: at most one for each learner, for
+//! [`HELD_LEARNERS`] learners at most.
+//!
+//! A hold ends when the learner does not advance through the table for
+//! [`HOLD_TICKS`] ticks: it stopped, it jumped, or it gathers the point of
+//! another server. The last case needs this end even while the learner asks:
+//! servers that each hold another point for one learner, for ever, can send it
+//! from point to point with no table whole. Their floors can be equal by then,
+//! and without the holds they answer alike.
 
 use std::collections::BTreeMap;
 
+use crate::journal::ClientId;
 use crate::journal::state::JournalState;
 use crate::types::{NodeId, Slot};
 
-/// The ticks that a server holds a trim point for a learner that asks nothing.
-/// A learner that is behind asks at each beat, so this is far above the time
-/// that a slow disk holds it back, and a learner that stopped does not keep a
-/// client table in memory for long.
+/// The ticks that a server holds a trim point for a learner that asks for no
+/// later page of it. A learner that is behind asks at each beat, so this is far
+/// above the time that a slow disk holds it back, and a learner that stopped
+/// does not keep a client table in memory for long.
 pub(crate) const HOLD_TICKS: u32 = 200;
+
+/// The most learners that a server holds a trim point for at once. It answers
+/// one more at its floor.
+pub(crate) const HELD_LEARNERS: usize = 64;
 
 /// The trim point that one learner gathers.
 #[derive(Clone, Copy, Debug)]
 struct Hold {
     point: Slot,
-    /// The ticks since the learner was answered last.
+    /// The furthest page that the learner asked for: its first client, `None`
+    /// for the first page.
+    cursor: Option<ClientId>,
+    /// The ticks since the learner asked for a page further than all before.
     idle: u32,
 }
 
@@ -62,11 +77,27 @@ impl HeldPoints {
         Some((point, state))
     }
 
-    /// `learner` was answered at `point`, with more pages to come or with the
-    /// last of several: the point stays for it.
-    pub(crate) fn hold(&mut self, learner: NodeId, point: Slot) {
-        self.learners.insert(learner, Hold { point, idle: 0 });
+    /// `learner` was answered at `point` with the pages from `cursor`, and
+    /// needs more than one answer for the table: the point stays for it.
+    pub(crate) fn hold(&mut self, learner: NodeId, point: Slot, cursor: Option<ClientId>) {
+        let kept = self.learners.get(&learner);
+        if kept.is_none() && self.learners.len() >= HELD_LEARNERS {
+            return;
+        }
+        if kept.is_some_and(|hold| hold.point == point && cursor <= hold.cursor) {
+            return;
+        }
+        let hold = Hold {
+            point,
+            cursor,
+            idle: 0,
+        };
+        self.learners.insert(learner, hold);
         self.drop_unused();
+        assert!(
+            self.learners.len() <= HELD_LEARNERS,
+            "the held trim points are bounded"
+        );
     }
 
     /// The floor moves from `floor`, where the journal state is `base`.

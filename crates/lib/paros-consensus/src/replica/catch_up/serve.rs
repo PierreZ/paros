@@ -102,7 +102,7 @@ pub(crate) fn serve(
         // One answer that brings the whole table needs no second one.
         let whole = table_from.is_none() && pages.last().is_some_and(|page| page.next.is_none());
         if !whole {
-            replica.hold_point(to, point);
+            replica.hold_point(to, point, table_from);
         }
         return Some(Served::Trimmed { point, pages });
     }

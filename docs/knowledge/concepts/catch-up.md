@@ -113,8 +113,9 @@ leadership (the `on_heartbeat` comment).
   each time, for ever when the clients truncate faster than the table crosses. So a server holds
   the trim point that it answered a learner with (`HeldPoints`), and the journal state there, until
   the learner needs a slot at or past that point. The learner jumps to it, then asks for the next
-  one, which is nearer to the floor. A learner that asks nothing for `HOLD_TICKS` (200) ticks loses
-  its point.
+  one, the floor of that moment, so its watermark rises. A learner that asks for no later page for
+  `HOLD_TICKS` (200) ticks loses its point. This also ends the case where each peer holds another
+  point for one learner, and the learner goes from one to the other with no table whole.
 - **A stalled pull.** If the pulls at one chosen index outlast one election timeout (at least
   `PULL_FALLBACK_BEATS` = 3 beats), the follower broadcasts the request to the whole pool, and any
   holder serves it (#641, commit `c1df74f`).
@@ -173,7 +174,7 @@ Phase-1 answers stay what they were (`"a trim-point jump never moves the promise
 - A trim-point jump costs one message and no bytes: the journal state is a small fold (paros
   runs no application, #186), not a snapshot of user data.
 - While a learner gathers a client table of several answers, its server can keep one more journal
-  state in memory: at most one for each such learner.
+  state in memory: at most one for each such learner, for 64 learners at most (`HELD_LEARNERS`).
 - At most one request for the next slots is in flight between two beats: only the end of the newest
   answer asks again, and a beat pulls only when no answer comes, at most once in one batch. That pull
 heals a lost request.

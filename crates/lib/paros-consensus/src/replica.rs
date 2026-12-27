@@ -796,13 +796,13 @@ impl Replica {
     }
 
     /// Hold the trim point `point` for `learner`, which gathers it in several
-    /// answers.
-    pub(crate) fn hold_point(&mut self, learner: NodeId, point: Slot) {
-        self.held_points.hold(learner, point);
+    /// answers and asked for the pages from `cursor`.
+    pub(crate) fn hold_point(&mut self, learner: NodeId, point: Slot, cursor: Option<ClientId>) {
+        self.held_points.hold(learner, point, cursor);
     }
 
-    /// One tick of the deployment: a learner that asks no more loses the trim
-    /// point that this replica holds for it.
+    /// One tick of the deployment: a learner that does not advance loses the
+    /// trim point that this replica holds for it.
     pub(crate) fn tick_held_points(&mut self) {
         self.held_points.tick();
     }
