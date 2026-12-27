@@ -108,6 +108,11 @@ worst journal:
 - `UNAVAILABLE`: too many tasks of one role are down or lost their store. Start the
   nodes that are down.
 
+`status journal` asks each controller of the journal what it does. When one waits, a line
+says for what, for which nodes, and since when: `The repair waits for a spare to replace the
+acceptor of 10.0.0.4:4500, for 35 s.` `Controller details` gives the answer of each
+controller. Each one decides alone, so two can wait for different things for a moment.
+
 The load of a node is the one of its last 5 seconds: `cpu` is the CPU time of its
 `parosd`, where 100% is one core, and `disk` is the part of the time in which its disk
 was busy. `status node` gives more: `Run loop of parosd` is the part of the time in which `parosd` works, and
@@ -126,7 +131,10 @@ no UTF-8 has `record_hex` in place of `record`. In `status`, `available` is `tru
 `namespace list` gives the same for each `namespace`, with `pinned`: `true` for the one that
 holds the state of its cell and never moves. The `load` of a node has
 `null` for a number that the node did not measure, and `is_old` is `true` when the controller no longer hears the node. `writer` of `status journal` is `everyone`,
-`claimed`, or `paros` for a journal that only paros writes. An error is one object on stderr, with `code`, `message` and `hint`:
+`claimed`, or `paros` for a journal that only paros writes. Each of its `controllers` has
+the `decision` (`steady`, `no_spare` and the other labels of the metric
+`paros_journal_holding`), whether it `waits`, the nodes that the decision names (`acceptors`,
+`matchmakers`) and its age in `seconds`: all `null` when the controller did not answer. An error is one object on stderr, with `code`, `message` and `hint`:
 
 ```
 $ parosctl journal read acme/default/orders --json

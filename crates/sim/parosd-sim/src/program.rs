@@ -1153,7 +1153,8 @@ impl Runtime {
     }
 
     /// The numbers come to the truth of the journals of `cell`, whose machines are in
-    /// `health`: one node leads each, and its controllers wait for what it misses.
+    /// `health`: one node leads each, and its controllers wait for what it misses. Then
+    /// `status journal` says the same of a journal, with the member ([`Looker::waits`]).
     ///
     /// A controller moves its matchmakers before it waits for a node. So after the
     /// harness stops a machine, [`Self::go_on_without`] first waits for that move
@@ -1175,7 +1176,17 @@ impl Runtime {
         loop {
             let journals = self.in_force(cell);
             let numbers = self.record.numbers();
-            let Some(why) = numbers::false_wait(cell, states, &journals, &numbers) else {
+            let why = numbers::false_wait(cell, states, &journals, &numbers);
+            let why = match why.map(|why| format!("numbers: {why}")) {
+                None => {
+                    let person = self.person();
+                    let client = person.as_ref().unwrap_or(&self.client);
+                    let why = self.looker.waits(client, cell, &journals, states).await;
+                    why.map(|why| format!("status: {why}"))
+                }
+                why => why,
+            };
+            let Some(why) = why else {
                 self.record.count(OF_THE_JOURNALS);
                 if journals.iter().any(|one| one.wait(states).is_some()) {
                     self.record.count(OF_A_WAIT);
@@ -1183,7 +1194,7 @@ impl Runtime {
                 return Ok(());
             };
             if self.over(end) {
-                return Err(failed(format!("numbers: {why}")));
+                return Err(failed(why));
             }
             self.sleep_up_to(POLL).await?;
         }
@@ -2849,7 +2860,10 @@ impl Runtime {
             && !can_stop.is_empty()
             && (!whole
                 || !mixed.is_empty()
-                || self.planted == Some(Break::HidesAWait)
+                || matches!(
+                    self.planted,
+                    Some(Break::HidesAWait | Break::StatusMistakesTheWait)
+                )
                 || self.ctx.random().random_bool(0.5));
         if held {
             let among = if mixed.is_empty() { &can_stop } else { &mixed };

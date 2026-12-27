@@ -5,7 +5,7 @@ use std::pin::pin;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures::stream::{FuturesUnordered, StreamExt};
-use moonpool_core::LocalStorageProvider;
+use moonpool_core::{LocalStorageProvider, LocalTimeProvider};
 use moonpool_rpc::RpcProviders;
 use paros_control::cell::{Description, Task};
 use paros_journal::config::{JournalConfig as ConfigOfJournal, Role};
@@ -13,8 +13,8 @@ use paros_journal::measured::{MeasuredNetwork, MeasuredStorage};
 use paros_journal::ports::{Network, Storage};
 use paros_journal::shard;
 use paros_journal::task::{
-    Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker, run_node,
-    run_proxy_leader, run_replica, run_unbatcher,
+    Observer, Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker,
+    run_node, run_proxy_leader, run_replica, run_unbatcher,
 };
 use paros_journal_moonpool::storage::{self, JournalConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
@@ -22,6 +22,7 @@ use paros_journal_moonpool::{
 };
 
 use crate::copies;
+use crate::decisions::Decisions;
 use crate::disk::{format_replica, store_dir};
 use crate::events::Ended;
 use crate::machine::MachineError;
@@ -45,6 +46,8 @@ pub(crate) struct Runner<'a, P: RpcProviders, S, W> {
     pub(crate) store: JournalConfig,
     pub(crate) policy: Policy,
     pub(crate) watch: &'a W,
+    /// Gets what each controller of a journal decides.
+    pub(crate) decisions: &'a Decisions,
     /// Gets each task that ended, and why.
     pub(crate) ended: UnboundedSender<(Task, Ended)>,
 }
@@ -130,15 +133,12 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
             Role::Controller(id) => {
                 let _runs = runs();
                 let policy = self.policy;
-                let run = run_controller(
-                    &config,
-                    id,
-                    network()?,
-                    clock,
-                    random,
-                    policy,
-                    self.watch.metrics(),
-                );
+                let time = self.providers.time();
+                let observer = Observer {
+                    metrics: self.watch.metrics(),
+                    decided: |decision: &_| self.decisions.take(task, decision, time.now()),
+                };
+                let run = run_controller(&config, id, network()?, clock, random, policy, observer);
                 Ok(Box::pin(run).await?)
             }
             // These three keep nothing on disk: they end only with the process.

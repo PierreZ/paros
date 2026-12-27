@@ -2,6 +2,7 @@
 //! grid.
 
 use super::*;
+use crate::Kind;
 use paros_consensus::contract::feedback::{
     LeaderFeedback, MatchmakerFeedback, NodeFeedback, ProxyFeedback,
 };
@@ -131,6 +132,23 @@ fn decide(view: &View) -> Decision {
     evaluate(view, &nodes(&[]), &POLICY)
 }
 
+/// The hold of rule 3 on the set of [`matchmaker`], whose members `missing` do not
+/// serve it.
+fn lacks(missing: &[u64]) -> Decision {
+    Decision::Hold(HoldReason::Matchmakers {
+        set: Some(matchmaker(0, &majority(&[1])).set),
+        missing: missing.iter().copied().map(MatchmakerId).collect(),
+    })
+}
+
+/// The hold of rule 4 on `config`, whose members `missing` are not fresh.
+fn lost(config: &AcceptorConfig, missing: &[u64]) -> Decision {
+    Decision::Hold(HoldReason::Phase1Lost {
+        config: config.clone(),
+        missing: ids(missing),
+    })
+}
+
 // ---- rule 1 ---------------------------------------------------------------
 
 #[test]
@@ -226,7 +244,7 @@ fn rule_2_keeps_the_leader_while_no_matchmaker_majority_answers() {
     view.observe_node(stranded(5, &config, ballot(6, 5)));
     assert_eq!(
         decide(&view),
-        Decision::Hold(HoldReason::Matchmakers),
+        lacks(&[1, 2]),
         "the leader stays while most matchmakers are away"
     );
     // Matchmaker 1 reports: {0, 1} is a quorum of the set in force.
@@ -282,7 +300,7 @@ fn rule_2_keeps_the_leader_while_a_reconfiguration_above_it_has_no_quorum() {
     });
     assert_eq!(
         decide(&view),
-        Decision::Hold(HoldReason::Matchmakers),
+        lacks(&[]),
         "the leader stays: rule 3 holds for the reconfiguration"
     );
 }
@@ -333,7 +351,7 @@ fn rule_2_keeps_the_leader_while_a_campaign_above_a_registration_cannot_win() {
     });
     assert_eq!(
         decide(&view),
-        Decision::Hold(HoldReason::Matchmakers),
+        lacks(&[]),
         "the leader that works stays: rule 3 holds for the registration"
     );
     // Node 4 reports again: {2, 4} is a quorum of the target, and the
@@ -366,7 +384,7 @@ fn rule_2_keeps_the_leader_while_no_campaign_can_win() {
     view.observe_node(stranded(4, &config, ballot(6, 4)));
     assert_eq!(
         decide(&view),
-        Decision::Hold(HoldReason::Phase1Lost),
+        lost(&config, &[2, 3]),
         "no campaign can win, so the leader stays beside a stranded node"
     );
     // Node 2 reports: {1, 2} is a quorum, and the stranded node gives the
@@ -536,18 +554,21 @@ fn rule_3_holds_without_a_fresh_matchmaker_majority() {
     view.observe_node(follower(2, &config));
     assert_eq!(
         decide(&view),
-        Decision::Hold(HoldReason::Matchmakers),
+        Decision::Hold(HoldReason::Matchmakers {
+            set: None,
+            missing: Vec::new(),
+        }),
         "no matchmaker reports"
     );
     view.observe_matchmaker(matchmaker(0, &config));
-    assert_eq!(decide(&view), Decision::Hold(HoldReason::Matchmakers));
+    assert_eq!(decide(&view), lacks(&[1, 2]));
     view.observe_matchmaker(MatchmakerFeedback {
         active: false,
         ..matchmaker(1, &config)
     });
     assert_eq!(
         decide(&view),
-        Decision::Hold(HoldReason::Matchmakers),
+        lacks(&[1, 2]),
         "an inactive matchmaker does not count"
     );
     view.observe_matchmaker(matchmaker(2, &config));
@@ -556,6 +577,23 @@ fn rule_3_holds_without_a_fresh_matchmaker_majority() {
         Decision::Steady,
         "two of three are a majority"
     );
+}
+
+#[test]
+fn rule_3_names_the_silent_matchmakers_of_the_last_set_that_it_heard() {
+    let config = majority(&[1, 2, 3]);
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    for _ in 0..=POLICY.max_age {
+        view.tick();
+    }
+    view.observe_node(leader(&config, &[]));
+    assert_eq!(
+        decide(&view),
+        lacks(&[0, 1, 2]),
+        "every matchmaker is silent"
+    );
+    view.observe_matchmaker(matchmaker(1, &config));
+    assert_eq!(decide(&view), lacks(&[0, 2]));
 }
 
 #[test]
@@ -569,7 +607,7 @@ fn rule_3_holds_when_a_matchmaker_holds_a_later_configuration() {
         registered: Some((ballot(4, 2), majority(&[1, 2, 4]))),
         ..matchmaker(2, &config)
     });
-    assert_eq!(decide(&view), Decision::Hold(HoldReason::Matchmakers));
+    assert_eq!(decide(&view), lacks(&[]));
     // Above the leader's ballot, rule 2 comes first.
     view.observe_matchmaker(MatchmakerFeedback {
         reconfigured: Some((ballot(5, 2), majority(&[1, 2, 4]))),
@@ -594,7 +632,10 @@ fn rule_3_holds_a_plain_journal_with_no_matchmaker() {
     view.observe_node(follower(2, &config));
     assert_eq!(
         decide(&view),
-        Decision::Hold(HoldReason::Matchmakers),
+        Decision::Hold(HoldReason::Matchmakers {
+            set: None,
+            missing: Vec::new(),
+        }),
         "a plain journal refuses every reconfiguration, so it gets no order"
     );
 }
@@ -629,7 +670,7 @@ fn rule_3_counts_no_matchmaker_of_another_set() {
     }
     assert_eq!(
         decide(&view),
-        Decision::Hold(HoldReason::Matchmakers),
+        lacks(&[1, 2]),
         "outsiders that claim the set are not a majority of it"
     );
 }
@@ -662,7 +703,7 @@ fn rule_3_counts_no_member_that_reports_another_set_of_its_generation() {
     }
     assert_eq!(
         decide(&view),
-        Decision::Hold(HoldReason::Matchmakers),
+        lacks(&[1, 2]),
         "a member counts for a set only when it reports that set"
     );
 }
@@ -1630,9 +1671,9 @@ fn the_leader_with_the_lower_ballot_is_ignored() {
 fn rule_4_holds_without_a_fresh_phase1_quorum_on_a_majority() {
     let config = majority(&[1, 2, 3]);
     let view = view_of(&config, &[(2, 9), (3, 9)], &[1]);
-    assert_eq!(decide(&view), Decision::Hold(HoldReason::Phase1Lost));
+    assert_eq!(decide(&view), lost(&config, &[2, 3]));
     let view = view_of(&config, &[(3, 9)], &[1, 2]);
-    assert_ne!(decide(&view), Decision::Hold(HoldReason::Phase1Lost));
+    assert_ne!(decide(&view).kind(), Kind::Phase1Lost);
 }
 
 #[test]
@@ -1642,7 +1683,7 @@ fn rule_4_holds_without_a_fresh_member_in_a_column_of_a_grid() {
     let view = view_of(&config, &[], &[1, 3]);
     assert_eq!(
         decide(&view),
-        Decision::Hold(HoldReason::Phase1Lost),
+        lost(&config, &[2, 4]),
         "column {{2, 4}} has no fresh member"
     );
     let view = view_of(&config, &[], &[1, 2]);
@@ -1936,7 +1977,10 @@ fn rule_9_holds_while_a_prior_configuration_is_in_force() {
     });
     assert_eq!(
         evaluate(&view, &nodes(&[spare(4)]), &POLICY),
-        Decision::Hold(HoldReason::GcNotEffective)
+        Decision::Hold(HoldReason::GcNotEffective {
+            prior: vec![majority(&[1, 2, 5])],
+            missing: ids(&[5]),
+        })
     );
 }
 

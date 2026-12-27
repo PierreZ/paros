@@ -134,8 +134,8 @@ use paros_journal::config::{Address, JournalConfig, WINDOW_BYTES};
 use paros_journal::handle::{CallError, Handle, Ticket};
 use paros_journal::numbers::NoMetrics;
 use paros_journal::task::{
-    Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker, run_node,
-    run_proxy_leader, run_replica, run_unbatcher,
+    Observer, Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker,
+    run_node, run_proxy_leader, run_replica, run_unbatcher,
 };
 use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
@@ -1199,7 +1199,7 @@ async fn controller<N: paros_journal::ports::Network>(
             clock.clone(),
             MoonpoolRandom(ctx.random().clone()),
             policy,
-            NoMetrics,
+            Observer::of(NoMetrics),
         );
         if !restarts || registry.is_ending() {
             return run.await;

@@ -18,8 +18,8 @@ use paros_journal::measured::{MeasuredNetwork, MeasuredStorage};
 use paros_journal::numbers::NoMetrics;
 use paros_journal::ports::{Clock, Network, Storage};
 use paros_journal::task::{
-    Policy, TaskError, run_batcher, run_controller, run_matchmaker, run_node, run_proxy_leader,
-    run_replica, run_unbatcher,
+    Observer, Policy, TaskError, run_batcher, run_controller, run_matchmaker, run_node,
+    run_proxy_leader, run_replica, run_unbatcher,
 };
 use paros_journal::wire::Packet;
 
@@ -170,8 +170,16 @@ impl Machines {
         executor.spawn(async move {
             start.await;
             let random = Draws(Cell::new(0x2545_f491_4f6c_dd1d ^ id.0));
-            let stopped =
-                run_controller(&config, id, network, clock, random, policy, metrics).await;
+            let stopped = run_controller(
+                &config,
+                id,
+                network,
+                clock,
+                random,
+                policy,
+                Observer::of(metrics),
+            )
+            .await;
             panic!("the controller stopped: {stopped:?}");
         });
     }

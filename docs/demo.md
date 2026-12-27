@@ -258,6 +258,8 @@ the controller of paros.
 - **Unbatcher**: it gives each writer its own answer.
 - **Controller**: the one of the cell, in `status cell`, gives nodes to journals. The
   ones of a journal, in `status journal`, move that journal from a lost node to a spare.
+  `Controller details` says what each of them does, or what it waits for and since
+  when.
 
 ## What the machines need from the host
 

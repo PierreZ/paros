@@ -131,6 +131,9 @@ pub enum Break {
     /// `parosctl status` says that a journal which one program claimed is open
     /// to everyone, and the other way round.
     StatusMistakesTheWriter,
+    /// `status journal` says that no controller waits, or that it waits for another
+    /// member.
+    StatusMistakesTheWait,
     /// `parosctl status` says a wrong id: of its cell, or of the cell of a machine that
     /// is in another one.
     StatusMistakesTheCell,
@@ -312,6 +315,7 @@ impl Break {
             | Self::StatusKeepsRecords
             | Self::StatusMiscountsRecords
             | Self::StatusMistakesTheWriter
+            | Self::StatusMistakesTheWait
             | Self::StatusMistakesTheCell
             | Self::StatusForgetsAnotherCell
             | Self::StatusMixesNamespaces

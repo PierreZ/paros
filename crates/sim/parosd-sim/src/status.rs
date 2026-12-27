@@ -25,7 +25,9 @@
 //! ([`truth`]): also the spares, the fault tolerance, each task of a journal with
 //! its machine, and the members and the spares of each machine. Then `status namespace`
 //! and `status tenant` show their own journals, all of them and no other
-//! ([`Looker::parts`]).
+//! ([`Looker::parts`]). `status journal` says what each controller of the journal
+//! waits for: the reason, the member that is down or lost its store, and a time
+//! ([`Looker::waits`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -38,34 +40,37 @@ use paros_client::{CellId, Client, MachineId, NamespacePath};
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{Booking, Cell, IndexRole, Load, Machine, Owner, Plan, Shape};
+use paros_journal::task::Kind;
 use paros_protocol::{Health, MachineHealth};
 use parosctl::Level;
 use parosctl::status::{
     Asked, Controller, ControllerFact, Duty, FACTS, Facts, JournalFact, JournalLine, JournalState,
     LONGEST, MachineLine, MachineState, Report, RoleLine, cell, gather, gather_level, report, view,
 };
+use serde_json::{Value as Json, json};
 
 use crate::load;
 use crate::neighbour;
-use crate::numbers::{NO_SPARE, NO_SPARE_MATCHMAKER};
 use crate::planted::Break;
 use crate::record::{Presence, Record};
+
+/// A `status journal` of a journal whose controllers wait was true.
+pub(crate) const OF_A_STUCK_JOURNAL: &str = "status of a journal whose repair waits";
 
 /// A person who runs `parosctl status cell` again and again.
 pub(crate) struct Looker {
     ctx: SimContext,
     record: Record,
     planted: Option<Break>,
-    /// The planted [`Break::StatusForgetsRoles`] keeps the state of the journal
-    /// and forgets only which roles are down. No journal is then falsely
-    /// healthy, so only the comparison with the truth can see it.
-    names_only: bool,
-    /// The planted [`Break::StatusMiscountsRecords`] forgets the records. Else
-    /// it counts one too many.
-    forgets: bool,
-    /// The planted [`Break::StatusMistakesTheCell`] says a wrong id of the cell. Else
+    /// Whether the planted break takes its second way. [`Break::StatusForgetsRoles`]
+    /// then keeps the state of the journal and forgets only which roles are down: no
+    /// journal is falsely healthy, so only the comparison with the truth can see it.
+    /// [`Break::StatusMiscountsRecords`] forgets the records, and else it counts one
+    /// too many. [`Break::StatusMistakesTheCell`] says a wrong id of the cell, and else
     /// it says the id of the cell for a machine of the other one.
-    mistakes_its_own: bool,
+    /// [`Break::StatusMistakesTheWait`] names another member, and else it says that no
+    /// controller waits.
+    second_way: bool,
     /// The first controller that a planted break saw.
     first: Mutex<Option<ControllerFact>>,
     /// The first load of each machine that it saw.
@@ -78,15 +83,20 @@ pub(crate) struct Looker {
 
 impl Looker {
     pub(crate) fn new(ctx: &SimContext, planted: Option<Break>) -> Self {
+        let has_two_ways = matches!(
+            planted,
+            Some(
+                Break::StatusForgetsRoles
+                    | Break::StatusMiscountsRecords
+                    | Break::StatusMistakesTheCell
+                    | Break::StatusMistakesTheWait
+            )
+        );
         Self {
             ctx: ctx.clone(),
             record: Record::of(ctx),
             planted,
-            names_only: planted == Some(Break::StatusForgetsRoles) && ctx.random().random_bool(0.5),
-            forgets: planted == Some(Break::StatusMiscountsRecords)
-                && ctx.random().random_bool(0.5),
-            mistakes_its_own: planted == Some(Break::StatusMistakesTheCell)
-                && ctx.random().random_bool(0.5),
+            second_way: has_two_ways && ctx.random().random_bool(0.5),
             first: Mutex::default(),
             loads: Mutex::default(),
             election: Mutex::default(),
@@ -155,6 +165,102 @@ impl Looker {
         None
     }
 
+    /// `status journal` in the quiet tail: why it does not say what the controllers of
+    /// a journal of `journals`, all of `cell`, wait for. The machines are in `states`.
+    ///
+    /// It looks at any journal, and at one that waits, because only there a wait can
+    /// miss.
+    pub(crate) async fn waits(
+        &self,
+        client: &Client<SimProviders>,
+        cell: &Cell,
+        journals: &[InForce],
+        states: &BTreeMap<MachineId, MachineState>,
+    ) -> Option<String> {
+        let waiting = journals.iter().filter(|one| one.wait(states).is_some());
+        let looks = [
+            (self.one_of(journals.iter()), "status of a journal"),
+            (self.one_of(waiting), OF_A_STUCK_JOURNAL),
+        ];
+        for (journal, seen) in looks {
+            let Some(journal) = journal else { continue };
+            let why = self.waits_of(client, cell, journal, states).await;
+            if why.is_some() {
+                return why;
+            }
+            self.record.count(seen);
+        }
+        None
+    }
+
+    /// One `status` of `journal`: why it does not say what each of its controllers
+    /// waits for.
+    async fn waits_of(
+        &self,
+        client: &Client<SimProviders>,
+        cell: &Cell,
+        journal: &InForce,
+        states: &BTreeMap<MachineId, MachineState>,
+    ) -> Option<String> {
+        let name = &journal.name;
+        let level = Level::Journal {
+            journal: name.parse().expect("the name of a journal"),
+        };
+        let mut facts = self.timed(name, gather_level(client, &level, FACTS)).await;
+        if self.planted == Some(Break::StatusMistakesTheWait) {
+            self.mistake_the_wait(&mut facts);
+        }
+        let answer = match view(&level, &facts) {
+            Ok((answer, _)) => answer,
+            Err(error) => return Some(format!("{name}: {error}")),
+        };
+        let why = journal.false_wait(cell, states, &answer.json, self.ctx.time().now());
+        let issue = answer.text.contains("\nThe repair waits ");
+        let why = why.or_else(|| {
+            let is_true = issue == journal.wait(states).is_some();
+            (!is_true).then(|| format!("a line says that the repair waits: {issue}"))
+        });
+        why.map(|why| format!("the wait of {name}: {why}, in:\n{}", answer.text))
+    }
+
+    /// Changes what the controllers in `facts` said, as a wrong machine would.
+    fn mistake_the_wait(&self, facts: &mut Facts) {
+        let tenants = facts.tenants.iter_mut().flat_map(BTreeMap::values_mut);
+        let journals = tenants.flatten().flat_map(BTreeMap::values_mut);
+        for fact in journals.chain([&mut facts.control, &mut facts.election]) {
+            let Some(description) = &fact.description else {
+                continue;
+            };
+            let booking = description.booking();
+            for decided in fact.decided.values_mut().filter(|one| one.kind.waits()) {
+                if self.second_way {
+                    let other = |named| booking.nodes.all().find(|(id, _)| *id != named);
+                    for id in &mut decided.nodes {
+                        *id = other(*id).expect("a second node").0;
+                    }
+                    let other = |named| booking.matchmakers.all().find(|(id, _)| *id != named);
+                    for id in &mut decided.matchmakers {
+                        *id = other(*id).expect("a second matchmaker").0;
+                    }
+                } else {
+                    decided.kind = Kind::Steady;
+                }
+            }
+        }
+    }
+
+    /// The facts of a `status` of `name`, which must not take longer than [`LONGEST`].
+    async fn timed(&self, name: &str, facts: impl Future<Output = Facts>) -> Facts {
+        let began = self.ctx.time().timer();
+        let facts = facts.await;
+        let took = self.ctx.time().timer().saturating_sub(began);
+        if took > LONGEST {
+            let why = format!("status: {name} took {took:?}, and {LONGEST:?} is the limit");
+            self.record.red(why);
+        }
+        facts
+    }
+
     /// One of `all`, at random, or `None` when there is none.
     fn one_of<T>(&self, all: impl Iterator<Item = T>) -> Option<T> {
         let mut all: Vec<T> = all.collect();
@@ -184,13 +290,7 @@ impl Looker {
             },
             _ => level,
         };
-        let began = self.ctx.time().timer();
-        let facts = gather_level(client, shown, FACTS).await;
-        let took = self.ctx.time().timer().saturating_sub(began);
-        if took > LONGEST {
-            let why = format!("status: {name} took {took:?}, and {LONGEST:?} is the limit");
-            self.record.red(why);
-        }
+        let facts = self.timed(&name, gather_level(client, shown, FACTS)).await;
         let mut answer = match view(shown, &facts) {
             Ok((answer, _)) => answer,
             Err(error) => return Some(format!("{name}: {error}")),
@@ -231,17 +331,11 @@ impl Looker {
         let theirs = self.theirs();
         let written = self.record.written();
         let was_over = self.record.is_over();
-        let began = self.ctx.time().timer();
         let facts_for = match self.planted {
             Some(Break::StatusHasNoLimit) => Duration::from_secs(3_600),
             _ => FACTS,
         };
-        let mut facts = gather(client, facts_for).await;
-        let took = self.ctx.time().timer().saturating_sub(began);
-        if took > LONGEST {
-            let why = format!("status: it took {took:?}, and {LONGEST:?} is the limit");
-            self.record.red(why);
-        }
+        let mut facts = self.timed("it", gather(client, facts_for)).await;
         self.change(&mut facts);
         let mut said = report(&facts);
         if self.planted == Some(Break::StatusKeepsLostSpares) {
@@ -250,7 +344,7 @@ impl Looker {
         if self.planted == Some(Break::StatusForgetsRoles) {
             for line in &mut said.journals {
                 line.down.clear();
-                if line.state == JournalState::Short && !self.names_only {
+                if line.state == JournalState::Short && !self.second_way {
                     line.state = JournalState::Healthy;
                     line.tolerance = Some(Shape::CELL.tolerates());
                 }
@@ -475,7 +569,7 @@ impl Looker {
                 }
             }
             Some(Break::StatusMistakesTheCell) => {
-                if self.mistakes_its_own {
+                if self.second_way {
                     facts.cell = facts.cell.map(|cell| CellId(!cell.0));
                 } else {
                     let own = self.record.plan().map(|plan| plan.cell());
@@ -496,7 +590,7 @@ impl Looker {
                 let tenants = facts.tenants.iter_mut().flat_map(BTreeMap::values_mut);
                 for fact in tenants.flatten().flat_map(BTreeMap::values_mut) {
                     let more = fact.records.map(|(first, next)| (first, next + 1));
-                    fact.records = more.filter(|_| !self.forgets);
+                    fact.records = more.filter(|_| !self.second_way);
                 }
             }
             Some(Break::StatusKeepsRecords) => {
@@ -728,16 +822,69 @@ impl InForce {
         Self::short(&self.nodes, &self.spare_nodes, &self.lost_nodes, states)
     }
 
-    /// What a controller of the journal waits for, as the numbers call it.
-    pub(crate) fn wait(&self, states: &BTreeMap<MachineId, MachineState>) -> Option<&'static str> {
+    /// What a controller of the journal waits for.
+    pub(crate) fn wait(&self, states: &BTreeMap<MachineId, MachineState>) -> Option<Kind> {
         let (now, spares) = (&self.matchmakers, &self.spare_matchmakers);
         if self.short_nodes(states) > 0 {
-            Some(NO_SPARE)
+            Some(Kind::NoSpare)
         } else if Self::short(now, spares, &self.lost_matchmakers, states) > 0 {
-            Some(NO_SPARE_MATCHMAKER)
+            Some(Kind::NoSpareMatchmaker)
         } else {
             None
         }
+    }
+
+    /// Why `said`, the JSON of a `status` of the journal, does not say what each of its
+    /// controllers in `cell` decides. A controller waits for the first of the members
+    /// that no spare can replace, and else it has nothing to do. `now` is the time
+    /// since the start of the run: no wait is longer.
+    fn false_wait(
+        &self,
+        cell: &Cell,
+        states: &BTreeMap<MachineId, MachineState>,
+        said: &Json,
+        now: Duration,
+    ) -> Option<String> {
+        let socket = |on: &MachineId| cell.machines()[on].socket;
+        let out = |members: &[MachineId], lost: &BTreeSet<MachineId>| -> Vec<Json> {
+            let out = members
+                .iter()
+                .filter(|on| states.get(on) != Some(&MachineState::Answers) || lost.contains(on));
+            out.map(|on| json!([socket(on).to_string()])).collect()
+        };
+        let wait = self.wait(states);
+        let none = || vec![json!([])];
+        let (acceptors, matchmakers) = match wait {
+            Some(Kind::NoSpare) => (out(&self.nodes, &self.lost_nodes), none()),
+            Some(_) => (none(), out(&self.matchmakers, &self.lost_matchmakers)),
+            None => (none(), none()),
+        };
+        // The controller of a machine that lost its disk is gone.
+        let controllers = self.controllers.iter();
+        let controllers = controllers.filter(|on| cell.machines()[*on].in_service);
+        let mut there: Vec<_> = controllers.map(|on| (socket(on), on)).collect();
+        there.sort_unstable();
+        let said = said["controllers"].as_array().map_or_default(Vec::as_slice);
+        if said.len() != there.len() {
+            return Some(format!("it has the controllers {there:?}"));
+        }
+        said.iter().zip(there).find_map(|(said, (at, on))| {
+            let answers = states.get(on) == Some(&MachineState::Answers);
+            let is_true = if answers {
+                let seconds = said["seconds"].as_u64();
+                said["state"] == "up"
+                    && said["decision"] == wait.unwrap_or(Kind::Steady).name()
+                    && said["waits"] == wait.is_some()
+                    && acceptors.contains(&said["acceptors"])
+                    && matchmakers.contains(&said["matchmakers"])
+                    && seconds.is_some_and(|seconds| seconds <= now.as_secs())
+            } else {
+                said["state"] == "down" && said["decision"].is_null()
+            };
+            (!is_true || said["node"] != at.to_string()).then(|| {
+                format!("{at} answers: {answers}, it decides {wait:?} about {acceptors:?} or {matchmakers:?}, and status said {said}")
+            })
+        })
     }
 
     /// Each task, as `status` must show it. A spare without its store and a

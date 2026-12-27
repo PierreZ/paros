@@ -48,9 +48,11 @@
 //! );
 //! ```
 
+mod kind;
 pub mod rules;
 pub mod view;
 
+pub use self::kind::Kind;
 pub use self::rules::{evaluate, matchmakers_in_force};
 pub use self::view::View;
 
@@ -252,10 +254,24 @@ pub enum HoldReason {
     /// journal of plain Multi-Paxos has no matchmaker, so it always holds
     /// here: such a journal refuses every reconfiguration, and its
     /// controller has no order to give.
-    Matchmakers,
+    Matchmakers {
+        /// The set of the latest generation that a fresh, active matchmaker
+        /// reports. When none is fresh, the latest one that a matchmaker ever
+        /// reported, or `None`.
+        set: Option<MatchmakerSet>,
+        /// Its members that do not serve it with a fresh feedback, lowest
+        /// first. It is empty when the others are a majority: the hold then waits
+        /// for the leader, which does not know the newest configuration yet.
+        missing: Vec<MatchmakerId>,
+    },
     /// Rule 4: the fresh members of the configuration are not a Phase-1
     /// quorum of it.
-    Phase1Lost,
+    Phase1Lost {
+        /// The configuration of the leader.
+        config: AcceptorConfig,
+        /// Its members with no fresh feedback, in its order.
+        missing: Vec<NodeId>,
+    },
     /// Rule 8: the leadership is not settled (an election recovery or a
     /// repair probe is open). The core would start the reconfiguration, and
     /// its new ballot would recover the same slots again; the controller
@@ -264,7 +280,13 @@ pub enum HoldReason {
     /// Rule 9: a configuration other than the leader's is still in force:
     /// the GC floor is not effective, and a new configuration would add a
     /// third one to each Phase 1.
-    GcNotEffective,
+    GcNotEffective {
+        /// The older configurations that the leader reports in force.
+        prior: Vec<AcceptorConfig>,
+        /// Their members with no fresh feedback, lowest first. It can be empty:
+        /// the floor also needs work of the leader and of the matchmakers.
+        missing: Vec<NodeId>,
+    },
     /// Rule 10: no spare can replace the silent member `node`: none is
     /// fresh, outside the configuration and not retired, or the silent
     /// members before it take them all in the one move that replaces every
@@ -314,10 +336,10 @@ impl HoldReason {
             | HoldReason::NewConfigurationLost { node } => Some(*node),
             HoldReason::NoLeader
             | HoldReason::LeadershipMoves
-            | HoldReason::Matchmakers
-            | HoldReason::Phase1Lost
+            | HoldReason::Matchmakers { .. }
+            | HoldReason::Phase1Lost { .. }
             | HoldReason::Unsettled
-            | HoldReason::GcNotEffective
+            | HoldReason::GcNotEffective { .. }
             | HoldReason::NoSpareMatchmaker { .. } => None,
         }
     }
