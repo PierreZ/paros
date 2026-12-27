@@ -125,8 +125,9 @@ order.
   that the store knows to be damaged is written again (departure M12 in
   `docs/design/paper-departures.md`; `Feedback::Node::whole` in `paros-journal`).
 - **A double fault, a lost batch, a damaged file.** The journal refuses to open: a crash verdict.
-- **A storage error at run time.** The task stops at its first failed write, and its process
-  starts again and reads only what the disk holds. A full disk is such an error at each vote.
+- **A storage error at run time.** The task stops at its first batch that fails, and its process
+  starts again and reads only what the disk holds. A full disk is such an error at each vote that does not fit;
+  a merge or a scrub that finds no room stops no task.
   What it costs is in [persist before send](persist-before-send.md), section 7.
 
 ## 6. Why it is safe

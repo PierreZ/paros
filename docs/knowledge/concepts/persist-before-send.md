@@ -128,11 +128,13 @@ quorum of durable votes.
 ## 7. Liveness
 
 The rule costs latency, not liveness. A disk that never syncs blocks the node, the same as a
-crash. A failed write stops the task, and its process starts again from what the disk holds.
+crash. A batch that fails stops the task, and its process starts again from what the disk holds.
 
-A full disk refuses each vote, so its node stops at each vote and starts again. One full disk
+A disk is full for a node when a vote does not fit in the space that its files already hold.
+The node then stops at each vote and starts again. A promise still fits, because it writes over
+the metainfo. One full disk
 costs one copy, and the journal goes on. When fewer nodes than a Phase-2 quorum have room, the
-journal stops: a truncate is a chosen command, so it needs votes too, and the leader first
+journal stops: a truncate is a chosen command, so it needs votes too, and each new leader first
 proposes again the writes that were in flight. Only room that comes from outside the journal ends
 that state today ([#2292 (full disks and the truncate)](https://github.com/PierreZ/paros/issues/2292)).
 No record is lost.
