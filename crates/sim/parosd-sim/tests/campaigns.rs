@@ -243,7 +243,8 @@ fn two_cells_live_beside_each_other() {
 }
 
 /// The cell runs on stores with the file sizes that parosd ships. A calm cell writes a
-/// file past 1 MiB, which shows that the sizes are in force.
+/// file past 1 MiB, which shows that the sizes are in force. At top the faults leave
+/// too few writes for it.
 #[test]
 fn a_cell_holds_on_the_stores_that_parosd_ships() {
     // Two seeds: the night runs more, at each level.
