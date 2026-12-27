@@ -2088,3 +2088,30 @@ fn a_replica_waits_one_beat_for_the_rest_of_an_answer() {
     assert!(pulled(&mut replica, 2).is_empty(), "more is on its way");
     assert_eq!(pulled(&mut replica, 3), vec![Slot(1)], "the retry");
 }
+
+/// A replica pulls at most once in one batch. The beats that queued while
+/// its disk was slow come in one batch, and each one is behind: only the
+/// first pulls, as a copy of the same page would come back for each. The
+/// first beat of the next batch is the retry.
+#[test]
+fn a_replica_pulls_once_for_the_beats_of_one_batch() {
+    let mut replica = plain_replica(Limits::DEFAULT);
+    let beat = |number: u64| {
+        let mut message = heartbeat(0, 1, Some(Slot(5)), Some(majority(&[0, 1, 2])), None);
+        if let Message::Heartbeat { beat, .. } = &mut message {
+            *beat = number;
+        }
+        message
+    };
+    let pulls = |out: Vec<(NodeId, Message)>| {
+        out.iter()
+            .filter(|(_, m)| matches!(m, Message::CatchUpRequest { .. }))
+            .count()
+    };
+    for number in 1..=4 {
+        replica.step(beat(number));
+    }
+    assert_eq!(pulls(sent(&mut replica)), 1, "one pull for the batch");
+    replica.step(beat(5));
+    assert_eq!(pulls(sent(&mut replica)), 1, "the next batch retries");
+}
