@@ -27,6 +27,7 @@ use journal_sim::inputs::{CLASSES, OUTSIDE_THE_CONTRACT};
 use journal_sim::level::Level;
 use journal_sim::operation::{Answer, LeaderUuid, Operation, Seq, Writers};
 use journal_sim::system::{Connection, JournalClient, System};
+use journal_sim::under_test::crossed::Crossing;
 use journal_sim::under_test::held::Late;
 use journal_sim::under_test::journals::ParosJournals;
 use journal_sim::under_test::lossy::Loss;
@@ -782,6 +783,35 @@ fn a_handover_whose_pages_are_lost_turns_red() {
     a_change_that_never_ends_turns_red(Break::LostPage, "a handover was left half done");
 }
 
+/// The seeds of a leader that keeps its old list, at most: 26 of 96 seeds were
+/// red when measured, so 60 seeds miss it about once in a hundred million runs.
+const OLD_LIST_SEEDS: usize = 5 * BATCH;
+
+/// The planted break of a node that keeps its old list of the proxy leaders:
+/// it hears that a proxy leader has a new place, and it goes on handing slots
+/// to the old one (#2286 (replace dead roles)).
+#[test]
+fn a_leader_that_keeps_the_old_list_turns_red() {
+    let red = red_until(
+        ParosJournal::planted(Break::KeepsOldList),
+        Level::Reboot,
+        (OLD_LIST_SEEDS, BATCH),
+        "judge places:",
+    );
+    assert!(
+        red.iter().any(|red| red.cause.contains("judge places:")),
+        "no seed turned red for a leader that keeps its old list: {red:?}"
+    );
+    for red in &red {
+        assert!(
+            red.cause.contains("judge places:"),
+            "red without the judge of the places, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
 /// The seeds of a member that never learns the log. The judge named it in 10
 /// of 48 seeds when measured, so 60 seeds miss it about one run in a million.
 /// A seed that moves the member is red for the move instead: the old
@@ -1140,6 +1170,9 @@ const CERTAIN_SEEDS: usize = 4;
 /// about one run in a million.
 const SECOND_LOSS_SEEDS: usize = 48;
 
+/// The seeds of the controls of a record that crosses two journals.
+const CROSSED_SEEDS: usize = 24;
+
 /// Two journals on the same machines, with every fault: one wipe, one crash
 /// or one failed disk hits both. Each one heals, and the judges of each one
 /// stay green.
@@ -1221,6 +1254,48 @@ fn a_loss_of_a_store_in_the_second_journal_turns_it_red() {
         SECOND_LOSS_SEEDS,
         "judge stores:",
     );
+}
+
+/// Runs a correct journal beside one that gets a record of it by `crossing`.
+/// A tenant then sees the data of another one, so every seed where a
+/// reader got such a record is red: one that stays green has a record that no
+/// judge can tell from one of the journal itself. In a few seeds the first
+/// journal sends no write in time, and nothing can cross.
+fn every_crossing_turns_red(crossing: Crossing) {
+    let report = ParosJournals::new([ParosJournal::default(), ParosJournal::crossed(crossing)])
+        .campaign(Level::Calm)
+        .seeds(CROSSED_SEEDS)
+        .run();
+    let crossed = report.recorded("seed with a crossed record");
+    assert_eq!(report.red.len() as u64, crossed, "{:?}", report.red);
+    assert!(
+        crossed * 2 > CROSSED_SEEDS as u64,
+        "a record crossed in only {crossed} seeds"
+    );
+    for red in &report.red {
+        assert!(
+            red.cause.contains("journal 2: judge chain:") && !red.cause.contains("journal 1: "),
+            "red for another reason, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
+/// The planted break of a read that gives a record of the first journal to a
+/// reader of the second one. It looks for a record that differs only by its
+/// journal (`under_test::crossed`), so a nonce that does not name the
+/// journal leaves seeds green.
+#[test]
+fn a_read_that_gives_a_record_of_another_journal_turns_red() {
+    every_crossing_turns_red(Crossing::Read);
+}
+
+/// The planted break of a write that stores a record of the first journal in
+/// the second one.
+#[test]
+fn a_write_that_stores_a_record_of_another_journal_turns_red() {
+    every_crossing_turns_red(Crossing::Write);
 }
 
 /// The planted break of a move that never ends, in the second journal only:

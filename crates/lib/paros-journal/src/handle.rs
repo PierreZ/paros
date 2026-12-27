@@ -91,7 +91,7 @@ use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::reader::Reader;
 use paros_consensus::{Ballot, Message, NodeId, Value};
 
-use crate::config::{Address, AddressBook, JournalConfig};
+use crate::config::{Address, AddressBook, JournalConfig, Role};
 use crate::ports::{Clock, Network, Random};
 use crate::race::{First, Mailbox, first};
 use crate::shard;
@@ -193,8 +193,10 @@ struct Inner<N, C> {
     /// takes it.
     silent: AtomicBool,
     /// The batchers that left a copy with no reply for a re-send period, with
-    /// the end of the last such wait ([`Inner::batcher`]).
-    silent_batchers: Mutex<BTreeMap<usize, Duration>>,
+    /// the end of the last such wait ([`Inner::batcher`]), by address: a
+    /// batcher that moved to another machine
+    /// ([`JournalConfig::move_helper`]) is not the one that was silent.
+    silent_batchers: Mutex<BTreeMap<Address, Duration>>,
     /// The state of the generator that draws a batcher for each copy of a
     /// request and the client id of each new pseudonym (splitmix64, seeded
     /// from the `Random` of [`Handle::new`]).
@@ -1036,8 +1038,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
     }
 
     /// Sends copy `copy` of `request`: to a batcher ([`Inner::batcher`]), whose
-    /// index it returns, or, with no batcher, to `to`.
-    async fn send_copy(&self, request: &Request, copy: u32, to: To) -> Option<usize> {
+    /// address it returns, or, with no batcher, to `to`.
+    async fn send_copy(&self, request: &Request, copy: u32, to: To) -> Option<Address> {
         let inner = &self.inner;
         if inner.config.batchers.is_empty() {
             let packet = Packet::Propose {
@@ -1063,14 +1065,13 @@ impl<N: Network, C: Clock> Handle<N, C> {
             }
             None
         } else {
-            let index = inner.batcher(inner.clock.now());
+            let batcher = inner.batcher(inner.clock.now());
             let packet = Packet::Submit {
                 request: request.clone(),
                 copy,
             };
-            let batcher = &inner.config.batchers[index];
-            let _ = inner.network.send(batcher, packet).await;
-            Some(index)
+            let _ = inner.network.send(&batcher, packet).await;
+            Some(batcher)
         }
     }
 
@@ -1372,7 +1373,7 @@ impl<N, C: Clock> Speaking<N, C> {
     /// nothing about the batcher. `replies` is the count of
     /// [`Speaking::replies`] when the copy left: a reply that another wait
     /// got since then can be the reply of this batcher.
-    fn heard_nothing(&self, batcher: usize, wait: Duration, replies: u32) {
+    fn heard_nothing(&self, batcher: Address, wait: Duration, replies: u32) {
         let inner = &self.inner;
         if wait >= inner.config.tunables.resend / 2
             && self.replies.load(Ordering::Relaxed) == replies
@@ -1870,26 +1871,27 @@ impl<N, C> Inner<N, C> {
     /// with no reply ([`Speaking::heard_nothing`]). The silence can also come
     /// from the tasks after it, so when every batcher is silent, the handle
     /// draws among all of them.
-    fn batcher(&self, now: Duration) -> usize {
+    fn batcher(&self, now: Duration) -> Address {
         let count = self.config.batchers.len();
+        let places = (0..count).filter_map(|index| self.config.place(Role::Batcher(index)));
+        let mut all: Vec<Address> = places.map(|place| place.address).collect();
         let mut silent = self.silent_batchers();
         let lasts = self.config.tunables.resend * SILENT_RESENDS;
         silent.retain(|_, since| now.saturating_sub(*since) < lasts);
-        let mut live: Vec<usize> = (0..count).filter(|one| !silent.contains_key(one)).collect();
-        if live.is_empty() {
-            live = (0..count).collect();
+        if all.iter().any(|one| !silent.contains_key(one)) {
+            all.retain(|one| !silent.contains_key(one));
         }
-        if live.len() < count {
+        if all.len() < count {
             probe!(
                 reachable,
                 "paros-journal: a client passes over a silent batcher"
             );
         }
-        let drawn = self.draw() % u64::try_from(live.len()).unwrap_or(u64::MAX);
-        live[usize::try_from(drawn).unwrap_or(0)]
+        let drawn = self.draw() % u64::try_from(all.len()).unwrap_or(u64::MAX);
+        all.swap_remove(usize::try_from(drawn).unwrap_or(0))
     }
 
-    fn silent_batchers(&self) -> std::sync::MutexGuard<'_, BTreeMap<usize, Duration>> {
+    fn silent_batchers(&self) -> std::sync::MutexGuard<'_, BTreeMap<Address, Duration>> {
         let silent = self.silent_batchers.lock();
         silent.unwrap_or_else(PoisonError::into_inner)
     }
@@ -2116,6 +2118,7 @@ mod tests {
     use paros_consensus::quorum_read::ReadBasis;
 
     use super::*;
+    use crate::config::Place;
     use crate::task::tests::feedback_naming_node_9;
 
     /// A network that records where each packet goes and delivers nothing.
@@ -2667,11 +2670,36 @@ mod tests {
         handle
             .inner
             .silent_batchers()
-            .insert(0, handle.inner.clock.now());
+            .insert(Address::from("batcher-0"), handle.inner.clock.now());
         assert_eq!(copies_to(&handle, "batcher-0", 60), 0);
         let lasts = handle.inner.config.tunables.resend * SILENT_RESENDS;
         *handle.inner.clock.now.lock().unwrap() += lasts;
         assert!(copies_to(&handle, "batcher-0", 60) > 10);
+        close(&handle);
+    }
+
+    /// Both batchers are gone for good. The program tells the handle where a
+    /// new one runs while a write waits: the write goes there, with no new
+    /// call, and the silence of the old one does not count against it.
+    #[test]
+    fn a_write_that_waits_goes_to_the_new_place_of_a_batcher() {
+        let handle = path(2, batchers_reply(&["batcher-0", "batcher-1"]));
+        let program = handle.inner.config.clone();
+        handle.inner.clock.frozen.store(true, Ordering::Relaxed);
+        let mut write = pin!(handle.write(LeaderUuid(1), Seq(0), one_write()));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(write.as_mut().poll(&mut context).is_pending());
+        let place = Place {
+            generation: 2,
+            address: Address::from("batcher-new"),
+        };
+        assert!(program.move_helper(Role::Batcher(0), place));
+        handle.inner.clock.frozen.store(false, Ordering::Relaxed);
+        let answer = write.as_mut().poll(&mut context);
+        assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
+        let to: Vec<String> = trail(&handle).into_iter().map(|(to, _)| to).collect();
+        assert_eq!(to.last().map(String::as_str), Some("batcher-new"));
+        assert!(!to[1..].contains(&"batcher-0".to_owned()), "{to:?}");
         close(&handle);
     }
 
@@ -2692,6 +2720,7 @@ mod tests {
         let handle = path(3, Box::new(|_, _| None));
         for batcher in 0..3 {
             let now = handle.inner.clock.now();
+            let batcher = Address(format!("batcher-{batcher}"));
             handle.inner.silent_batchers().insert(batcher, now);
         }
         // Each caller drops its call before the first re-send.

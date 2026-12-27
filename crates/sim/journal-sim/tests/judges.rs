@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use journal_sim::event::store::NodeWrite;
 use journal_sim::event::{
-    AcceptorId, Ballot, CallId, ClientId, DamagedRecord, Event, JournalRef, LeadReport,
+    AcceptorId, Ballot, CallId, ClientId, DamagedRecord, Event, HelperRef, JournalRef, LeadReport,
     MatchmakerRef, MatchmakerReport, NodeReport, Registry, Stamped, VoteRecord,
 };
 use journal_sim::judge::settle::{STEADY_WINDOWS, Settle};
@@ -65,6 +65,17 @@ impl History {
         self.calls += 1;
         self.push(Event::Call { client, call, op });
         call
+    }
+
+    /// `WRITER` sends `blocks` under `L1`, and no answer ever comes: the judge
+    /// learns their places only from the reads.
+    fn send_unanswered(&mut self, blocks: &[Block]) {
+        let write = Operation::Write {
+            leader: L1,
+            seq: Seq(0),
+            blocks: blocks.to_vec(),
+        };
+        self.send(WRITER, write);
     }
 
     /// Answers `call` (that sent `op`) with `answer`.
@@ -414,6 +425,7 @@ fn a_hole_breaks_the_chain() {
         },
         Answer::Leader(view(L1, 0, 0)),
     );
+    h.send_unanswered(&[b1, b3]);
     // The writes are never answered: the judge knows the blocks only from
     // the read, and the block at 1 carries N = 3.
     let at = tail(&mut h, 0, vec![b1, b3], view(L1, 2, 0));
@@ -551,6 +563,7 @@ fn a_swap_inside_the_chain_breaks_the_chain() {
         },
         Answer::Leader(view(L1, 0, 0)),
     );
+    h.send_unanswered(&[b1, b2, b3, b4]);
     let at = tail(&mut h, 0, vec![b1, b2, b4, b3], view(L1, 4, 0));
     h.assert_red("chain", at, "carries N");
 }
@@ -573,6 +586,7 @@ fn a_block_that_the_next_block_does_not_link_to_breaks_the_chain() {
         },
         Answer::Leader(view(L1, 0, 0)),
     );
+    h.send_unanswered(&[b1, other, b3]);
     // The block at 2 is known first; then a read names at 1 a block that
     // links to the chain before it, but block 3 does not link to it.
     h.call(
@@ -1685,6 +1699,7 @@ fn a_block_of_another_chain_breaks_the_chain() {
         },
         Answer::Leader(view(L1, 0, 0)),
     );
+    h.send_unanswered(&[b1, stranger]);
     let at = tail(&mut h, 0, vec![b1, stranger], view(L1, 2, 0));
     h.assert_red("chain", at, "a hole, a swap");
 }
@@ -3823,6 +3838,52 @@ fn a_correct_history_of_many_writers_is_green() {
     h.assert_green();
 }
 
+/// The blocks that one client writes first in two journals differ only by the
+/// journal that their nonce names. A read of one journal that gives the block
+/// of the other is red, with one writer or many, also when nobody knows how the
+/// write at that position ended.
+#[test]
+fn a_block_of_another_journal_is_red() {
+    let first = |journal| Block {
+        n: 1,
+        prev: Digest::EMPTY,
+        nonce: Block::nonce_of(JournalRef(journal), WRITER, 0),
+        pad: 0,
+    };
+    for (judge, writers, leader) in [
+        ("chain", Writers::One, L1),
+        ("writers", Writers::Many, LeaderUuid(0)),
+    ] {
+        for shown in [1, 2] {
+            let mut h = History::default();
+            h.push(Event::Writers(writers));
+            let write = Operation::Write {
+                leader,
+                seq: Seq(0),
+                blocks: vec![first(1)],
+            };
+            h.call(WRITER, write, Answer::Unknown);
+            let at = h.call(
+                OTHER,
+                Operation::Read {
+                    from: Seq(0),
+                    max: 1,
+                },
+                Answer::Records {
+                    from: Seq(0),
+                    blocks: vec![first(shown)],
+                    view: many_view(1, 0),
+                },
+            );
+            if shown == 1 {
+                assert_eq!(h.verdict(judge), Verdict::Green);
+            } else {
+                h.assert_red(judge, at, "which no write of this journal sent");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_write_of_many_writers_that_lands_twice_is_red() {
     let (mut h, [a1, a2, b1]) = many_start();
@@ -3847,7 +3908,7 @@ fn a_block_that_no_writer_sent_is_red() {
         vec![a1, a2, b1, many_block(7, 0)],
         many_view(4, 0),
     );
-    h.assert_red("writers", at, "which no write sent");
+    h.assert_red("writers", at, "which no write of this journal sent");
 }
 
 #[test]
@@ -4944,6 +5005,7 @@ impl History {
                 connection: 0,
                 wire: (request, 0),
                 batcher,
+                generation: 1,
                 batchers: 2,
                 resend: Duration::from_millis(RESEND_MS),
                 at: Duration::from_millis(time_ms),
@@ -5096,4 +5158,126 @@ fn a_refusal_that_names_a_uuid_that_nobody_claimed_is_red() {
         Answer::Refused(view(L2, 3, 0)),
     );
     h.assert_red("views", at, "which no SetLeader named");
+}
+
+/// The unbatcher that moves in the histories of the places.
+const MOVES: HelperRef = HelperRef {
+    role: "unbatcher",
+    index: 1,
+};
+
+impl History {
+    fn moved(&mut self, generation: u64) -> u64 {
+        self.push(Event::HelperMoved {
+            helper: MOVES,
+            generation,
+        })
+    }
+
+    fn told(&mut self, program: u64, generation: u64) -> u64 {
+        self.push(Event::HelperTold {
+            program,
+            helper: MOVES,
+            generation,
+        })
+    }
+
+    fn sends_to(&mut self, program: u64, generation: u64) -> u64 {
+        self.push(Event::ToHelper {
+            program,
+            helper: MOVES,
+            generation,
+        })
+    }
+}
+
+#[test]
+fn a_program_that_was_not_told_sends_to_the_old_place() {
+    let mut h = History::default();
+    h.moved(2);
+    h.sends_to(1, 1);
+    h.told(1, 2);
+    h.sends_to(1, 2);
+    // Another program hears later, and a place can be news before it is told.
+    h.sends_to(2, 1);
+    h.moved(3);
+    h.sends_to(1, 2);
+    h.told(1, 3);
+    h.sends_to(1, 3);
+    h.assert_green();
+}
+
+#[test]
+fn a_packet_to_a_place_known_to_be_old_is_red() {
+    let mut h = History::default();
+    h.moved(2);
+    h.told(1, 2);
+    let at = h.sends_to(1, 1);
+    h.assert_red(
+        "places",
+        at,
+        "sent a packet to the old place 1 of unbatcher 1",
+    );
+}
+
+#[test]
+fn a_helper_that_moves_twice_for_one_loss_is_red() {
+    let mut h = History::default();
+    h.moved(2);
+    let at = h.moved(2);
+    h.assert_red("places", at, "moved to generation 2 after 2");
+}
+
+#[test]
+fn a_place_that_nobody_booked_is_red() {
+    let mut h = History::default();
+    let at = h.told(1, 2);
+    h.assert_red("places", at, "which is booked at 1");
+}
+
+/// A batcher that moved is another machine: the silence of the old one does
+/// not count against it.
+#[test]
+fn a_copy_to_the_new_place_of_a_silent_batcher_is_green() {
+    let mut h = silent_batcher();
+    h.push_at(
+        1600,
+        Event::Copy {
+            connection: 0,
+            wire: (2, 0),
+            batcher: 0,
+            generation: 2,
+            batchers: 2,
+            resend: Duration::from_millis(RESEND_MS),
+            at: Duration::from_millis(1600),
+            waits: 0,
+        },
+    );
+    h.assert_green();
+}
+
+/// The reply to a copy that went to the old place of a batcher says nothing of
+/// the new one, which stays silent.
+#[test]
+fn a_reply_from_the_old_place_does_not_end_the_silence_of_the_new_one() {
+    let copy = |time_ms, request, batcher, generation| Event::Copy {
+        connection: 0,
+        wire: (request, 0),
+        batcher,
+        generation,
+        batchers: 2,
+        resend: Duration::from_millis(RESEND_MS),
+        at: Duration::from_millis(time_ms),
+        waits: 0,
+    };
+    let mut h = History::default();
+    // Request 1 goes to batcher 0, which moves then and leaves request 2 with
+    // no reply. Batcher 1 answers.
+    h.push_at(1000, copy(1000, 1, 0, 1));
+    h.push_at(1010, copy(1010, 2, 0, 2));
+    h.push_at(1510, copy(1510, 2, 1, 1));
+    h.replied(1520, 2);
+    h.replied(1530, 1);
+    let at = h.push_at(1540, copy(1540, 3, 0, 2));
+    h.assert_red("silent batchers", at, "had no reply, and batcher 1 answers");
 }

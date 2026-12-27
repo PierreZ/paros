@@ -2,8 +2,9 @@
 //!
 //! - `nightly run <level> <seeds> <hits>`: runs `seeds` seeds of the journal
 //!   at `level` (a name of [`Level::ALL`], in lower case: `calm`,
-//!   `longdown`...), and writes what they reached to the file `hits`, one
-//!   line each ([`must_reach::hits`]), after each part of the seeds. After
+//!   `longdown`...), and writes how many of them reached each thing
+//!   ([`Report::reach`](journal_sim::campaign::Report::reach)) to the file
+//!   `hits`, after each part of the seeds. After
 //!   the last part it writes the file `<hits>.done`: a level without it did
 //!   not finish. It prints each red or stalled seed, to replay with
 //!   `Campaign::replay`, and fails when there is one, or when
@@ -30,20 +31,26 @@
 //!   waves ([`Campaign::waves`]).
 //! - `nightly judge <hits>...`: reads the hits of every run of the night,
 //!   and fails when an entry of the must-reach list held on no seed of any
-//!   run ([`must_reach::unreached`]).
+//!   run ([`must_reach::seeds_of`]). `nightly judge --sum <sum> <hits>...` also
+//!   writes how many seeds reached each entry to the file `sum`.
+//! - `nightly history <history> <night> <list>=<sum>...`: adds a night to the
+//!   file `history`, and prints the entries of each list that the fewest seeds
+//!   reached, beside the nights before ([`night`]).
 //!
-//! The night records only what failed: the red seeds and the unreached
-//! entries. Nothing starts a fix by itself.
+//! The night records what failed, the red seeds and the unreached entries, and
+//! what it nearly missed. Nothing starts a fix by itself.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 use journal_sim::campaign::Campaign;
 use journal_sim::inputs::OUTSIDE_THE_CONTRACT;
 use journal_sim::level::Level;
 use journal_sim::must_reach::{self, MUST_REACH, Seen};
+use journal_sim::night::{self, History};
 use journal_sim::under_test::journals::ParosJournals;
 use journal_sim::under_test::{Aim, ParosJournal};
+use moonpool_sim::SeedReach;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -53,7 +60,17 @@ fn main() -> ExitCode {
         ["old-base", level, seeds, hits] => run(level, seeds, hits, old_base),
         ["hard-disks", level, seeds, hits] => run(level, seeds, hits, hard_disks),
         ["canary", level, seeds] => canary(level, seeds),
-        ["judge", files @ ..] if !files.is_empty() => judge(files),
+        ["judge", "--sum", sum, files @ ..] if !files.is_empty() => judge(files, Some(sum)),
+        ["judge", files @ ..] if !files.is_empty() => judge(files, None),
+        ["history", nights, name, lists @ ..] if !lists.is_empty() => {
+            match history(nights, name, lists) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(why) => {
+                    eprintln!("{why}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         ["two", level, seeds] => two(level, seeds),
         ["replay", level, seed] => replay(level, seed, |level| {
             Campaign::new(ParosJournal::default(), level)
@@ -75,7 +92,8 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: nightly run <level> <seeds> <hits> | nightly judge <hits>... \
+                "usage: nightly run <level> <seeds> <hits> | nightly judge [--sum <sum>] <hits>... \
+                 | nightly history <history> <night> <list>=<sum>... \
                  | nightly replay <level> <seed> | nightly canary <level> <seeds> \
                  | nightly two <level> <seeds> | nightly replay-two <level> <seed> \
                  | nightly replay-learners <level> <seed> \
@@ -216,17 +234,16 @@ fn run(level: &str, seeds: &str, hits: &str, system: fn() -> ParosJournal) -> Ex
         eprintln!("cannot remove {done}: {error}");
         return ExitCode::FAILURE;
     }
-    let mut reached = BTreeSet::new();
+    let mut reach = SeedReach::default();
     let mut green = true;
     let (mut ran, mut red, mut stalled, mut priced_lost) = (0, 0, 0, 0);
     while ran < seeds {
         let report = Campaign::new(system(), level)
             .seeds(PART.min(seeds - ran))
             .run();
-        reached.extend(must_reach::hits(&report));
-        let lines: Vec<&str> = reached.iter().map(String::as_str).collect();
-        if let Err(error) = std::fs::write(hits, lines.join("\n") + "\n") {
-            eprintln!("cannot write {hits}: {error}");
+        reach.absorb(&report.reach);
+        if let Err(why) = night::write(hits, &reach) {
+            eprintln!("{why}");
             return ExitCode::FAILURE;
         }
         for red in &report.red {
@@ -264,19 +281,35 @@ fn run(level: &str, seeds: &str, hits: &str, system: fn() -> ParosJournal) -> Ex
     }
 }
 
-fn judge(files: &[&str]) -> ExitCode {
-    let mut hits = BTreeSet::new();
-    for file in files {
-        match std::fs::read_to_string(file) {
-            Ok(text) => hits.extend(text.lines().filter(|l| !l.is_empty()).map(str::to_owned)),
-            Err(error) => {
-                eprintln!("cannot read {file}: {error}");
-                return ExitCode::FAILURE;
-            }
+/// Judges the sum of the runs whose hits are in `files`, and writes how many
+/// seeds reached each entry to `sum` when it is given.
+fn judge(files: &[&str], sum: Option<&str>) -> ExitCode {
+    let reach = match night::read_all(files.iter().copied()) {
+        Ok(reach) => reach,
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let entries = must_reach::seeds_of(&reach);
+    if let Some(sum) = sum {
+        let sites = entries
+            .iter()
+            .map(|(seen, seeds)| (must_reach::line(*seen), *seeds));
+        let entries = SeedReach {
+            seeds: reach.seeds,
+            sites: sites.collect(),
+        };
+        if let Err(why) = night::write(sum, &entries) {
+            eprintln!("{why}");
+            return ExitCode::FAILURE;
         }
     }
-    let unreached = must_reach::unreached(&hits);
-    let total = MUST_REACH.len() + journal_sim::inputs::CLASSES.len();
+    let unreached: Vec<Seen> = entries
+        .iter()
+        .filter_map(|(seen, seeds)| (*seeds == 0).then_some(*seen))
+        .collect();
+    let total = entries.len();
     println!("must-reach: {} of {total} reached", total - unreached.len());
     for seen in &unreached {
         let proves = MUST_REACH
@@ -295,4 +328,29 @@ fn judge(files: &[&str]) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// Adds the night `name` to the history in the file `history`, a new one when
+/// there is no such file, and prints the thinnest entries of the night. Each of
+/// `lists` is `<list>=<file>`; the files of one list add up.
+fn history(history: &str, name: &str, lists: &[&str]) -> Result<(), String> {
+    let mut nights = match std::fs::read_to_string(history) {
+        Ok(text) => History::parse(&text)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => History::default(),
+        Err(error) => return Err(format!("cannot read {history}: {error}")),
+    };
+    let mut files: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for one in lists {
+        let (list, file) = one
+            .split_once('=')
+            .ok_or_else(|| format!("{one:?} is not <list>=<file>"))?;
+        files.entry(list).or_default().push(file);
+    }
+    for (list, files) in files {
+        nights.add(name, list, night::read_all(files)?);
+    }
+    let text = nights.text()?;
+    std::fs::write(history, text).map_err(|error| format!("cannot write {history}: {error}"))?;
+    print!("{}", nights.thinnest(name));
+    Ok(())
 }

@@ -9,8 +9,8 @@
 //! block of a write wherever the journal shows it: in the answer to the
 //! write, and in every page that a read returns. It turns red when:
 //!
-//! - a block that the journal shows is not a block that some write sent
-//!   (with the same bytes);
+//! - a block that the journal shows is not a block that some write of this
+//!   journal sent (with the same bytes);
 //! - the blocks of one write sit at two places: the write ran two times, or
 //!   its blocks are not together and in order;
 //! - the places of two writes overlap, or a read's view ends inside a
@@ -185,7 +185,7 @@ impl Writers {
         let Some(&(call, index, sent)) = self.origin.get(&block.nonce) else {
             return Some(red(
                 at,
-                format!("position {position} holds {block:?}, which no write sent"),
+                format!("position {position} holds {block:?}, which no write of this journal sent"),
             ));
         };
         if sent != block {

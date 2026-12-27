@@ -84,7 +84,7 @@
 //! ([`Writers::Many`], drawn by the system under test), a write names the
 //! unset uuid and no position, and its blocks link to nothing: the journal
 //! gives the write its position, and the nonce of each block names its
-//! writer and its write ([`judge::writers`]). A client also claims the
+//! journal, its writer and its write ([`judge::writers`]). A client also claims the
 //! journal at times (a `SetLeader` from no leader to a fresh uuid): it then
 //! writes and truncates alone, under its uuid and at the position it names,
 //! until a client releases the journal (a `SetLeader` to no leader). The
@@ -131,7 +131,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use moonpool_sim::{
     RandomProvider, SIM_FAULT_EVENT_NAME, SimContext, SimulationError, SimulationResult,
-    TimeProvider, TraceQuery, Workload, assert_sometimes, in_chaos, swarm_op_enabled,
+    TimeProvider, TraceQuery, Workload, assert_sometimes, current_sim_seed, in_chaos,
+    swarm_op_enabled,
 };
 
 use crate::edges::{Edge, Edges};
@@ -345,8 +346,20 @@ impl JournalWorkload {
 /// events of each kind the system under test recorded, across all its
 /// seeds. A campaign reads it to show that the workload and the system did
 /// their work: a judge that read no vote proves nothing.
+///
+/// A count belongs to the seed that runs on the thread of its caller. A seed
+/// that runs two times, for the determinism canary, is one seed.
 #[derive(Clone, Debug, Default)]
-pub struct Tally(Arc<std::sync::Mutex<BTreeMap<&'static str, u64>>>);
+pub struct Tally(Arc<std::sync::Mutex<BTreeMap<&'static str, Did>>>);
+
+/// What the campaign did of one kind.
+#[derive(Clone, Debug, Default)]
+struct Did {
+    /// How often, over all the seeds.
+    times: u64,
+    /// The seeds that did it at least once.
+    seeds: BTreeSet<u64>,
+}
 
 impl Tally {
     /// The count of each kind of answer ([`Answer::kind`]) and of each kind
@@ -359,24 +372,41 @@ impl Tally {
     /// A task panicked while it held the tally.
     #[must_use]
     pub fn counts(&self) -> BTreeMap<&'static str, u64> {
-        self.0
-            .lock()
-            .expect("the tally lock: a prior task panicked")
-            .clone()
+        let kinds = self.lock();
+        kinds.iter().map(|(kind, did)| (*kind, did.times)).collect()
     }
 
-    /// Adds `n` to the count of `kind`: for a workload of another crate
+    /// How many seeds did each kind of [`Tally::counts`] at least once.
+    ///
+    /// # Panics
+    ///
+    /// A task panicked while it held the tally.
+    pub(crate) fn seeds(&self) -> impl Iterator<Item = (&'static str, u64)> + use<> {
+        let kinds = self.lock().clone();
+        kinds
+            .into_iter()
+            .map(|(kind, did)| (kind, did.seeds.len() as u64))
+    }
+
+    /// Adds `n` to the count of `kind`: for a workload of another crate too
     /// ([`Campaign::workload`](crate::campaign::Campaign::workload)).
     ///
     /// # Panics
     ///
     /// A task panicked while it held the tally.
     pub fn count(&self, kind: &'static str, n: u64) {
-        let mut counts = self
-            .0
+        let mut kinds = self.lock();
+        let did = kinds.entry(kind).or_default();
+        did.times += n;
+        if n > 0 {
+            did.seeds.insert(current_sim_seed());
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<&'static str, Did>> {
+        self.0
             .lock()
-            .expect("the tally lock: a prior task panicked");
-        *counts.entry(kind).or_default() += n;
+            .expect("the tally lock: a prior task panicked")
     }
 
     /// Counts what the system declared with `shard!` in one seed: the
@@ -387,10 +417,6 @@ impl Tally {
         shards: &moonpool_sim::ShardCounts,
         reports: &BTreeMap<String, moonpool_sim::ShardReport>,
     ) {
-        let mut counts = self
-            .0
-            .lock()
-            .expect("the tally lock: a prior task panicked");
         // A seed meets the edge when a shard of the journal spends time
         // with room for no more loss: the fault engine then refuses each
         // fault that would cost one more copy of it.
@@ -404,15 +430,12 @@ impl Tally {
             ("shard faults refused", shards.refused_total()),
             ("shard at its edge", u64::from(edge)),
         ] {
-            *counts.entry(kind).or_default() += count;
+            self.count(kind, count);
         }
     }
 
     fn add(&self, events: &[crate::event::Stamped]) {
-        let mut counts = self
-            .0
-            .lock()
-            .expect("the tally lock: a prior task panicked");
+        let mut kinds: BTreeMap<&'static str, u64> = BTreeMap::new();
         let mut classes = BTreeSet::new();
         for event in events {
             let kind = match &event.event {
@@ -425,35 +448,24 @@ impl Tally {
                 event => event.system_kind(),
             };
             if let Some(kind) = kind {
-                *counts.entry(kind).or_default() += 1;
+                *kinds.entry(kind).or_default() += 1;
             }
         }
         // An input class counts the seeds that drew it: a test asks that a
         // class shows up in many seeds, not many times in one.
-        for class in classes {
-            *counts.entry(class).or_default() += 1;
+        for (kind, count) in kinds.into_iter().chain(classes.into_iter().map(|c| (c, 1))) {
+            self.count(kind, count);
         }
     }
 
     /// Counts a seed in which moonpool wiped more than one process, and
     /// the failed disks of the processes that run a task.
-    fn add_disk_losses(
-        &self,
-        DiskLosses {
-            wiped,
-            failed,
-            full,
-        }: DiskLosses,
-    ) {
-        let mut counts = self
-            .0
-            .lock()
-            .expect("the tally lock: a prior task panicked");
-        if wiped > 1 {
-            *counts.entry("seed with many wiped processes").or_default() += 1;
+    fn add_disk_losses(&self, losses: &DiskLosses) {
+        if losses.wiped > 1 {
+            self.count("seed with many wiped processes", 1);
         }
-        *counts.entry("disk failed under a task").or_default() += failed as u64;
-        *counts.entry("disk full under a task").or_default() += full as u64;
+        self.count("disk failed under a task", losses.failed as u64);
+        self.count("disk full under a task", losses.full as u64);
     }
 }
 
@@ -897,14 +909,16 @@ impl Client<'_> {
     }
 
     /// `count` blocks of the chain from position `at`, linked to `h`, each
-    /// with `pad` bytes of padding and a nonce that no other block has.
+    /// with `pad` bytes of padding and a nonce that no other block of the run
+    /// has, in this journal or another one.
     fn blocks(&mut self, at: u64, mut h: Digest, count: u64, pad: u32) -> Vec<Block> {
+        let journal = self.registry.journal();
         let blocks = (0..count)
             .map(|n| {
                 let block = Block {
                     n: at.saturating_add(n + 1),
                     prev: h,
-                    nonce: u64::from(self.id.0) << 32 | (self.written + n),
+                    nonce: Block::nonce_of(journal, self.id, self.written + n),
                     pad,
                 };
                 h = block.digest();
@@ -1379,6 +1393,9 @@ const WIPE: u8 = 7;
 /// The swarm id of the crowd ([`crowd`]).
 const CROWD: u8 = 8;
 
+/// The swarm id of the loss of a helper.
+const HELPER_LOSS: u8 = 9;
+
 /// The first id of the clients of the crowd, above every other client.
 const FIRST_OF_CROWD: u32 = 1_000;
 
@@ -1409,6 +1426,14 @@ pub fn moves_on(level: Level) -> bool {
 #[must_use]
 pub fn controller_restarts_on(level: Level) -> bool {
     level >= Level::Reboot && swarm_op_enabled(CONTROLLER_RESTART)
+}
+
+/// Does this seed lose batchers, unbatchers and proxy leaders for good at
+/// `level`? From [`Level::Reboot`] on, the swarm of each seed decides. Such a
+/// task keeps nothing, so the system starts another one in its place.
+#[must_use]
+pub fn helpers_lost_on(level: Level) -> bool {
+    level >= Level::Reboot && swarm_op_enabled(HELPER_LOSS)
 }
 
 /// The operator: it changes the members of the journal while the clients
@@ -2277,7 +2302,7 @@ impl Workload for JournalWorkload {
         }
         self.tally
             .add_shards(&ctx.shards().counts(), &ctx.shards().reports());
-        self.tally.add_disk_losses(disk_losses_with_tasks(ctx));
+        self.tally.add_disk_losses(&disk_losses_with_tasks(ctx));
         // The judges run also when the last reads fail: a liveness error
         // must not hide a safety red.
         let mut red = judge::reds_of_run(&streams);
@@ -3075,3 +3100,20 @@ async fn read_beside_writes(
 /// The key under which the run phase leaves its next call id for the quiet
 /// tail, so that no call id is used twice.
 const CALLS: &str = "journal-sim next call id";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_seed_that_runs_two_times_counts_as_one_seed() {
+        let tally = Tally::default();
+        // The determinism canary runs seed 7 again.
+        for (seed, moves) in [(7, 3), (7, 3), (8, 1), (9, 0)] {
+            moonpool_sim::set_sim_seed(seed);
+            tally.count("move", moves);
+        }
+        assert_eq!(tally.counts(), BTreeMap::from([("move", 7)]));
+        assert_eq!(tally.seeds().collect::<Vec<_>>(), [("move", 2)]);
+    }
+}

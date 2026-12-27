@@ -44,6 +44,17 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   `Recover` below the watermark asks for a round that cannot help. Check:
   [`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/) (`live` passes; the control `live_nopeer`, with no learn from a
   peer, fails). No control turns off the rule on `Recover` alone: it only saves a round.
+  A replica below the floor of its peer takes the peer's trim point and the client table there, in
+  many round trips when the table is large. The peer answers it at one trim point until it jumps,
+  also when a truncation moves the floor of the peer on (`HeldPoints`,
+  `replica/catch_up/held_points.rs`). A hold ends when the replica asks for no later page for 200
+  ticks. Why: at the moving floor, the replica starts again after each
+  truncation, never reports a higher watermark, and GC waits for it for ever (M9). It is safe because the
+  slots below a trim point are chosen and their state never changes. Check: the test
+  `a_client_table_crosses_while_each_round_trip_moves_the_floor` (it fails when the peer answers
+  at its floor), the test `a_learner_with_little_patience_heals_from_peers_that_held_other_points`
+  (it fails when a hold lasts as long as the replica asks), and journal-sim, where such a seed is red in the judge `settle`. No model
+  checked it (question 7 of #1949).
 - **D3. A proxy leader forgets rounds.** Paper-silent; frankenpaxos keeps a done round for ever.
   paros: a proxy forgets the rounds below the leader's chosen watermark, which each delegation
   and each beat of the leader carries, and the rounds of a ballot below a later one. It ignores
@@ -361,6 +372,22 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   changes no safety rule: a batcher orders nothing, and the client table runs each request once
   (D9). Check: the judge `silent batchers` of journal-sim, red with the control
   `WriterBreak::ForgetsSilence`.
+- **D21. A proxy leader, a batcher or an unbatcher moves under its index, with a generation.** SRSM
+  §3.1 says that failures are "mitigated by fast reconfiguration", and gives no way to replace a
+  machine of these three roles; frankenpaxos has fixed lists. paros-journal: the **generation** of a place counts the
+  machines that had it, and the highest one wins (`config/places.rs`). The journal controller
+  names a helper that answered no ask for `Tunables::helper_silence`. The program that runs the
+  journal starts the next one elsewhere and tells its tasks and its handles, which change the
+  address while they run (`JournalConfig::move_helper`). A message of a proxy leader also carries
+  its place (`Packet::FromProxy`), so that an acceptor answers the sender, as in the paper, also when
+  its own list is old. Why: with no replacement, the lost machines add up until no batcher is
+  left. The number of helpers, the pair rule (D1) and the ballots do not change. The choice
+  changes no safety rule: a helper holds no state that survives a crash, so a new one is a restart at another
+  address. Two that run under one index are safe: each decides a round only on a Phase-2 quorum
+  of votes that it got itself, and the client table runs each request once (D9). A task with an old list
+  loses time, since its packets go to a machine that is gone. Check: journal-sim loses these
+  tasks for good and moves them while the clients write; its judge `places` is red with the
+  control `Break::KeepsOldList`.
 
 ## Matchmaker Paxos
 

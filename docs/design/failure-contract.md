@@ -76,9 +76,9 @@ that the journal still does all its work with less margin, and `status` says so.
 | Acceptor grid with several silent members | A | Each part of the work needs one whole line of the grid. Writes use any whole column. An election, a move and a linearizable read use any whole row; an election and a move also need one answer in each other row of an older configuration (the seal, D5 and M6 of `paper-departures.md`). No whole column: writes stop. No whole row: the leader in place goes on writing, with no election and no linearizable read. | Yes, from the first silent member, one move for all of them. The move needs one whole row of the old grid and one answer in each other row. With these it heals a grid with no whole column. With less, the journal holds. | As for one acceptor. | The move, the hold, the skip of a row by a reader and the skip of a column by a leader: yes |
 | Replica | B | Some writes wait: a slot has one replica that answers it, and when that one is silent, the client sends again and every replica answers the copy. No write is lost. Reads go to the other replicas. Degraded. | Never. | The owner books a new replica, it copies the log from a peer, and then it counts for the floor. | The wait and the answer to the copy: yes. A journal of parosd has three replicas. No handle reads from a replica. A replica that lost its store starts empty at the same place. No replacement of a lost machine in the core (L35, L36) |
 | Matchmaker | C | Nothing, while `f + 1` of `2f + 1` answer. Degraded. | Never for the acceptors. A handover of the matchmaker set by its owner. | The new member takes the bootstrap of the set. | Yes |
-| Proxy leader | D | The leader hands it no slot. Degraded. | Never. | The owner books a new one. | The skip: D14. No replacement (L36) |
-| Batcher | D | The client sends again to another one. | Never. | The owner books a new one. | No replacement (L36) |
-| Unbatcher | D | Some writes wait: a replica (with no tier, the leader's own) takes the unbatchers in turn and skips none, so the client sends again, and the copy is answered through the next one. No write is lost. | Never. | The owner books a new one. | No replacement (L36) |
+| Proxy leader | D | The leader hands it no slot. Degraded. | Never. | The owner books a new one. | The skip: D14. The journal controller names the silent one and each running task takes a new place (D21). The cell books no new place (L36) |
+| Batcher | D | The client sends again to another one. | Never. | The owner books a new one. | As for a proxy leader (D20, D21, L36) |
+| Unbatcher | D | Some writes wait: a replica (with no tier, the leader's own) takes the unbatchers in turn and skips none, so the client sends again, and the copy is answered through the next one. No write is lost. | Never. | The owner books a new one. | As for a proxy leader (D21, L36) |
 | Journal controller | D | Another controller of the journal acts. Two at once are safe. | Never. | The cell books a new one. | Another one acts: yes. No replacement of a lost one (L36) |
 
 What the contract promises for the whole journal:
@@ -156,7 +156,10 @@ exist yet is a gap of L36.
 
 Two points are open:
 
-- How the address of a new proxy leader, batcher, unbatcher or replica reaches the leader and
-  the clients. They are fixed lists of the journal configuration today.
-- The values of the two windows. A walk where feedback arrives late must make them matter first
-  (L15 of `known-limits.md`).
+- How the address of a new replica reaches the nodes and the clients. The place of a proxy leader, a
+  batcher or an unbatcher changes while the tasks run (`JournalConfig::move_helper`, D21 of
+  `paper-departures.md`); the list of the replicas is fixed.
+- The values of the windows. A role with no data is silent after 10 s
+  (`Tunables::helper_silence`) and a replica after 60 s (`Tunables::replica_silence`). These are
+  start values. For the acceptors, a walk where feedback arrives late must make the window matter
+  first (L15 of `known-limits.md`).

@@ -11,6 +11,7 @@ use crate::contract::write::WriteOp;
 use crate::journal::state::{JournalState, Outcome};
 use std::collections::BTreeMap;
 
+mod held_points;
 mod window;
 
 use crate::journal::{Command, Control, Entry, LeaderUuid, Seq};

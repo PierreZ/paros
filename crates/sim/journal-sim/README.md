@@ -15,6 +15,7 @@ rule.
 
 - **chain**: the writers write one hash chain. Every acknowledged block is
   in the chain at its position, with no hole, no swap and no lost block.
+  A read gives only blocks that a write of the same journal sent.
 - **fresh reads**: a read never sees a journal older than what a client
   already learned from an earlier answer, and never sees a leader that
   earlier answers showed was replaced for good.
@@ -58,6 +59,11 @@ rule.
 - **silent batchers**: a handle sends no copy of a request to a batcher that
   just left one with no reply for a re-send period, while another batcher
   left no copy of the last periods with no reply (departure D20).
+- **places**: a batcher, an unbatcher or a proxy leader that answers no
+  controller for a whole window gets a new place, as a cell gives it another
+  machine (`src/under_test/helpers.rs`). A task that knows the new place sends
+  no work and no ask to an old one (an answer goes to the task that asked), and each move goes up by one generation (#2286
+  (replace dead roles)).
 - **writers**: on a journal with many writers, each write lands once and
   whole, at the position that its answer names, and after every write that
   was acknowledged before it was sent; a refused write never shows; a
@@ -130,7 +136,10 @@ control is a store that reads each old record with a disk call of its own
 The fault levels stay inside what the journal can heal (Pierre,
 2026-12-12: no excuses, and the system always converges), but at the edge
 of what its F allows. No process is lost for good at any level, and moonpool
-never wipes the disk of a matchmaker process.
+never wipes the disk of a matchmaker process. A task that holds no
+data is lost for good: from the reboot level on, a batcher, an unbatcher or a
+proxy leader of a part of the seeds never answers at its address again, and
+the journal goes on at its next place.
 
 One seed in eight runs a single journal (`Replication::Single` of
 paros-journal, like the `single` mode of fdb): its first configuration is one
@@ -159,10 +168,23 @@ or stalled, and when an entry of the list below held on no seed of any
 level. Each level also runs 20 seeds twice under moonpool's determinism
 canary (`nightly canary`): a seed that draws differently the second time
 fails the night. A share of the seeds runs two journals on the same machines
-(`nightly two`), and each journal is judged alone. One more job at rot runs a
+(`nightly two`), and each journal is judged alone. The nonce of a block names
+its journal, so no two journals of a run hold equal bytes: a record of one
+journal (one tenant) that shows in another one is red. The controls are the two
+crossings of `src/under_test/crossed.rs`. One more job at rot runs a
 strike that needs some hundred seeds of its own (`nightly old-base`), and one more
-at top runs a journal on hard disks (`nightly hard-disks`). It records only what failed: each red seed is named in the
-log, to replay with `Campaign::replay`. Nothing starts a fix by itself.
+at top runs a journal on hard disks (`nightly hard-disks`). Each red seed is
+named in the log, to replay with `Campaign::replay`. Nothing starts a fix by itself.
+
+An entry of a must-reach list that three seeds of a night reached is green, and a night
+with other seeds can miss it. So the last job also counts the seeds that reached each
+entry of the lists of journal-sim, of `parosd-sim`, of `replicated-state-machine-sim` and
+of `election-sim` (`src/night.rs`). It shows the 20 entries of each list that the fewest
+seeds reached, beside the five nights before, in its log and in the summary of the run.
+Such an entry gets a steer of the workload or of the faults. The artifact
+`reach-history` keeps the counts of every entry for the last 90 nights, one line of JSON
+for each list of each night. The table judges nothing: only an entry that no seed reached
+is red.
 
 To run it locally:
 
@@ -171,7 +193,8 @@ cargo build --profile campaigns -p journal-sim --bin nightly
 target/campaigns/nightly run calm 100 calm.hits
 target/campaigns/nightly canary calm 20
 target/campaigns/nightly two calm 50
-target/campaigns/nightly judge *.hits
+target/campaigns/nightly judge --sum journal.sum *.hits
+target/campaigns/nightly history nights.jsonl today journal=journal.sum
 ```
 
 A seed of a campaign in waves replays with `nightly replay-waves <level> <seed>`.
@@ -274,6 +297,16 @@ node).
 | mark | `paros-journal: an unbatcher scatters the results of a slot` | an unbatcher sends each result of a slot to its client (§4.2) |
 | mark | `paros-journal: a client sends a request again` | a client with no reply sends the same request again, to another batcher or node |
 | mark | `paros-journal: a client passes over a silent batcher` | a client sends no copy to a batcher that left one with no reply, while another one is not silent |
+| mark | `paros-journal: controller: finds a helper or a replica silent` | a controller names a batcher, an unbatcher, a proxy leader or a replica that answered none of its asks for a whole window (#2286 (replace dead roles)) |
+| mark | `paros-journal: a proxy leader tells a node its new place` | an acceptor whose list is old answers a proxy leader at the place that its message names |
+| count | `batcher moved` | a batcher that is silent gets a place on another machine |
+| count | `unbatcher moved` | an unbatcher that is silent gets a place on another machine |
+| count | `proxy leader moved` | a proxy leader that is silent gets a place on another machine |
+| mark | `journal-sim: a batcher at a new place gets a request` | a running client sends its requests to the new place of a batcher |
+| mark | `journal-sim: an unbatcher at a new place gets results` | a running leader or replica sends results to the new place of an unbatcher |
+| mark | `journal-sim: a proxy leader at a new place gets a slot` | a running leader hands a slot to the new place of a proxy leader |
+| mark | `journal-sim: a write lands under faults after a helper moved` | clients write while helpers move |
+| mark | `journal-sim: a helper that was replaced runs beside the new one` | the old helper of an index still runs when the new one starts: the judges hold with both |
 | mark | `paros-journal: a client asks every node on a resend` | a client with no batcher and no reply sends the request again to every node |
 | mark | `paros-journal: a client reads again at the next node` | a client with no page within a read window reads at the next node |
 | mark | `journal: a client's last request is answered from the table` | a copy of a request that ran is answered from the client table, and runs no second time |

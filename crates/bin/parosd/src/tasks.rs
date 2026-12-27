@@ -136,7 +136,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 let time = self.providers.time();
                 let observer = Observer {
                     metrics: self.watch.metrics(),
-                    decided: |decision: &_| self.decisions.take(task, decision, time.now()),
+                    decided: |decision: &_, _: &_| self.decisions.take(task, decision, time.now()),
                 };
                 let run = run_controller(&config, id, network()?, clock, random, policy, observer);
                 Ok(Box::pin(run).await?)

@@ -11,6 +11,7 @@
 //! as an answer ends, with at most one such request in flight, and a beat
 //! that finds no answer on its way is the retry.
 
+pub(crate) mod held_points;
 pub(crate) mod serve;
 
 use std::collections::BTreeMap;

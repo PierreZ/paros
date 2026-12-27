@@ -124,9 +124,10 @@ impl Pace {
             return pace;
         }
         let random = ctx.random();
-        // The break shows only where a run is many writes.
-        let slowest_runs =
-            random.random_bool(SLOWEST_RUNS) || planted == Some(Break::WaitsForEachPart);
+        // The first break shows only where a run is many writes, the second one
+        // only where a member gets no answer to any write of its run.
+        let forced = matches!(planted, Some(Break::WaitsForEachPart | Break::ForgetsRun));
+        let slowest_runs = random.random_bool(SLOWEST_RUNS) || forced;
         let odds = |id: u8, most: f64| {
             if swarm_op_enabled(id) {
                 most * random.random::<f64>()

@@ -120,6 +120,22 @@ pub struct DamagedRecord {
     pub ballot: Ballot,
 }
 
+/// One helper of the system under test: a task of the write path that holds
+/// no data, by its role and its index among those of the role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HelperRef {
+    /// The name of the role: "batcher", "unbatcher" or "proxy leader".
+    pub role: &'static str,
+    /// The index.
+    pub index: usize,
+}
+
+impl std::fmt::Display for HelperRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.role, self.index)
+    }
+}
+
 /// Who serves matchmaking: one matchmaker of the system under test, named
 /// by the system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -206,6 +222,9 @@ pub enum Event {
         /// The answer.
         answer: Answer,
     },
+    /// A reader gets a record of another journal for the first time: a planted
+    /// break ([`crate::under_test::crossed`]).
+    Crossed,
     /// A write was acknowledged, and the chain that the client folded holds
     /// `n` blocks with the digest `h` after its block `n` (at position
     /// `n - 1`). The client records one for each block of the write.
@@ -524,6 +543,33 @@ pub enum Event {
         /// The client and id of the request on the wire.
         wire: (u64, u64),
     },
+    /// A batcher, an unbatcher or a proxy leader that did not answer gets a
+    /// place on another machine ([`crate::judge::places`]).
+    HelperMoved {
+        /// The helper.
+        helper: HelperRef,
+        /// How many places it had, this one included.
+        generation: u64,
+    },
+    /// The tasks of a program know of the place `generation` of a helper.
+    HelperTold {
+        /// The number of the program: a task with its runtime, or a client. A
+        /// restart is a new program.
+        program: u64,
+        /// The helper.
+        helper: HelperRef,
+        /// The generation of the place.
+        generation: u64,
+    },
+    /// A task of a program sends a packet to a helper that moved before.
+    ToHelper {
+        /// The number of the program.
+        program: u64,
+        /// The helper.
+        helper: HelperRef,
+        /// The generation of the place that the packet goes to.
+        generation: u64,
+    },
     /// A handle sends a copy of a request to a batcher. The judge of the
     /// silent batchers reads it.
     Copy {
@@ -533,6 +579,9 @@ pub enum Event {
         wire: (u64, u64),
         /// The index of the batcher.
         batcher: usize,
+        /// The generation of its place: a batcher that moved is another
+        /// machine.
+        generation: u64,
         /// The number of batchers of the journal.
         batchers: usize,
         /// The re-send period of the handle.
@@ -590,8 +639,16 @@ impl Event {
             Event::Stops { .. } => Some("write path task stops"),
             Event::Reply { .. } => Some("reply"),
             Event::Sent { .. } => Some("request on the wire"),
+            Event::HelperMoved { helper, .. } => Some(match helper.role {
+                "batcher" => "batcher moved",
+                "unbatcher" => "unbatcher moved",
+                _ => "proxy leader moved",
+            }),
+            Event::HelperTold { .. } => Some("program told of a move"),
+            Event::ToHelper { .. } => Some("packet to a helper that moved"),
             Event::Copy { .. } => Some("copy to a batcher"),
             Event::Replied { .. } => Some("reply on the wire"),
+            Event::Crossed => Some("seed with a crossed record"),
             Event::Call { .. }
             | Event::Answer { .. }
             | Event::AppendBlock { .. }
@@ -647,6 +704,8 @@ pub enum Ask {
 /// outside the simulated processes. A clone shares the same stream.
 #[derive(Clone, Debug, Default)]
 pub struct Registry {
+    /// The journal whose events it holds.
+    journal: JournalRef,
     events: Arc<Mutex<Vec<Stamped>>>,
     /// The faults stopped: the registry holds [`Event::Quiet`], or an
     /// [`Event::Gap`] with no [`Event::Resume`] after it.
@@ -711,8 +770,17 @@ impl Registry {
             .lock()
             .expect("the registries lock: a prior task panicked")
             .entry(journal)
-            .or_default()
+            .or_insert_with(|| Self {
+                journal,
+                ..Self::default()
+            })
             .clone()
+    }
+
+    /// The journal whose events it holds.
+    #[must_use]
+    pub fn journal(&self) -> JournalRef {
+        self.journal
     }
 
     /// The registry of each journal that this iteration asked for (one

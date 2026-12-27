@@ -8,17 +8,18 @@
 //!
 //! | Judge | It turns red when |
 //! |---|---|
-//! | [`chain::Chain`] | the blocks of the hash chain have a hole, a swap or two versions at one position, or an acknowledged block is lost |
+//! | [`chain::Chain`] | the blocks of the hash chain have a hole, a swap or two versions at one position, an acknowledged block is lost, or a read gives a block that no write of the journal sent |
 //! | [`fresh_reads::FreshReads`] | a read sent after an answer was received sees a journal older than that answer |
 //! | [`fence::Fence`] | a write or a truncate is accepted under a leader after the stream proved that every lead of that leader ended |
 //! | [`inputs::Inputs`] | an input that the journal must refuse (a call under no leader while one leads, an empty write, a change with no member or outside the pool, and more) gets another answer than its refusal |
 //! | [`votes::Votes`] | an acceptor takes back a promise across a boot, votes below its promise, votes two values at one slot and ballot, or sends a promise or a vote before it is durable |
 //! | [`stores::Stores`] | a store reads back at a boot something else than what its writes left there: a durable record or scalar is gone, and the boot reports no damage of it |
 //! | [`once::Once`] | two results of one request of the client table name two outcomes: the request ran two times |
-//! | [`writers::Writers`] | with many writers, a write lands twice, in pieces, after its refusal, or before a write acknowledged ahead of it; in every mode, a client of the table has two requests in flight |
+//! | [`writers::Writers`] | with many writers, a block shows that no write of the journal sent, or a write lands twice, in pieces, after its refusal, or before a write acknowledged ahead of it; in every mode, a client of the table has two requests in flight |
 //! | [`settle::Settle`] | after the faults stop, a change of members that started never ends (a move, a retirement, a handover of the matchmakers, the heal of a wiped node), the journal does not settle in one leader and one configuration, or no write is acknowledged any more |
 //! | [`agreement::Agreement`] | two tasks hold two things where the protocol allows one: the value of a slot and ballot, the chosen value of a slot, the configuration of a ballot, the matchmaker set of a generation |
 //! | [`views::Views`] | an answer does not agree with the view that it carries: a truncate that trimmed nothing, a refusal with no reason, a refused write that lands, a journal that forgot that it has a leader |
+//! | [`places::Places`] | a task sends work or an ask to an old place of a batcher, an unbatcher or a proxy leader, once it knows the new one |
 //! | [`silent_batchers::SilentBatchers`] | a handle sends a copy to a batcher that just left one with no reply, while another batcher answers |
 //! | [`answered::Answered`] | a write or a read sent while the journal is settled in one leadership gets no answer within the call timeout |
 //!
@@ -51,6 +52,7 @@ pub mod fence;
 pub mod fresh_reads;
 pub mod inputs;
 pub mod once;
+pub mod places;
 pub mod settle;
 pub mod silent_batchers;
 pub mod stores;
@@ -110,6 +112,7 @@ pub fn all() -> Vec<Box<dyn Judge>> {
         Box::new(stores::Stores::default()),
         Box::new(once::Once::default()),
         Box::new(silent_batchers::SilentBatchers::default()),
+        Box::new(places::Places::default()),
         Box::new(writers::Writers::default()),
         Box::new(settle::Settle::default()),
         Box::new(agreement::Agreement::default()),

@@ -24,7 +24,9 @@ use crate::wire::{Feedback, Packet};
 /// delegated `Accept`, which carries the address of each member, as a node
 /// does. Its `Commit`s go to every node that it knows. It answers each beat of
 /// the leader, which skips a proxy leader that is behind. It answers a
-/// controller's ask for feedback with the highest ballot that it heard.
+/// controller's ask for feedback with the highest ballot that it heard. Each
+/// message that it sends names its place, which it reads once, when it starts
+/// ([`JournalConfig::place`]).
 ///
 /// # Errors
 ///
@@ -35,12 +37,11 @@ pub async fn run_proxy_leader<N: Network>(
     index: usize,
     network: N,
 ) -> Result<(), TaskError> {
-    let Some(id) = u64::try_from(index)
-        .ok()
-        .filter(|_| index < config.proxy_leaders.len())
-        .map(ProxyId)
-    else {
-        return Err(TaskError::NotInJournal(Role::ProxyLeader(index)));
+    let role = Role::ProxyLeader(index);
+    let me = config.place(role);
+    let id = u64::try_from(index).map(ProxyId);
+    let (Some(me), Ok(id)) = (me, id) else {
+        return Err(TaskError::NotInJournal(role));
     };
     let mut proxy = ProxyLeader::new(id, &config.proxy_config());
     let mut book = AddressBook::new(config);
@@ -52,10 +53,13 @@ pub async fn run_proxy_leader<N: Network>(
         let message = match packet {
             Packet::Peer { message, .. } => message,
             Packet::AskFeedback { reply_to, ask } => {
-                let feedback = Feedback::Proxy(ProxyFeedback {
-                    id,
-                    ballot: proxy.highest(),
-                });
+                let feedback = Feedback::Proxy {
+                    proxy: ProxyFeedback {
+                        id,
+                        ballot: proxy.highest(),
+                    },
+                    generation: me.generation,
+                };
                 let _ = network
                     .send(&reply_to, Packet::Feedback { ask, feedback })
                     .await;
@@ -93,6 +97,7 @@ pub async fn run_proxy_leader<N: Network>(
                 if let Some(address) = book.get(to) {
                     let packet = Packet::FromProxy {
                         from: id,
+                        at: me.clone(),
                         message: message.clone(),
                     };
                     let _ = network.send(address, packet).await;
@@ -119,7 +124,7 @@ mod tests {
     use paros_consensus::{Ballot, NodeId, Slot, Value};
 
     use super::run_proxy_leader;
-    use crate::config::{Address, AddressBook, JournalConfig, Role};
+    use crate::config::{Address, AddressBook, JournalConfig, Place, Role};
     use crate::ports::Network;
     use crate::task::TaskError;
     use crate::wire::{Feedback, Packet};
@@ -241,7 +246,7 @@ mod tests {
             let mut to: Vec<&str> = sent
                 .iter()
                 .filter_map(|(address, packet)| match packet {
-                    Packet::FromProxy { from, message } if kind(message) => {
+                    Packet::FromProxy { from, message, .. } if kind(message) => {
                         assert_eq!(*from, ProxyId(1), "a packet names its proxy leader");
                         Some(address.0.as_str())
                     }
@@ -313,10 +318,42 @@ mod tests {
             panic!("one answer to one ask: {sent:?}");
         };
         assert_eq!((to.0.as_str(), *ask), ("controller", 7));
-        let Feedback::Proxy(feedback) = feedback else {
+        let Feedback::Proxy {
+            proxy: feedback,
+            generation: 1,
+        } = feedback
+        else {
             panic!("a proxy leader answers with proxy feedback: {feedback:?}");
         };
         assert_eq!(feedback.id, ProxyId(1));
+    }
+
+    /// Each message names the place that the proxy leader started at, also
+    /// after the program learned of a later one: the acceptors answer there.
+    #[test]
+    fn each_message_of_a_proxy_leader_names_its_place() {
+        let config = journal();
+        let place = Place {
+            generation: 2,
+            address: Address::from("proxy-new"),
+        };
+        assert!(config.move_helper(Role::ProxyLeader(1), place.clone()));
+        let accept = Message::Accept {
+            reply_to: Party::Proxy(ProxyId(1)),
+            leader: NodeId(1),
+            ballot: ballot(),
+            slot: Slot(0),
+            command: command(),
+            config: Some(round_config(&config)),
+            chosen: Slot(0),
+            column: None,
+        };
+        let sent = run(&config, 1, vec![peer(1, accept)]);
+        let places = sent.iter().map(|(_, packet)| match packet {
+            Packet::FromProxy { at, .. } => at.clone(),
+            other => panic!("a proxy leader sends as itself: {other:?}"),
+        });
+        assert_eq!(places.collect::<Vec<_>>(), vec![place; 3]);
     }
 
     #[test]

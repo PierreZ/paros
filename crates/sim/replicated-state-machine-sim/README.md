@@ -88,7 +88,7 @@ The run itself checks `work`.
 The judges of votes, of the stores and of the client table of `journal-sim`
 run on the journal below too.
 
-A campaign also fails when no seed did one of the moves of `unreached`
+A campaign also fails when no seed did one of the moves of `must_reach`
 (`src/lib.rs`): a judge that reads no such move proves nothing about it.
 Two of them happen inside the 45 s of the faults: a transfer applies, and all of the
 work ends.
@@ -102,4 +102,6 @@ target/campaigns/campaign run cuts many 30
 target/campaigns/campaign replay cuts many <seed>
 ```
 
-The runner draws the seeds. No test names one.
+The runner draws the seeds. No test names one. With a file name after the seeds, `run`
+also writes how many seeds did each move to that file: every night shows the moves that the
+fewest seeds did (`crates/sim/journal-sim/README.md`, "The nightly run").

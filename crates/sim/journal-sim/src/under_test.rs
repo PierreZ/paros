@@ -86,9 +86,11 @@ pub mod aimed_loss;
 pub mod aimed_rot;
 mod base_again;
 pub mod column_wipe;
+pub mod crossed;
 pub mod disks;
 pub mod full_disk;
 pub mod held;
+pub mod helpers;
 pub mod journals;
 pub mod late_move;
 pub mod lossy;
@@ -130,7 +132,7 @@ use paros_consensus::journal::{
 };
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, QuorumSystem};
 use paros_consensus::{NodeId, Value};
-use paros_journal::config::{Address, JournalConfig, WINDOW_BYTES};
+use paros_journal::config::{Address, JournalConfig, Place, Places, Role, WINDOW_BYTES};
 use paros_journal::handle::{CallError, Handle, Ticket};
 use paros_journal::numbers::NoMetrics;
 use paros_journal::task::{
@@ -140,7 +142,7 @@ use paros_journal::task::{
 use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
 
-use crate::event::{CallId, JournalRef, Registry, journal_key, of_journal};
+use crate::event::{CallId, Event, JournalRef, Registry, journal_key, of_journal};
 use crate::judge::settle::SILENT_WINDOWS;
 use crate::level::Level;
 use crate::operation::{
@@ -150,11 +152,13 @@ use crate::operation::{
 use crate::runner::{self, Recorder, Stop, Tasks};
 use crate::system::{Connection, Controllers, Driver, JournalClient, System};
 use crate::topology::{Group, MOST_JOURNALS, Shape, Task, TaskId, Topology};
-use crate::workload::{controller_restarts_on, moves_on, wipes_on};
+use crate::workload::{controller_restarts_on, helpers_lost_on, moves_on, wipes_on};
 use crate::writes::WriteLimits;
 use agreement::Agreement;
+use crossed::{Crossed, Crossing, Strike};
 use disks::{Disks, MatchmakerDisk, NodeDisk};
 use held::{HeldBack, HeldSlots, Late};
+use helpers::{Booked, Program};
 use lossy::{Loss, Lossy, LostBase};
 use planted::{Break, Edge, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
@@ -350,6 +354,27 @@ fn batch_delay(ctx: &SimContext, default: Duration, beat: Duration) -> Duration 
     delay
 }
 
+/// The key of the silence window of the helpers of a seed in its state.
+const HELPER_SILENCE: &str = "journal-sim helper silence";
+
+/// For how long a batcher, an unbatcher or a proxy leader of this seed answers
+/// no controller before another one takes its place, drawn on the first call:
+/// half of the seeds keep the window of the tunables, and the others draw one
+/// from a second up, so that a cut or a pause moves a helper that runs still.
+fn helper_silence(ctx: &SimContext, default: Duration) -> Duration {
+    if let Some(silence) = ctx.state().get::<Duration>(HELPER_SILENCE) {
+        return silence;
+    }
+    let random = ctx.random();
+    let silence = if random.random_bool(0.5) {
+        default
+    } else {
+        Duration::from_millis(random.random_range(1_000..5_000u64))
+    };
+    ctx.state().publish(HELPER_SILENCE, silence);
+    silence
+}
+
 /// The key of the pace of the controllers of a seed in its state.
 const PACE: &str = "journal-sim controller pace";
 
@@ -456,6 +481,9 @@ pub struct ParosJournal {
     /// The planted break of a writer rule ([`writers`]), if any. Such a
     /// journal has many writers on every seed.
     writer_break: Option<WriterBreak>,
+    /// The planted break of a record that comes from another journal of the
+    /// run ([`crossed`]), if any.
+    crossing: Option<Crossing>,
     /// How the clients of every seed write ([`ParosJournal::of_program`]). `None`:
     /// each seed draws it.
     writers: Option<Writers>,
@@ -506,22 +534,112 @@ impl ParosJournal {
             return Box::pin(controller(
                 ctx,
                 config,
-                task,
+                (task, topology),
                 &network,
                 clock,
                 (self.level, self.planted),
             ))
             .await;
         }
-        let index = stateless_index(topology, task);
+        let role = helpers::helper_role(topology, task).expect("a helper");
         let _serving = recorder.serves();
         let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
-        if task.role == BATCHER {
-            run_batcher(config, index, network, clock).await
-        } else if task.role == PROXY_LEADER {
-            run_proxy_leader(config, index, network).await
-        } else {
-            run_unbatcher(config, index, network).await
+        match role {
+            Role::Batcher(index) => run_batcher(config, index, network, clock).await,
+            Role::ProxyLeader(index) => run_proxy_leader(config, index, network).await,
+            Role::Unbatcher(index) => run_unbatcher(config, index, network).await,
+            _ => unreachable!("a helper has one of these roles"),
+        }
+    }
+
+    /// Runs the helper `task` (a batcher, an unbatcher or a proxy leader) at
+    /// each place that it gets ([`helpers`]), until a runtime stops. An old
+    /// one runs beside the new one until its own program reads that it was
+    /// replaced. A process that starts again can start the old one first: a
+    /// machine starts its tasks from its own disk, before it reads the
+    /// bookings.
+    async fn run_helper(
+        &self,
+        role: Role,
+        task: &Task,
+        topology: &Topology,
+        ctx: &SimContext,
+        recorder: &Recorder,
+    ) -> Result<(), Stop> {
+        let booked = Booked::of(ctx.state(), self.journal);
+        let serve =
+            |generation| self.serve_helper((role, generation), task, topology, ctx, recorder);
+        let mut newest = booked.generation(role);
+        let mut running = FuturesUnordered::new();
+        if newest > 1 && ctx.random().random_bool(0.5) {
+            running.push(serve(newest - 1));
+        }
+        running.push(serve(newest));
+        loop {
+            let look = ctx.time().sleep(Duration::from_millis(helpers::LOOK_MS));
+            if running.is_empty() {
+                look.await.map_err(stopped)?;
+            } else if let Either::Left((Some(ended), _)) =
+                future::select(running.next(), pin!(look)).await
+            {
+                ended?;
+            }
+            let now = booked.generation(role);
+            if now > newest {
+                newest = now;
+                assert_sometimes!(
+                    !running.is_empty(),
+                    "journal-sim: a helper that was replaced runs beside the new one"
+                );
+                running.push(serve(newest));
+            }
+        }
+    }
+
+    /// Runs the helper `task` at its place of `generation` until it must stop
+    /// ([`helpers::leaves`]).
+    async fn serve_helper(
+        &self,
+        (role, generation): (Role, u64),
+        task: &Task,
+        topology: &Topology,
+        ctx: &SimContext,
+        recorder: &Recorder,
+    ) -> Result<(), Stop> {
+        if Booked::of(ctx.state(), self.journal).is_lost(role, generation) {
+            return Ok(());
+        }
+        let config = self.config(ctx, topology);
+        let here = helpers::helper_at(task, generation);
+        let address = task_address(&here);
+        let here_now = Place {
+            generation,
+            address: address.clone(),
+        };
+        // The first place is no news.
+        let _news = config.move_helper(role, here_now);
+        let (runtime, network) = runtime(ctx, &config, &here.address, &address).await?;
+        let serves = pin!(beside(
+            runtime,
+            self.stateless(ctx, &config, task, topology, network, recorder),
+        ));
+        let loses = helpers_lost_on(self.level);
+        let leaves = pin!(helpers::leaves(ctx, &config, (role, generation), loses));
+        match future::select(serves, leaves).await {
+            Either::Left((ran, _)) => ran.map_err(stopped)?.map_err(task_stopped),
+            Either::Right(_) => Ok(()),
+        }
+    }
+
+    /// The configuration that a node reads. With the break of a kept list, the
+    /// news of the program reach another one.
+    fn config_of_node(self, config: JournalConfig) -> JournalConfig {
+        match self.planted {
+            Some(Break::KeepsOldList) => JournalConfig {
+                places: Places::default(),
+                ..config
+            },
+            _ => config,
         }
     }
 
@@ -680,6 +798,18 @@ impl ParosJournal {
         }
     }
 
+    /// The journal with the planted break `crossing`: a record of another
+    /// journal of the run comes into it. A judge of this journal must turn
+    /// red on it. It needs a run of several journals
+    /// ([`journals::ParosJournals`]).
+    #[must_use]
+    pub fn crossed(crossing: Crossing) -> Self {
+        Self {
+            crossing: Some(crossing),
+            ..Self::default()
+        }
+    }
+
     /// How the clients of the seed write: as many writers on every seed of a
     /// planted break of a writer rule, else drawn once.
     fn writers(self, ctx: &SimContext) -> Writers {
@@ -763,7 +893,7 @@ impl ParosJournal {
             paros_journal::shard::declare_first(&config, paros_journal_moonpool::address::host);
         }
         let network = writers::Writers::new(
-            network,
+            Crossed::new(network, self.crossing, ctx, self.journal),
             self.writer_break,
             number,
             ctx,
@@ -951,7 +1081,7 @@ async fn serve_matchmaker(
     config: &JournalConfig,
     task: &Task,
     store: Lossy<MatchmakerDisk>,
-    driver: RpcDriver<SimProviders>,
+    driver: Runtime,
     network: SimNetwork,
     recorder: &Recorder,
 ) -> Result<Result<(), TaskError>, io::Error> {
@@ -1174,7 +1304,7 @@ impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Watched
 async fn controller<N: paros_journal::ports::Network>(
     ctx: &SimContext,
     config: &JournalConfig,
-    task: &Task,
+    (task, topology): (&Task, &Topology),
     network: &N,
     clock: MoonpoolClock<SimTimeProvider>,
     (level, planted): (Level, Option<Break>),
@@ -1185,6 +1315,7 @@ async fn controller<N: paros_journal::ports::Network>(
     let journal = JournalRef(config.journal.0);
     let log = ControllerLog::of(ctx.state(), journal);
     let registry = Registry::of(ctx.state(), journal);
+    let booked = Booked::of(ctx.state(), journal);
     let restarts = controller_restarts_on(level);
     let beat = u64::try_from(tick.as_millis()).unwrap_or(u64::MAX);
     let lifetimes = u64::try_from((2 * tick).as_millis()).unwrap_or(u64::MAX)
@@ -1222,7 +1353,13 @@ async fn controller<N: paros_journal::ports::Network>(
             clock.clone(),
             MoonpoolRandom(ctx.random().clone()),
             policy,
-            Observer::of(NoMetrics),
+            Observer {
+                metrics: NoMetrics,
+                decided: |_: &_, silent: &_| {
+                    let now = u64::try_from(ctx.time().now().as_millis()).unwrap_or(u64::MAX);
+                    booked.replace(silent, topology, &registry, now);
+                },
+            },
         );
         if !restarts || registry.is_ending() {
             return run.await;
@@ -1333,6 +1470,7 @@ fn journal_config(ctx: &SimContext, journal: JournalId, topology: &Topology) -> 
     config.tunables.held_calls = held_calls(ctx, config.tunables.held_calls);
     config.tunables.batch_delay =
         batch_delay(ctx, config.tunables.batch_delay, config.tunables.tick);
+    config.tunables.helper_silence = helper_silence(ctx, config.tunables.helper_silence);
     config.limits = core_limits(ctx);
     config
 }
@@ -1352,7 +1490,7 @@ async fn runtime(
     config: &JournalConfig,
     socket: &str,
     me: &Address,
-) -> SimulationResult<(RpcDriver<SimProviders>, SimNetwork)> {
+) -> SimulationResult<(Runtime, SimNetwork)> {
     let rpc_config = paros_journal_moonpool::rpc_config(config, RpcConfig::default());
     let (driver, rpc) = RpcDriver::listen(ctx.providers().clone(), socket, rpc_config.clone())
         .await
@@ -1361,16 +1499,34 @@ async fn runtime(
         .map_err(stopped)?
         .network(config, me)
         .map_err(stopped)?;
-    Ok((driver, Framed { inner: network }))
+    let program = Program::new(ctx, config);
+    let network = Framed {
+        inner: network,
+        program: program.clone(),
+    };
+    Ok((Runtime { driver, program }, network))
+}
+
+/// The network runtime of a task or a client, and its program, which tells
+/// it where the helpers of the journal run ([`helpers`]).
+struct Runtime {
+    driver: RpcDriver<SimProviders>,
+    program: Program,
 }
 
 /// Runs `work` beside the runtime of `driver`, until `work` ends. A runtime
 /// that stops first is an error: the work has no network any more.
 async fn beside<T>(
-    driver: RpcDriver<SimProviders>,
+    runtime: Runtime,
     work: impl std::future::Future<Output = T>,
 ) -> Result<T, io::Error> {
-    let driver = std::pin::pin!(driver.run());
+    let program = std::pin::pin!(runtime.program.run());
+    let driver = std::pin::pin!(async move {
+        match future::select(pin!(runtime.driver.run()), program).await {
+            Either::Left((error, _)) => error,
+            Either::Right((never, _)) => match never {},
+        }
+    });
     let work = std::pin::pin!(work);
     match future::select(work, driver).await {
         Either::Left((result, _)) => Ok(result),
@@ -1885,6 +2041,9 @@ impl ParosJournal {
                 .run_matchmaker_machine(task, topology, ctx, &recorder)
                 .await;
         }
+        if let Some(role) = helpers::helper_role(topology, task) {
+            return Box::pin(self.run_helper(role, task, topology, ctx, &recorder)).await;
+        }
         let config = self.config(ctx, topology);
         match self.run_one(task, topology, ctx, recorder, &config).await? {
             Ended::Lost | Ended::Rests => {
@@ -2003,9 +2162,9 @@ impl ParosJournal {
         let blank = blank && !self.rebook_wiped;
         let (driver, network) = runtime(ctx, &config, &task.address, &task_address(task)).await?;
         let clock = MoonpoolClock(ctx.time().clone());
-        let ran = if [CONTROLLER, BATCHER, UNBATCHER, PROXY_LEADER].contains(&task.role) {
+        let ran = if task.role == CONTROLLER {
             let stateless = self.stateless(ctx, &config, task, topology, network, &recorder);
-            beside(driver, stateless).await
+            Box::pin(beside(driver, stateless)).await
         } else if matchmaker {
             let lost = disks.blank(task.id);
             let store = disks.matchmaker(ctx, task.id).await.map_err(disk)?;
@@ -2019,6 +2178,7 @@ impl ParosJournal {
             }
             ran
         } else {
+            let config = self.config_of_node(config);
             let id = node_id(task.id);
             let storage = self
                 .node_store(ctx, &disks, task, &config, &recorder)
@@ -2039,16 +2199,19 @@ impl ParosJournal {
                 .judging(storage.whole.clone())
                 .holding(storage.held.clone());
             let storage = HeldBack::new(storage, self.late());
+            let program = driver.program.clone();
             let random = MoonpoolRandom(ctx.random().clone());
             let node = async {
                 let ran = if self.early == Some(Early::StaleAccept) {
                     let storage = SharedStorage::new(storage);
                     let network = StaleAccepts::new(network, storage.clone(), id, &config);
+                    let network = program.hears(network);
                     Box::pin(run_node(
                         &config, id, storage, network, clock, random, NoMetrics,
                     ))
                     .await
                 } else {
+                    let network = program.hears(network);
                     Box::pin(run_node(
                         &config, id, storage, network, clock, random, NoMetrics,
                     ))
@@ -2652,6 +2815,8 @@ impl System for ParosJournal {
             hosts,
             undeclared: Undeclared::of(ctx.state(), self.journal),
             tickets: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            strike: Strike::of(ctx.state(), self.journal),
+            registry: Registry::of(ctx.state(), self.journal),
             waits,
         };
         Ok(Connection {
@@ -2699,13 +2864,17 @@ struct ParosClient {
     /// journal runs it once. A ticket stays until its write has an outcome
     /// or the workload gives the write up ([`JournalClient::forget`]).
     tickets: std::sync::Mutex<Tickets>,
+    /// The planted break of a record of another journal, and where the client
+    /// records that a reader got one.
+    strike: Strike,
+    registry: Registry,
     /// How many times a write waited on its ticket again
     /// ([`Event::Copy`](crate::event::Event::Copy)).
     waits: Arc<AtomicU64>,
 }
 
 type Tickets = std::collections::BTreeMap<CallId, Ticket<WorkloadNetwork, WorkloadClock>>;
-type WorkloadNetwork = writers::Writers<SimNetwork>;
+type WorkloadNetwork = writers::Writers<Crossed<SimNetwork>>;
 type WorkloadClock = MoonpoolClock<SimTimeProvider>;
 
 /// The view of the simulation for a view of the journal.
@@ -2775,18 +2944,26 @@ impl ParosClient {
             Operation::Read { from, max } => {
                 let max = usize::try_from(*max).unwrap_or(usize::MAX);
                 match handle.read(CoreSeq(from.0), max).await {
-                    Ok(page) => Answer::Records {
-                        from: Seq(page.from.0),
-                        blocks: page
+                    Ok(page) => {
+                        let blocks: Vec<Block> = page
                             .records
                             .iter()
                             .map(|record| {
                                 Block::from_bytes(record)
                                     .expect("the journal returns the bytes of a block")
                             })
-                            .collect(),
-                        view: view(page.view),
-                    },
+                            .collect();
+                        if self.strike.reaches(&blocks) {
+                            let now = self.time.now().as_millis();
+                            let now = u64::try_from(now).unwrap_or(u64::MAX);
+                            self.registry.record(now, Event::Crossed);
+                        }
+                        Answer::Records {
+                            from: Seq(page.from.0),
+                            blocks,
+                            view: view(page.view),
+                        }
+                    }
                     Err(error) => refusal(error),
                 }
             }
