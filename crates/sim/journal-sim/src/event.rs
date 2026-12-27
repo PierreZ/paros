@@ -206,8 +206,8 @@ pub enum Event {
         /// The answer.
         answer: Answer,
     },
-    /// The planted break of tenants' data that mixes puts the first record of
-    /// another journal in this one ([`crate::under_test::crossed`]).
+    /// A reader gets a record of another journal for the first time: a planted
+    /// break ([`crate::under_test::crossed`]).
     Crossed,
     /// A write was acknowledged, and the chain that the client folded holds
     /// `n` blocks with the digest `h` after its block `n` (at position

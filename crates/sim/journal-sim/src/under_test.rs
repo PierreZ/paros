@@ -141,7 +141,7 @@ use paros_journal::task::{
 use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
 
-use crate::event::{CallId, JournalRef, Registry, journal_key, of_journal};
+use crate::event::{CallId, Event, JournalRef, Registry, journal_key, of_journal};
 use crate::judge::settle::SILENT_WINDOWS;
 use crate::level::Level;
 use crate::operation::{
@@ -154,7 +154,7 @@ use crate::topology::{Group, MOST_JOURNALS, Shape, Task, TaskId, Topology};
 use crate::workload::{controller_restarts_on, moves_on, wipes_on};
 use crate::writes::WriteLimits;
 use agreement::Agreement;
-use crossed::{Crossed, Crossing};
+use crossed::{Crossed, Crossing, Strike};
 use disks::{Disks, MatchmakerDisk, NodeDisk};
 use held::{HeldBack, HeldSlots, Late};
 use lossy::{Loss, Lossy, LostBase};
@@ -2640,6 +2640,8 @@ impl System for ParosJournal {
             hosts,
             undeclared: Undeclared::of(ctx.state(), self.journal),
             tickets: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            strike: Strike::of(ctx.state(), self.journal),
+            registry: Registry::of(ctx.state(), self.journal),
             waits,
         };
         Ok(Connection {
@@ -2687,6 +2689,10 @@ struct ParosClient {
     /// journal runs it once. A ticket stays until its write has an outcome
     /// or the workload gives the write up ([`JournalClient::forget`]).
     tickets: std::sync::Mutex<Tickets>,
+    /// The planted break of a record of another journal, and where the client
+    /// records that a reader got one.
+    strike: Strike,
+    registry: Registry,
     /// How many times a write waited on its ticket again
     /// ([`Event::Copy`](crate::event::Event::Copy)).
     waits: Arc<AtomicU64>,
@@ -2763,18 +2769,26 @@ impl ParosClient {
             Operation::Read { from, max } => {
                 let max = usize::try_from(*max).unwrap_or(usize::MAX);
                 match handle.read(CoreSeq(from.0), max).await {
-                    Ok(page) => Answer::Records {
-                        from: Seq(page.from.0),
-                        blocks: page
+                    Ok(page) => {
+                        let blocks: Vec<Block> = page
                             .records
                             .iter()
                             .map(|record| {
                                 Block::from_bytes(record)
                                     .expect("the journal returns the bytes of a block")
                             })
-                            .collect(),
-                        view: view(page.view),
-                    },
+                            .collect();
+                        if self.strike.reaches(&blocks) {
+                            let now = self.time.now().as_millis();
+                            let now = u64::try_from(now).unwrap_or(u64::MAX);
+                            self.registry.record(now, Event::Crossed);
+                        }
+                        Answer::Records {
+                            from: Seq(page.from.0),
+                            blocks,
+                            view: view(page.view),
+                        }
+                    }
                     Err(error) => refusal(error),
                 }
             }

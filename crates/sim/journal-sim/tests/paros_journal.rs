@@ -1194,10 +1194,10 @@ fn a_loss_of_a_store_in_the_second_journal_turns_it_red() {
 }
 
 /// Runs a correct journal beside one that gets a record of it by `crossing`.
-/// A tenant then sees the data of another one, so every seed where a record
-/// crossed is red: one that stays green has a record that no judge can tell from
-/// one of the journal itself. In a few seeds (4 of 120 measured) the first journal
-/// sent no write in time, and nothing can cross.
+/// A tenant then sees the data of another one, so every seed where a
+/// reader got such a record is red: one that stays green has a record that no
+/// judge can tell from one of the journal itself. In a few seeds the first
+/// journal sends no write in time, and nothing can cross.
 fn every_crossing_turns_red(crossing: Crossing) {
     let report = ParosJournals::new([ParosJournal::default(), ParosJournal::crossed(crossing)])
         .campaign(Level::Calm)
@@ -1211,7 +1211,7 @@ fn every_crossing_turns_red(crossing: Crossing) {
     );
     for red in &report.red {
         assert!(
-            red.cause.contains("journal 2: judge ") && !red.cause.contains("journal 1: "),
+            red.cause.contains("journal 2: judge chain:") && !red.cause.contains("journal 1: "),
             "red for another reason, seed {}: {}",
             red.seed,
             red.cause
@@ -1221,8 +1221,8 @@ fn every_crossing_turns_red(crossing: Crossing) {
 
 /// The planted break of a read that gives a record of the first journal to a
 /// reader of the second one. It looks for a record that differs only by its
-/// journal (`under_test::crossed`): with a nonce that does not name the
-/// journal, a third of the seeds stayed green when measured.
+/// journal (`under_test::crossed`), so a nonce that does not name the
+/// journal leaves seeds green.
 #[test]
 fn a_read_that_gives_a_record_of_another_journal_turns_red() {
     every_crossing_turns_red(Crossing::Read);

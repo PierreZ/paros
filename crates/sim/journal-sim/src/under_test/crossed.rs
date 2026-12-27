@@ -3,7 +3,7 @@
 //!
 //! A journal belongs to one tenant, so no journal may ever show a record of
 //! another one. The break is a wrapper around the network of the workload's
-//! handle ([`Crossed`]), and one crossing is enough for it ([`Crossing`]). The
+//! handle ([`Crossed`]), and it strikes until a reader got such a record ([`Crossing`]). The
 //! judges of the journal that got the record must turn red, and the ones of
 //! the other journal stay green.
 //!
@@ -14,13 +14,13 @@
 //! such pair before the faults stop, the strike takes another record of the
 //! other journal, at the same place if there is one. A journal that sent no
 //! write yet has no record to give: [`Event::Crossed`] counts the seeds where
-//! a record crossed.
+//! a reader got one.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use moonpool_sim::{SimContext, SimTimeProvider, StateHandle, TimeProvider};
+use moonpool_sim::{SimContext, StateHandle};
 use paros_consensus::Value;
 use paros_consensus::journal::{ClientId, Op, Request, RequestId};
 use paros_journal::config::Address;
@@ -28,7 +28,7 @@ use paros_journal::ports::Network;
 use paros_journal::wire::{ClientAnswer, Packet};
 
 use crate::event::{Event, JournalRef, Registry, of_journal};
-use crate::operation::{Answer, Block, Operation};
+use crate::operation::{Block, Operation};
 
 /// Where a record of another journal comes in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,17 +46,40 @@ const STRIKE: &str = "journal-sim crossed record";
 
 /// The strike of a run. All handles of the journal share it.
 #[derive(Clone, Debug, Default)]
-struct Strike(Arc<Mutex<Struck>>);
+pub struct Strike(Arc<Mutex<Struck>>);
 
 #[derive(Debug, Default)]
 struct Struck {
     /// Each write that carries a record of the other journal: the place of the
-    /// record in it, and the record. Every copy of a request carries the same.
+    /// record in it, and the record. The later copies of the request carry it
+    /// too.
     writes: BTreeMap<(ClientId, RequestId), (usize, Block)>,
-    /// How many events the journal had at the first crossing.
-    since: Option<usize>,
     /// The blocks that crossed.
     given: Vec<Block>,
+    /// A reader got one of them.
+    got: bool,
+}
+
+impl Strike {
+    /// The strike of `journal` in this run.
+    #[must_use]
+    pub fn of(state: &StateHandle, journal: JournalRef) -> Self {
+        of_journal(state, STRIKE, journal)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Struck> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A reader of the journal gets `blocks`. Is one of them the first that
+    /// crossed? The caller then records [`Event::Crossed`].
+    #[must_use]
+    pub fn reaches(&self, blocks: &[Block]) -> bool {
+        let mut struck = self.lock();
+        let first = !struck.got && blocks.iter().any(|block| struck.given.contains(block));
+        struck.got |= first;
+        first
+    }
 }
 
 /// The network of the workload's handle, with the planted break, if any.
@@ -64,7 +87,6 @@ pub struct Crossed<N> {
     inner: N,
     planted: Option<Crossing>,
     state: StateHandle,
-    time: SimTimeProvider,
     registry: Registry,
     strike: Strike,
 }
@@ -76,14 +98,9 @@ impl<N> Crossed<N> {
             inner,
             planted,
             state: ctx.state().clone(),
-            time: ctx.time().clone(),
             registry: Registry::of(ctx.state(), journal),
-            strike: of_journal(ctx.state(), STRIKE, journal),
+            strike: Strike::of(ctx.state(), journal),
         }
-    }
-
-    fn struck(&self) -> MutexGuard<'_, Struck> {
-        self.strike.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The record of another journal that takes the place of one of `records`,
@@ -130,15 +147,10 @@ impl<N> Crossed<N> {
     /// that block, until a reader got one. A request can be lost, and the handle
     /// drops a page that comes after its read ended.
     fn strikes(&self, struck: &mut Struck, records: &[Value]) -> Option<(usize, Block)> {
-        if self.reader_got(struck) {
+        if struck.got {
             return None;
         }
         let (place, other) = self.foreign(records)?;
-        if struck.since.is_none() {
-            struck.since = Some(self.registry.len());
-            let now = u64::try_from(self.time.now().as_millis()).unwrap_or(u64::MAX);
-            self.registry.record(now, Event::Crossed);
-        }
         struck.given.push(other);
         Some((place, other))
     }
@@ -150,7 +162,7 @@ impl<N> Crossed<N> {
         let Op::Write(entry) = &mut request.op else {
             return;
         };
-        let mut struck = self.struck();
+        let mut struck = self.strike.lock();
         if !struck.writes.contains_key(&key)
             && self.registry.is_ending()
             && let Some(crossing) = self.strikes(&mut struck, &entry.records)
@@ -164,25 +176,9 @@ impl<N> Crossed<N> {
 
     /// Puts a record of another journal in the page of a read.
     fn cross_read(&self, records: &mut [Value]) {
-        if let Some((place, other)) = self.strikes(&mut self.struck(), records) {
+        if let Some((place, other)) = self.strikes(&mut self.strike.lock(), records) {
             records[place] = Value::from(other.to_bytes());
         }
-    }
-
-    /// Did a read of this journal answer with a block that crossed?
-    fn reader_got(&self, struck: &Struck) -> bool {
-        let Some(since) = struck.since else {
-            return false;
-        };
-        self.registry.read(since, |events| {
-            events.iter().any(|stamped| match &stamped.event {
-                Event::Answer {
-                    answer: Answer::Records { blocks, .. },
-                    ..
-                } => blocks.iter().any(|block| struck.given.contains(block)),
-                _ => false,
-            })
-        })
     }
 }
 
