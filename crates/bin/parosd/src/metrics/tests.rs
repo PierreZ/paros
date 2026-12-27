@@ -1,6 +1,7 @@
 use std::cell::Cell;
 
 use moonpool_core::{DiskSpace, TimeError};
+use paros_journal::task::Kind;
 use paros_metrics::{MemoryMetrics, check_definitions};
 
 use super::*;
@@ -24,6 +25,43 @@ fn the_alerts_read_the_numbers_of_a_machine() {
     for name in read {
         assert!(known.iter().any(|one| one == name), "{name}");
     }
+}
+
+/// Each wait of a controller that can stay is in an alert. A new kind of wait has to
+/// say here if it can.
+#[test]
+fn the_alerts_name_each_wait_that_can_stay() {
+    let can_stay = |kind: &Kind| match kind {
+        Kind::NoLeader
+        | Kind::Matchmakers
+        | Kind::LeaderBehind
+        | Kind::Phase1Lost
+        | Kind::NewConfigurationLost
+        | Kind::NoSpare
+        | Kind::NoSpareMatchmaker => true,
+        // The election, the leader or the announcement of a spare ends the first four.
+        // The others are no waits.
+        Kind::LeadershipMoves
+        | Kind::Unsettled
+        | Kind::GcNotEffective
+        | Kind::SpareNotAdmitted
+        | Kind::Steady
+        | Kind::Configure
+        | Kind::Retire
+        | Kind::StepDown
+        | Kind::RunHandover
+        | Kind::Publish
+        | Kind::Adopt => false,
+    };
+    let alerts = include_str!("../../../../../monitoring/alerts.yml");
+    let read = alerts.split("paros_journal_holding{reason=~\"").skip(1);
+    let read = read.filter_map(|rest| rest.split('"').next());
+    let mut read: Vec<_> = read.flat_map(|reasons| reasons.split('|')).collect();
+    read.sort_unstable();
+    let kinds = Kind::ALL.iter().filter(|kind| can_stay(kind));
+    let mut stay: Vec<_> = kinds.map(|kind| kind.name()).collect();
+    stay.sort_unstable();
+    assert_eq!(read, stay);
 }
 
 /// A clock that a test moves.

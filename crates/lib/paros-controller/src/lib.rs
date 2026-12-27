@@ -261,7 +261,7 @@ pub enum HoldReason {
         set: Option<MatchmakerSet>,
         /// Its members that do not serve it with a fresh feedback, lowest
         /// first: a silent one, and one that answers and is not active, or lost
-        /// its store. It is empty only when `set` is `None`.
+        /// its store. It is empty when `set` is `None`.
         missing: Vec<MatchmakerId>,
     },
     /// Rule 3: a set is in force, and one of its members reports a configuration
