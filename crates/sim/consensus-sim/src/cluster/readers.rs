@@ -124,10 +124,12 @@ impl Cluster {
     fn reader(&mut self, host: NodeId) -> &mut Reader {
         let basis = self.host_basis(host);
         let flush_reads = self.flush_reads;
-        let reader = self
-            .readers
-            .entry(host)
-            .or_insert_with(|| Reader::new(reader_at(host), flush_reads));
+        // On half of the walks the call of a client lasts three windows, so a
+        // round takes answers that come late.
+        let windows = if flush_reads.is_multiple_of(2) { 3 } else { 1 };
+        let reader = self.readers.entry(host).or_insert_with(|| {
+            Reader::new(reader_at(host), flush_reads).with_window(windows * READ_TTL_TICKS)
+        });
         if let Some(basis) = basis {
             reader.learn_basis(basis);
         }

@@ -1103,31 +1103,69 @@ impl<P: LocalStorageProvider> LearnedStorage for NodeStore<P> {
         let Some((journal, _)) = &mut self.open else {
             return Err(refused("a node store", "it reads a record before a load"));
         };
-        let mut records = Records::new();
-        let mut weight = 0;
-        for slot in slots {
-            let record = match journal.read(learned_key(*slot)).await {
+        let records = recalled(journal, slots, max_bytes).await;
+        if records.is_err() {
+            // No later scrub reports a damaged record again. The next load does,
+            // and the core learns the slot from a peer.
+            self.open = None;
+        }
+        records
+    }
+}
+
+/// What [`LearnedStorage::recall`] reads from `journal`.
+///
+/// The records of consecutive slots lie close together on the disk, so one read
+/// takes many of them. With one read for each record, a page of old records
+/// takes seconds on a disk that is slow on each call: the reader no longer waits
+/// for it then, and the next readers wait behind it.
+async fn recalled<P: LocalStorageProvider>(
+    journal: &mut Journal<P>,
+    slots: &[Slot],
+    max_bytes: u64,
+) -> io::Result<Records> {
+    let what = "an old learned record of a node does not read";
+    let mut records = Records::new();
+    let mut weight = 0;
+    let mut left = slots;
+    while let Some(run) = left.chunk_by(|slot, next| slot.0 + 1 == next.0).next() {
+        let keys = learned_key(run[0])..=learned_key(run[run.len() - 1]);
+        let read = journal
+            .replay(keys, max_bytes.min(PART_BYTES))
+            .await
+            .map_err(|e| device_failed(what, &e, &e))?;
+        let missing = |slot: Slot| {
+            let key = learned_key(slot);
+            read_failed(what, ReadError::Empty { key })
+        };
+        if read.entries.is_empty() {
+            return Err(missing(run[0]));
+        }
+        left = &left[read.entries.len()..];
+        let mut full = false;
+        for (slot, (key, entry)) in run.iter().zip(read.entries) {
+            if key != learned_key(*slot) {
+                return Err(missing(*slot));
+            }
+            // A damaged record past `max_bytes` is an error too: the journal
+            // reports it once. With both copies of a record lost, the store is
+            // lost.
+            let record = match entry {
                 Ok(entry) => record_of(&entry)?,
-                Err(error) => {
-                    // No later scrub reports a damaged record again. The next
-                    // load does, and the core learns the slot from a peer. With
-                    // both copies of the record lost, the store is lost.
-                    self.open = None;
-                    let what = "an old learned record of a node does not read";
-                    return Err(match error {
-                        ReadError::Damaged { .. } => files::failed(what, error),
-                        error => read_failed(what, error),
-                    });
-                }
+                Err(error @ ReadError::Damaged { .. }) => return Err(files::failed(what, error)),
+                Err(error) => return Err(read_failed(what, error)),
             };
             weight += record.1.weight();
-            if !records.is_empty() && weight > max_bytes {
-                break;
+            full |= !records.is_empty() && weight > max_bytes;
+            if !full {
+                records.insert(*slot, record);
             }
-            records.insert(*slot, record);
         }
-        Ok(records)
+        if full {
+            break;
+        }
     }
+    Ok(records)
 }
 
 #[cfg(test)]

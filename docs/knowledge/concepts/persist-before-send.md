@@ -53,7 +53,10 @@ buckets in a fixed order (the `Ready` doc, `paros-consensus/src/node/ready.rs`):
    `Sync`.
 2. **Send** `Ready::messages`, only after step 1 is durable. Until the flush ends, the driver gives
    the node no other input: a second copy of a `Prepare` would get a `Promise` that needs no write
-   of its own, and that answer would leave before the promise is durable.
+   of its own, and that answer would leave before the promise is durable. The same holds for a
+   second copy of an `Accept`: the acceptor holds the vote, so it answers and writes nothing. A
+   leader with proxy leaders gets one for each round, because it voted when it opened the round and
+   its proxy leader then asks every acceptor.
 3. **Learn** `Ready::committed`: ack the clients waiting on those slots.
 4. **Answer** `Ready::read_states`, after step 3.
 5. Call `Ready::advance`.

@@ -1,4 +1,6 @@
 use super::*;
+use crate::contract::AcceptorWrite;
+use crate::membership::ProxyId;
 
 #[test]
 fn promise_and_accept_batches_require_fsync() {
@@ -17,6 +19,66 @@ fn promise_and_accept_batches_require_fsync() {
         drain_writes(&mut n).iter().any(WriteOp::needs_sync),
         "an accepted-append must fsync before Accepted is sent"
     );
+}
+
+/// The same `Accept` again needs no write: the vote is durable. The answer
+/// leaves all the same, because the first one can be lost.
+#[test]
+fn an_accept_for_a_vote_it_holds_is_answered_with_no_write() {
+    let mut n = node(0, &[0, 1, 2]);
+    for round in 0..2 {
+        n.step(accept(1, ballot(3, 1), 0, ucmd(1, 1, 9)));
+        let wrote = n.ready().writes().iter().any(WriteOp::needs_sync);
+        assert_eq!(wrote, round == 0, "round {round}");
+        let out = drain(&mut n);
+        assert!(
+            matches!(out.as_slice(), [(_, Message::Accepted { .. })]),
+            "round {round}: {out:?}"
+        );
+    }
+    // The same command at a higher ballot is another vote.
+    n.step(accept(2, ballot(4, 2), 0, ucmd(1, 1, 9)));
+    assert!(drain_writes(&mut n).iter().any(WriteOp::needs_sync));
+}
+
+/// A leader votes when it opens a round. The `Accept` that its proxy leader sends
+/// to every acceptor reaches it too, and costs no second write.
+#[test]
+fn a_leader_writes_its_vote_once_with_proxy_leaders() {
+    let mut storage = MemStorage::for_node(0, &[0]);
+    storage.config.proxy_count = 2;
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    n.set_election_timeout(5);
+    for _ in 0..10 {
+        n.tick();
+        let _ = drain(&mut n);
+    }
+    assert!(n.is_leader(), "a lone acceptor elects itself");
+    let _ = n.propose_entry(entry(1, 1, 10));
+    let votes = |writes: Vec<WriteOp>| {
+        let vote =
+            |op: &WriteOp| matches!(op, WriteOp::Acceptor(AcceptorWrite::AppendAccepted { .. }));
+        writes.iter().filter(|op| vote(op)).count()
+    };
+    assert_eq!(votes(drain_writes(&mut n)), 1);
+    let (slot, (at, command)) = n
+        .acceptor()
+        .records()
+        .last_key_value()
+        .map(|(slot, record)| (*slot, record.clone()))
+        .expect("its vote");
+    let mut from_proxy = accept(0, at, slot.0, command);
+    if let Message::Accept { reply_to, .. } = &mut from_proxy {
+        *reply_to = Party::Proxy(ProxyId(0));
+    }
+    n.step(from_proxy);
+    assert!(
+        n.pending_messages
+            .iter()
+            .any(|(_, m)| matches!(m, Message::Accepted { .. })),
+        "the vote goes to the proxy leader"
+    );
+    assert_eq!(votes(drain_writes(&mut n)), 0);
 }
 
 #[test]

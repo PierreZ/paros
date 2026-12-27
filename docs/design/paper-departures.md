@@ -228,9 +228,11 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   of old empty slots)). Check:
   [`specs/tla/reads-live/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads-live/) (`live` passes; the control `live_no_fill` fails); the model feeds the
   fill only from the beat acks. A held read (`HeldReads`, `quorum_read.rs`) and a reader's read
-  (`reader.rs`) also expire after `READ_TTL_TICKS` ticks, where the paper's replica waits: a
-  memory bound like D3, with no control, since the driver owns the client's timeout and asks
-  again.
+  (`reader.rs`) also expire, where the paper's replica waits: a memory bound like D3, with no
+  control, since the driver owns the client's timeout and asks again. A held read expires after
+  `READ_TTL_TICKS` ticks. A reader's read expires after the window that its driver gives
+  (`Reader::with_window`): the journal gives the length of a call, so an acceptor on a slow disk
+  can answer late.
 
 - **D13. A faulty record makes Phase 1 wait for a full quorum of answers that qualify.** Neither
   paper has a disk fault: Phase 1 ends on a quorum of promises of each configuration of `H_b`

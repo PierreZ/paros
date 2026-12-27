@@ -43,6 +43,18 @@ impl ColocatedNode {
         );
     }
 
+    /// Whether the acceptor holds this very vote already. The same record is not
+    /// written again: each write is a `MustSync` that the driver would fsync for
+    /// nothing. The write that made the record is in this batch or in an earlier
+    /// one, which is durable, so an answer that rests on it is sound. A record
+    /// that a boot could not read is faulty and not held
+    /// ([`crate::acceptor::Acceptor::faulty`]), so its slot is written.
+    pub(super) fn holds_vote(&self, slot: Slot, ballot: Ballot, command: &Command) -> bool {
+        self.acceptor
+            .record(slot)
+            .is_some_and(|(b, c)| *b == ballot && c == command)
+    }
+
     /// Whether `node` is in the addressable pool — the wire-hygiene boundary
     /// every handler draws around a sender: a misrouted or misconfigured id
     /// is never followed, counted, or replied to. Membership of a
