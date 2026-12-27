@@ -31,7 +31,8 @@ use crate::{LIMITS, socket};
 /// The directory of the disk of a machine.
 pub(crate) const DIR: &str = "parosd";
 
-/// How each store writes its files: small ones, so that a run fills many.
+/// How each store writes its files, but for the runs on the sizes that parosd ships
+/// ([`crate::large_files`]): small ones, so that a run fills many.
 pub(crate) fn store() -> JournalConfig {
     JournalConfig::small()
 }
@@ -56,6 +57,8 @@ pub struct Machine {
     pub(crate) planted: Option<Break>,
     /// What becomes of its numbers.
     pub(crate) keeps: Keeps,
+    /// Do its stores have the file sizes that parosd ships?
+    pub(crate) shipped_stores: bool,
 }
 
 /// The times of the machines and of the program, which each run draws one time.
@@ -228,7 +231,10 @@ impl Process for Machine {
             }
             let numbers = Arc::new(Numbers::new(ctx, self.keeps, self.planted));
             let watch = Watched::new(ctx, &record, self.level, self.planted, numbers);
-            let settings = settings(ctx, &record, self.planted);
+            let mut settings = settings(ctx, &record, self.planted);
+            if self.shipped_stores {
+                settings.store = JournalConfig::default();
+            }
             let run = parosd::run(ctx.providers().clone(), &settings, &watch);
             let learns = one_universe::learns(ctx, &settings.maps, self.planted);
             let run = Box::pin(async {

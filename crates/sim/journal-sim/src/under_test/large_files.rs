@@ -16,7 +16,7 @@ use moonpool_sim::{FaultContext, FaultInjector, SimulationResult, assert_sometim
 use crate::topology::Topology;
 
 /// The time between two looks at the disks.
-const LOOK: Duration = Duration::from_millis(500);
+pub const LOOK: Duration = Duration::from_millis(500);
 
 /// The end of a record that no small file holds: such a file starts another one
 /// after 64 KiB, so it ends past them by one commit at most.
@@ -50,8 +50,13 @@ impl FaultInjector for LargeFiles {
     }
 }
 
-/// Does a data file on the disk of the process at `ip` hold a record past [`LARGE`]?
-fn holds_a_large_file(ctx: &FaultContext, ip: &str) -> SimulationResult<bool> {
+/// Does a data file on the disk of the process at `ip` hold a record past 1 MiB, which
+/// no file of a small store does?
+///
+/// # Errors
+///
+/// The simulated world is gone.
+pub fn holds_a_large_file(ctx: &FaultContext, ip: &str) -> SimulationResult<bool> {
     let copies = ctx.record_copies(ip)?;
     let mut locations = copies.into_iter().flat_map(|copy| copy.locations);
     Ok(locations.any(|(path, bytes)| path.ends_with(DATA_FILE) && bytes.end > LARGE))

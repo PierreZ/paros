@@ -28,7 +28,8 @@
 # The part `hard-disks` exists at top only: 60 seeds of journal-sim on disks of 100
 # operations each second, about half a minute of one core for each.
 # The part `shipped-stores` is one job for all the levels: 100 seeds of journal-sim at
-# each level, on stores with the file sizes of parosd, about 2 minutes for a level.
+# each level, on stores with the file sizes of parosd, about 2 minutes for a level, and
+# 3 seeds of parosd-sim on such stores, about 1 minute for a level.
 #
 # A run that is cut gives no verdict. The runs have 40 minutes of the 55 of a
 # job; the setup and the upload have the rest. At messages, the slowest level,
@@ -187,6 +188,7 @@ jobs:
           shipped-stores)
             for LEVEL in calm reboot messages cuts longdown wipe tornwrite rot top; do
               record -shipped-stores target/campaigns/nightly shipped-stores "$LEVEL" "$((SEEDS / 12))" "target/nightly/$LEVEL-shipped-stores.hits"
+              record -cell-shipped-stores target/campaigns/cell shipped-stores "$LEVEL" "$((CELL_SEEDS / 50 + 1))"
             done
             ;;
           *)
@@ -263,7 +265,7 @@ jobs:
           # A report that is not there or that was cut fails here too.
           reports=()
           for level in calm reboot messages cuts longdown wipe tornwrite rot top; do
-            for run in cell cell-more cell-4 cell-6 cell-waves cell-aimed cell-replaces cell-beside; do
+            for run in cell cell-more cell-4 cell-6 cell-waves cell-aimed cell-replaces cell-beside cell-shipped-stores; do
               reports+=("target/nightly/$level-$run.log")
             done
           done

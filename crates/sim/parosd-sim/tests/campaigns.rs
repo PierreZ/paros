@@ -18,6 +18,7 @@ use journal_sim::level::Level;
 use journal_sim::watch::SEEDS_FILE;
 use parosd_sim::MACHINES;
 use parosd_sim::campaign::{Campaign, Report};
+use parosd_sim::large_files::LARGE_FILE;
 use parosd_sim::must_reach;
 use parosd_sim::neighbour;
 use parosd_sim::planted::Break;
@@ -239,6 +240,28 @@ fn two_cells_live_beside_each_other() {
             .to_vec()
     };
     reaches(campaigns, &neighbour::MUST);
+}
+
+/// The cell runs on stores with the file sizes that parosd ships. A calm cell writes a
+/// file past 1 MiB, which shows that the sizes are in force.
+#[test]
+fn a_cell_holds_on_the_stores_that_parosd_ships() {
+    // Two seeds: the night runs more, at each level.
+    let campaigns = || {
+        [Level::Calm, Level::Top]
+            .map(|level| Campaign::new(level, 2).on_shipped_stores())
+            .to_vec()
+    };
+    reaches(campaigns, &[LARGE_FILE]);
+}
+
+#[test]
+fn a_lost_store_on_the_sizes_that_parosd_ships_turns_red() {
+    turn_red(
+        || Campaign::new(Level::Reboot, CONTROL_ROUND).on_shipped_stores(),
+        Break::LosesStore,
+        &["format:"],
+    );
 }
 
 #[test]
