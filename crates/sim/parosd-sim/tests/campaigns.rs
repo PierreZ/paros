@@ -9,9 +9,13 @@
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
 use std::panic::resume_unwind;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::thread::{self, ScopedJoinHandle};
+use std::time::Duration;
 
 use journal_sim::level::Level;
+use journal_sim::watch::SEEDS_FILE;
 use parosd_sim::MACHINES;
 use parosd_sim::campaign::{Campaign, Report};
 use parosd_sim::must_reach;
@@ -920,4 +924,85 @@ fn a_machine_that_stops_with_no_fault_of_its_disk_turns_red() {
         Break::StopsWithNoFault,
         &["stopped with no fault of its disk"],
     );
+}
+
+/// The limit of a seed in [`a_campaign_that_never_ends`].
+const NEVER: Duration = Duration::from_secs(30);
+
+#[test]
+#[ignore = "ends its process, run by the tests of the names of the seeds"]
+fn a_campaign_that_never_ends() {
+    let campaign = Campaign::new(Level::Calm, 1).beside().machines(4);
+    let report = campaign.plant(Break::NeverEnds).far_limit(NEVER).run();
+    unreachable!("the campaign ended: {}", report.text());
+}
+
+/// The process of [`a_campaign_that_never_ends`], which adds its seeds to `file`.
+fn never_ends(file: &Path) -> Command {
+    let mut command = Command::new(std::env::current_exe().expect("this test binary"));
+    command
+        .args(["--exact", "a_campaign_that_never_ends", "--ignored"])
+        .arg("--nocapture")
+        .env(SEEDS_FILE, file);
+    command
+}
+
+/// A new file for the seeds of the test `name`.
+fn seeds_file(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("parosd-sim-{name}-{}", std::process::id()))
+}
+
+/// The seed that `line` says starts.
+fn started(line: &str) -> Option<&str> {
+    line.strip_prefix("parosd-sim: seed ")?
+        .strip_suffix(" starts (beside calm, 4 machines, NeverEnds)")
+}
+
+/// A campaign with a seed that never ends turns red, and names the seed: one line
+/// at its start, also with two cells in the run, none at its end, and the red line
+/// with the last thing of each cell. The file of the seeds holds the same lines.
+#[test]
+fn a_seed_that_never_ends_turns_red_and_has_a_name() {
+    let file = seeds_file("endless");
+    let output = never_ends(&file).output().expect("the campaign starts");
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "the campaign is green: {text}");
+    let kept = std::fs::read_to_string(&file).expect("the file of the seeds");
+    std::fs::remove_file(&file).expect("the file of the seeds goes");
+    let lines: Vec<_> = kept.lines().collect();
+    let [start, red] = lines[..] else {
+        panic!("not a start and a red line: {kept}");
+    };
+    let seed = started(start).expect("the line of the start names the seed");
+    let named = format!("parosd-sim red seed: beside calm {seed}: it did not end in {NEVER:?}: ");
+    assert!(red.starts_with(&named), "{red}");
+    for cell in ["machine", neighbour::NEIGHBOUR] {
+        let last = format!("the last of {cell:?} is ");
+        assert!(red.contains(&last), "nothing of {cell}: {red}");
+    }
+    for line in [start, red] {
+        assert!(text.lines().any(|one| one == line), "no {line}: {text}");
+    }
+}
+
+/// A campaign that is killed leaves the name of the seed that it ran.
+#[test]
+fn a_campaign_that_is_killed_leaves_the_name_of_its_seed() {
+    let file = seeds_file("killed");
+    let mut campaign = never_ends(&file)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the campaign starts");
+    // The watch ends the campaign when no line comes.
+    let mut kept = String::new();
+    while !kept.ends_with('\n') && campaign.try_wait().expect("its state").is_none() {
+        thread::sleep(Duration::from_millis(10));
+        kept = std::fs::read_to_string(&file).unwrap_or_default();
+    }
+    campaign.kill().expect("the campaign is killed");
+    campaign.wait().expect("the campaign ends");
+    let kept = std::fs::read_to_string(&file).expect("the file of the seeds");
+    std::fs::remove_file(&file).expect("the file of the seeds goes");
+    assert!(started(kept.trim_end()).is_some(), "no seed: {kept}");
 }

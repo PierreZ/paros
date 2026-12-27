@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use journal_sim::campaign::spread;
 use journal_sim::level::Level;
+use journal_sim::watch::{FAR_LIMIT, Names, Seat, Watch};
 use moonpool_sim::engine::Kind;
 use moonpool_sim::{GroupFaults, SimulationBuilder};
 
@@ -82,6 +83,33 @@ impl Mode {
     fn is_in_waves(self) -> bool {
         matches!(self, Self::Waves | Self::Aimed)
     }
+
+    /// The mode and `level`, as the lines of a report name them.
+    fn at(self, level: Level) -> String {
+        let mode = match self {
+            Self::Long => "",
+            Self::Waves => "waves ",
+            Self::Aimed => "aimed ",
+            Self::Replaces => "replaces ",
+            Self::Beside => "beside ",
+        };
+        format!("{mode}{}", name(level))
+    }
+
+    /// The command of `cell` that replays a seed.
+    fn replay(self) -> &'static str {
+        match self {
+            Self::Long => "replay",
+            Self::Waves => "replay-waves",
+            Self::Aimed => "replay-aimed",
+            Self::Replaces => "replay-replaces",
+            Self::Beside => "replay-beside",
+        }
+    }
+}
+
+fn name(level: Level) -> String {
+    format!("{level:?}").to_lowercase()
 }
 
 /// The run of many seeds at one level.
@@ -95,6 +123,8 @@ pub struct Campaign {
     mode: Mode,
     planted: Option<Break>,
     keeps: Keeps,
+    /// The limit of one seed on the wall clock ([`Campaign::far_limit`]).
+    far_limit: Duration,
 }
 
 /// What a campaign found.
@@ -132,7 +162,17 @@ impl Campaign {
             mode: Mode::Long,
             planted: None,
             keeps: Keeps::Judged,
+            far_limit: FAR_LIMIT,
         }
+    }
+
+    /// Ends the program, with the red line of the seed, when a seed runs for
+    /// longer than `limit` ([`journal_sim::watch`]). [`FAR_LIMIT`] by default.
+    /// Only the control of the watch needs another one.
+    #[must_use]
+    pub fn far_limit(mut self, limit: Duration) -> Self {
+        self.far_limit = limit;
+        self
     }
 
     /// Forms the cell of `machines` machines, and not of [`MACHINES`].
@@ -235,10 +275,12 @@ impl Campaign {
     #[must_use]
     pub fn run(self) -> Report {
         let tally = Tally::default();
-        let parts = match self.replay {
-            Some(_) => vec![self.part(1, 0, &tally)],
-            None => spread(self.seeds, |seeds, base| self.part(seeds, base, &tally)),
-        };
+        let watch = Watch::new(self.names(), self.far_limit);
+        let part = |seeds, base| self.part(seeds, base, &tally, &watch.seat());
+        let parts = watch.over(|| match self.replay {
+            Some(_) => vec![part(1, 0)],
+            None => spread(self.seeds, part),
+        });
         let mut report = Report {
             level: self.level,
             mode: self.mode,
@@ -261,6 +303,28 @@ impl Campaign {
             report.story = all.story;
         }
         report
+    }
+
+    /// How the watch names this campaign.
+    fn names(&self) -> Names {
+        let level = self.mode.at(self.level);
+        let mut campaign = level.clone();
+        let mut replay = format!("cell {} {} <seed>", self.mode.replay(), name(self.level));
+        if self.machines != MACHINES {
+            let _ = write!(campaign, ", {} machines", self.machines);
+            let _ = write!(replay, " {}", self.machines);
+        }
+        if let Some(planted) = self.planted {
+            let _ = write!(campaign, ", {planted:?}");
+        }
+        Names {
+            simulation: "parosd-sim",
+            level,
+            campaign,
+            // `cell` replays no seed with a planted break.
+            replay: self.planted.is_none().then_some(replay),
+            last: Record::last_of_all,
+        }
     }
 
     /// Does one machine stop for good? A run that replaces every first machine needs
@@ -288,8 +352,30 @@ impl Campaign {
         kinds
     }
 
-    /// Runs `seeds` seeds drawn from `base` in this thread.
-    fn part(&self, seeds: usize, base: u64, tally: &Tally) -> (usize, Vec<(u64, String)>) {
+    /// The program of the cell whose machines are `group`.
+    fn program(&self, group: &str, tally: &Tally) -> Program {
+        Program {
+            neighbour: group == NEIGHBOUR,
+            tally: tally.clone(),
+            waves: self.mode.is_in_waves(),
+            level: self.level,
+            replaces: self.mode == Mode::Replaces,
+            planted: self.planted,
+            early: None,
+            last_attack: None,
+            waited: Duration::ZERO,
+        }
+    }
+
+    /// Runs `seeds` seeds drawn from `base` in this thread. The watch sees each
+    /// seed at `seat`.
+    fn part(
+        &self,
+        seeds: usize,
+        base: u64,
+        tally: &Tally,
+        seat: &Seat,
+    ) -> (usize, Vec<(u64, String)>) {
         let Self {
             level,
             planted,
@@ -330,19 +416,15 @@ impl Campaign {
             .swarm_operations();
         let builder = level.apply_to(true, groups, None, builder);
         let builder = groups.iter().fold(builder, |builder, group| {
-            let tally = tally.clone();
+            let (campaign, tally, seat) = (*self, tally.clone(), seat.clone());
             builder.workload_factory(move || {
-                Box::new(Program {
-                    neighbour: *group == NEIGHBOUR,
-                    tally: tally.clone(),
-                    waves,
-                    level,
-                    replaces,
-                    planted,
-                    early: None,
-                    last_attack: None,
-                    waited: Duration::ZERO,
-                })
+                let program = Box::new(campaign.program(group, &tally));
+                // A seed makes one program for each group, this one first.
+                if *group == GROUP {
+                    seat.starts(program)
+                } else {
+                    program
+                }
             })
         });
         let builder = if waves {
@@ -380,6 +462,7 @@ impl Campaign {
             None => builder.base_seed(base).set_iterations(seeds),
         };
         let report = builder.run().expect("the simulation is configured");
+        seat.ends();
         let failed = report.seeds_failing.iter().map(|seed| {
             let cause = report.failure_causes.get(seed).cloned();
             (*seed, cause.unwrap_or_else(|| "no cause".to_owned()))
@@ -412,17 +495,7 @@ impl Report {
     /// The report as text: one line for each red seed, then the counts.
     #[must_use]
     pub fn text(&self) -> String {
-        let mut level = format!("{:?}", self.level).to_lowercase();
-        level.insert_str(
-            0,
-            match self.mode {
-                Mode::Long => "",
-                Mode::Waves => "waves ",
-                Mode::Aimed => "aimed ",
-                Mode::Replaces => "replaces ",
-                Mode::Beside => "beside ",
-            },
-        );
+        let level = self.mode.at(self.level);
         let mut text = String::new();
         for line in &self.story {
             let _ = writeln!(text, "{line}");

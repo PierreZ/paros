@@ -22,6 +22,7 @@
 //! [`Break::HidesAWait`], [`Break::KeepsALead`] and [`Break::RecordingDraws`] are in
 //! `numbers.rs`, and [`Break::LoadOfTwoWindows`] and [`Break::LoadSaysZero`] in
 //! `load.rs`.
+//! [`Break::NeverEnds`] holds the thread of the run (`program.rs`).
 //! The other ones change the calls of the control journal ([`crate::line`]). The
 //! machine itself runs
 //! unchanged.
@@ -191,6 +192,9 @@ pub enum Break {
     /// Once the faults stopped, no record of a controller lands, and the
     /// controller gets no answer: the cell never heals.
     StopsAfterTheFaults,
+    /// The program never gives back control: the seed never ends, and only the
+    /// watch of the campaign sees it (`program.rs`).
+    NeverEnds,
     /// The controller books a new journal with no spares, one time in two.
     FewSpares,
     /// The controller books a new journal with a member on a machine that lost
@@ -339,6 +343,7 @@ impl Break {
             | Self::NeverSeats
             | Self::NeverBooks
             | Self::StopsAfterTheFaults
+            | Self::NeverEnds
             | Self::FewSpares
             | Self::BooksLost
             | Self::NeverTruncates

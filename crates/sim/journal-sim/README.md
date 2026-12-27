@@ -172,11 +172,12 @@ A seed of a campaign in waves replays with `nightly replay-waves <level> <seed>`
 A campaign draws new seeds on each run and reports at its end. So that a run that is cut
 still names what it ran, it prints a line when a seed starts and when it ends, with the
 time it took (`src/watch.rs`). nextest shows no output of a test that it had to stop, so the
-lines also go to the file that `JOURNAL_SIM_SEEDS_FILE` names, and each campaign job of CI
+lines also go to the file that `SIM_SEEDS_FILE` names, and each campaign job of CI
 prints that file at its end, also when it was cut. A seed that runs for more than 20 minutes turns the campaign
 red at once: the red line names the seed and the last event of each journal. The
 other seeds of that campaign get no verdict then. A seed near the limit
 is a finding too: most take under a minute, and the slowest ones in waves take some minutes.
+parosd-sim names its seeds with the same code.
 
 ## The must-reach list
 

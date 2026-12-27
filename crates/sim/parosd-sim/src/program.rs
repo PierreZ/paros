@@ -410,6 +410,11 @@ impl Workload for Program {
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        if self.planted == Some(Break::NeverEnds) {
+            loop {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         let ended = self.run_alone(ctx).await;
         // While it waits for the other cell, nothing attacks it.
         Record::of(ctx).attacks_go_on(false);

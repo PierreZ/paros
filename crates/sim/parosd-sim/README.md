@@ -397,6 +397,9 @@ knows. `StatusHidesTheLoad` is a `status` with no load, and `StatusKeepsTheLoad`
 gives for ever the first load that it saw. `WritesTheLoad` writes in the control journal while nobody uses the cell. A judge
 must turn each one red.
 
+`NeverEnds` is a program that never gives back control. No judge runs then: the watch of
+the campaign (below) must turn it red.
+
 ## Run it
 
 ```
@@ -414,6 +417,22 @@ target/campaigns/cell older-manifest reboot 8
 `tests/campaigns.rs` runs each level and each control on new seeds.
 `src/must_reach.rs` lists the rare cases that they wait for. The nightly run
 is red when none of its seeds reached one of them (`cell judge`).
+
+## A seed that never ends
+
+A campaign names each seed while it runs, with the watch of journal-sim
+(`journal_sim::watch`, and "A seed that never ends" in its README). It prints a line when a
+seed starts and when it ends:
+
+```
+parosd-sim: seed <seed> starts (waves wipe, 4 machines)
+parosd-sim: seed <seed> ended after 93.1 s
+```
+
+A seed that runs for more than 20 minutes turns the campaign red at once. The red line names
+the seed, the command that replays it, and the last thing that each cell recorded. The lines
+also go to the file that `SIM_SEEDS_FILE` names. Each campaign job of CI prints that file,
+also when it was cut. A seed with no end line still ran then.
 
 ## Limits
 
