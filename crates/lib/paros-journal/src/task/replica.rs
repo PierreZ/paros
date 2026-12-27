@@ -27,7 +27,7 @@ use crate::task::counted::Counted;
 use crate::task::reads::{Reads, Taken, page};
 use crate::task::relaxed::Relaxed;
 use crate::task::rests::Rests;
-use crate::task::{TAKE_AT_ONCE, TaskError, next_beat_after, send_results};
+use crate::task::{TAKE_AT_ONCE, TaskError, next_beat_after, send_alive, send_results};
 use crate::wire::{ClientAnswer, Packet};
 
 /// Runs replica `index` of the journal ([`JournalConfig::replicas`]) on
@@ -324,6 +324,12 @@ where
                         }
                     }
                     Taken::Drop => {}
+                }
+            }
+            Packet::AskFeedback { reply_to, ask } => {
+                let role = Role::Replica(self.index);
+                if let Some(place) = self.config.place(role) {
+                    send_alive(&self.network, &reply_to, ask, (role, place.generation)).await;
                 }
             }
             _ => {}

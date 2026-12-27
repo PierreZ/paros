@@ -9,6 +9,11 @@
 //! votes on nothing and keeps nothing on disk: which one runs a slot cannot
 //! change what the journal holds.
 //!
+//! Then the machine of one proxy leader is gone for good. The program starts
+//! that proxy leader on another machine, and tells the running tasks where it is
+//! with one call of `JournalConfig::move_helper`: no task restarts. A program
+//! learns from its journal controller which one is silent (`Observer::decided`).
+//!
 //! The module `common` is the one of the example `journal`: disks and a
 //! network in memory, a clock that the program moves, and a small executor.
 //!
@@ -20,12 +25,16 @@
 )]
 mod common;
 
+use std::future::{Future, poll_fn};
+use std::pin::pin;
+use std::rc::Rc;
+
 use paros_consensus::journal::{JournalId, Seq};
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{NodeId, Value};
-use paros_journal::config::{Address, JournalConfig};
+use paros_journal::config::{Address, JournalConfig, Place, Role};
 use paros_journal::handle::{CallError, Handle};
-use paros_journal::task::Policy;
+use paros_journal::task::{Policy, run_proxy_leader};
 
 use common::clock::VirtualClock;
 use common::executor::Executor;
@@ -40,8 +49,10 @@ fn main() {
         .with_controllers([(NodeId(100), Address::from("controller"))])
         .with_proxy_leaders(proxies.clone());
 
+    let moved = Address::from("proxy-0-on-another-machine");
+
     println!("== the tasks of the journal");
-    let machines = Machines::new(config);
+    let machines = Machines::new(config.clone());
     let mut executor = Executor::default();
     let policy = Policy {
         max_age: 4,
@@ -57,12 +68,41 @@ fn main() {
             let seq = append(&handle, text).await;
             println!("   {text:?} at {}", seq.0);
         }
-        read_all(&handle).await;
+        read_all(&handle, &["alpha", "bravo", "charlie"]).await;
+
+        println!("== the machine of proxy-0 is gone: proxy-0 runs on another one");
+        let gone = proxies[0].clone();
+        machines.mailboxes.borrow_mut().down.insert(gone);
+        // The second machine that has this place.
+        let place = Place {
+            generation: 2,
+            address: moved.clone(),
+        };
+        // Every task and every handle got a clone of this configuration.
+        assert!(config.move_helper(Role::ProxyLeader(0), place));
+        let wire = Wire {
+            me: moved.clone(),
+            mailboxes: Rc::clone(&machines.mailboxes),
+        };
+        let mut next = pin!(run_proxy_leader(&config, 0, wire));
+        let mut writes = pin!(async {
+            for text in ["delta", "echo", "foxtrot"] {
+                let seq = append(&handle, text).await;
+                println!("   {text:?} at {}", seq.0);
+            }
+        });
+        poll_fn(|context| {
+            assert!(next.as_mut().poll(context).is_pending(), "it runs for ever");
+            writes.as_mut().poll(context)
+        })
+        .await;
+        let all = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"];
+        read_all(&handle, &all).await;
     });
 
     println!("== the proxy leaders ran Phase 2");
     let mailboxes = machines.mailboxes.borrow();
-    for proxy in &proxies {
+    for proxy in proxies.iter().chain([&moved]) {
         let sent = mailboxes.sent_by.get(proxy).copied().unwrap_or(0);
         println!("   {proxy} sent {sent} packets");
     }
@@ -71,6 +111,10 @@ fn main() {
             .iter()
             .any(|proxy| mailboxes.sent_by.get(proxy).copied().unwrap_or(0) > 0),
         "a proxy leader sent the `Accept`s and the `Commit` of a slot"
+    );
+    assert!(
+        mailboxes.sent_by.get(&moved).copied().unwrap_or(0) > 0,
+        "the leader handed a slot to the new place"
     );
 }
 
@@ -90,7 +134,7 @@ async fn append(handle: &Handle<Wire, VirtualClock>, text: &str) -> Seq {
 }
 
 /// The whole journal: each record once, in the order of the writes.
-async fn read_all(handle: &Handle<Wire, VirtualClock>) {
+async fn read_all(handle: &Handle<Wire, VirtualClock>, expected: &[&str]) {
     println!("== read: from the first position");
     let page = handle.read(Seq(0), 10).await.expect("a read is served");
     let texts: Vec<String> = page
@@ -99,5 +143,5 @@ async fn read_all(handle: &Handle<Wire, VirtualClock>) {
         .map(|record| String::from_utf8_lossy(record).into_owned())
         .collect();
     println!("   {texts:?}");
-    assert_eq!(texts, ["alpha", "bravo", "charlie"]);
+    assert_eq!(texts, expected);
 }

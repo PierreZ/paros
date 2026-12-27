@@ -39,14 +39,16 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use moonpool_sim::{RandomProvider, SimContext, SimTimeProvider, TimeProvider};
-use paros_consensus::journal::{ClientId, Control, Op, Request, RequestId};
-use paros_journal::config::{Address, JournalConfig};
+use moonpool_sim::{RandomProvider, SimContext, SimTimeProvider, TimeProvider, assert_sometimes};
+use paros_consensus::journal::{ClientId, Control, Op, Outcome, Request, RequestId};
+use paros_journal::config::{Address, JournalConfig, Role};
 use paros_journal::ports::Network;
 use paros_journal::wire::Packet;
 
 use crate::event::{Event, JournalRef, Registry, journal_key};
 use crate::operation::Writers as Mode;
+
+use super::helpers::Booked;
 
 /// The share of the seeds whose clients write as many writers.
 const MANY_ODDS: f64 = 0.375;
@@ -127,9 +129,12 @@ pub struct Writers<N> {
     ids: Mutex<Ids>,
     /// Where the wrapper records each request on the wire, and each reply.
     registry: Registry,
+    /// The places of the helpers of the journal.
+    booked: Booked,
     time: SimTimeProvider,
-    /// The batchers of the journal.
-    batchers: Vec<Address>,
+    /// The configuration of the handle, with the place of each batcher that it
+    /// knows.
+    config: JournalConfig,
     /// The re-send period of the handle.
     resend: Duration,
     /// How many copies went to a batcher.
@@ -159,8 +164,9 @@ impl<N> Writers<N> {
             connection,
             ids: Mutex::new(Ids::default()),
             registry: Registry::of(ctx.state(), journal),
+            booked: Booked::of(ctx.state(), journal),
             time: ctx.time().clone(),
-            batchers: config.batchers.clone(),
+            config: config.clone(),
             resend: config.tunables.resend,
             copies: AtomicUsize::new(0),
             waits: Arc::default(),
@@ -170,25 +176,27 @@ impl<N> Writers<N> {
     /// The batcher that gets a copy that the handle sends to `to`, recorded
     /// ([`Event::Copy`]).
     fn batcher(&self, to: &Address, request: &Request) -> Address {
-        let batchers = self.batchers.len();
+        let batchers = self.config.batchers.len();
+        let place = |index| self.config.place(Role::Batcher(index));
         let turn = self.copies.fetch_add(1, Ordering::Relaxed);
         let index = match self.planted {
             Some(WriterBreak::ForgetsSilence) => Some(turn % batchers),
-            _ => self.batchers.iter().position(|batcher| batcher == to),
+            _ => (0..batchers).find(|index| place(*index).is_some_and(|at| at.address == *to)),
         };
-        let Some(batcher) = index else {
+        let Some((batcher, at)) = index.and_then(|index| Some((index, place(index)?))) else {
             return to.clone();
         };
         self.record(Event::Copy {
             connection: self.connection,
             wire: (request.client.0, request.id.0),
             batcher,
+            generation: at.generation,
             batchers,
             resend: self.resend,
             at: self.time.now(),
             waits: self.waits.load(Ordering::Relaxed),
         });
-        self.batchers[batcher].clone()
+        at.address
     }
 
     fn record(&self, event: Event) {
@@ -263,6 +271,11 @@ impl<N: Network> Network for Writers<N> {
         let mut packet = self.inner.receive().await?;
         match &mut packet {
             Packet::Reply(reply) => {
+                let accepted = matches!(reply.outcome, Outcome::Accepted { .. });
+                assert_sometimes!(
+                    accepted && !self.registry.quiet() && self.booked.any(),
+                    "journal-sim: a write is acknowledged under faults after a helper moved"
+                );
                 self.record(Event::Replied {
                     wire: (reply.client.0, reply.id.0),
                 });

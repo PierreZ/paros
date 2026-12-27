@@ -20,7 +20,7 @@
 //!   controller, hand the matchmakers over; and the act of a controller
 //!   that tells a node the matchmaker set in force. A network may carry
 //!   them as one call;
-//! - the feedback of a node, a matchmaker or a proxy leader to a journal
+//! - the feedback of each other task to a journal
 //!   controller, and of a matchmaker, or of a controller that passes it on,
 //!   to a handle, a batcher or a node that looks for the members:
 //!   [`Packet::AskFeedback`], answered by [`Packet::Feedback`];
@@ -52,7 +52,7 @@ use paros_consensus::membership::{
 };
 use paros_consensus::{Ballot, Message, NodeId, Value};
 
-use crate::config::Address;
+use crate::config::{Address, Place, Role};
 
 /// One packet of the protocol.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,7 +108,7 @@ pub enum Packet {
         /// The answer.
         answer: ClientAnswer,
     },
-    /// A journal controller asks a node, a matchmaker or a proxy leader for
+    /// A journal controller asks each other task of the journal for
     /// its feedback. A handle, a batcher or a node that looks for the members
     /// asks a matchmaker, and a controller, which passes on the newest
     /// feedback of the matchmakers.
@@ -119,7 +119,7 @@ pub enum Packet {
         /// tells an answer to this ask from a late answer to an earlier one.
         ask: u64,
     },
-    /// The feedback of a node, a matchmaker or a proxy leader, to the task
+    /// The feedback of a task, to the task
     /// that asked.
     Feedback {
         /// The number of the ask that this feedback answers.
@@ -176,6 +176,11 @@ pub enum Packet {
     FromProxy {
         /// The sender.
         from: ProxyId,
+        /// Where the sender runs. An acceptor answers there, as the
+        /// acceptor of the paper answers the sender of its message: its own
+        /// list may still name the machine that this proxy leader replaced
+        /// (#2286 (replace dead roles)).
+        at: Place,
         /// The message of the core.
         message: Message,
     },
@@ -240,9 +245,24 @@ pub enum Feedback {
         /// Its address.
         at: Address,
     },
-    /// The feedback of a proxy leader: the highest ballot it heard. A
-    /// controller reads it in rule 2 (a proxy that works above the leader).
-    Proxy(ProxyFeedback),
+    /// The feedback of a proxy leader. It tells that the proxy leader is
+    /// alive too, as [`Feedback::Alive`] does.
+    Proxy {
+        /// The highest ballot it heard. A controller reads it in rule 2 (a
+        /// proxy that works above the leader).
+        proxy: ProxyFeedback,
+        /// The generation of its place ([`Place::generation`]).
+        generation: u64,
+    },
+    /// The answer of a batcher, an unbatcher or a replica, which has nothing
+    /// to report: it is alive. A controller tells its program which of them
+    /// do not answer ([`crate::task::Observer`]).
+    Alive {
+        /// The role that answers.
+        role: Role,
+        /// The generation of its place ([`Place::generation`]).
+        generation: u64,
+    },
 }
 
 /// The page that one read of a handle asks for: at most `max` records from

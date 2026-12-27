@@ -313,6 +313,10 @@ mod tests {
         vec![
             Packet::FromProxy {
                 from: paros_consensus::membership::ProxyId(1),
+                at: paros_journal::config::Place {
+                    generation: 2,
+                    address: Address::from("10.0.0.1:6000/proxy-1"),
+                },
                 message: Message::Commit {
                     from: paros_consensus::contract::Party::Proxy(
                         paros_consensus::membership::ProxyId(1),
@@ -461,14 +465,21 @@ mod tests {
             },
             Feedback::Matchmaker(Box::new(matchmaker_feedback())),
             Feedback::Lost(paros_consensus::NodeId(4)),
-            Feedback::Proxy(paros_consensus::contract::ProxyFeedback {
-                id: paros_consensus::membership::ProxyId(1),
-                ballot: paros_consensus::Ballot {
-                    round: 3,
-                    node: paros_consensus::NodeId(2),
-                    step: 0,
+            Feedback::Proxy {
+                proxy: paros_consensus::contract::ProxyFeedback {
+                    id: paros_consensus::membership::ProxyId(1),
+                    ballot: paros_consensus::Ballot {
+                        round: 3,
+                        node: paros_consensus::NodeId(2),
+                        step: 0,
+                    },
                 },
-            }),
+                generation: 2,
+            },
+            Feedback::Alive {
+                role: paros_journal::config::Role::Batcher(1),
+                generation: 2,
+            },
         ]
         .into_iter()
         .zip(4..)

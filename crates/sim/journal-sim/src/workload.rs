@@ -1347,6 +1347,9 @@ const WIPE: u8 = 7;
 /// The swarm id of the crowd ([`crowd`]).
 const CROWD: u8 = 8;
 
+/// The swarm id of the loss of a helper.
+const HELPER_LOSS: u8 = 9;
+
 /// The first id of the clients of the crowd, above every other client.
 const FIRST_OF_CROWD: u32 = 1_000;
 
@@ -1377,6 +1380,14 @@ pub fn moves_on(level: Level) -> bool {
 #[must_use]
 pub fn controller_restarts_on(level: Level) -> bool {
     level >= Level::Reboot && swarm_op_enabled(CONTROLLER_RESTART)
+}
+
+/// Does this seed lose batchers, unbatchers and proxy leaders for good at
+/// `level`? From [`Level::Reboot`] on, the swarm of each seed decides. Such a
+/// task keeps nothing, so the system starts another one in its place.
+#[must_use]
+pub fn helpers_lost_on(level: Level) -> bool {
+    level >= Level::Reboot && swarm_op_enabled(HELPER_LOSS)
 }
 
 /// The operator: it changes the members of the journal while the clients

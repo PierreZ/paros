@@ -489,6 +489,18 @@ where
         // The clock or the packet before this one can open a campaign, and this
         // packet can end it.
         self.count_campaign();
+        if let Packet::FromProxy { from, at, .. } = &packet {
+            let index = usize::try_from(from.0).unwrap_or(usize::MAX);
+            if self
+                .config
+                .move_helper(Role::ProxyLeader(index), at.clone())
+            {
+                probe!(
+                    reachable,
+                    "paros-journal: a node learns where a proxy leader is from its message"
+                );
+            }
+        }
         match packet {
             Packet::Peer { message, .. } | Packet::FromProxy { message, .. } => {
                 if let Some(config) = message.config() {
@@ -1656,27 +1668,27 @@ where
         audience: &Audience,
         message: &Message,
     ) -> Vec<(Address, Packet)> {
-        let addresses: Vec<&Address> = if let Some(reader) = audience.reader() {
+        let addresses: Vec<Address> = if let Some(reader) = audience.reader() {
             // An answer to a reader goes to the address it last sent from.
-            self.reads.address(reader).into_iter().collect()
+            self.reads.address(reader).cloned().into_iter().collect()
         } else if let Some(proxy) = audience.proxy() {
             // A delegated `Accept`, or an acceptor's answer to a proxy
             // leader, goes to the proxy leader by its id.
-            let index = usize::try_from(proxy.0).ok();
-            let proxy = index.and_then(|index| self.config.proxy_leaders.get(index));
-            proxy.into_iter().collect()
+            let index = usize::try_from(proxy.0).unwrap_or(usize::MAX);
+            let place = self.config.place(Role::ProxyLeader(index));
+            place.into_iter().map(|place| place.address).collect()
         } else {
             // The learners are the nodes of the pool and the replicas of the
             // tier, which no pool names.
             let replicas = (*audience == Audience::Learners).then(|| self.book.replicas());
             let replicas = replicas.into_iter().flatten().map(|(replica, _)| replica);
             let nodes = audience.resolve(pool, self.id).into_iter().chain(replicas);
-            nodes.filter_map(|to| self.book.get(to)).collect()
+            nodes.filter_map(|to| self.book.get(to).cloned()).collect()
         };
-        let packet = |to: &Address| {
+        let packet = |to: Address| {
             let message = message.clone();
             (
-                to.clone(),
+                to,
                 Packet::Peer {
                     from: self.id,
                     message,
@@ -2160,11 +2172,11 @@ mod tests {
         FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply, Registration, RegistrationKind,
         ToMatchmaker,
     };
-    use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
+    use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet, ProxyId};
     use paros_metrics::{MemoryMetrics, NoMetrics};
 
     use super::*;
-    use crate::config::{REPLY_ADDRESS_BYTES, endpoint_of};
+    use crate::config::{Place, REPLY_ADDRESS_BYTES, endpoint_of};
     use crate::numbers::{CAMPAIGNS, LEADS};
     use crate::task::tests::feedback_naming_node_9;
 
@@ -2649,6 +2661,52 @@ mod tests {
                 ),
             },
         }
+    }
+
+    /// An acceptor whose list names the old place of a proxy leader votes at
+    /// the place that the `Accept` names. A message of an older place that
+    /// comes late does not take the vote back.
+    #[test]
+    fn a_vote_goes_to_the_place_that_the_proxy_leader_names() {
+        let accept = |generation, address: &str| Packet::FromProxy {
+            from: ProxyId(1),
+            at: Place {
+                generation,
+                address: Address::from(address),
+            },
+            message: Message::Accept {
+                reply_to: Party::Proxy(ProxyId(1)),
+                leader: NodeId(2),
+                ballot: Ballot {
+                    round: 2,
+                    node: NodeId(2),
+                    step: 0,
+                },
+                slot: Slot(1),
+                command: Command::Noop,
+                config: Some(
+                    AcceptorConfig::try_new(nodes(&[1, 2, 3]), QuorumSystem::Majority)
+                        .expect("a configuration"),
+                ),
+                chosen: Slot(0),
+                column: None,
+            },
+        };
+        let votes = |packets| {
+            let config = journal(1).with_proxy_leaders(["old-0", "old-1"].map(Address::from));
+            let (_, sent) = run_on(&config, packets);
+            let votes = sent.into_iter().filter_map(|(to, packet, _)| match packet {
+                Packet::Peer {
+                    message: Message::Accepted { .. },
+                    ..
+                } => Some(to.0),
+                _ => None,
+            });
+            votes.collect::<BTreeSet<_>>()
+        };
+        let new = BTreeSet::from(["new-1".to_owned()]);
+        assert_eq!(votes(vec![accept(2, "new-1")]), new);
+        assert_eq!(votes(vec![accept(2, "new-1"), accept(1, "old-1")]), new);
     }
 
     #[test]

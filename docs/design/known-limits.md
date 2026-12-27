@@ -186,7 +186,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     the tasks of today. A call of `paros_client::Journal` that gets no answer opens the journal
     again with the description of today, except while an append has no answer. A handle that a
     program keeps by itself, and a task that already runs, get no newer description
-    (#2286 (move a diskless seat)).
+    (#2286 (replace dead roles)). Only the place of a batcher, an unbatcher or a proxy leader
+    changes for them, when the program calls `JournalConfig::move_helper` (D21).
   - **One journal for each set of tasks.** A `JournalConfig` names one `JournalId`, and each
     task (a node, a matchmaker, a controller) serves that journal alone. A runtime of
     paros-journal-moonpool can carry the tasks of many journals, each at its own address. A
@@ -322,18 +323,20 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
 - **L36. The failure contract is not kept in five places** (`failure-contract.md`, decided by
   Pierre on 2026-12-23). The contract says what a journal owes when a role stops answering. The
   code differs:
-  - Nothing replaces a proxy leader, a batcher or an unbatcher: each is a fixed list of addresses
-    of the `JournalConfig`, for the life of the journal. A machine that is lost for good leaves
-    one fewer of each.
+  - No cell replaces a proxy leader, a batcher or an unbatcher. The journal controller names each
+    one that is silent, and the tasks and the handles of a journal take a new place while they run
+    (D21 of `paper-departures.md`), but parosd books no new place (#2286 (replace dead roles)). In
+    a cell, a machine that is lost for good leaves one fewer of each.
   - A replica tier is fixed for the life of the journal (D15 of `paper-departures.md`): the core
     has no rule for a learner that leaves the tier (L35). A replica that lost its disk starts
     again empty under its index.
   - The cell gives the seats of a lost machine only to a new machine at the same address
     (`cell.md`, decision 4). A machine that is gone for good leaves its journal controllers and
     its spares with no replacement.
-  - The journal controller has a window for the acceptors (`Policy::silent_windows`) and one for
-    the matchmakers (`Policy::install_ticks`), and none for the other roles (L15).
-  - Only three rules have a simulation judge tied to their row, all in consensus-sim: the skip of a
+  - The journal controller finds a replica silent after `Tunables::replica_silence`, and nothing
+    acts on it.
+  - Only four rules have a simulation judge tied to their row. In journal-sim: the new place of a
+    helper (the judge `places`, with the control `Break::KeepsOldList`, D21). In consensus-sim: the skip of a
     proxy leader (the walk `lost-proxy`, D14), the skip of a column by a leader (the walk
     `lost-member`, with the controls `AnswersForTheLost`, `PairColumn`,
     `SkipsEveryRound` and `DeafToTheReturnedMember`, and the walk `lost-member-direct`, with the
@@ -341,9 +344,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     `silent-grid-reads`, with the controls `AnswersNoRound`,
     `ForgetsAtLeadership` and `DeafToTheReturned`, D5).
 
-  What would decide each point: its rule, with a simulation judge and a red control. How the
-  address of a new proxy leader, batcher, unbatcher or replica reaches the leader and the clients
-  is not designed.
+  What would decide each point: its rule, with a simulation judge and a red control. The
+  steps that are left are in #2286: the cell, the replicas, then the spares.
 - **L37. A leader is silent until it beats at a new ballot** (#2144 (a slow disk ends the leader)).
   A leader repeats its beat while it waits for its disk, but only a beat that it sent before. A
   node that just won has none until its first batch is durable. On a slow disk that write can

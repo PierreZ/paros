@@ -1,0 +1,409 @@
+//! The helpers that another machine replaces: the batchers, the unbatchers
+//! and the proxy leaders of the journal (#2286 (replace dead roles)).
+//!
+//! A helper keeps no data, so a cell replaces one whose machine is gone. The
+//! journal controller finds it silent; the cell books a new place under the
+//! same index, with the next generation; and each machine reads the booking
+//! and tells the tasks that it runs. This module plays the cell and the
+//! machines, and the tasks run the production code:
+//!
+//! - **the loss**: from [`Level::Reboot`](crate::level::Level::Reboot) on, in
+//!   a part of the seeds, a helper is lost for good after a drawn time
+//!   ([`leaves`]). Nothing ever answers at its address again, also when its
+//!   process restarts. The faults of the network and of the processes make a
+//!   helper silent that is not lost, and then two of them run at once for a
+//!   while;
+//! - **the booking** ([`Booked`]): the first controller that reports a
+//!   helper silent wins, and the others name a generation that is gone. The
+//!   new task runs at a port of its own of the same process
+//!   ([`super::incarnation`]), as the later nodes of a machine do;
+//! - **the news** ([`Program`]): each program (a task with its runtime, or a
+//!   client) reads the bookings at drawn times, and tells its tasks with
+//!   `JournalConfig::move_helper`. No task restarts for it. An old task stops
+//!   when its own program reads the booking.
+//!
+//! The judge of the places ([`crate::judge::places`]) reads each packet that a
+//! program sends to an old place. The judge of the quiet tail asks each helper
+//! to run, so a helper that nobody replaces is red there.
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use moonpool_sim::{RandomProvider, SimContext, StateHandle, TimeProvider, assert_sometimes};
+use paros_consensus::Message;
+use paros_consensus::membership::ProxyId;
+use paros_journal::config::{Address, JournalConfig, Place, Role};
+use paros_journal::task::Silent;
+use paros_journal::wire::Packet;
+
+use super::{BATCHER, INCARNATIONS, PROXY_LEADER, incarnation, stateless_index, task_address};
+use crate::event::{Event, HelperRef, JournalRef, Registry, of_journal};
+use crate::topology::{Task, Topology};
+
+/// The key of the bookings of a journal in the state of the run.
+const BOOKED: &str = "journal-sim helpers";
+
+/// The longest time between two reads of the bookings by one program, in
+/// milliseconds: a machine reads its control journal every half second.
+const NEWS_MS: u64 = 500;
+
+/// How often a helper looks whether it must stop, and its machine whether it
+/// must start a new one, in milliseconds.
+pub(super) const LOOK_MS: u64 = 20;
+
+/// The time for which a helper runs before it is lost for good, in
+/// milliseconds of the faulty phase: at most two thirds of it, so that
+/// clients write after a loss.
+const LIFE_MS: std::ops::Range<u64> = 100..20_000;
+
+/// The helpers of one journal, as a cell books them.
+#[derive(Debug, Default)]
+struct Ledger {
+    /// Each generation of each helper that moved, from the first one.
+    places: BTreeMap<Role, Vec<Place>>,
+    /// The newest generation of each helper that ran.
+    ran: BTreeMap<Role, u64>,
+    /// The generations that are lost for good.
+    lost: BTreeMap<Role, u64>,
+    /// How many programs ran.
+    programs: u64,
+}
+
+/// Where the helpers of a journal are booked, for every process of the run.
+#[derive(Clone, Default)]
+pub struct Booked(Arc<Mutex<Ledger>>);
+
+impl Booked {
+    /// The bookings of `journal` in the run of `state`.
+    pub(super) fn of(state: &StateHandle, journal: JournalRef) -> Self {
+        of_journal(state, BOOKED, journal)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Ledger> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The generation that `role` is booked at.
+    pub(super) fn generation(&self, role: Role) -> u64 {
+        let ledger = self.lock();
+        let booked = ledger.places.get(&role).and_then(|places| places.last());
+        booked.map_or(1, |place| place.generation)
+    }
+
+    /// Books a new place for each helper that a controller found `silent`, on
+    /// the topology of the journal. A cell starts a new task on a live
+    /// machine: here a place that never ran is not replaced, because its
+    /// process is down and the next place would be on it too.
+    pub(super) fn replace(
+        &self,
+        silent: &Silent,
+        topology: &Topology,
+        registry: &Registry,
+        now: u64,
+    ) {
+        for (role, generation) in silent {
+            let Some(task) = helper_task(topology, *role) else {
+                // A replica: it holds data, and it keeps its machine.
+                continue;
+            };
+            let booked = self.generation(*role);
+            let mut ledger = self.lock();
+            if *generation != booked || ledger.ran.get(role) != Some(&booked) {
+                continue;
+            }
+            let first = || vec![place(task, 1)];
+            let places = ledger.places.entry(*role).or_insert_with(first);
+            places.push(place(task, booked + 1));
+            drop(ledger);
+            let helper = helper_ref(*role).expect("a helper");
+            let generation = booked + 1;
+            registry.record(now, Event::HelperMoved { helper, generation });
+        }
+    }
+
+    /// The task of `role` runs at its place of `generation`.
+    fn runs(&self, role: Role, generation: u64) {
+        let mut ledger = self.lock();
+        let ran = ledger.ran.entry(role).or_default();
+        *ran = generation.max(*ran);
+    }
+
+    /// Is the place of `generation` of `role` lost for good?
+    pub(super) fn is_lost(&self, role: Role, generation: u64) -> bool {
+        self.lock()
+            .lost
+            .get(&role)
+            .is_some_and(|lost| generation <= *lost)
+    }
+
+    fn lose(&self, role: Role, generation: u64) {
+        let mut ledger = self.lock();
+        let lost = ledger.lost.entry(role).or_default();
+        *lost = generation.max(*lost);
+    }
+
+    /// The helper and the generation whose place is `address`, of a helper that
+    /// moved.
+    fn at(&self, address: &Address) -> Option<(Role, u64)> {
+        self.lock().places.iter().find_map(|(role, places)| {
+            let place = places.iter().find(|place| place.address == *address)?;
+            Some((*role, place.generation))
+        })
+    }
+
+    /// Did a helper of the journal move?
+    pub(super) fn any(&self) -> bool {
+        !self.lock().places.is_empty()
+    }
+
+    /// The newest place of each helper that moved.
+    fn newest(&self) -> Vec<(Role, Place)> {
+        let ledger = self.lock();
+        let newest = ledger.places.iter();
+        newest
+            .filter_map(|(role, places)| Some((*role, places.last()?.clone())))
+            .collect()
+    }
+}
+
+/// The task of the topology whose process runs helper `role`.
+fn helper_task(topology: &Topology, role: Role) -> Option<&Task> {
+    let mut tasks = topology.tasks.iter();
+    tasks.find(|task| helper_role(topology, task) == Some(role))
+}
+
+/// The helper that `task` runs, or `None` when it runs another role.
+pub(super) fn helper_role(topology: &Topology, task: &Task) -> Option<Role> {
+    let index = || stateless_index(topology, task);
+    match task.role {
+        BATCHER => Some(Role::Batcher(index())),
+        super::UNBATCHER => Some(Role::Unbatcher(index())),
+        PROXY_LEADER => Some(Role::ProxyLeader(index())),
+        _ => None,
+    }
+}
+
+/// `role`, as the judges name it.
+fn helper_ref(role: Role) -> Option<HelperRef> {
+    let (Role::Batcher(index) | Role::Unbatcher(index) | Role::ProxyLeader(index)) = role else {
+        return None;
+    };
+    Some(HelperRef {
+        role: role.name(),
+        index,
+    })
+}
+
+/// The task that runs helper `task` at its place of `generation`: a later one
+/// has a port of its own, so that nothing answers at an old address.
+pub(super) fn helper_at(task: &Task, generation: u64) -> Task {
+    let n = u16::try_from(generation - 1).ok();
+    let n = n.filter(|n| *n < INCARNATIONS);
+    incarnation(task, n.expect("a helper moves a few times in one run"))
+}
+
+fn place(task: &Task, generation: u64) -> Place {
+    Place {
+        generation,
+        address: task_address(&helper_at(task, generation)),
+    }
+}
+
+/// Runs until the helper `role` at its place of `generation` must stop: its
+/// program (`config`) read of a later place, or the helper is lost for good, when
+/// `loses` says that this run loses helpers.
+pub(super) async fn leaves(
+    ctx: &SimContext,
+    config: &JournalConfig,
+    (role, generation): (Role, u64),
+    loses: bool,
+) {
+    let journal = JournalRef(config.journal.0);
+    let registry = Registry::of(ctx.state(), journal);
+    let booked = Booked::of(ctx.state(), journal);
+    booked.runs(role, generation);
+    let lives = loses && ctx.random().random_bool(0.5);
+    let mut left = lives.then(|| Duration::from_millis(ctx.random().random_range(LIFE_MS)));
+    let look = Duration::from_millis(LOOK_MS);
+    loop {
+        // A sleep fails when the run stops: no time passes any more.
+        if ctx.time().sleep(look).await.is_err() {
+            return std::future::pending().await;
+        }
+        if config
+            .place(role)
+            .is_some_and(|place| place.generation > generation)
+        {
+            return;
+        }
+        // A life counts only while the faults run.
+        if let Some(left) = left.as_mut().filter(|_| !registry.quiet()) {
+            *left = left.saturating_sub(look);
+            if left.is_zero() {
+                booked.lose(role, generation);
+                return;
+            }
+        }
+    }
+}
+
+/// Whether `packet` answers a question of the task that receives it. A helper
+/// that was replaced can still run: a batcher asks a controller for the members
+/// in force, and a node gives a batch back to the batcher that sent it.
+fn is_answer(packet: &Packet) -> bool {
+    match packet {
+        Packet::Feedback { .. }
+        | Packet::NotLeader { .. }
+        | Packet::FromMatchmaker(_)
+        | Packet::Answer { .. }
+        | Packet::Reply(_) => true,
+        Packet::Peer { .. }
+        | Packet::ToMatchmaker { .. }
+        | Packet::Read { .. }
+        | Packet::Call { .. }
+        | Packet::AskFeedback { .. }
+        | Packet::Submit { .. }
+        | Packet::Propose { .. }
+        | Packet::Results(_)
+        | Packet::FromProxy { .. } => false,
+    }
+}
+
+/// Marks `packet`, which goes to a helper at a new place, when it is the work
+/// of a helper.
+fn mark_work(packet: &Packet) {
+    match packet {
+        Packet::Submit { .. } => {
+            assert_sometimes!(true, "journal-sim: a batcher at a new place gets a request");
+        }
+        Packet::Results(_) => {
+            assert_sometimes!(
+                true,
+                "journal-sim: an unbatcher at a new place gets results"
+            );
+        }
+        Packet::Peer {
+            message: Message::Accept { .. },
+            ..
+        } => {
+            assert_sometimes!(
+                true,
+                "journal-sim: a proxy leader at a new place gets a slot"
+            );
+        }
+        _ => {}
+    }
+}
+
+/// One program: it reads the bookings, and tells its tasks.
+#[derive(Clone)]
+pub struct Program {
+    booked: Booked,
+    registry: Registry,
+    /// The number of the program in the run: a process that restarts runs a new
+    /// one, which knows nothing.
+    number: u64,
+    /// The highest generation of each helper that the tasks of the program were
+    /// told.
+    told: Arc<Mutex<BTreeMap<Role, u64>>>,
+    config: JournalConfig,
+    ctx: SimContext,
+}
+
+impl Program {
+    /// The program of the task that runs under `config`.
+    pub(super) fn new(ctx: &SimContext, config: &JournalConfig) -> Self {
+        let journal = JournalRef(config.journal.0);
+        let booked = Booked::of(ctx.state(), journal);
+        let number = {
+            let mut ledger = booked.lock();
+            ledger.programs += 1;
+            ledger.programs
+        };
+        Self {
+            booked,
+            registry: Registry::of(ctx.state(), journal),
+            number,
+            told: Arc::default(),
+            config: config.clone(),
+            ctx: ctx.clone(),
+        }
+    }
+
+    fn record(&self, event: Event) {
+        let now = u64::try_from(self.ctx.time().now().as_millis()).unwrap_or(u64::MAX);
+        self.registry.record(now, event);
+    }
+
+    /// The tasks of the program know of the place of `generation` of `role`.
+    fn tells(&self, role: Role, generation: u64) {
+        let news = {
+            let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+            let told = told.entry(role).or_insert(1);
+            let news = generation > *told;
+            *told = generation.max(*told);
+            news
+        };
+        if let Some(helper) = helper_ref(role).filter(|_| news) {
+            self.record(Event::HelperTold {
+                program: self.number,
+                helper,
+                generation,
+            });
+        }
+    }
+
+    /// Reads the bookings at drawn times, for ever.
+    pub(super) async fn run(self) -> Infallible {
+        loop {
+            let wait = self.ctx.random().random_range(1..NEWS_MS + 1);
+            if (self.ctx.time().sleep(Duration::from_millis(wait)).await).is_err() {
+                match std::future::pending::<Infallible>().await {}
+            }
+            for (role, place) in self.booked.newest() {
+                let generation = place.generation;
+                // The message of a proxy leader can have told the tasks first.
+                let _news = self.config.move_helper(role, place);
+                self.tells(role, generation);
+            }
+        }
+    }
+
+    /// A task of the program sends `packet` to `to`. An answer goes to the
+    /// address that its question named ([`is_answer`]): it says nothing of the
+    /// places that the program knows.
+    pub(super) fn sends(&self, to: &Address, packet: &Packet) {
+        if is_answer(packet) {
+            return;
+        }
+        let at = self.booked.at(to);
+        if at.is_some_and(|(_, generation)| generation > 1) {
+            mark_work(packet);
+        }
+        if let Some((helper, generation)) =
+            at.and_then(|(role, generation)| Some((helper_ref(role)?, generation)))
+        {
+            self.record(Event::ToHelper {
+                program: self.number,
+                helper,
+                generation,
+            });
+        }
+    }
+
+    /// A task of the program received `packet`: the message of a proxy leader
+    /// tells where it runs.
+    pub(super) fn received(&self, packet: &Packet) {
+        if let Packet::FromProxy {
+            from: ProxyId(index),
+            at,
+            ..
+        } = packet
+            && let Ok(index) = usize::try_from(*index)
+        {
+            self.tells(Role::ProxyLeader(index), at.generation);
+        }
+    }
+}

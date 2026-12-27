@@ -52,7 +52,7 @@ mod rests;
 mod unbatcher;
 
 pub use batcher::run_batcher;
-pub use controller::{Observer, run_controller};
+pub use controller::{Observer, Silent, run_controller};
 pub use matchmaker::run_matchmaker;
 pub use node::{run_lost_node, run_node};
 pub use paros_controller::{Decision, HoldReason, Kind, Policy};
@@ -157,8 +157,8 @@ pub(crate) async fn send_results<N: Network>(
     match batch.unbatcher {
         Some(unbatcher) => {
             let index = usize::try_from(unbatcher.0).unwrap_or(usize::MAX);
-            if let Some(address) = config.unbatchers.get(index) {
-                let _ = network.send(address, Packet::Results(batch)).await;
+            if let Some(place) = config.place(Role::Unbatcher(index)) {
+                let _ = network.send(&place.address, Packet::Results(batch)).await;
             }
         }
         None => {
@@ -167,6 +167,20 @@ pub(crate) async fn send_results<N: Network>(
             }
         }
     }
+}
+
+/// Tells the controller at `reply_to`, in answer to its ask `ask`, that the
+/// task of `role` runs at its place of `generation`.
+pub(crate) async fn send_alive<N: Network>(
+    network: &N,
+    reply_to: &Address,
+    ask: u64,
+    (role, generation): (Role, u64),
+) {
+    let feedback = Feedback::Alive { role, generation };
+    let _ = network
+        .send(reply_to, Packet::Feedback { ask, feedback })
+        .await;
 }
 
 /// Sends `reply` to the address that its request named. A request whose

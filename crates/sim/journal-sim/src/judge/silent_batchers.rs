@@ -44,6 +44,8 @@ struct Flight {
     connection: u64,
     /// The batcher of its last copy.
     batcher: usize,
+    /// The generation of its place.
+    generation: u64,
     /// The time of its last copy.
     sent: Duration,
     resend: Duration,
@@ -59,6 +61,8 @@ struct Flight {
 /// What a handle knows of one batcher, as the wire shows it.
 #[derive(Debug, Default)]
 struct Seen {
+    /// The generation of the place that the copies went to.
+    generation: u64,
     /// The copies with no reply within a quarter of a period, by the time of the
     /// copy.
     open: BTreeMap<Duration, usize>,
@@ -81,15 +85,26 @@ pub struct SilentBatchers {
 impl SilentBatchers {
     fn copy(&mut self, at: u64, wire: (u64, u64), mut copy: Flight, batchers: usize) -> Verdict {
         let (connection, batcher) = (copy.connection, copy.batcher);
-        let (now, resend) = (copy.sent, copy.resend);
+        let (now, resend, generation) = (copy.sent, copy.resend, copy.generation);
         if let Some(before) = self.flights.remove(&wire) {
             let apart = now.saturating_sub(before.sent);
             copy.shared = before.shared || apart < resend / 2;
             copy.asked.extend(&before.asked);
             if !copy.shared && before.waits == copy.waits && apart >= resend {
                 let seen = self.seen.entry((connection, before.batcher)).or_default();
-                seen.silent = Some(now);
+                if seen.generation == before.generation {
+                    seen.silent = Some(now);
+                }
             }
+        }
+        // A batcher at a new place is another machine, which left no copy
+        // with no reply yet.
+        let seen = self.seen.entry((connection, batcher)).or_default();
+        if seen.generation != generation {
+            *seen = Seen {
+                generation,
+                ..Seen::default()
+            };
         }
         self.flights.insert(wire, copy);
         let live = |other: &usize| {
@@ -156,6 +171,7 @@ impl Judge for SilentBatchers {
                 connection,
                 wire,
                 batcher,
+                generation,
                 batchers,
                 resend,
                 at,
@@ -164,6 +180,7 @@ impl Judge for SilentBatchers {
                 let copy = Flight {
                     connection,
                     batcher,
+                    generation,
                     sent: at,
                     resend,
                     waits,
