@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use crate::contract::limits::{
-    CATCHUP_ANSWER, CATCHUP_ANSWER_BYTES, CATCHUP_BATCH, TABLE_ANSWER, TABLE_PAGE,
+    CATCHUP_ANSWER, CATCHUP_ANSWER_BYTES, CATCHUP_BATCH, Limits, TABLE_PAGE,
 };
 use crate::journal::state::JournalState;
 use crate::journal::{ClientId, Command};
@@ -28,13 +28,14 @@ pub(crate) struct TablePage {
 }
 
 /// How many pages of `rows` rows answer one request: as many as hold
-/// [`TABLE_PAGE`] rows together, and at most [`TABLE_ANSWER`]. A page is
+/// [`TABLE_PAGE`] rows together, and at most `most`
+/// ([`Limits::table_answer`]). A page is
 /// small when a frame is small, and a learner that got one small page for
 /// each round trip would take a time that grows with the clients of the
 /// journal, while no replica far behind answers a client. The learner
 /// counts the pages of an answer by the same rule ([`Page::Ended`](super::Page::Ended)).
-pub(crate) fn answer_pages(rows: usize) -> usize {
-    (TABLE_PAGE / rows.max(1)).clamp(1, TABLE_ANSWER)
+pub(crate) fn answer_pages(rows: usize, most: usize) -> usize {
+    (TABLE_PAGE / rows.max(1)).clamp(1, most)
 }
 
 /// What a learner answers to a request from a slot.
@@ -68,7 +69,7 @@ pub(crate) struct SlotPage {
 /// The answer of a learner with `replica` over `log` to a request from
 /// `from_slot`: its trim point when the slot is below its floor, with the
 /// pages of its client table from `table_from` that answer one request
-/// ([`pages_of_table`]), of at most `table_page` rows each, else the
+/// ([`pages_of_table`]), of at most `Limits::table_page` rows each, else the
 /// pages of its chosen prefix from the slot ([`pages_of_slots`]). `None`
 /// when it holds nothing at or above the slot.
 ///
@@ -81,8 +82,7 @@ pub(crate) fn serve(
     log: &LearnedLog,
     from_slot: Slot,
     table_from: Option<ClientId>,
-    page_bytes: u64,
-    table_page: usize,
+    limits: &Limits,
 ) -> Option<Served> {
     let ci = replica.chosen_index()?;
     // Below the floor the decided entries were trimmed away, so no page can
@@ -93,7 +93,12 @@ pub(crate) fn serve(
     if from_slot < point {
         return Some(Served::Trimmed {
             point,
-            pages: pages_of_table(replica.journal_base(), table_from, table_page),
+            pages: pages_of_table(
+                replica.journal_base(),
+                table_from,
+                limits.table_page,
+                limits.table_answer,
+            ),
         });
     }
     if from_slot > ci {
@@ -107,7 +112,7 @@ pub(crate) fn serve(
     if from_slot > end {
         return None;
     }
-    let pages = pages_of_slots(replica, log, from_slot, end, page_bytes);
+    let pages = pages_of_slots(replica, log, from_slot, end, limits.page_bytes);
     (!pages.is_empty()).then_some(Served::Slots(pages))
 }
 
@@ -242,7 +247,7 @@ fn page_of_slots(
 }
 
 /// The pages of the client table of `state` that answer one request from
-/// `from` (the first row when `None`): [`answer_pages`] pages in cursor
+/// `from` (the first row when `None`): [`answer_pages`] pages (`most` at most) in cursor
 /// order, or fewer when the table ends. Each holds `rows` rows, the last
 /// page of the table at most as many, and the scalars of `state`.
 ///
@@ -253,13 +258,14 @@ pub(crate) fn pages_of_table(
     mut state: JournalState,
     from: Option<ClientId>,
     rows: usize,
+    most: usize,
 ) -> Vec<TablePage> {
     assert!(rows > 0, "a table page carries at least one row");
     let mut rest = state.clients.split_off(&from.unwrap_or(ClientId(0)));
     state.clients.clear();
     let mut pages = Vec::new();
     let mut start = from;
-    while pages.len() < answer_pages(rows) {
+    while pages.len() < answer_pages(rows, most) {
         let next = rest.keys().nth(rows).copied();
         let after = next.map_or_else(BTreeMap::new, |next| rest.split_off(&next));
         let page = std::mem::replace(&mut rest, after);

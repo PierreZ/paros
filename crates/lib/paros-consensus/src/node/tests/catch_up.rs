@@ -572,24 +572,11 @@ fn a_node_past_a_trim_point_asks_nothing_for_its_pages() {
 /// jumps to 7, at the default limits.
 #[test]
 fn a_node_leaves_a_trim_point_whose_only_peer_is_lost() {
-    use crate::journal::state::{Executed, JournalState, Outcome};
-    use crate::journal::{ClientId, RequestId};
+    use crate::journal::ClientId;
     use crate::replica::catch_up::serve::pages_of_table;
-    let mut table = JournalState::default();
-    for c in 1..=5 {
-        table.clients.insert(
-            ClientId(c),
-            Executed {
-                id: RequestId(c),
-                outcome: Outcome::Accepted {
-                    seq: Seq(c),
-                    count: 1,
-                },
-            },
-        );
-    }
+    let table = state_of(5);
     let trimmed = |from: u64, point: u64, start: Option<ClientId>| {
-        let page = pages_of_table(table.clone(), start, 2).swap_remove(0);
+        let page = pages_of_table(table.clone(), start, 2, 1).swap_remove(0);
         Message::TrimmedTo {
             from: NodeId(from),
             point: Slot(point),
@@ -633,6 +620,142 @@ fn a_node_leaves_a_trim_point_whose_only_peer_is_lost() {
         assert_eq!(n.hard_state().chosen_index, Some(Slot(point - 1)));
         assert_eq!(n.replica().journal().clients, table.clients, "lost: {lost}");
     }
+}
+
+/// The state of a journal with the clients `1..=clients`.
+fn state_of(clients: u64) -> crate::journal::state::JournalState {
+    use crate::journal::state::{Executed, JournalState, Outcome};
+    use crate::journal::{ClientId, RequestId};
+    let mut state = JournalState::default();
+    for c in 1..=clients {
+        state.clients.insert(
+            ClientId(c),
+            Executed {
+                id: RequestId(c),
+                outcome: Outcome::Accepted {
+                    seq: Seq(c),
+                    count: 1,
+                },
+            },
+        );
+    }
+    state
+}
+
+/// The answer of node `from` at the trim point `point`, whose journal has
+/// `clients` clients, from the cursor `start`, in pages of `rows` rows.
+fn table_answer(
+    (from, point): (u64, u64),
+    (clients, rows): (u64, usize),
+    start: Option<u64>,
+) -> impl Iterator<Item = Message> {
+    use crate::journal::ClientId;
+    use crate::replica::catch_up::serve::pages_of_table;
+    pages_of_table(
+        state_of(clients),
+        start.map(ClientId),
+        rows,
+        Limits::DEFAULT.table_answer,
+    )
+    .into_iter()
+    .map(move |page| Message::TrimmedTo {
+        from: NodeId(from),
+        point: Slot(point),
+        state: page.state,
+        start: page.start,
+        next: page.next,
+    })
+}
+
+/// Node 1 of three, which won its campaign and holds nothing chosen, and
+/// node 2, which asked for a catch-up.
+fn a_leader_and_a_follower_that_asked() -> [ColocatedNode; 2] {
+    let mut nodes = cluster::<3>();
+    make_leader(&mut nodes, 1);
+    let [_, mut leader, mut follower] = nodes;
+    let _ = follower.catch_up_request(Slot(0));
+    let _ = (drain(&mut leader), drain(&mut follower));
+    [leader, follower]
+}
+
+/// Who `n` asked for a catch-up in this batch, and from which client.
+fn table_asked(n: &mut ColocatedNode) -> Vec<(u64, Option<u64>)> {
+    drain(n)
+        .into_iter()
+        .filter_map(|(to, message)| match message {
+            Message::CatchUpRequest { table_from, .. } => Some((to.0, table_from.map(|c| c.0))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A beat makes a leader pull nothing: a peer that is ahead of it pushes, from
+/// the first page of the client table. A table of more pages than one answer
+/// holds still crosses when the request for the rest is lost: the next push
+/// makes the leader ask again, once in one batch. The same for an answer of 32
+/// small pages and for an answer of one full page.
+#[test]
+fn a_push_asks_again_for_the_pages_that_it_cannot_bring() {
+    use crate::contract::limits::{TABLE_ANSWER, TABLE_PAGE};
+    for (rows, answer) in [(1, TABLE_ANSWER as u64), (TABLE_PAGE, TABLE_PAGE as u64)] {
+        let table = (answer + 2, rows);
+        let push = || table_answer((0, 9), table, None);
+        let after = Some(answer + 1);
+        let [mut n, mut follower] = a_leader_and_a_follower_that_asked();
+
+        // The campaign asked every peer. A push that comes inside the answer
+        // brings the pages that are missing, and the end asks for the rest.
+        if rows == 1 {
+            push().take(3).for_each(|page| n.step(page));
+            push().take(1).for_each(|page| n.step(page));
+            assert_eq!(table_asked(&mut n), [], "the push brings the next page");
+        }
+        push().for_each(|page| n.step(page));
+        assert_eq!(table_asked(&mut n), [(0, after)], "the answer ended");
+
+        // That request is lost. Each batch with a push asks one time again.
+        for _ in 0..2 {
+            push().chain(push()).for_each(|page| n.step(page));
+            assert_eq!(table_asked(&mut n), [(0, after)], "a push is the retry");
+            assert_eq!(n.hard_state().chosen_index, None);
+        }
+        table_answer((0, 9), table, after).for_each(|page| n.step(page));
+        assert_eq!(n.hard_state().chosen_index, Some(Slot(8)));
+        assert_eq!(n.replica().journal().clients, state_of(answer + 2).clients);
+
+        // A follower pulls at the next beat, so a copy of a page asks nothing.
+        push().for_each(|page| follower.step(page));
+        assert_eq!(table_asked(&mut follower), [(0, after)]);
+        push().for_each(|page| follower.step(page));
+        assert_eq!(table_asked(&mut follower), []);
+    }
+}
+
+/// Two peers push at different trim points, and every request is lost. The
+/// leader keeps the higher point while its peer pushes, and gives it up once
+/// that peer is lost: then it asks the peer that is left.
+#[test]
+fn a_leader_keeps_a_pushed_trim_point_while_its_peer_lives() {
+    use crate::contract::limits::TABLE_PAGE;
+    let table = (TABLE_PAGE as u64 + 2, TABLE_PAGE);
+    let after = Some(TABLE_PAGE as u64 + 1);
+    let patience = Limits::DEFAULT.table_patience;
+    let [mut n, _] = a_leader_and_a_follower_that_asked();
+    let mut push = |peers: &[(u64, u64)]| {
+        for peer in peers {
+            table_answer(*peer, table, None).for_each(|page| n.step(page));
+        }
+        table_asked(&mut n)
+    };
+    assert_eq!(push(&[(0, 9)]), [(0, after)]);
+    for _ in 0..2 * patience {
+        assert_eq!(push(&[(0, 9), (2, 7)]), [(0, after)], "node 0 lives");
+    }
+    // The last push of node 2 above counts as the first answer.
+    for _ in 2..patience {
+        assert_eq!(push(&[(2, 7)]), [], "a lower point asks nothing");
+    }
+    assert_eq!(push(&[(2, 7)]), [(2, None)], "the point 9 is given up");
 }
 
 /// A trim point whose page holds more than `TABLE_PAGE` rows comes from no

@@ -78,6 +78,10 @@ const PAGED: &[&str] = &[
 /// byte budget.
 const BYTE_PAGED: &[&str] = &["disk-faults"];
 
+/// The flavors that also walk with one page of the client table in an answer
+/// ([`Flavor::short_answers`]): their leaders lose the log behind a trim point.
+const SHORT_ANSWERS: &[&str] = &["compartments", "disk-faults"];
+
 /// The flavors that also walk with no memory for old learned records
 /// ([`Flavor::small_memory`]): their truncations, retries and pulls need the
 /// records below the window. `tests/flavors.rs` walks every flavor so.
@@ -85,7 +89,8 @@ const SMALL_MEMORY: &[&str] = &["compaction", "disk-faults"];
 
 /// Every flavor of the cluster ([`Flavor::all`]) with its own pages, the
 /// flavors of [`PAGED`] with the smallest pages, the flavors of
-/// [`BYTE_PAGED`] with a byte budget, and the flavors of [`SMALL_MEMORY`] with
+/// [`BYTE_PAGED`] with a byte budget, the flavors of [`SHORT_ANSWERS`] with
+/// short answers, and the flavors of [`SMALL_MEMORY`] with
 /// no memory for old records, each with the name its report prints.
 fn flavors() -> Vec<(String, Flavor)> {
     let all = Flavor::all();
@@ -99,11 +104,13 @@ fn flavors() -> Vec<(String, Flavor)> {
     };
     let paged = variants(PAGED, "paged", Flavor::paged);
     let byte_paged = variants(BYTE_PAGED, "byte pages", Flavor::byte_paged);
+    let short = variants(SHORT_ANSWERS, "short answers", Flavor::short_answers);
     let small_memory = variants(SMALL_MEMORY, "small memory", Flavor::small_memory);
     all.into_iter()
         .map(|f| (f.name.to_owned(), f))
         .chain(paged)
         .chain(byte_paged)
+        .chain(short)
         .chain(small_memory)
         .collect()
 }
