@@ -102,7 +102,8 @@ impl HeldPoints {
         );
     }
 
-    /// The floor moves from `floor`, where the journal state is `base`.
+    /// The floor moves from `floor`, where the journal state is `base`. A cut
+    /// that leaves the floor in place keeps the same state.
     pub(crate) fn floor_moves(&mut self, floor: Slot, base: JournalState) {
         if self.learners.values().any(|hold| hold.point == floor) {
             self.states.insert(floor, base);

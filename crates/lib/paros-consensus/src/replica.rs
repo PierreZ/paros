@@ -1802,9 +1802,7 @@ impl Replica {
         // corruption of a peer's fold.
         base.assert_invariants();
         let old = std::mem::replace(&mut self.base, base);
-        if first > self.floor {
-            self.held_points.floor_moves(self.floor, old);
-        }
+        self.held_points.floor_moves(self.floor, old);
         self.floor = first;
         self.window = self.window.max(first);
         if self.window == first {
