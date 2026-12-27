@@ -319,9 +319,10 @@ impl Leaders {
 
     /// One more send of `call`, which may start one more lead of `new`.
     fn send(&mut self, call: CallId, new: Lead, old: Lead) {
-        let (_, _, sends) = self.sends.entry(call).or_insert((new, old, 0));
-        *sends += 1;
-        let sends = *sends;
+        let entry = self.sends.entry(call).or_insert((new, old, 0));
+        entry.2 += 1;
+        // A call sent again has the operation of its first send.
+        let (new, old, sends) = *entry;
         self.most_sends = self.most_sends.max(sends);
         self.ends.entry(old).or_default().insert(call);
         if sends <= self.leads_of(old) {

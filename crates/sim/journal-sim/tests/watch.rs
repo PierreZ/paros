@@ -10,6 +10,7 @@ use moonpool_sim::{SimContext, SimulationResult, Workload};
 use journal_sim::campaign::Campaign;
 use journal_sim::level::Level;
 use journal_sim::under_test::ParosJournal;
+use journal_sim::watch::SEEDS_FILE;
 use journal_sim::workload::JournalWorkload;
 
 /// A workload that does its work, and then never gives back control.
@@ -44,12 +45,15 @@ fn a_campaign_that_never_ends() {
 
 /// The process of the campaign ends red. The seed that never ended has its
 /// line at the start, none at the end, and the red line with the last event
-/// of the journal.
+/// of the journal. The file of the seeds holds the same lines: a runner that
+/// is stopped shows no output of the test.
 #[test]
 fn a_seed_that_never_ends_is_red_and_has_a_name() {
+    let file = std::env::temp_dir().join(format!("journal-sim-seeds-{}", std::process::id()));
     let output = Command::new(std::env::current_exe().expect("this test binary"))
         .args(["--exact", "a_campaign_that_never_ends", "--ignored"])
         .arg("--nocapture")
+        .env(SEEDS_FILE, &file)
         .output()
         .expect("the campaign starts");
     let text = String::from_utf8_lossy(&output.stderr);
@@ -58,12 +62,23 @@ fn a_seed_that_never_ends_is_red_and_has_a_name() {
         .lines()
         .find_map(|line| {
             line.strip_prefix("journal-sim: seed ")?
-                .strip_suffix(" starts")
+                .strip_suffix(" starts (calm)")
         })
         .expect("the line of the start names the seed");
     assert!(!text.contains(&format!("seed {seed} ended")), "{text}");
-    let red = format!("journal-sim red seed: calm {seed}: it did not end in 20s: the last of ");
+    let red = format!(
+        "journal-sim red seed: calm {seed}: it did not end in 20s (nightly replay): the last of "
+    );
     let red = text.lines().find(|line| line.starts_with(&red));
     let red = red.unwrap_or_else(|| panic!("no red line names the seed: {text}"));
     assert!(red.contains(" is event "), "no last event: {red}");
+    let kept = std::fs::read_to_string(&file).expect("the file of the seeds");
+    std::fs::remove_file(&file).expect("the file of the seeds goes");
+    assert_eq!(
+        kept.lines().collect::<Vec<_>>(),
+        [
+            format!("journal-sim: seed {seed} starts (calm)").as_str(),
+            red
+        ]
+    );
 }

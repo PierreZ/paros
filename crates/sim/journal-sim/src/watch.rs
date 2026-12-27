@@ -9,6 +9,10 @@
 //! journals recorded, and ends the program: a thread that never gives back
 //! control cannot be stopped in another way.
 //!
+//! A test runner that is stopped shows nothing of a test that still runs. So
+//! the lines also go to the end of the file that [`SEEDS_FILE`] names, and a
+//! CI job prints that file whatever its tests did.
+//!
 //! The limit is on the wall clock and no simulation reads it, so it changes
 //! no seed. It is no budget for a slow seed: a seed near it is a finding.
 
@@ -27,16 +31,45 @@ use crate::level::Level;
 /// minutes at most.
 pub const FAR_LIMIT: Duration = Duration::from_mins(20);
 
+/// The variable that names the file with the lines of the seeds.
+pub const SEEDS_FILE: &str = "JOURNAL_SIM_SEEDS_FILE";
+
+/// Prints `line`, and adds it to the file of [`SEEDS_FILE`].
+fn say(line: &str) {
+    eprintln!("{line}");
+    keep(line);
+}
+
+fn keep(line: &str) {
+    let Some(path) = std::env::var_os(SEEDS_FILE) else {
+        return;
+    };
+    // Many tests write here at once: one write for the whole line keeps the
+    // lines apart.
+    let mut file = std::fs::File::options()
+        .append(true)
+        .create(true)
+        .open(path)
+        .expect("the file of the seeds opens");
+    file.write_all(format!("{line}\n").as_bytes())
+        .expect("the file of the seeds takes a line");
+}
+
 /// The seeds that a campaign runs now.
 pub(crate) struct Watch {
     level: String,
+    in_waves: bool,
     limit: Duration,
     seats: Mutex<Vec<Seat>>,
 }
 
 /// The place of one thread of a campaign: the seed that it runs now.
-#[derive(Clone, Default)]
-pub(crate) struct Seat(Arc<Mutex<Option<Running>>>);
+#[derive(Clone)]
+pub(crate) struct Seat {
+    /// The level, and `in waves` for a campaign in waves.
+    campaign: String,
+    running: Arc<Mutex<Option<Running>>>,
+}
 
 struct Running {
     seed: u64,
@@ -46,8 +79,9 @@ struct Running {
 }
 
 impl Watch {
-    pub(crate) fn new(level: Level, limit: Duration) -> Self {
+    pub(crate) fn new(level: Level, in_waves: bool, limit: Duration) -> Self {
         Self {
+            in_waves,
             level: format!("{level:?}").to_lowercase(),
             limit,
             seats: Mutex::default(),
@@ -56,7 +90,11 @@ impl Watch {
 
     /// A seat for one more thread.
     pub(crate) fn seat(&self) -> Seat {
-        let seat = Seat::default();
+        let waves = if self.in_waves { " in waves" } else { "" };
+        let seat = Seat {
+            campaign: format!("{}{waves}", self.level),
+            running: Arc::default(),
+        };
         self.seats
             .lock()
             .expect("the seats lock: a prior thread panicked")
@@ -82,6 +120,7 @@ impl Watch {
                 // Not `eprintln!`: the harness of `cargo test` keeps that for
                 // the end of the test, which does not come.
                 let _ = writeln!(std::io::stderr(), "{line}");
+                keep(&line);
                 std::process::exit(1);
             }
         }
@@ -102,8 +141,13 @@ impl Watch {
                 || "its workload never started".to_owned(),
                 Registry::last_of_all,
             );
+            let replay = if self.in_waves {
+                "replay-waves"
+            } else {
+                "replay"
+            };
             Some(format!(
-                "journal-sim red seed: {} {}: it did not end in {:?}: {last}",
+                "journal-sim red seed: {} {}: it did not end in {:?} (nightly {replay}): {last}",
                 self.level, running.seed, self.limit,
             ))
         })
@@ -112,7 +156,7 @@ impl Watch {
 
 impl Seat {
     fn lock(&self) -> MutexGuard<'_, Option<Running>> {
-        self.0
+        self.running
             .lock()
             .expect("the seat lock: a prior thread panicked")
     }
@@ -122,7 +166,10 @@ impl Seat {
     pub(crate) fn starts(&self, workload: Box<dyn Workload>) -> Box<dyn Workload> {
         self.ends();
         let seed = moonpool_sim::current_sim_seed();
-        eprintln!("journal-sim: seed {seed} starts");
+        say(&format!(
+            "journal-sim: seed {seed} starts ({})",
+            self.campaign
+        ));
         *self.lock() = Some(Running {
             seed,
             since: Instant::now(),
@@ -138,7 +185,7 @@ impl Seat {
     pub(crate) fn ends(&self) {
         if let Some(Running { seed, since, .. }) = self.lock().take() {
             let took = since.elapsed().as_secs_f64();
-            eprintln!("journal-sim: seed {seed} ended after {took:.1} s");
+            say(&format!("journal-sim: seed {seed} ended after {took:.1} s"));
         }
     }
 }

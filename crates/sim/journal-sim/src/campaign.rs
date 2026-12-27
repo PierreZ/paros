@@ -166,7 +166,7 @@ impl Campaign {
     #[must_use]
     pub fn run(self) -> Report {
         let tally = Tally::default();
-        let watch = Watch::new(self.level, self.far_limit);
+        let watch = Watch::new(self.level, self.in_waves, self.far_limit);
         let run_part = |seeds, base| self.run_part(seeds, base, tally.clone(), &watch.seat());
         let runs: Vec<Part> = watch.over(|| match self.replay {
             Some(_) => vec![run_part(1, 0)],
