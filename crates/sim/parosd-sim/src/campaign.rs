@@ -516,3 +516,45 @@ impl Report {
         text
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names of a campaign, and the commands of `cell` that replay its seeds.
+    #[test]
+    fn each_campaign_has_its_name_and_its_replay() {
+        let new = || Campaign::new(Level::LongDown, 1);
+        let named = |campaign: Campaign| {
+            let names = campaign.names();
+            (names.campaign, names.replay.unwrap_or_default())
+        };
+        for (campaign, name, replay) in [
+            (new(), "longdown", "replay longdown <seed>"),
+            (
+                new().in_waves().machines(4),
+                "waves longdown, 4 machines",
+                "replay-waves longdown <seed> 4",
+            ),
+            (
+                new().aimed(),
+                "aimed longdown",
+                "replay-aimed longdown <seed>",
+            ),
+            (
+                new().replaces(),
+                "replaces longdown",
+                "replay-replaces longdown <seed>",
+            ),
+            (
+                new().beside(),
+                "beside longdown",
+                "replay-beside longdown <seed>",
+            ),
+        ] {
+            assert_eq!(named(campaign), (name.to_owned(), format!("cell {replay}")));
+        }
+        let planted = named(new().plant(Break::NeverEnds));
+        assert_eq!(planted, ("longdown, NeverEnds".to_owned(), String::new()));
+    }
+}

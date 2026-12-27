@@ -454,7 +454,11 @@ impl Record {
         let last = |group| {
             let record = Self::known(state, group)?;
             let last = match record.inner.try_lock() {
-                Ok(inner) => inner.story.last()?.trim_start().to_owned(),
+                Ok(inner) => inner
+                    .story
+                    .last()
+                    .map_or("nothing", |line| line.trim_start())
+                    .to_owned(),
                 Err(_) => "a record that the run holds".to_owned(),
             };
             Some(format!("the last of {group:?} is {last}"))
