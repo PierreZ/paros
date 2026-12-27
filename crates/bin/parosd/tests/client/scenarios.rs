@@ -13,16 +13,18 @@ use moonpool_rpc::{AccessClass, BootstrapAddress, ErrorReason, RpcHandle, WellKn
 use moonpool_sim::{
     RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider, Workload,
 };
+use paros_client::election::Config;
 use paros_client::{
     Client, ClientError, Journal, JournalError, JournalId, JournalName, Namespace, NamespaceName,
     NamespacePath, Owner, Patience, RequestId, Seq, TenantName, Universe, Value, WriteLimits,
 };
 use paros_control::cell::{Description, MachineId, Task};
+use paros_journal::config::Role;
 use paros_protocol::{
     Beat, BeatRequest, CatalogPlan, CatalogRef, PlanRequest, REGISTER, Status, WHERE_IS, WhereIs,
     WhereRequest,
 };
-use parosctl::status::{JournalFact, gather};
+use parosctl::status::{Duty, FACTS, JournalFact, JournalLine, RoleLine, gather, report};
 
 use crate::cell::{
     self, Creates, HEALS, MACHINES, Machines, POLL, failed, on_journal, parosctl, socket, untimed,
@@ -112,6 +114,11 @@ enum Case {
     },
     /// `a_register_answers_while_its_machine_starts_on_a_slow_disk`
     SlowStart,
+    /// `a_cell_of_six_goes_on_when_three_machines_die_one_after_the_other`
+    ThreeDie {
+        /// The election keeps the registers of the lost machines in force.
+        keeps_registers: bool,
+    },
 }
 
 /// The one client process of a run.
@@ -155,6 +162,10 @@ impl Workload for Program {
                 }
                 // It is done: it comes before the cell is formed.
                 Case::SlowStart => Ok(()),
+                Case::ThreeDie { keeps_registers } => {
+                    machines.lock().keeps_registers = keeps_registers;
+                    three_die(ctx, machines, client).await
+                }
             };
             done?;
             quiet(ctx, machines, client).await
@@ -1036,10 +1047,91 @@ async fn beats_a_slow_machine(
     Err(failed("register: a slow machine gives no answer"))
 }
 
+/// Three machines of six stop for good, each one after the cell healed from the loss
+/// before. After each loss, a controller still creates a tenant.
+///
+/// The three machines leave each journal of the cell two of its three replicas, because
+/// a cell that loses two can lose its controller: #2297 (a cell of six with no
+/// controller). `lives` hides that. The fix of #2297 removes it first: with a `lives` that
+/// always says yes, `a_cell_of_six_goes_on_when_three_machines_die_one_after_the_other`
+/// turns red.
+async fn three_die(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+) -> SimulationResult<()> {
+    let plan = parosd::join::plan(client.calls()).await.map_err(failed)?;
+    let replicas = [plan.control(), plan.election()].map(|booking| {
+        let tasks = booking.tasks();
+        let replicas = tasks.filter(|(role, _)| matches!(role, Role::Replica(_)));
+        replicas.map(|(_, on)| on).collect::<BTreeSet<_>>()
+    });
+    let lives = |lost: &[MachineId]| {
+        let lost_of = |all: &BTreeSet<_>| lost.iter().filter(|one| all.contains(*one)).count();
+        replicas.iter().all(|all| lost_of(all) <= 1)
+    };
+    let mut left: Vec<_> = plan.machines().keys().copied().collect();
+    let mut lost = Vec::new();
+    // Six machines have such a group of three. A bad draw starts again.
+    while lost.len() < 3 {
+        lost.push(left.swap_remove(ctx.random().random_range(0..left.len())));
+        if !lives(&lost) {
+            left.append(&mut lost);
+        }
+    }
+    for (nth, machine) in (1..).zip(&lost) {
+        whole(ctx, machines, client).await?;
+        machines.lock().down.insert(ip(plan.machines()[machine]));
+        // A leader that a loss leaves with too few registers still leads for a lease.
+        let sleep = ctx.time().sleep(2 * Config::DEFAULT.timeout);
+        sleep.await.map_err(failed)?;
+        let name = tenant(&format!("after-{nth}"));
+        let created = create_tenant(ctx, client, &name).await;
+        created.map_err(|error| failed(format!("three die: after loss {nth}: {error}")))?;
+    }
+    Ok(())
+}
+
+/// Waits until no machine that is down holds a member in force of a journal of the
+/// cell.
+async fn whole(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+) -> SimulationResult<()> {
+    let end = ctx.time().now() + HEALS;
+    loop {
+        let facts = gather(client, FACTS).await;
+        let moves = |fact: &JournalFact| fact.members.as_ref().is_none_or(|now| now.moving);
+        let is_member =
+            |role: &RoleLine| !role.spare && matches!(role.duty, Duty::Acceptor | Duty::Matchmaker);
+        let down = machines.lock().down.clone();
+        let heals = |line: &JournalLine| {
+            let roles = line.roles.iter().flatten();
+            line.roles.is_none()
+                || roles
+                    .filter(|role| is_member(role))
+                    .any(|role| down.contains(&ip(role.socket)))
+        };
+        let journals = report(&facts).journals;
+        if !moves(&facts.control) && !moves(&facts.election) && !journals.iter().any(heals) {
+            return Ok(());
+        }
+        if ctx.time().now() >= end {
+            return Err(failed(format!("three die: {down:?} are still in force")));
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+}
+
 fn red(case: Case) -> Option<(u64, String)> {
     let machines = Machines::default();
     let program = Program(machines.clone(), case);
-    cell::red(&machines, |simulation| simulation.workload(program))
+    let count = match case {
+        Case::ThreeDie { .. } => 6,
+        _ => MACHINES,
+    };
+    cell::red_with(count, &machines, |simulation| simulation.workload(program))
 }
 
 fn holds(case: Case) {
@@ -1164,4 +1256,19 @@ fn a_candidate_that_waits_for_a_slow_new_store_turns_red() {
         candidate_waits: true,
     };
     turns_red(case, "asked for the control journal");
+}
+
+#[test]
+fn a_cell_of_six_goes_on_when_three_machines_die_one_after_the_other() {
+    holds(Case::ThreeDie {
+        keeps_registers: false,
+    });
+}
+
+#[test]
+fn an_election_that_keeps_the_lost_registers_turns_red() {
+    let case = Case::ThreeDie {
+        keeps_registers: true,
+    };
+    turns_red(case, "three die: after loss 2");
 }

@@ -3,9 +3,15 @@
 
 use std::collections::BTreeMap;
 
-use election_sim::event::{Act, Event, Life, Turn};
+use election_sim::event::{Act, Event, Life, NEMESIS, Turn};
 use election_sim::judge::{Run, may_end, reds};
+use election_sim::line::act;
 use election_sim::truth::Truth;
+use paros_client::election::State;
+use paros_client::election::command::{CandidateId, Command, RegisterSet, Session};
+use paros_consensus::journal::Seq;
+use paros_replicated_state_machine::StateMachine;
+use paros_replicated_state_machine::record::Record;
 
 fn join(life: Life) -> Act {
     Act::Join {
@@ -14,22 +20,15 @@ fn join(life: Life) -> Act {
     }
 }
 
-fn renew(session: u64, number: u64) -> Act {
-    Act::Renew { session, number }
-}
-
 /// Life 1 leads in term 0, life 2 waits, life 3 comes later. The session of
 /// life 1 ends at 4, so life 2 leads in term 4 and stays.
 fn records() -> Vec<Act> {
     let mut records = vec![
         join(1),
-        renew(0, 1),
+        Act::Other,
         join(2),
-        renew(2, 1),
-        Act::Expire {
-            session: 0,
-            last: 1,
-        },
+        Act::Other,
+        Act::Expire { session: 0, by: 9 },
         join(3),
     ];
     // Two checkpoints of the quiet tail.
@@ -63,6 +62,7 @@ fn good() -> Vec<Event> {
     let mut events = vec![
         Event::Election {
             count: 2,
+            registers: 3,
             lease: 1_000,
             timeout: 2_000,
             checkpoint_every: 10,
@@ -229,19 +229,46 @@ fn a_leader_that_believes_for_too_long_turns_learns_red() {
 }
 
 #[test]
-fn a_renewal_of_a_member_that_cannot_read_turns_reads_red() {
+fn a_beat_of_a_member_that_cannot_read_turns_reads_red() {
     // The lease takes 1,000 ms.
-    let renews = |read| {
-        before_the_tail(Event::Renews {
+    let beats = |read| {
+        before_the_tail(Event::Beats {
             at: 2_600,
             member: 0,
+            session: 2,
+            register: 0,
             read,
         })
     };
-    let good = judged(&renews(Some(1_600)), &records());
+    let good = judged(&beats(Some(1_600)), &records());
     assert_eq!(good, Vec::<String>::new());
-    red(&renews(Some(1_300)), &records(), "reads", "member 0 renews");
-    red(&renews(None), &records(), "reads", "member 0 renews");
+    red(&beats(Some(1_300)), &records(), "reads", "member 0 sends");
+    red(&beats(None), &records(), "reads", "member 0 sends");
+}
+
+#[test]
+fn two_leaders_at_once_turn_alone_red() {
+    let mut events = good();
+    let quiet = events.iter().position(|event| *event == Event::Quiet);
+    let quiet = quiet.expect("the tail starts");
+    let believes = |at, turn| Event::Believes { at, turn };
+    events.splice(
+        quiet..quiet,
+        [believes(2_650, SECOND), believes(2_660, FIRST)],
+    );
+    red(
+        &events,
+        &records(),
+        "alone",
+        "believes in term 0 at 2660 ms",
+    );
+    // The nemesis ended the session of the first one, which does not know it.
+    let mut records = records();
+    records[4] = Act::Expire {
+        session: 0,
+        by: NEMESIS,
+    };
+    assert_eq!(judged(&events, &records), Vec::<String>::new());
 }
 
 #[test]
@@ -262,16 +289,55 @@ fn a_candidate_that_resigned_with_an_open_session_turns_truth_red() {
 
 #[test]
 fn a_session_that_is_ended_too_early_turns_patient_red() {
-    // The timeout is 2,000 ms, and the last record was seen at 100 ms.
+    // The timeout is 2,000 ms, and the join was first seen at 100 ms.
     let reds = judged_at(&good(), &records(), 1_600);
     assert_eq!(reds.len(), 1, "{reds:?}");
     assert!(reds[0].starts_with("judge patient: a candidate ended session 0 1500 ms"));
     // The nemesis writes what a candidate with a fast clock writes.
-    let forged = before_the_tail(Event::Forged {
+    let mut forged = records();
+    forged[4] = Act::Expire {
         session: 0,
-        last: 1,
-    });
-    assert_eq!(judged_at(&forged, &records(), 1_600), Vec::<String>::new());
+        by: NEMESIS,
+    };
+    assert_eq!(judged_at(&good(), &forged, 1_600), Vec::<String>::new());
+}
+
+/// The correct history, where `registers` answer a beat of session 0 that was sent
+/// at 800 ms. With `next`, the candidate sends one more beat then.
+fn beats(registers: std::ops::Range<usize>, next: bool) -> Vec<Event> {
+    let mut events = good();
+    let sends = |at| Event::Beats {
+        at,
+        member: 0,
+        session: 0,
+        register: 0,
+        read: Some(at),
+    };
+    let mut more = vec![sends(800)];
+    more.extend(registers.map(|register| Event::Answered {
+        at: 900,
+        session: 0,
+        register,
+        sent: 800,
+    }));
+    more.extend(next.then(|| sends(1_000)));
+    events.splice(4..4, more);
+    events
+}
+
+#[test]
+fn a_beat_that_a_majority_answered_starts_the_timeout_again() {
+    // The session ends at 2,400 ms: 1,600 ms after the beat.
+    let reds = judged(&beats(0..2, true), &records());
+    assert_eq!(reds.len(), 1, "{reds:?}");
+    assert!(reds[0].starts_with("judge patient: a candidate ended session 0 1600 ms"));
+    // One register of three is no majority.
+    assert_eq!(judged(&beats(0..1, true), &records()), Vec::<String>::new());
+    // No beat came after the answers: they were too late for their candidate.
+    assert_eq!(
+        judged(&beats(0..2, false), &records()),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -391,7 +457,7 @@ fn turns(records: &[Act]) -> Vec<Option<Turn>> {
 
 #[test]
 fn the_truth_follows_the_rules_of_the_election() {
-    let expire = |session, last| Act::Expire { session, last };
+    let expire = |session| Act::Expire { session, by: 9 };
     // Nobody waits: the next join takes the turn, in the term of its own.
     let resigned = [join(1), Act::Resign { session: 0 }, join(2)];
     assert_eq!(turns(&resigned), [None, Some((0, 1)), None, Some((2, 2))]);
@@ -400,16 +466,10 @@ fn the_truth_follows_the_rules_of_the_election() {
         turns(&[join(1), join(1), Act::Resign { session: 0 }])[3],
         None
     );
-    // A renewal after the record that the other one saw saves the session.
-    let saved = [join(1), join(2), renew(0, 1), expire(0, 0)];
-    assert_eq!(turns(&saved)[4], Some((0, 1)));
-    // An old renewal does not.
-    let old = [join(1), renew(0, 2), renew(0, 1), join(2), expire(0, 1)];
-    assert_eq!(turns(&old)[5], Some((4, 2)));
     // The end of a session that waits moves no turn.
-    assert_eq!(turns(&[join(1), join(2), expire(1, 1)])[3], Some((0, 1)));
+    assert_eq!(turns(&[join(1), join(2), expire(1)])[3], Some((0, 1)));
     // A record of a session that ended does nothing.
-    let late = [join(1), Act::Resign { session: 0 }, join(1), expire(0, 0)];
+    let late = [join(1), Act::Resign { session: 0 }, join(1), expire(0)];
     assert_eq!(turns(&late)[4], Some((2, 1)));
 }
 
@@ -448,4 +508,103 @@ fn a_record_that_nobody_read_is_red() {
         reds.iter()
             .any(|red| red.contains("nobody read the record at position 3"))
     );
+}
+
+/// Two garbage records that decode as a join name one life. The term moves with the
+/// session, as in the fold.
+#[test]
+fn the_truth_and_the_fold_give_the_same_terms() {
+    let named = |candidate| Command::Join {
+        candidate: CandidateId(candidate),
+        sent: 0,
+        data: Vec::new(),
+    };
+    let session = |at| Session(Seq(at));
+    let by = CandidateId(9);
+    let set = |places: [u32; 3]| RegisterSet::new(places).expect("three places");
+    let commands = [
+        named(1),
+        named(2),
+        Command::Expire {
+            session: session(0),
+            by,
+        },
+        named(3),
+        Command::Hand {
+            session: session(3),
+            set: set([0, 1, 2]),
+        },
+        Command::Hand {
+            session: session(1),
+            set: set([1, 2, 5]),
+        },
+        Command::Expire {
+            session: session(3),
+            by,
+        },
+        named(1),
+    ];
+    let mut state = State::default();
+    let mut terms = vec![None];
+    let mut records = Vec::new();
+    for (at, command) in (0..).zip(commands) {
+        let record = Record::Command(command.encode()).encode();
+        records.push(act(&record, |_, _| 0));
+        state.apply(Seq(at), command);
+        terms.push(state.leader().map(|leader| (leader.term.0.0, 0)));
+    }
+    assert_eq!(turns(&records), terms);
+    assert_eq!(terms[3], Some((2, 0)));
+    let records = (0..).zip(records).collect();
+    let truth = Truth::of(&records).expect("every record is there");
+    assert_eq!(truth.set, Some(0b10_0110));
+    let sets: Vec<_> = truth.sessions.iter().map(|one| one.set).collect();
+    assert_eq!(sets, [None, None, None, Some(0b10_0110)]);
+}
+
+/// A register that is out of the set of a session counts for nothing.
+#[test]
+fn a_beat_counts_at_the_registers_in_force() {
+    // Life 7 names the registers, and then the history goes on two records later.
+    let red_with = |set| {
+        let mut all = vec![join(7), Act::Hand { session: 0, set }];
+        all.extend(records().into_iter().map(|act| match act {
+            Act::Expire { session, by } => Act::Expire {
+                session: session + 2,
+                by,
+            },
+            act => act,
+        }));
+        let mut events = beats(0..2, true);
+        for event in &mut events {
+            if let Event::Beats { session, .. } | Event::Answered { session, .. } = event {
+                *session += 2;
+            }
+        }
+        let records: BTreeMap<u64, Act> = (0..).zip(all).collect();
+        let seen = records
+            .keys()
+            .map(|at| (*at, if *at < 6 { 100 } else { 2_400 }));
+        let reds = reds(Run {
+            events: &events,
+            records: &records,
+            seen: &seen.collect(),
+        });
+        reds.iter().any(|red| red.starts_with("judge patient"))
+    };
+    assert!(red_with(0b011), "registers 0 and 1 answered a beat");
+    assert!(!red_with(0b110), "register 1 alone is no majority");
+}
+
+/// A forge of the nemesis excuses its own record only.
+#[test]
+fn a_forge_after_the_end_of_a_session_does_not_excuse_an_early_end() {
+    let mut records = records();
+    records.push(Act::Expire {
+        session: 0,
+        by: NEMESIS,
+    });
+    let reds = judged_at(&good(), &records, 1_600);
+    assert_eq!(reds.len(), 1, "{reds:?}");
+    assert!(reds[0].starts_with("judge patient: a candidate ended session 0"));
 }

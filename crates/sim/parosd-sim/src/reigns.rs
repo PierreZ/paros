@@ -10,7 +10,9 @@
 //!   resignation, and each call of it that changes the control journal, comes
 //!   from the machine that has the turn. The rule holds in the time of the
 //!   world: a lease that ends too late breaks it. Such a call also leaves
-//!   before the lease of the machine runs out.
+//!   before the lease of the machine runs out. The lease begins at the last call
+//!   that the journal of the election answered, or at the last beat that a majority
+//!   of the registers in force took: the earlier one.
 //! - **The step.** A machine takes the control journal only as its last step
 //!   says.
 //! - **The fence.** After a writer took the control journal, the journal
@@ -61,8 +63,8 @@ struct Inner {
     acts: BTreeMap<u64, Act>,
     /// The start of a machine that sent the join of each candidate.
     candidates: BTreeMap<u128, Life>,
-    /// Who has the turn after this many records of the election.
-    turn: (usize, Option<Turn>),
+    /// The truth after this many records of the election.
+    truth: (usize, Truth),
     /// The state of the cell, once the plan is known.
     cell: Option<Cell>,
     /// The requests whose record created something in `cell`.
@@ -96,8 +98,13 @@ struct Inner {
     /// The machine of that call hears nothing from the journal of the election
     /// either.
     cut: bool,
-    /// When each start sent its last record to the journal of the election.
+    /// When each start sent its last call that the journal of the election answered.
+    asked: BTreeMap<Life, Duration>,
+    /// When each start sent its last join.
     joined: BTreeMap<Life, Duration>,
+    /// The last session that each start sent a beat of, and when it sent the last beat
+    /// that each register took.
+    beats: BTreeMap<Life, (u64, Vec<Option<Duration>>)>,
     /// A controller that hears nothing, and until when.
     stall: Option<(Life, Duration)>,
     /// The controller whose machine stops at its next read.
@@ -140,11 +147,39 @@ fn command(record: &[u8]) -> Option<Command> {
 impl Inner {
     /// Who has the turn, after every record that somebody read.
     fn turn(&mut self) -> Result<Option<Turn>, String> {
-        if self.turn.0 != self.acts.len() {
-            let truth = Truth::of(&self.acts)?;
-            self.turn = (self.acts.len(), truth.turns.last().copied().flatten());
+        if self.truth.0 != self.acts.len() {
+            self.truth = (self.acts.len(), Truth::of(&self.acts)?);
         }
-        Ok(self.turn.1)
+        Ok(self.truth.1.turns.last().copied().flatten())
+    }
+
+    /// When the start `life` sent the last beat that counts for its open session: a
+    /// majority of the registers in force took one of that moment or later. The join
+    /// counts as one. `None` when the records show no open session of it.
+    fn counted(&mut self, life: Life) -> Result<Option<Duration>, String> {
+        self.turn()?;
+        let sessions = &self.truth.1.sessions;
+        let Some(session) = sessions
+            .iter()
+            .find(|one| one.life == life && one.end.is_none())
+        else {
+            return Ok(None);
+        };
+        let joined = self.joined.get(&life).copied().unwrap_or_default();
+        let Some((_, took)) = self.beats.get(&life).filter(|(of, _)| *of == session.join) else {
+            return Ok(Some(joined));
+        };
+        let is_in_force = |place: usize| session.set.is_none_or(|set| set >> place & 1 == 1);
+        let mut took: Vec<_> = took
+            .iter()
+            .enumerate()
+            .filter(|(place, _)| is_in_force(*place))
+            .map(|(_, sent)| *sent)
+            .collect();
+        took.sort_unstable();
+        // Below the times of a majority.
+        let below = took.len().checked_sub(1).ok_or("no register is in force")? / 2;
+        Ok(Some(took[below].unwrap_or(joined).max(joined)))
     }
 
     fn has_turn(&mut self, life: Life) -> Result<bool, String> {
@@ -313,10 +348,12 @@ impl Reigns {
     }
 
     /// The start `life` of a machine sends `record` to the journal of the
-    /// election.
-    pub fn joins(&self, life: Life, record: &[u8]) {
+    /// election `now`.
+    pub fn joins(&self, life: Life, record: &[u8], now: Duration) {
         act(record, |candidate, _| {
-            self.lock().candidates.insert(candidate, life);
+            let mut inner = self.lock();
+            inner.candidates.insert(candidate, life);
+            inner.joined.insert(life, now);
             life
         });
     }
@@ -358,7 +395,7 @@ impl Reigns {
             inner.tries.remove(&life);
             return Ok(());
         };
-        let sent = inner.joined.get(&life).copied().unwrap_or_default();
+        let sent = inner.asked.get(&life).copied().unwrap_or_default();
         let tries = inner.tries.entry(life).or_default();
         tries.step(step, term, now, sent, takeover)
     }
@@ -419,10 +456,30 @@ impl Reigns {
         inner.waits.remove(&life) && !matches!(step, Step::Lead(_) | Step::Resign)
     }
 
-    /// The start `life` sends a record to the journal of the election `now`. A
-    /// lease of it begins at such a moment, or before.
-    pub fn joins_at(&self, life: Life, now: Duration) {
-        self.lock().joined.insert(life, now);
+    /// The journal of the election answered a call that the start `life` sent at
+    /// `sent`. A lease of it begins at such a moment, or before.
+    pub fn hears(&self, life: Life, sent: Duration) {
+        self.lock().asked.insert(life, sent);
+    }
+
+    /// The `register` of this many took the beat of `session` that the start `life`
+    /// sent at `sent`.
+    pub fn beats(
+        &self,
+        life: Life,
+        session: u64,
+        (register, count): (usize, usize),
+        sent: Duration,
+    ) {
+        let mut inner = self.lock();
+        let new = || (session, vec![None; count]);
+        let last = inner.beats.entry(life).or_insert_with(new);
+        if last.0 < session {
+            *last = new();
+        }
+        if last.0 == session {
+            last.1[register] = last.1[register].max(Some(sent));
+        }
     }
 
     /// The controller of `life` sends `now` a call that changes the control
@@ -433,7 +490,10 @@ impl Reigns {
     /// Another machine has the turn, or nobody, or the lease ran out.
     pub fn changes(&self, life: Life, now: Duration, lease: Duration) -> Result<(), String> {
         let mut inner = self.lock();
-        let sent = inner.joined.get(&life).copied().unwrap_or_default();
+        let asked = inner.asked.get(&life).copied().unwrap_or_default();
+        let sent = inner
+            .counted(life)?
+            .map_or(asked, |counted| counted.min(asked));
         if now > sent + lease {
             return Err(format!(
                 "reign: start {life} changes the control journal at {now:?}, and its lease of \
@@ -556,7 +616,7 @@ impl Reigns {
     #[must_use]
     pub fn stall(&self, life: Life, past: Duration) -> bool {
         let mut inner = self.lock();
-        if let Some(sent) = inner.joined.get(&life).copied()
+        if let Some(sent) = inner.asked.get(&life).copied()
             && inner
                 .stall
                 .is_none_or(|(one, until)| one != life || until < sent)

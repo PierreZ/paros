@@ -15,6 +15,7 @@ use journal_sim::under_test::recorded::{
 };
 use journal_sim::under_test::whole::WholeReports;
 use moonpool_sim::{SimContext, TimeProvider};
+use paros_client::election::Registers;
 use paros_consensus::WriteOp;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage, ToMatchmaker};
 use paros_control::cell::{Description, MachineId, Step, Task, View};
@@ -25,6 +26,7 @@ use paros_journal_moonpool::storage::{self, NodeImage};
 use paros_replicated_state_machine::journal::Journal;
 use parosd::{CellJournal, Found, Watch};
 
+use crate::beats::Beats;
 use crate::journals::{Voted, forgets};
 use crate::line::Line;
 use crate::load;
@@ -154,6 +156,8 @@ impl Watch for Watched {
 
     type Journal<J: Journal> = Line<J>;
 
+    type Registers<R: Registers> = Beats<R>;
+
     fn metrics(&self) -> &Numbers {
         &self.numbers
     }
@@ -249,6 +253,16 @@ impl Watch for Watched {
             life: self.life,
             is_control: journal == CellJournal::Control,
             has_reboots: self.level >= Level::Reboot,
+            planted: self.planted,
+        }
+    }
+
+    fn registers<R: Registers>(&self, registers: R) -> Beats<R> {
+        Beats {
+            inner: registers,
+            ctx: self.ctx.clone(),
+            record: self.record.clone(),
+            life: self.life,
             planted: self.planted,
         }
     }

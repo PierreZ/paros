@@ -8,7 +8,8 @@ nodes, matchmakers, controllers and batchers on the simulated disk and
 network, under each fault level of `journal-sim`. The journal has many
 writers. Each member runs in a process of its own, with a candidate and an
 observer that asks who leads. It keeps nothing on a disk, so a crash makes a
-new candidate.
+new candidate. The registers of the election run in processes of their own, in
+memory, and moonpool-rpc carries the beats.
 
 ## A run
 
@@ -17,10 +18,14 @@ new candidate.
    resigns, waits again with the same session, or forgets its session. It also
    gives up a wait. A leader is cut from the journal at times, for longer than
    the timeout too, and another member can end its session just then. At other
-   times it is blind: its writes land, and its reads get no answer. A program
+   times it is blind: its beats count, and its reads get no answer. The line to the
+   registers loses calls and answers, sends old calls again, and cuts a member from some
+   registers or from all. A register starts again with nothing, and some stop for
+   good, one after the other, while the others in force stay a majority. A program
    also stops by itself at times, and starts again with nothing. On about half
    of the seeds one member stops for good. The observer also ends a session
-   that is alive, copies old records and writes garbage. The line between a
+   that is alive, copies old records, writes garbage, and sends beats with the
+   highest number that there is. The line between a
    member and its handle loses answers, lands a write late, slows a checkpoint
    and leaves a truncate with no answer.
 2. **Faults off, moves on** (15 s). The faults of the journal stop. The members
@@ -51,11 +56,12 @@ by hand, and `tests/campaigns.rs` turns each one red with a planted break.
 | truth | a member names the leader and the term that the records below its position give, and a candidate that resigned has no open session | every member reads some ends of a session as garbage |
 | terms | a term has one holder, and a call never names a term lower than one known before it started, nor a term that was given up | a read says that the journal ends too early; a candidate takes the term of another one |
 | learns | a leader stops to believe that it leads at most one lease after a higher term is known | the lease of a member is longer than the timeout |
-| patient | a candidate ends the session of another one only after the timeout, except by a record that the nemesis wrote | the times of a member are a quarter of those of the others |
-| reads | a candidate renews its session no later than one lease after the last read that got an answer | the reads of a blind member say that nothing is new |
+| alone | two candidates never believe at once that they lead, unless the nemesis ended the session of the first one | the lease of a member is longer than the timeout |
+| patient | a candidate ends the session of another one only when no beat of it counted for the timeout, except by a record that the nemesis wrote | the times of a member are a quarter of those of the others; a member takes one register for a majority |
+| reads | a candidate sends beats no later than one lease after the last read that got an answer | the reads of a blind member say that nothing is new |
 | contract | no call ends in a way that its contract excludes, and two reads show the same record at a position | a truncate goes one record into the checkpoint |
 | work | the members end the work that the seed asks, 120 s after the faults stopped at the latest | no truncate lands |
-| stays | after the faults stop, one live candidate leads, keeps its term for two timeouts, and every member and a new candidate name it | no renewal lands; nobody ends a dead leader |
+| stays | after the faults stop, one live candidate leads, keeps its term for two timeouts, and every member and a new candidate name it | no beat reaches a register; nobody ends a dead leader; no new set of registers lands |
 | short | after the faults stop, the journal lets records go twice and ends short, and a new candidate starts from a checkpoint; a run has no more checkpoints than its records ask for | no truncate lands; no checkpoint ends |
 
 The judges of votes and of the client table of `journal-sim` run on the

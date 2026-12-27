@@ -4,15 +4,17 @@
 //! Three to five members run on the whole journal of journal-sim (Paxos
 //! nodes, matchmakers, controllers, batchers, the simulated disk and
 //! network), under the fault levels of journal-sim. The journal has many
-//! writers. Each member runs in a process of its own and keeps nothing on a
-//! disk.
+//! writers. Each member and each register runs in a process of its own and
+//! keeps nothing on a disk.
 //!
 //! - [`event`]: the event stream of a run, in memory outside the processes.
 //! - [`truth`]: the rules of the election, written a second time.
-//! - [`judge`]: the nine judges, pure functions of the stream.
+//! - [`judge`]: the ten judges, pure functions of the stream.
 //! - [`candidate`]: the program of one member: a candidate and an observer.
-//! - [`line`]: the line between a member and its handle: lost answers, late
-//!   writes, slow checkpoints, cuts, and members that cannot read.
+//! - [`register`]: the registers, each in a process of its own.
+//! - [`line`]: the line between a member, its handle and the registers: lost
+//!   answers, late writes, slow checkpoints, cuts, members that cannot read, lost
+//!   and old beats.
 //! - [`planted`]: the planted breaks, each of which a judge must turn red.
 //! - [`workload`]: the phases of a run, and the new candidate at its end.
 //! - [`system`]: the journal and the members, as one system of journal-sim.
@@ -22,6 +24,7 @@ pub mod event;
 pub mod judge;
 pub mod line;
 pub mod planted;
+pub mod register;
 pub mod system;
 pub mod truth;
 pub mod workload;
@@ -40,7 +43,7 @@ const DONE_UNDER_FAULTS: &str = "all of the work done while the faults run";
 
 /// What the members and the journal must do on some seed of a campaign, at
 /// every level.
-const MOVES: [&str; 33] = [
+const MOVES: [&str; 39] = [
     WON_UNDER_FAULTS,
     CUT_UNDER_FAULTS,
     DONE_UNDER_FAULTS,
@@ -58,18 +61,25 @@ const MOVES: [&str; 33] = [
     // The records.
     "joined",
     "second join",
-    "renewed",
-    "late renewal",
     "resigned",
     "ended by another",
-    "session saved by a renewal",
     "record of an ended session",
     // The line and the nemesis.
     "leader cut",
+    "leader cut from the registers",
     "read of a blind member",
     "leader ended while cut",
     "answer lost",
     "late write landed",
+    // The beats and the registers.
+    "beat lost",
+    "old beat came again",
+    register::AGAIN,
+    "beat of the nemesis",
+    "register away",
+    "register gone for good",
+    "registers taken out",
+    "registers taken in",
     "write of the nemesis",
     // The checkpoints.
     "checkpoint at its place",

@@ -451,6 +451,11 @@ fn a_takeover_that_goes_on_after_the_lease_turns_red() {
 }
 
 #[test]
+fn a_controller_that_goes_on_with_no_beat_turns_red() {
+    turns_red(Level::Calm, Break::LeadsWithNoBeat, &["ran out"]);
+}
+
+#[test]
 fn a_controller_that_stops_on_a_refusal_turns_red() {
     turns_red(
         Level::Calm,
@@ -483,7 +488,7 @@ fn a_cell_that_never_heals_after_the_faults_turns_red() {
 
 #[test]
 fn a_controller_that_takes_the_journal_again_at_once_turns_red() {
-    turns_red(Level::Calm, Break::TakesAgainAtOnce, &["on a renewal of"]);
+    turns_red(Level::Calm, Break::TakesAgainAtOnce, &["on a call of"]);
 }
 
 #[test]

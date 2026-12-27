@@ -1,4 +1,4 @@
-//! The line between a member and its handle.
+//! The line between a member, its handle and its registers.
 //!
 //! It brings the faults that the contract of [`Journal`] allows, more often
 //! than the journal below does by itself:
@@ -13,10 +13,13 @@
 //! - the member is blind for a while: its writes land, and no read gets an
 //!   answer.
 //!
+//! [`beats`] has the faults between the member and the registers.
+//!
 //! Once the attacks stop ([`Event::Finish`]) it passes every call on. It also keeps every record that
 //! a read shows, for the judges, and it holds the planted breaks of the
 //! journal ([`Break`]).
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -24,14 +27,20 @@ use std::time::Duration;
 use moonpool_sim::{
     RandomProvider, SimContext, SimRandomProvider, SimTimeProvider, TimeProvider, swarm_op_enabled,
 };
+use paros_client::election::Registers;
 use paros_client::election::command::Command;
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
+use paros_protocol::BeatRequest;
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 use paros_replicated_state_machine::record::Record;
 
 use crate::event::{Act, Event, Life, MemberId, Registry};
 use crate::planted::Break;
+
+mod beats;
+
+use beats::Away;
 
 /// The swarm ids of the faults of the line, after the ids of journal-sim (0
 /// to 7).
@@ -39,6 +48,7 @@ const LOSE: u8 = 8;
 const LATE: u8 = 9;
 const SLOW: u8 = 10;
 const STUCK: u8 = 11;
+const LOSE_BEATS: u8 = 16;
 
 /// How often a late write lands before a call.
 const LANDS: f64 = 0.3;
@@ -56,9 +66,10 @@ const CUT_CALL: Duration = Duration::from_millis(300);
 /// How often a planted break that is not on every call strikes.
 const ODDS: f64 = 0.3;
 
-/// The journal of a member, behind the line.
-pub struct Line<J> {
+/// The journal and the registers of a member, behind the line.
+pub struct Line<J, R> {
     inner: J,
+    registers: R,
     me: MemberId,
     planted: Option<Break>,
     random: SimRandomProvider,
@@ -68,12 +79,17 @@ pub struct Line<J> {
     late: f64,
     slow: f64,
     stuck: f64,
+    lose_beats: f64,
     /// The writes that land later.
     waiting: Mutex<Vec<Vec<Value>>>,
     /// The member is cut until this time of the world, in milliseconds.
     cut: AtomicU64,
     /// The member is blind until this time of the world, in milliseconds.
     blind: AtomicU64,
+    /// The cut from each register.
+    away: Vec<Mutex<Away>>,
+    /// The last calls of each register, which can come again.
+    old: Vec<Mutex<VecDeque<BeatRequest>>>,
     /// The last read that got an answer: when, and the journal that it showed.
     last_read: Mutex<Option<(u64, JournalView)>>,
 }
@@ -96,20 +112,22 @@ pub fn act(record: &[u8], life: impl FnOnce(u128, Vec<u8>) -> Life) -> Act {
         _ => return Act::Other,
     };
     match Command::decode(&bytes) {
-        Some(Command::Join { candidate, data }) => Act::Join {
+        Some(Command::Join {
+            candidate, data, ..
+        }) => Act::Join {
             candidate: candidate.0,
             life: life(candidate.0, data),
-        },
-        Some(Command::Renew { session, number }) => Act::Renew {
-            session: session.0.0,
-            number,
         },
         Some(Command::Resign { session }) => Act::Resign {
             session: session.0.0,
         },
-        Some(Command::Expire { session, last }) => Act::Expire {
+        Some(Command::Expire { session, by }) => Act::Expire {
             session: session.0.0,
-            last: last.0,
+            by: by.0,
+        },
+        Some(Command::Hand { session, set }) => Act::Hand {
+            session: session.0.0,
+            set: set.places().map(|place| 1_u64 << (place % 64)).sum(),
         },
         None => Act::Other,
     }
@@ -123,10 +141,15 @@ fn own_act(record: &[u8]) -> Act {
     })
 }
 
-impl<J: Journal> Line<J> {
-    /// The journal `inner` of member `me`, behind a line whose odds the seed
+impl<J: Journal, R: Registers> Line<J, R> {
+    /// The journal `inner` and the `registers` of member `me`, behind a line whose odds the seed
     /// draws, with a planted break or none.
-    pub fn new(inner: J, me: MemberId, planted: Option<Break>, ctx: &SimContext) -> Self {
+    pub fn new(
+        (inner, registers): (J, R),
+        me: MemberId,
+        planted: Option<Break>,
+        ctx: &SimContext,
+    ) -> Self {
         let random = ctx.random().clone();
         let odds = |id: u8, most: f64| {
             if swarm_op_enabled(id) {
@@ -137,6 +160,7 @@ impl<J: Journal> Line<J> {
         };
         let (lose, late) = (odds(LOSE, 0.3), odds(LATE, 0.3));
         let slow = odds(SLOW, 0.6);
+        let lose_beats = odds(LOSE_BEATS, 0.4);
         // On half of the seeds most truncates get no answer, so a leader
         // that writes a checkpoint too often shows.
         let stuck = if swarm_op_enabled(STUCK) {
@@ -146,6 +170,9 @@ impl<J: Journal> Line<J> {
         };
         Self {
             inner,
+            old: (0..registers.count()).map(|_| Mutex::default()).collect(),
+            away: (0..registers.count()).map(|_| Mutex::default()).collect(),
+            registers,
             me,
             planted,
             random,
@@ -155,6 +182,7 @@ impl<J: Journal> Line<J> {
             late,
             slow,
             stuck,
+            lose_beats,
             waiting: Mutex::default(),
             cut: AtomicU64::new(0),
             blind: AtomicU64::new(0),
@@ -223,9 +251,10 @@ impl<J: Journal> Line<J> {
 
     /// Does a planted break stop the write of `records`?
     fn stopped(&self, records: &[Value]) -> bool {
-        match records.first().map(|record| own_act(record)) {
-            Some(Act::Renew { .. }) => self.planted == Some(Break::Mute),
-            Some(Act::Expire { .. }) => self.planted == Some(Break::NoExpiry),
+        let act = records.first().map(|record| own_act(record));
+        match self.planted {
+            Some(Break::NoExpiry) => matches!(act, Some(Act::Expire { .. })),
+            Some(Break::NoNewSet) => matches!(act, Some(Act::Hand { .. })),
             _ => false,
         }
     }
@@ -260,7 +289,10 @@ impl<J: Journal> Line<J> {
                     false
                 }
                 (Some(Break::LostCommand), _) => first && at % 8 == 3,
-                (Some(Break::BlindToEnds), Act::Resign { .. } | Act::Expire { .. }) => at % 2 == 0,
+                (
+                    Some(Break::BlindToEnds),
+                    Act::Resign { .. } | Act::Expire { .. } | Act::Hand { .. },
+                ) => at % 2 == 0,
                 _ => false,
             };
             if garbage {
@@ -270,7 +302,7 @@ impl<J: Journal> Line<J> {
     }
 }
 
-impl<J: Journal> Line<J> {
+impl<J: Journal, R: Registers> Line<J, R> {
     /// Writes `records` for the candidate, or for the nemesis beside it.
     ///
     /// # Errors
@@ -321,20 +353,13 @@ impl<J: Journal> Line<J> {
     }
 }
 
-impl<J: Journal> Journal for Line<J> {
+impl<J: Journal, R: Registers> Journal for Line<J, R> {
     async fn write(
         &self,
         leader: LeaderUuid,
         seq: Seq,
         records: Vec<Value>,
     ) -> Result<Written, CallError> {
-        if let Some(Act::Renew { .. }) = records.first().map(|record| own_act(record)) {
-            self.registry.record(Event::Renews {
-                at: self.registry.now(),
-                member: self.me,
-                read: self.last_read().map(|(at, _)| at),
-            });
-        }
         self.send(leader, seq, records).await
     }
 

@@ -47,7 +47,7 @@ use futures::future::{self, Either};
 use moonpool_buggify::hint;
 use moonpool_core::{LocalProviders, LocalTimeProvider, RandomProvider, TimeError};
 use moonpool_rpc::{AccessClass, RpcHandle, RpcProviders};
-use paros_client::election::{Error as ElectionError, Leader, Lost};
+use paros_client::election::{Error as ElectionError, Leader, Lost, Registers, RpcRegisters};
 use paros_client::{Calls, Election, forming};
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq};
 use paros_control::cell::{Answer, Cell, CellId, Description, Reign, Step};
@@ -101,8 +101,9 @@ impl<'a, P: RpcProviders, W: Watch> Machinery<'a, P, W> {
 /// Runs the candidate of this machine, and the controller while it has the
 /// turn, until the machine must stop. `formed` is the cell of the plan, which
 /// read nothing yet. `journals` are the newest descriptions of the control
-/// journal and of the journal of the election that this machine has. `leaders` gets each change of the leader: its data are
-/// the bytes of a `CellControllerRef`.
+/// journal and of the journal of the election that this machine has. `leaders`
+/// gets each change of the leader: its data are the bytes of a
+/// `CellControllerRef`.
 ///
 /// A lost term, a refusal and a call with no answer are no error: the
 /// controller goes on.
@@ -121,19 +122,24 @@ pub async fn run_cell_controller<P: RpcProviders, W: Watch>(
         on.settings.checkpoint_every > 0,
         "a checkpoint comes after a record"
     );
-    let [control, election] = &journals;
+    let [control, booked] = &journals;
     let opened = |journal, description| journal::open(on, journal, description, "controller");
     let server = CellControllerServer::register(on.rpc, AccessClass::Public);
     let (server, control, election) = match (
         server,
         opened(CellJournal::Control, control),
-        opened(CellJournal::Election, election),
+        opened(CellJournal::Election, booked),
     ) {
         (Ok(server), Ok(control), Ok(election)) => (server, control, election),
         (Err(error), ..) => return error.into(),
         (_, Err(error), _) | (.., Err(error)) => return MachineError::Failed(error),
     };
     let cell = on.calls.cell().expect("a controller has a cell");
+    let patience = on.settings.limits.tunables().call_timeout;
+    let machines = booked.machines().values().copied();
+    let named = (cell, booked.booking().journal);
+    let registers = RpcRegisters::new(on.rpc.clone(), named, machines, patience);
+    let registers = on.watch.registers(registers);
     let candidate = Candidate {
         on,
         server: Requests {
@@ -144,7 +150,7 @@ pub async fn run_cell_controller<P: RpcProviders, W: Watch>(
         control: &control.0,
         formed: &formed,
     };
-    let candidate = pin!(candidate.run(election.0, leaders));
+    let candidate = pin!(candidate.run(election.0, registers, leaders));
     let (reads, votes) = (pin!(control.1.run()), pin!(election.1.run()));
     let receivers = future::select(reads, votes);
     match future::select(candidate, receivers).await {
@@ -242,11 +248,12 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
     async fn run(
         mut self,
         turns: impl Journal,
+        registers: impl Registers,
         leaders: UnboundedSender<Option<Leader>>,
     ) -> MachineError {
         let me = self.server.server.interface_ref().encode_to_vec();
         let config = self.on.settings.election;
-        let mut election = Election::new(self.on.providers.clone(), turns, me, config);
+        let mut election = Election::new(self.on.providers.clone(), turns, registers, me, config);
         election.tell(leaders);
         loop {
             if let Err(error) = self.term(&mut election).await {
@@ -257,13 +264,13 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
 
     /// Waits for the turn, and uses it until it ends.
     ///
-    /// A lease that ran out does not end the reign: on a slow network a
-    /// renewal lands late, and the session is still open. The reign does
+    /// A lease that ran out does not end the reign: a slow journal can
+    /// show the turn late, and the session is still open. The reign does
     /// nothing until the election gives the same term again. Then nobody else
     /// had the turn, and the controller goes on.
-    async fn term<T: Journal>(
+    async fn term<T: Journal, R: Registers>(
         &mut self,
-        election: &mut Election<P, T>,
+        election: &mut Election<P, T, R>,
     ) -> Result<(), MachineError> {
         let ended = |error: ElectionError| election_ended(&error);
         let won = Box::pin(busy(self.on, &mut self.server, election.lead())).await?;
@@ -282,7 +289,7 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
             let mut reign = pin!(reign);
             loop {
                 // The reign is first: a call that it may make goes before the
-                // renewal of the same moment.
+                // round of the election of the same moment.
                 match future::select(reign.as_mut(), pin!(term.lost())).await {
                     Either::Left((resigned, _)) => break resigned?,
                     Either::Right((lost, _)) => match lost.map_err(ended)? {

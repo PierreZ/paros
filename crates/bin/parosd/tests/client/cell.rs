@@ -18,6 +18,8 @@ use moonpool_sim::{
     FaultContext, FaultInjector, Process, SimContext, SimProviders, SimTimeProvider,
     SimulationBuilder, SimulationError, SimulationResult, TimeProvider,
 };
+use paros_client::election::Registers;
+use paros_client::election::command::Command as Asks;
 use paros_client::{
     Client, JournalError, JournalName, LeaderUuid, Namespace, Patience, Seq, Universe, Value,
     connect::{Connected, connect},
@@ -29,6 +31,7 @@ use paros_control::cell::{Cell, Command, Description, MachineId, Step, Task, Vie
 use paros_journal::ports::{Network, Storage};
 use paros_journal_moonpool::storage::NodeImage;
 use paros_metrics::NoMetrics;
+use paros_protocol::{BeatReply, BeatRequest};
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 use paros_replicated_state_machine::{StateMachine, record::Record};
 use parosctl::terminal::Terminal;
@@ -37,7 +40,8 @@ use parosd::{CellJournal, Found, Settings, Watch};
 
 use crate::slow_disk::SlowDisk;
 
-/// The machines of the cell: the processes `10.0.1.1` to `10.0.1.5`.
+/// The machines of the cell: the processes `10.0.1.1` to `10.0.1.5`. A scenario can
+/// ask for more ([`red_with`]).
 pub const MACHINES: u8 = 5;
 
 /// The time between two looks at what a test shares with its machines.
@@ -63,6 +67,13 @@ const ROUNDS: usize = 10;
 /// The address of machine `n`, from 1.
 pub fn socket(n: u8) -> SocketAddr {
     SocketAddr::from(([10, 0, 1, n], 4500))
+}
+
+/// Every machine of the run.
+fn all(ctx: &SimContext) -> Vec<SocketAddr> {
+    let count = ctx.topology().all_process_ips().len();
+    let count = u8::try_from(count).expect("a few machines");
+    (1..=count).map(socket).collect()
 }
 
 pub fn failed(error: impl std::fmt::Display) -> SimulationError {
@@ -92,8 +103,11 @@ pub struct Faults {
     /// How many times it waited to the end.
     pub waited: usize,
     /// A planted break: the candidate of the slow machine calls the journal of
-    /// the election only while the machine does not wait for its disk.
+    /// the election and the registers only while the machine does not wait for its disk.
     pub candidate_waits: bool,
+    /// A planted break: no record that puts other registers of the election in force
+    /// reaches its journal.
+    pub keeps_registers: bool,
     /// The machine of each step that asked for the control journal, in order.
     pub led: Vec<String>,
 }
@@ -204,8 +218,9 @@ impl Process for Machine {
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let me = ctx.my_ip();
         let at: SocketAddr = format!("{me}:4500").parse().map_err(failed)?;
-        let others = (1..=MACHINES).map(socket).filter(|other| *other != at);
-        let settings = Settings::new(at, "parosd", others.collect());
+        let mut others = all(ctx);
+        others.retain(|other| *other != at);
+        let settings = Settings::new(at, "parosd", others);
         let watched = Watched {
             time: ctx.time().clone(),
             machines: &self.0,
@@ -259,6 +274,8 @@ impl<'a> Watch for Watched<'a> {
 
     type Journal<J: Journal> = Watching<'a, J>;
 
+    type Registers<R: Registers> = Beating<'a, R>;
+
     type Metrics = NoMetrics;
 
     fn metrics(&self) -> &NoMetrics {
@@ -309,6 +326,15 @@ impl<'a> Watch for Watched<'a> {
         }
     }
 
+    fn registers<R: Registers>(&self, inner: R) -> Beating<'a, R> {
+        Beating {
+            inner,
+            time: self.time.clone(),
+            machines: self.machines,
+            me: self.me.to_owned(),
+        }
+    }
+
     fn step(&self, step: Step) {
         if let Step::Lead(_) = step {
             self.machines.lock().led.push(self.me.to_owned());
@@ -335,17 +361,42 @@ struct Watching<'a, J> {
 impl<J> Watching<'_, J> {
     /// The planted break [`Faults::candidate_waits`].
     async fn waits_for_disk(&self) {
-        let waits = || {
-            let faults = self.machines.lock();
-            faults.candidate_waits
-                && faults.waits_for_disk
-                && !self.control
-                && faults.slow.as_ref() == Some(&self.me)
-        };
-        while waits() {
-            // It fails only when the run ends.
-            let _ = self.time.sleep(POLL).await;
+        if !self.control {
+            candidate_waits(&self.time, self.machines, &self.me).await;
         }
+    }
+}
+
+/// The candidate of the machine `me` waits while the planted break
+/// [`Faults::candidate_waits`] says so.
+async fn candidate_waits(time: &SimTimeProvider, machines: &Machines, me: &str) {
+    let waits = || {
+        let faults = machines.lock();
+        faults.candidate_waits && faults.waits_for_disk && faults.slow.as_deref() == Some(me)
+    };
+    while waits() {
+        // It fails only when the run ends.
+        let _ = time.sleep(POLL).await;
+    }
+}
+
+/// The registers of the election, as one machine calls them.
+#[derive(Clone)]
+struct Beating<'a, R> {
+    inner: R,
+    time: SimTimeProvider,
+    machines: &'a Machines,
+    me: String,
+}
+
+impl<R: Registers> Registers for Beating<'_, R> {
+    fn count(&self) -> usize {
+        self.inner.count()
+    }
+
+    async fn beat(&self, register: usize, request: BeatRequest) -> Option<BeatReply> {
+        candidate_waits(&self.time, self.machines, &self.me).await;
+        self.inner.beat(register, request).await
     }
 }
 
@@ -357,6 +408,10 @@ impl<J: Journal> Journal for Watching<'_, J> {
         records: Vec<Value>,
     ) -> Result<Written, CallError> {
         self.waits_for_disk().await;
+        let keeps = !self.control && self.machines.lock().keeps_registers;
+        if keeps && records.iter().any(moves_registers) {
+            return Err(CallError::Unknown);
+        }
         let creates: Vec<_> = records.iter().filter_map(creates).collect();
         let written = self.inner.write(leader, seq, records).await?;
         let dies = {
@@ -436,6 +491,14 @@ fn creates(record: &Value) -> Option<Creates> {
     }
 }
 
+/// Whether `record` of the election puts other registers in force.
+fn moves_registers(record: &Value) -> bool {
+    let Some(Record::Command(command)) = Record::decode(record.as_bytes()) else {
+        return false;
+    };
+    matches!(Asks::decode(&command), Some(Asks::Hand { .. }))
+}
+
 /// Runs `work` with a client of the cell on a runtime of its own.
 pub async fn with_client<T>(
     ctx: &SimContext,
@@ -456,8 +519,7 @@ pub async fn with_runtime<T>(
     ) -> SimulationResult<T>,
 ) -> SimulationResult<T> {
     let me = format!("{}:0", ctx.my_ip()).parse().map_err(failed)?;
-    let machines = (1..=MACHINES).map(socket).collect();
-    let connected = connect(ctx.providers().clone(), me, machines, patience).await;
+    let connected = connect(ctx.providers().clone(), me, all(ctx), patience).await;
     let Connected {
         client,
         universe,
@@ -634,8 +696,17 @@ pub fn red(
     machines: &Machines,
     clients: impl FnOnce(SimulationBuilder) -> SimulationBuilder,
 ) -> Option<(u64, String)> {
+    red_with(MACHINES, machines, clients)
+}
+
+/// [`red`], with a cell of `count` machines.
+pub fn red_with(
+    count: u8,
+    machines: &Machines,
+    clients: impl FnOnce(SimulationBuilder) -> SimulationBuilder,
+) -> Option<(u64, String)> {
     let (processes, cuts) = (machines.clone(), machines.clone());
-    let simulation = SimulationBuilder::new().processes(usize::from(MACHINES), move || {
+    let simulation = SimulationBuilder::new().processes(usize::from(count), move || {
         Box::new(Machine(processes.clone()))
     });
     let report = clients(simulation)

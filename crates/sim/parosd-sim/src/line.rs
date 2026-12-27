@@ -472,11 +472,11 @@ impl<J: Journal> Line<J> {
                 self.ledger.sends(record.as_bytes());
             } else {
                 self.ledger.sends_one_more(record.as_bytes());
-                reigns.joins(self.life, record.as_bytes());
-                reigns.joins_at(self.life, self.ctx.time().now());
+                reigns.joins(self.life, record.as_bytes(), self.ctx.time().now());
             }
         }
         self.changes();
+        let sent = self.ctx.time().now();
         let answer = self.inner.write(leader, seq, records.clone()).await;
         match &answer {
             Ok(written) => {
@@ -524,6 +524,7 @@ impl<J: Journal> Line<J> {
                         }
                     }
                 } else {
+                    reigns.hears(self.life, sent);
                     self.record.count("election write");
                 }
             }
@@ -569,6 +570,7 @@ impl<J: Journal> Journal for Line<J> {
                 .count("machine fails to read a new journal that a client opens");
             return Err(CallError::Unknown);
         }
+        let sent = self.ctx.time().now();
         let page = self.inner.read(from, max).await;
         if self.is_control && from == Seq(0) && matches!(page, Err(CallError::Truncated(_))) {
             self.record.count("read starts at a checkpoint");
@@ -580,6 +582,7 @@ impl<J: Journal> Journal for Line<J> {
         let page = page?;
         let reigns = self.record.reigns();
         if !self.is_control {
+            reigns.hears(self.life, sent);
             self.judge(reigns.election(page.from, &page.records));
             return Ok(page);
         }

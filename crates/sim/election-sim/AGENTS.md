@@ -10,7 +10,7 @@ seed is a finding.
   with its own start and speed, and a judge cannot compare two of them.
 - `src/truth.rs`: who leads after each record, by a second copy of the rules.
   A change of a rule in `election/state.rs` changes this file too, by hand.
-- `src/judge.rs`: the nine judges. A judge is never made less strict to pass a
+- `src/judge.rs`: the ten judges. A judge is never made less strict to pass a
   level.
 - `src/candidate.rs`: the program of a member: `candidate`, `observer` and
   `nemesis`. Every answer of a call has an arm, and one that the contract
@@ -18,7 +18,10 @@ seed is a finding.
   seed, inside the contract of `Config`: the timeout is above the lease by more
   than two clocks of moonpool drift apart.
 - `src/line.rs`: the faults between a member and its handle, and the planted
-  breaks of the journal. It keeps every record that a read shows.
+  breaks of the journal. It keeps every record that a read shows. `src/line/beats.rs`
+  is the same between a member and the registers.
+- `src/register.rs`: the registers, each in a process that starts again and that can
+  go for good.
 - `src/planted.rs`: the planted breaks. A new judge needs one, with its test in
   `tests/campaigns.rs`.
 - `src/workload.rs`: the phases. The run ends 15 s after the faults, or later when

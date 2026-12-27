@@ -26,7 +26,7 @@
 //!   `two-replicas`, `replica-formats-again`, `past-the-edge`,
 //!   `init-trusts-machines`, `init-trusts-plan`,
 //!   `matchmakers-stay`, `retires-nodes`, `stops-reading`, `leads-without-term`,
-//!   `leads-late`, `stops-on-refusal`, `new-id-on-repeat`,
+//!   `leads-late`, `leads-with-no-beat`, `stops-on-refusal`, `new-id-on-repeat`,
 //!   `never-silent`, `health-hides-task`, `health-trusts-address`,
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`, `status-forgets-lost`,
@@ -84,7 +84,7 @@ fn main() -> ExitCode {
             "usage: cell run|beside|waves|aimed|replaces|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
              |no-diskless|waits-for-seat|two-proxy-leaders|two-replicas|replica-formats-again\
              |past-the-edge|init-trusts-machines|init-trusts-plan|matchmakers-stay|retires-nodes|stops-reading\
-             |leads-without-term|leads-late\
+             |leads-without-term|leads-late|leads-with-no-beat\
              |stops-on-refusal|new-id-on-repeat|never-silent\
              |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
@@ -230,6 +230,7 @@ fn planted(name: &str) -> Option<Break> {
         "stops-reading" => Break::StopsReading,
         "leads-without-term" => Break::LeadsWithoutTerm,
         "leads-late" => Break::LeadsLate,
+        "leads-with-no-beat" => Break::LeadsWithNoBeat,
         "stops-on-refusal" => Break::StopsOnRefusal,
         "new-id-on-repeat" => Break::NewIdOnRepeat,
         "never-silent" => Break::NeverSilent,

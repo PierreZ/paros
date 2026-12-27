@@ -1,8 +1,9 @@
-//! The election on a journal in memory, on the clock of a simulation with no
+//! The election on a journal and registers in memory, on the clock of a simulation with no
 //! fault: the promises of its calls that a program meets when it drops a
 //! call, or when the journal is slow or away. The simulation `election-sim`
 //! judges the rules of the election under faults.
 
+use std::collections::BTreeSet;
 use std::future::pending;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -11,21 +12,30 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::FutureExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use futures::future::{join, select};
 use moonpool_sim::{
     SimContext, SimProviders, SimulationBuilder, SimulationResult, TimeProvider, Workload,
 };
-use paros_client::election::command::{CandidateId, Command};
-use paros_client::election::{Config, Error, Lost, State};
-use paros_client::{Election, Leader, Term};
+use paros_client::election::command::{CandidateId, Command, Session};
+use paros_client::election::register::Register;
+use paros_client::election::{Config, Error, Lost, Registers, State};
+use paros_client::{CellId, Election, Leader, Term};
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_journal_port::mem::MemJournal;
+use paros_protocol::{BeatReply, BeatRequest, SessionBeat, ToCell};
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 use paros_replicated_state_machine::record::Record;
 use paros_replicated_state_machine::{Member, Tunables, WriterMode};
 
 /// The largest drift of the timer of moonpool.
 const DRIFT: Duration = Duration::from_millis(150);
+
+const CELL: CellId = CellId(1);
+
+/// The time of a candidate that starts to send its join: the registers answer it
+/// first.
+const JOINS: Duration = Duration::from_millis(150);
 
 /// How the journal answers now.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,16 +44,14 @@ enum Mode {
     Well,
     /// A write lands at once, and its answer takes this long.
     Slow(Duration),
-    /// A write lands at once, and its caller learns after this long that it
-    /// has no answer.
-    SlowAndLost(Duration),
-    /// Each second write has no answer, and its caller learns that after this
-    /// long. Each other call takes three quarters of it. A write lands at
-    /// once.
+    /// A write answers at once, and each read takes this long.
+    SlowReads(Duration),
+    /// Each second read has no answer, and its caller learns that after this
+    /// long. Each other read takes three quarters of it.
     Crawls(Duration),
     /// No write lands, and reads answer.
     ReadOnly,
-    /// No call ever ends.
+    /// No call of the journal ever ends.
     Hangs,
     /// A truncate gets no answer, and does nothing.
     NoTruncate,
@@ -53,13 +61,35 @@ enum Mode {
     Reads(usize),
 }
 
+/// How the registers answer now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Line {
+    /// At once.
+    Well,
+    /// Not at all.
+    Cut,
+    /// Each second call of a register gets no answer, and its caller learns that
+    /// after this long. Each other call takes three quarters of it.
+    Crawls(Duration),
+}
+
 struct Inner {
     journal: MemJournal,
     mode: Mode,
     written: Vec<Value>,
+    line: Line,
+    registers: Vec<Register>,
+    /// The calls that each register got, and how many calls had a beat.
+    calls: Vec<usize>,
+    beats: usize,
+    /// The registers that answer nothing.
+    gone: BTreeSet<usize>,
+    /// The reads of [`Mode::Crawls`].
+    reads: usize,
 }
 
-/// A journal in memory that a test makes slow. Each clone is the same one.
+/// A journal and three registers in memory that a test makes slow. Each clone is
+/// the same one.
 #[derive(Clone)]
 struct TestJournal {
     inner: Arc<Mutex<Inner>>,
@@ -75,11 +105,35 @@ impl TestJournal {
         self.lock().mode = mode;
     }
 
-    /// Writes `command` beside every candidate.
-    async fn command(&self, command: Command) {
-        let record = Record::Command(command.encode()).encode();
-        let written = self.write(LeaderUuid::UNSET, Seq(0), vec![record]).await;
-        written.expect("the journal answers");
+    fn line(&self, line: Line) {
+        self.lock().line = line;
+    }
+
+    /// How many beats the candidates sent.
+    fn beats(&self) -> usize {
+        self.lock().beats
+    }
+
+    /// Writes `command` beside every candidate, at once.
+    fn command(&self, command: &Command) {
+        let records = vec![Record::Command(command.encode()).encode()];
+        let mut inner = self.lock();
+        inner.written.extend(records.iter().cloned());
+        now(inner.journal.write(LeaderUuid::UNSET, Seq(0), records)).expect("the journal answers");
+    }
+
+    /// Writes a record that does nothing.
+    fn nothing(&self) {
+        let session = Session(Seq(u64::MAX));
+        self.command(&Command::Resign { session });
+    }
+
+    /// Writes a record that does nothing each 200 ms.
+    async fn grows(&self) {
+        loop {
+            self.nothing();
+            self.sleep(Duration::from_millis(200)).await;
+        }
     }
 
     /// How many records of the journal are a `kind`.
@@ -105,13 +159,19 @@ impl TestJournal {
     }
 
     /// A candidate that `name` names.
-    fn election(&self, name: &str) -> Election<SimProviders, Self> {
+    fn election(&self, name: &str) -> Election<SimProviders, Self, Self> {
         self.election_with(name, config())
     }
 
-    fn election_with(&self, name: &str, config: Config) -> Election<SimProviders, Self> {
+    fn election_with(&self, name: &str, config: Config) -> Election<SimProviders, Self, Self> {
         let data = name.as_bytes().to_vec();
-        Election::new(self.ctx.providers().clone(), self.clone(), data, config)
+        Election::new(
+            self.ctx.providers().clone(),
+            self.clone(),
+            self.clone(),
+            data,
+            config,
+        )
     }
 
     async fn sleep(&self, time: Duration) {
@@ -142,6 +202,32 @@ fn now<T>(call: impl Future<Output = T>) -> T {
     call.now_or_never().expect("the journal answers at once")
 }
 
+impl Registers for TestJournal {
+    fn count(&self) -> usize {
+        self.lock().registers.len()
+    }
+
+    async fn beat(&self, register: usize, request: BeatRequest) -> Option<BeatReply> {
+        let (line, is_lost, reply) = {
+            let mut inner = self.lock();
+            inner.beats += usize::from(request.beat.is_some());
+            inner.calls[register] += 1;
+            let is_lost = inner.calls[register].is_multiple_of(2);
+            let is_there = inner.line != Line::Cut && !inner.gone.contains(&register);
+            let reply = is_there.then(|| {
+                let request = request.to_cell(CELL.0);
+                inner.registers[register].answer(Some(CELL), &request)
+            });
+            (inner.line, is_lost, reply)
+        };
+        if let Line::Crawls(call) = line {
+            self.sleep(if is_lost { call } else { call * 3 / 4 }).await;
+            return reply.filter(|_| !is_lost);
+        }
+        reply
+    }
+}
+
 impl Journal for TestJournal {
     async fn write(
         &self,
@@ -158,25 +244,13 @@ impl Journal for TestJournal {
         if records.len() > 1 || mode == Mode::Refuses {
             return Err(CallError::TooLarge);
         }
-        let (answer, lost) = {
+        let answer = {
             let mut inner = self.lock();
             inner.written.extend(records.iter().cloned());
-            let lost = inner.written.len().is_multiple_of(2);
-            (now(inner.journal.write(leader, seq, records)), lost)
+            now(inner.journal.write(leader, seq, records))
         };
-        match mode {
-            Mode::Slow(time) => self.sleep(time).await,
-            Mode::SlowAndLost(time) => {
-                self.sleep(time).await;
-                return Err(CallError::Unknown);
-            }
-            Mode::Crawls(call) => {
-                self.sleep(if lost { call } else { call * 3 / 4 }).await;
-                if lost {
-                    return Err(CallError::Unknown);
-                }
-            }
-            _ => {}
+        if let Mode::Slow(time) = mode {
+            self.sleep(time).await;
         }
         answer
     }
@@ -184,8 +258,20 @@ impl Journal for TestJournal {
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
         self.hangs().await;
         let mode = self.lock().mode;
-        if let Mode::Crawls(call) = mode {
-            self.sleep(call * 3 / 4).await;
+        match mode {
+            Mode::SlowReads(time) => self.sleep(time).await,
+            Mode::Crawls(call) => {
+                let is_lost = {
+                    let mut inner = self.lock();
+                    inner.reads += 1;
+                    inner.reads.is_multiple_of(2)
+                };
+                self.sleep(if is_lost { call } else { call * 3 / 4 }).await;
+                if is_lost {
+                    return Err(CallError::Unknown);
+                }
+            }
+            _ => {}
         }
         let mut inner = self.lock();
         if let Mode::Reads(left) = inner.mode {
@@ -220,7 +306,6 @@ impl Journal for TestJournal {
 fn config() -> Config {
     Config {
         poll: Duration::from_millis(50),
-        heartbeat: Duration::from_millis(200),
         lease: Duration::from_secs(4),
         timeout: Duration::from_secs(5),
         checkpoint_every: 16,
@@ -243,6 +328,12 @@ impl Workload for Run {
             journal: MemJournal::new(),
             mode: Mode::Well,
             written: Vec::new(),
+            line: Line::Well,
+            registers: (1..=3).map(Register::new).collect(),
+            calls: vec![0; 3],
+            beats: 0,
+            gone: BTreeSet::new(),
+            reads: 0,
         };
         let journal = TestJournal {
             inner: Arc::new(Mutex::new(inner)),
@@ -318,23 +409,90 @@ fn the_lease_ends_before_the_resignation_is_on_its_way() {
     });
 }
 
-/// The turn is still with the candidate, but no renewal lands: nothing says
-/// that it leads for some time more.
+/// The turn is still with the candidate, but no read shows it: nothing says that
+/// it leads for some time more.
 #[test]
 fn lead_gives_no_term_whose_lease_is_over() {
     run(|journal| {
         Box::pin(async move {
             let mut a = journal.election("a");
-            let number = a.lead().await.expect("nobody else leads").number();
-            journal.set(Mode::ReadOnly);
-            journal.sleep(config().lease + DRIFT).await;
+            let mut term = a.lead().await.expect("nobody else leads");
+            let number = term.number();
+            journal.set(Mode::Reads(0));
+            assert_eq!(term.lost().await, Ok(Lost::Silent));
             let time = journal.ctx.time();
-            assert!(time.timeout(config().lease, a.lead()).await.is_err());
-            // The session is still open, so the same term comes back.
+            assert!(time.timeout(config().lease / 2, a.lead()).await.is_err());
+            // The beats went on for a while, so the same term comes back.
             journal.set(Mode::Well);
             let term = a.lead().await.expect("the journal answers");
             assert_eq!(term.number(), number);
             assert!(term.lease().held());
+        })
+    });
+}
+
+/// The registers forget nothing here, and the journal shows the turn all the time.
+#[test]
+fn a_leader_that_no_register_answers_gives_its_session_up() {
+    run(|journal| {
+        Box::pin(async move {
+            let mut a = journal.election("a");
+            let mut term = a.lead().await.expect("nobody else leads");
+            let (number, lease) = (term.number(), term.lease());
+            journal.line(Line::Cut);
+            let start = journal.ctx.time().now();
+            assert_eq!(term.lost().await, Ok(Lost::Silent));
+            assert!(journal.since(start) <= config().lease + DRIFT);
+            let time = journal.ctx.time();
+            assert!(time.timeout(config().lease, a.lead()).await.is_err());
+            assert_eq!(journal.leader().await, None, "a lapse is final");
+            assert_eq!(journal.joins(), 1, "a session would lapse again");
+            journal.line(Line::Well);
+            assert!(a.lead().await.expect("the registers answer").number() > number);
+            assert!(!lease.held());
+        })
+    });
+}
+
+/// One register of three is enough for nothing, and two are enough for all.
+#[test]
+fn a_leader_goes_on_without_one_register() {
+    run(|journal| {
+        Box::pin(async move {
+            let mut a = journal.election("a");
+            let mut term = a.lead().await.expect("nobody else leads");
+            // A machine with no plan answers that it holds no register.
+            let cell = Some(CELL);
+            let none = journal.lock().registers[0].answer(cell, &BeatRequest::default());
+            assert_ne!(none.status(), paros_protocol::Status::Done);
+            let time = journal.ctx.time();
+            let restarts = async {
+                let mut birth = 10;
+                loop {
+                    birth += 1;
+                    journal.lock().registers[0] = Register::new(birth);
+                    journal.sleep(Duration::from_millis(300)).await;
+                }
+            };
+            let lost = select(Box::pin(term.lost()), Box::pin(restarts));
+            let lost = time.timeout(4 * config().timeout, lost).await;
+            assert!(lost.is_err(), "a majority keeps the session");
+        })
+    });
+}
+
+/// A leader and a candidate that waits: no record says that they live.
+#[test]
+fn an_election_where_nothing_happens_writes_nothing() {
+    run(|journal| {
+        Box::pin(async move {
+            let (mut a, mut b) = (journal.election("a"), journal.election("b"));
+            let mut term = a.lead().await.expect("nobody else leads");
+            let both = select(Box::pin(term.lost()), Box::pin(b.lead()));
+            let time = journal.ctx.time();
+            assert!(time.timeout(10 * config().timeout, both).await.is_err());
+            assert_eq!(journal.count(|_| true), 2, "the two joins");
+            assert!(journal.beats() > 100);
         })
     });
 }
@@ -362,11 +520,12 @@ fn the_lease_of_an_old_term_stays_over_when_the_same_term_comes_back() {
         Box::pin(async move {
             let mut a = journal.election("a");
             let mut term = a.lead().await.expect("nobody else leads");
-            let old = term.lease();
-            journal.set(Mode::ReadOnly);
+            let (number, old) = (term.number(), term.lease());
+            journal.set(Mode::Reads(0));
             assert_eq!(term.lost().await, Ok(Lost::Silent));
             journal.set(Mode::Well);
             let term = a.lead().await.expect("the journal answers");
+            assert_eq!(term.number(), number);
             assert!(term.lease().held());
             assert!(!old.held());
         })
@@ -381,8 +540,9 @@ fn a_leader_whose_truncate_gets_no_answer_does_not_repeat_its_checkpoint() {
             let mut a = journal.election("a");
             let mut term = a.lead().await.expect("nobody else leads");
             let time = journal.ctx.time();
-            let lost = time.timeout(Duration::from_secs(60), term.lost()).await;
-            assert!(lost.is_err(), "the renewals land");
+            let lost = select(Box::pin(term.lost()), Box::pin(journal.grows()));
+            let lost = time.timeout(Duration::from_secs(60), lost).await;
+            assert!(lost.is_err(), "the reads and the registers answer");
             let begins = journal.count(|record| matches!(record, Record::Begin { .. }));
             let records = journal.count(|_| true);
             assert!(begins >= 2, "{begins} checkpoints");
@@ -399,7 +559,11 @@ fn a_join_that_lands_after_its_candidate_left_holds_the_turn_for_a_timeout() {
         Box::pin(async move {
             let candidate = CandidateId(7);
             let data = b"gone".to_vec();
-            journal.command(Command::Join { candidate, data }).await;
+            journal.command(&Command::Join {
+                candidate,
+                sent: 0,
+                data,
+            });
             let start = journal.ctx.time().now();
             let mut b = journal.election("b");
             b.lead().await.expect("the journal answers");
@@ -415,11 +579,11 @@ fn a_join_that_lands_after_its_candidate_left_holds_the_turn_for_a_timeout() {
 
 /// Ends the only session of the journal of `term`, as a candidate whose clock
 /// runs fast does it.
-fn expire(term: &Term<'_, SimProviders, TestJournal>) -> (CandidateId, Command) {
+fn expire(term: &Term<'_, SimProviders, TestJournal, TestJournal>) -> (CandidateId, Command) {
     let state = term.election().state().expect("a leader knows the state");
     let (session, row) = state.sessions().next().expect("the session of the leader");
-    let last = row.last;
-    (row.candidate, Command::Expire { session, last })
+    let by = CandidateId(0);
+    (row.candidate, Command::Expire { session, by })
 }
 
 /// The work of the first term can still run and ask its lease.
@@ -444,7 +608,7 @@ fn no_lease_of_a_session_outlives_its_end_by_another() {
             let mut a = journal.election("a");
             let old = a.lead().await.expect("nobody else leads").lease();
             let mut term = a.lead().await.expect("the turn is still here");
-            journal.command(expire(&term).1).await;
+            journal.command(&expire(&term).1);
             assert_eq!(term.lost().await, Ok(Lost::Ended));
             assert!(!old.held());
         })
@@ -460,9 +624,13 @@ fn a_resignation_gives_up_a_session_that_an_older_join_opened() {
             let mut a = journal.election("a");
             let term = a.lead().await.expect("nobody else leads");
             let (candidate, expire) = expire(&term);
-            journal.command(expire).await;
+            journal.command(&expire);
             let data = b"a".to_vec();
-            journal.command(Command::Join { candidate, data }).await;
+            journal.command(&Command::Join {
+                candidate,
+                sent: 0,
+                data,
+            });
             term.resign().await.expect("the journal answers");
             assert_eq!(journal.leader().await, None);
         })
@@ -477,40 +645,40 @@ fn a_resignation_reads_the_journal_while_a_join_has_no_answer() {
             let mut a = journal.election("a");
             journal.set(Mode::ReadOnly);
             let time = journal.ctx.time();
-            let led = time.timeout(config().poll / 2, a.lead()).await;
+            let led = time.timeout(JOINS, a.lead()).await;
             assert!(led.is_err(), "the join got no answer");
             journal.set(Mode::Well);
             let term = a.lead().await.expect("nobody else leads");
             let (candidate, expire) = expire(&term);
-            journal.command(expire).await;
+            journal.command(&expire);
             assert_eq!(a.leader().await, Ok(None));
             // Now the first join lands.
             let data = b"a".to_vec();
-            journal.command(Command::Join { candidate, data }).await;
+            journal.command(&Command::Join {
+                candidate,
+                sent: 0,
+                data,
+            });
             a.resign().await.expect("the journal answers");
             assert_eq!(journal.leader().await, None);
         })
     });
 }
 
-/// A round that writes a renewal and a checkpoint of three records starts
-/// late in the lease. It takes longer than what is left then, and less than a
-/// whole lease.
+/// The journal grows so fast that each round writes a checkpoint of three
+/// records. The next round starts late in the lease, and takes longer than what
+/// is left then.
 #[test]
 fn a_slow_leader_ends_its_checkpoints() {
     run(|journal| {
         Box::pin(async move {
-            let heartbeat = Duration::from_millis(2_500);
-            let slow = Config {
-                heartbeat,
-                ..config()
-            };
-            let mut a = journal.election_with("a", slow);
+            let mut a = journal.election("a");
             let mut term = a.lead().await.expect("nobody else leads");
-            journal.set(Mode::Slow(slow.lease / 8));
+            journal.set(Mode::Slow(config().lease / 4));
             let time = journal.ctx.time();
-            let lost = time.timeout(Duration::from_secs(300), term.lost()).await;
-            assert!(lost.is_err(), "the renewals land");
+            let lost = select(Box::pin(term.lost()), Box::pin(journal.grows()));
+            let lost = time.timeout(Duration::from_secs(300), lost).await;
+            assert!(lost.is_err(), "the reads and the registers answer");
             let begins = journal.count(|record| matches!(record, Record::Begin { .. }));
             let ends = journal.count(|record| matches!(record, Record::End { .. }));
             assert!(begins >= 2, "{begins} checkpoints");
@@ -531,13 +699,9 @@ fn a_candidate_inside_a_checkpoint_opens_no_session() {
                 ..Tunables::DEFAULT
             };
             let mut a = journal.election_with("a", Config { member, ..config() });
-            let term = a.lead().await.expect("nobody else leads");
-            let expire = expire(&term).1;
+            a.lead().await.expect("nobody else leads");
             // A record that does nothing puts the floor past the fold of `a`.
-            let Command::Expire { session, .. } = expire else {
-                unreachable!("{expire:?}");
-            };
-            journal.command(Command::Renew { session, number: 0 }).await;
+            journal.nothing();
             let many = WriterMode::Multi;
             let mut other = Member::new(journal.clone(), many, State::default(), member);
             other.checkpoint().await.expect("nobody else writes");
@@ -558,85 +722,50 @@ fn a_candidate_inside_a_checkpoint_opens_no_session() {
 }
 
 #[test]
-fn a_config_leaves_time_for_the_renewals() {
+fn a_config_leaves_time_for_the_calls() {
     let valid = config();
     assert!(valid.valid() && Config::DEFAULT.valid());
-    // A leader renews once in this time, at worst.
-    let heartbeat = valid.lease.saturating_sub(2 * valid.poll);
-    assert!(!Config { heartbeat, ..valid }.valid());
-    // A candidate that waits renews at half of the lease.
-    let poll = Duration::from_millis(1_850);
-    let heartbeat = Duration::from_millis(100);
-    let timeout = valid.lease + Duration::from_millis(100);
-    let slow = Config {
-        poll,
-        heartbeat,
-        timeout,
-        ..valid
-    };
-    assert!(!slow.valid());
-    assert!(
-        Config {
-            timeout: 2 * valid.lease,
-            ..slow
-        }
-        .valid()
-    );
+    // Two calls start this far from each other, at worst.
+    let poll = valid.lease / 2;
+    assert!(!Config { poll, ..valid }.valid());
+    let timeout = valid.lease;
+    assert!(!Config { timeout, ..valid }.valid());
 }
 
-/// The lease follows the call timeout of the journal: a longer one needs a
+/// The lease follows the call timeout of the cell: a longer one needs a
 /// longer lease.
 #[test]
-fn the_default_lease_outlives_the_calls_of_the_journal() {
+fn the_default_lease_outlives_the_calls_of_the_cell() {
     let config = Config::DEFAULT;
     let call = paros_journal::config::Tunables::DEFAULT.call_timeout;
     assert!(config.outlives(call));
-    assert!(!config.outlives(call + Duration::from_millis(1)));
-    let lease = config.lease.mul_f64(0.999);
+    let lease = Config::lease_for(config.poll, call);
+    assert!(Config { lease, ..config }.outlives(call));
+    let lease = lease.mul_f64(0.999);
     assert!(!Config { lease, ..config }.outlives(call));
-    // A heartbeat above the calls of one renewal moves the next one.
-    let heartbeat = call * 3 / 2 + Duration::from_millis(1);
-    assert!(
-        !Config {
-            heartbeat,
-            ..config
-        }
-        .outlives(call)
-    );
 }
 
-/// Every call is slow, and each second renewal has no answer. A leader keeps
-/// its term for as long as it renews with the lease of the rule. It loses it
-/// with a lease that is a little shorter, which leaves less than the pauses take.
+/// Every call is slow, and each second one has no answer. A leader keeps
+/// its term with the lease of the rule. It loses it with a lease that is a
+/// little shorter, which leaves less than the pauses take.
 #[test]
-fn a_term_outlives_slow_calls_and_a_renewal_with_no_answer() {
+fn a_term_outlives_slow_calls_and_a_call_with_no_answer() {
     run(|journal| {
         Box::pin(async move {
             let call = Duration::from_secs(1);
-            let Config {
-                poll, heartbeat, ..
-            } = config();
+            let Config { poll, .. } = config();
+            let rule = Config::lease_for(poll, call);
+            let short = rule.checked_sub(3 * poll).expect("four times `poll`");
             let time = journal.ctx.time().clone();
-            for (heartbeat, lease, keeps) in [
-                (heartbeat, Config::lease_for(poll, heartbeat, call), true),
-                (2 * call, Config::lease_for(poll, 2 * call, call), true),
-                (
-                    heartbeat,
-                    Config::lease_for(poll, heartbeat, call)
-                        .checked_sub(3 * poll)
-                        .expect("the rule has four times `poll`"),
-                    false,
-                ),
-            ] {
+            for (lease, keeps) in [(rule, true), (short, false)] {
                 let slow = Config {
-                    heartbeat,
                     lease,
                     timeout: 2 * lease,
-                    checkpoint_every: 1_000,
                     ..config()
                 };
                 let mut a = journal.election_with("a", slow);
                 let mut term = a.lead().await.expect("nobody else leads");
+                journal.line(Line::Crawls(call));
                 journal.set(Mode::Crawls(call));
                 let lost = time.timeout(Duration::from_secs(300), term.lost()).await;
                 if keeps {
@@ -645,6 +774,7 @@ fn a_term_outlives_slow_calls_and_a_renewal_with_no_answer() {
                     let silent = matches!(lost, Ok(Ok(Lost::Silent)));
                     assert!(silent, "a lease of {lease:?}: {lost:?}");
                 }
+                journal.line(Line::Well);
                 journal.set(Mode::Well);
                 term.resign().await.expect("the journal answers");
             }
@@ -654,7 +784,7 @@ fn a_term_outlives_slow_calls_and_a_renewal_with_no_answer() {
 
 /// Nobody polled the first term to its end: `lead` alone sees the old lease.
 #[test]
-fn the_lease_of_a_dropped_term_stays_over_when_the_same_term_comes_back() {
+fn the_lease_of_a_dropped_term_stays_over_when_the_candidate_leads_again() {
     run(|journal| {
         Box::pin(async move {
             let mut a = journal.election("a");
@@ -668,27 +798,22 @@ fn the_lease_of_a_dropped_term_stays_over_when_the_same_term_comes_back() {
     });
 }
 
-/// A renewal landed, and the program dropped the term before its answer came.
+/// The registers answered for longer than the reads, so the session is still
+/// open, and a new read shows the turn.
 #[test]
 fn a_question_does_not_renew_the_lease_of_a_dropped_term() {
     run(|journal| {
         Box::pin(async move {
-            let heartbeat = config().lease / 2;
-            let mut a = journal.election_with(
-                "a",
-                Config {
-                    heartbeat,
-                    ..config()
-                },
-            );
+            let lease = config().lease;
+            let mut a = journal.election("a");
             let mut term = a.lead().await.expect("nobody else leads");
             let old = term.lease();
-            journal.set(Mode::Slow(config().lease));
+            journal.set(Mode::Reads(0));
             let time = journal.ctx.time();
-            let lost = time.timeout(config().lease * 3 / 4, term.lost()).await;
-            assert!(lost.is_err(), "the answer of the renewal is on its way");
+            let lost = time.timeout(lease / 2, term.lost()).await;
+            assert!(lost.is_err(), "half of the lease is left");
             journal.set(Mode::Well);
-            journal.sleep(config().lease / 4 + DRIFT).await;
+            journal.sleep(lease / 2 + DRIFT).await;
             assert!(!old.held());
             let leader = a.leader().await.expect("the journal answers");
             assert!(leader.is_some(), "the session is still open");
@@ -704,6 +829,8 @@ fn a_term_that_ends_with_an_error_has_no_lease() {
             let mut a = journal.election("a");
             let mut term = a.lead().await.expect("nobody else leads");
             let lease = term.lease();
+            // Its next round writes a checkpoint.
+            (0..config().checkpoint_every).for_each(|_| journal.nothing());
             journal.set(Mode::Refuses);
             assert!(matches!(term.lost().await, Err(Error::Journal(_))));
             assert!(!lease.held());
@@ -723,12 +850,16 @@ fn a_second_resignation_looks_again_for_a_join_with_no_answer() {
             term.resign().await.expect("the journal answers");
             journal.set(Mode::ReadOnly);
             let time = journal.ctx.time();
-            let led = time.timeout(config().poll / 2, a.lead()).await;
+            let led = time.timeout(JOINS, a.lead()).await;
             assert!(led.is_err(), "the join got no answer");
             journal.set(Mode::Well);
             a.resign().await.expect("the journal answers");
             let data = b"a".to_vec();
-            journal.command(Command::Join { candidate, data }).await;
+            journal.command(&Command::Join {
+                candidate,
+                sent: 0,
+                data,
+            });
             assert_eq!(journal.leader().await.as_deref(), Some("a"));
             a.resign().await.expect("the journal answers");
             assert_eq!(journal.leader().await, None);
@@ -778,34 +909,33 @@ fn a_candidate_that_cannot_read_joins_once() {
     });
 }
 
-/// Its writes land, and would keep the turn that it cannot use.
+/// Its beats would keep the turn that it cannot use.
 #[test]
-fn a_candidate_that_cannot_read_stops_its_renewals() {
+fn a_candidate_that_cannot_read_stops_its_beats() {
     run(|journal| {
         Box::pin(async move {
             let lease = config().lease;
             let mut a = journal.election("a");
             a.lead().await.expect("nobody else leads");
             let time = journal.ctx.time();
-            let renewals = || journal.commands(|c| matches!(c, Command::Renew { .. }));
-            let before = renewals();
+            let before = journal.beats();
             journal.set(Mode::Reads(0));
             let led = time.timeout(lease + config().poll, a.lead()).await;
             assert!(led.is_err(), "nothing shows the turn");
-            let stopped = renewals();
+            let stopped = journal.beats();
             assert!(stopped > before, "one read that fails is no reason to stop");
             let led = time.timeout(2 * lease, a.lead()).await;
             assert!(led.is_err(), "nothing shows the turn");
-            assert_eq!(renewals(), stopped);
+            assert_eq!(journal.beats(), stopped);
             journal.set(Mode::Well);
             a.lead().await.expect("the journal answers");
         })
     });
 }
 
-/// The turn comes to a candidate just before its next renewal.
+/// The turn comes to a candidate that the registers did not answer for a while.
 #[test]
-fn a_candidate_with_little_lease_left_renews_before_it_leads() {
+fn a_candidate_with_little_lease_left_waits_for_a_beat_before_it_leads() {
     run(|journal| {
         Box::pin(async move {
             let lease = config().lease;
@@ -813,56 +943,40 @@ fn a_candidate_with_little_lease_left_renews_before_it_leads() {
             let expire = expire(&a.lead().await.expect("nobody else leads")).1;
             let mut b = journal.election("b");
             let time = journal.ctx.time();
-            let led = time.timeout(lease * 3 / 8, b.lead()).await;
+            let led = time.timeout(lease / 4, b.lead()).await;
             assert!(led.is_err(), "a leads");
-            journal.command(expire).await;
-            journal.set(Mode::ReadOnly);
-            journal.sleep(lease / 4).await;
+            journal.command(&expire);
+            journal.line(Line::Cut);
+            journal.sleep(lease * 5 / 8).await;
             let led = time.timeout(lease / 8, b.lead()).await;
             assert!(led.is_err(), "b has the turn, and little of its lease");
-            journal.set(Mode::Well);
-            let term = b.lead().await.expect("the journal answers");
+            journal.line(Line::Well);
+            let term = b.lead().await.expect("the registers answer");
+            assert_eq!(journal.joins(), 2, "its session did not lapse");
             assert!(term.lease().left() >= lease / 2);
         })
     });
 }
 
-/// The turn comes to a candidate on a journal in `mode`. It leads after
-/// `most` renewals, with less than half of its lease left.
-async fn leads_on_a_slow_journal(journal: TestJournal, mode: Mode, most: usize) {
-    let lease = config().lease;
-    let mut a = journal.election("a");
-    let expire = expire(&a.lead().await.expect("nobody else leads")).1;
-    let mut b = journal.election("b");
-    let time = journal.ctx.time();
-    let led = time.timeout(lease / 8, b.lead()).await;
-    assert!(led.is_err(), "a leads");
-    journal.command(expire).await;
-    let renewals = || journal.commands(|c| matches!(c, Command::Renew { .. }));
-    let before = renewals();
-    journal.set(mode);
-    let led = time.timeout(2 * lease, b.lead()).await;
-    let term = led.expect("a slow journal is no reason to wait for ever");
-    assert_eq!(renewals() - before, most);
-    let left = term.expect("the journal answers").lease().left();
-    assert!(!left.is_zero() && left < lease / 2, "{left:?}");
-}
-
+/// Each read takes more than half of the lease, so no lease is ever fresh.
 #[test]
-fn a_candidate_on_a_slow_journal_leads_after_one_renewal() {
+fn a_candidate_on_a_slow_journal_leads() {
     run(|journal| {
-        let slow = Mode::Slow(config().lease * 5 / 8);
-        Box::pin(leads_on_a_slow_journal(journal, slow, 1))
-    });
-}
-
-/// Only the read of the next round shows that the renewal landed, and that
-/// round sends another one.
-#[test]
-fn a_renewal_that_a_later_round_shows_is_enough_to_lead() {
-    run(|journal| {
-        let slow = Mode::SlowAndLost(config().lease * 7 / 16);
-        Box::pin(leads_on_a_slow_journal(journal, slow, 2))
+        Box::pin(async move {
+            let lease = config().lease;
+            let mut a = journal.election("a");
+            let expire = expire(&a.lead().await.expect("nobody else leads")).1;
+            let mut b = journal.election("b");
+            let time = journal.ctx.time();
+            let led = time.timeout(lease / 8, b.lead()).await;
+            assert!(led.is_err(), "a leads");
+            journal.command(&expire);
+            journal.set(Mode::SlowReads(lease * 5 / 8));
+            let led = time.timeout(2 * lease, b.lead()).await;
+            let term = led.expect("a slow journal is no reason to wait for ever");
+            let left = term.expect("the journal answers").lease().left();
+            assert!(!left.is_zero() && left < lease / 2, "{left:?}");
+        })
     });
 }
 
@@ -881,28 +995,6 @@ fn a_candidate_that_repeats_a_short_call_leads_on_a_slow_journal() {
                 leads |= led.is_ok();
             }
             assert!(leads, "nobody else is there");
-        })
-    });
-}
-
-/// Only the leader needs a fresh lease.
-#[test]
-fn a_candidate_that_waits_renews_less_often_than_the_leader() {
-    run(|journal| {
-        Box::pin(async move {
-            let mut a = journal.election("a");
-            a.lead().await.expect("nobody else leads");
-            let mut b = journal.election("b");
-            let time = journal.ctx.time();
-            let led = time.timeout(config().poll / 2, b.lead()).await;
-            assert!(led.is_err(), "a leads");
-            assert_eq!(journal.joins(), 2);
-            let renewals = || journal.commands(|c| matches!(c, Command::Renew { .. }));
-            let before = renewals();
-            let led = time.timeout(config().lease, b.lead()).await;
-            assert!(led.is_err(), "a leads");
-            let renewed = renewals() - before;
-            assert!((1..=2).contains(&renewed), "{renewed} renewals in a lease");
         })
     });
 }
@@ -951,31 +1043,178 @@ fn a_program_hears_of_each_leader_on_a_slow_journal() {
 }
 
 #[test]
-fn a_lease_names_the_last_renewal_that_landed() {
+fn a_lease_names_the_earlier_of_the_last_read_and_the_last_beat() {
     run(|journal| {
         Box::pin(async move {
             let mut a = journal.election("a");
             let mut term = a.lead().await.expect("nobody else leads");
             let lease = term.lease();
             let time = journal.ctx.time().clone();
+            let some = Duration::from_secs(1);
             let won = time.timer();
             assert!(lease.sent() <= won);
-            assert!(
-                time.timeout(Duration::from_secs(1), term.lost())
-                    .await
-                    .is_err()
-            );
-            assert!(lease.sent() > won, "a renewal landed");
-            // Renewals that do not land say nothing.
-            journal.set(Mode::ReadOnly);
-            let last = lease.sent();
-            assert!(
-                time.timeout(Duration::from_secs(1), term.lost())
-                    .await
-                    .is_err()
-            );
-            assert_eq!(lease.sent(), last);
+            assert!(time.timeout(some, term.lost()).await.is_err());
+            assert!(lease.sent() > won, "a read and a beat came later");
+            // A read says nothing without the beats, and a beat nothing without a read.
+            for (mode, line) in [(Mode::Well, Line::Cut), (Mode::Reads(0), Line::Well)] {
+                journal.set(mode);
+                journal.line(line);
+                let last = time.timer();
+                assert!(time.timeout(some, term.lost()).await.is_err());
+                assert!(lease.sent() <= last);
+                assert!(lease.held());
+                journal.set(Mode::Well);
+                journal.line(Line::Well);
+                assert!(time.timeout(some, term.lost()).await.is_err());
+                assert!(lease.sent() > last);
+            }
             assert!(lease.held());
+        })
+    });
+}
+
+/// Six registers, and three of them go, one after the other. Each time that one more
+/// loss would stop the election, the leader names a smaller set, in a new term.
+#[test]
+fn an_election_lives_through_three_lost_registers_of_six() {
+    run(|journal| {
+        Box::pin(async move {
+            {
+                let mut inner = journal.lock();
+                inner.registers = (1..=6).map(Register::new).collect();
+                inner.calls = vec![0; 6];
+            }
+            let mut a = journal.election("a");
+            let mut number = a.lead().await.expect("nobody else leads").number();
+            for (lost, set) in [
+                (5, None),
+                (4, Some(vec![0, 1, 2, 3])),
+                (3, Some(vec![0, 1, 2])),
+            ] {
+                journal.lock().gone.insert(lost);
+                let mut term = a.lead().await.expect("a majority answers");
+                let time = journal.ctx.time();
+                let ended = time.timeout(3 * config().timeout, term.lost()).await;
+                assert_eq!(ended.is_err(), set.is_none(), "after the loss of {lost}");
+                if set.is_some() {
+                    assert!(!term.lease().held());
+                    let next = a.lead().await.expect("the new set answers").number();
+                    assert!(next > number);
+                    number = next;
+                }
+                let registers = a.state().expect("a state").registers();
+                assert_eq!(registers.map(|set| set.places().collect::<Vec<_>>()), set);
+            }
+        })
+    });
+}
+
+/// A candidate hears a register that is back while another one leads. When it gets the
+/// turn, it still waits for four timeouts before it takes that register in.
+#[test]
+fn a_new_leader_waits_before_it_takes_a_register_in() {
+    run(|journal| {
+        Box::pin(async move {
+            {
+                let mut inner = journal.lock();
+                inner.registers = (1..=4).map(Register::new).collect();
+                inner.calls = vec![0; 4];
+                inner.gone.insert(3);
+            }
+            let (mut a, mut b) = (journal.election("a"), journal.election("b"));
+            let time = journal.ctx.time();
+            let mut term = a.lead().await.expect("a majority answers");
+            assert_eq!(term.lost().await, Ok(Lost::Ended));
+            let mut term = a.lead().await.expect("the new set answers");
+            journal.lock().gone.clear();
+            let long = 3 * config().timeout;
+            let first = async move {
+                assert!(time.timeout(long, term.lost()).await.is_err());
+                term.resign().await.expect("the journal answers");
+            };
+            let (mut term, ()) = join(async { b.lead().await.expect("a resigned") }, first).await;
+            assert!(time.timeout(long, term.lost()).await.is_err());
+            let ended = time.timeout(2 * config().timeout, term.lost()).await;
+            assert!(ended.is_ok(), "the register is back for four timeouts");
+            b.lead().await.expect("the new set answers");
+            let set = b.state().expect("a state").registers().cloned();
+            let set = set.expect("a set is in force");
+            assert_eq!(set.places().collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+        })
+    });
+}
+
+/// The leader stops before its record is on its way, and with no answer it gives the
+/// session up.
+#[test]
+fn a_new_set_with_no_answer_leaves_no_leader_behind() {
+    run(|journal| {
+        Box::pin(async move {
+            {
+                let mut inner = journal.lock();
+                inner.registers = (1..=4).map(Register::new).collect();
+                inner.calls = vec![0; 4];
+            }
+            let mut a = journal.election("a");
+            let mut term = a.lead().await.expect("nobody else leads");
+            let lease = term.lease();
+            journal.lock().gone.insert(1);
+            journal.set(Mode::ReadOnly);
+            assert_eq!(term.lost().await, Ok(Lost::Silent));
+            assert!(!lease.held());
+            journal.set(Mode::Well);
+            let next = a.lead().await.expect("the journal answers").number();
+            assert!(next.0 > Seq(0) && !lease.held());
+        })
+    });
+}
+
+/// Somebody sends the highest beat in the name of the leader. The others cannot see
+/// its session die any more, so the leader takes a new one.
+#[test]
+fn a_beat_with_the_highest_number_ends_the_session_of_its_candidate() {
+    run(|journal| {
+        Box::pin(async move {
+            let mut a = journal.election("a");
+            let mut term = a.lead().await.expect("nobody else leads");
+            let number = term.number();
+            let state = term.election().state().expect("a leader knows the state");
+            let (session, _) = state.sessions().next().expect("its own session");
+            let forged = BeatRequest {
+                cell: CELL.0,
+                beat: Some(SessionBeat {
+                    session: session.0.0,
+                    number: u64::MAX,
+                }),
+                ..BeatRequest::default()
+            };
+            for register in &mut journal.lock().registers {
+                register.answer(Some(CELL), &forged);
+            }
+            assert_eq!(term.lost().await, Ok(Lost::Silent));
+            assert!(a.lead().await.expect("a new session").number() > number);
+        })
+    });
+}
+
+/// The answer of the join is lost, and the candidate finds its session much later. The
+/// others saw it silent since the join, so it leads no longer than from there.
+#[test]
+fn a_session_of_a_join_with_no_answer_gives_no_lease_from_the_read() {
+    run(|journal| {
+        Box::pin(async move {
+            let mut a = journal.election("a");
+            journal.set(Mode::Slow(Duration::from_mins(1)));
+            let time = journal.ctx.time();
+            let led = time.timeout(Duration::from_millis(500), a.lead()).await;
+            assert!(led.is_err(), "the answer of the join is on its way");
+            assert_eq!(journal.joins(), 1);
+            journal.sleep(config().lease).await;
+            journal.set(Mode::ReadOnly);
+            let led = time.timeout(config().lease / 2, a.lead()).await;
+            assert!(led.is_err(), "its session is over");
+            journal.set(Mode::Well);
+            assert!(a.lead().await.expect("a new session").number().0 > Seq(0));
         })
     });
 }

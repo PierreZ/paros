@@ -11,9 +11,11 @@
 //! - **learns**: a leader whose turn went to a higher term stops to believe
 //!   that it leads at most one lease later, also when it is cut from the
 //!   journal or frozen.
-//! - **patient**: a candidate ends the session of another one only when no
-//!   record of that session came for the timeout.
-//! - **reads**: a candidate renews its session only while the journal answers
+//! - **alone**: two candidates never believe at once that they lead, unless the
+//!   nemesis ended the session of the first one.
+//! - **patient**: a candidate ends the session of another one only when no beat
+//!   of it counted for the timeout.
+//! - **reads**: a candidate sends beats of its session only while the journal answers
 //!   its reads: no later than one lease after the last answer.
 //! - **contract**: no call ends in a way that its contract excludes.
 //! - **stays**: after the faults stop, one live candidate leads, believes it,
@@ -28,8 +30,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::event::{Act, Event, Life, Turn};
-use crate::truth::Truth;
+use crate::event::{Act, Event, Life, NEMESIS, Turn};
+use crate::truth::{Session, Truth};
 
 /// What a judge reads.
 #[derive(Clone, Copy)]
@@ -46,11 +48,12 @@ pub struct Run<'a> {
 type Judge = fn(Run<'_>) -> Result<(), String>;
 
 /// Every judge, with its name.
-pub const ALL: [(&str, Judge); 9] = [
+pub const ALL: [(&str, Judge); 10] = [
     ("agreement", agreement),
     ("truth", truth),
     ("terms", terms),
     ("learns", learns),
+    ("alone", alone),
     ("patient", patient),
     ("reads", reads),
     ("contract", contract),
@@ -208,6 +211,7 @@ fn election(events: &[Event]) -> Result<(u64, u64, u64, usize), String> {
                 lease,
                 timeout,
                 checkpoint_every,
+                ..
             } => Some((*lease, *timeout, *checkpoint_every, *count)),
             _ => None,
         })
@@ -252,33 +256,112 @@ fn fastest(time: u64) -> u64 {
     (time * 20 / 21).saturating_sub(DRIFT)
 }
 
-fn patient(run: Run<'_>) -> Result<(), String> {
-    let (_, timeout, ..) = election(run.events)?;
-    let forged: BTreeSet<(u64, u64)> = run
-        .events
+/// Did the nemesis end the session that had `turn`?
+fn was_forged(run: Run<'_>, truth: &Truth, turn: Turn) -> bool {
+    let (term, life) = turn;
+    let held = truth
+        .sessions
         .iter()
-        .filter_map(|event| match event {
-            Event::Forged { session, last } => Some((*session, *last)),
+        .find(|one| one.life == life && one.join <= term && one.end.is_none_or(|end| end > term));
+    let end = held.and_then(|one| one.end);
+    let act = end.and_then(|end| run.records.get(&end));
+    matches!(act, Some(Act::Expire { by: NEMESIS, .. }))
+}
+
+fn alone(run: Run<'_>) -> Result<(), String> {
+    let truth = Truth::of(run.records)?;
+    // The highest term whose leader believed that it leads.
+    let mut highest: Option<Turn> = None;
+    for event in run.events {
+        let Event::Believes { at, turn } = event else {
+            continue;
+        };
+        if let Some(later) = highest
+            && later.0 > turn.0
+            && !was_forged(run, &truth, *turn)
+        {
+            return Err(format!(
+                "candidate {} believes in term {} at {at} ms, after candidate {} led in term {}",
+                turn.1, turn.0, later.1, later.0
+            ));
+        }
+        highest = highest.max(Some(*turn));
+    }
+    Ok(())
+}
+
+/// When the last beat of `session` that counted was sent: a majority of the
+/// registers in force each answered a beat that was sent then or later. A candidate
+/// sends no beat after a lapse, so an answer counts only when a later beat followed it.
+fn counted(events: &[Event], session: &Session) -> Result<Option<u64>, String> {
+    let registers = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Election { registers, .. } => Some(*registers),
             _ => None,
         })
+        .ok_or("the run names no election")?;
+    let join = session.join;
+    let last = events
+        .iter()
+        .rposition(|event| matches!(event, Event::Beats { session: of, .. } if *of == join));
+    let set = session.set;
+    let is_in_force = |place: usize| set.is_none_or(|set| set >> place & 1 == 1);
+    let mut answered: BTreeMap<usize, Option<u64>> = (0..registers)
+        .filter(|place| is_in_force(*place))
+        .map(|place| (place, None))
         .collect();
+    for event in &events[..last.unwrap_or(0)] {
+        if let Event::Answered {
+            session: of,
+            register,
+            sent,
+            ..
+        } = event
+            && *of == join
+        {
+            if *register >= registers {
+                return Err(format!("there is no register {register}"));
+            }
+            // One that is out of the set counts for nothing.
+            if let Some(newest) = answered.get_mut(register) {
+                *newest = (*newest).max(Some(*sent));
+            }
+        }
+    }
+    let mut answered: Vec<_> = answered.into_values().collect();
+    answered.sort_unstable();
+    // Below the sent times of a majority.
+    let highest = answered
+        .len()
+        .checked_sub(1)
+        .ok_or("no register is in force")?;
+    Ok(answered[highest / 2])
+}
+
+fn patient(run: Run<'_>) -> Result<(), String> {
+    let (_, timeout, ..) = election(run.events)?;
     let truth = Truth::of(run.records)?;
-    for end in truth.sessions.iter().filter_map(|one| one.end) {
-        let Some(Act::Expire { session, last }) = run.records.get(&end) else {
+    for session in &truth.sessions {
+        let (join, Some(end)) = (session.join, session.end) else {
             continue;
         };
-        if forged.contains(&(*session, *last)) {
+        let Some(Act::Expire { by, .. }) = run.records.get(&end) else {
+            continue;
+        };
+        if *by == NEMESIS {
             continue;
         }
-        let (Some(from), Some(to)) = (run.seen.get(last), run.seen.get(&end)) else {
-            return Err(format!("nobody saw the records {last} and {end}"));
+        let (Some(joined), Some(to)) = (run.seen.get(&join), run.seen.get(&end)) else {
+            return Err(format!("nobody saw the records {join} and {end}"));
         };
-        // The writer saw `last` when it was first seen, or later.
-        let silent = to.saturating_sub(*from);
+        // The writer knew the session when its join was first seen, or later.
+        let from = counted(run.events, session)?.map_or(*joined, |sent| sent.max(*joined));
+        let silent = to.saturating_sub(from);
         if silent < fastest(timeout) {
             return Err(format!(
-                "a candidate ended session {session} {silent} ms after its last record, before \
-                 the timeout of {timeout} ms"
+                "a candidate ended session {join} {silent} ms after its last beat that counted, \
+                 before the timeout of {timeout} ms"
             ));
         }
     }
@@ -288,11 +371,13 @@ fn patient(run: Run<'_>) -> Result<(), String> {
 fn reads(run: Run<'_>) -> Result<(), String> {
     let (lease, ..) = election(run.events)?;
     for event in run.events {
-        if let Event::Renews { at, member, read } = event
+        if let Event::Beats {
+            at, member, read, ..
+        } = event
             && read.is_none_or(|read| *at > read + slowest(lease))
         {
             return Err(format!(
-                "member {member} renews at {at} ms, and its last read that got an answer was at \
+                "member {member} sends a beat at {at} ms, and its last read that got an answer was at \
                  {read:?} ms, more than a lease of {lease} ms before"
             ));
         }

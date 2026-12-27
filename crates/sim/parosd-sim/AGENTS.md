@@ -30,6 +30,8 @@ recorders and the judges of journal-sim, and the truth of election-sim.
   truncates with no answer and the reads that fail, and holds planted breaks.
   `src/reigns.rs` → `Reigns`: every record of the two journals that somebody
   read, the state of the cell folded from them, and the judge "reign".
+- `src/beats.rs` → `Beats`, between a candidate and the registers of the election: it
+  tells `Reigns` of each beat that a register took.
 - `src/terms.rs` → the judge "tries": how a controller tries to serve in one term.
 - `src/shape.rs` → the judges "shape" and "whole again": where the cell books the
   tasks of a journal, and whether its replicas and the ones with no store run.

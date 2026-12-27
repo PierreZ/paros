@@ -1,7 +1,7 @@
 //! Three machines elect a leader on one journal, under moonpool-sim.
 //!
-//! Each machine runs a node and a matchmaker of the journal, and one
-//! candidate. The journal has many writers, so each candidate writes to it.
+//! Each machine runs a node and a matchmaker of the journal, a register in
+//! memory for the beats of the candidates, and one candidate. The journal has many writers, so each candidate writes to it.
 //! A candidate waits for its turn, leads for five seconds and leaves: two of
 //! them resign, and the next one leads at once. The other one stops without a
 //! word, and the next one leads after the timeout. A program on a fourth
@@ -15,13 +15,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::future::{self, Either};
-use moonpool_rpc::{RpcConfig, RpcDriver};
+use moonpool_rpc::{AccessClass, RpcConfig, RpcDriver, RpcHandle};
 use moonpool_sim::{
-    Process, SimContext, SimProviders, SimulationBuilder, SimulationError, SimulationResult,
-    TimeProvider, Workload,
+    Process, RandomProvider, SimContext, SimProviders, SimulationBuilder, SimulationError,
+    SimulationResult, TimeProvider, Workload,
 };
-use paros_client::election::{Config, Error};
-use paros_client::{Election, JournalHandle, JournalId, JournalReceiver};
+use paros_client::election::register::Register;
+use paros_client::election::{Config, Error, RpcRegisters};
+use paros_client::{CellId, Election, JournalHandle, JournalId, JournalReceiver};
 use paros_consensus::NodeId;
 use paros_consensus::membership::MatchmakerId;
 use paros_journal::config::JournalConfig;
@@ -33,7 +34,9 @@ use paros_journal_moonpool::{
     Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, address,
     rpc_config,
 };
+use paros_protocol::{Beat, REGISTER};
 
+const CELL: CellId = CellId(1);
 const JOURNAL: JournalId = JournalId(1);
 
 /// How long each leader leads.
@@ -66,13 +69,36 @@ fn journal() -> JournalConfig {
 async fn listen(
     ctx: &SimContext,
     me: SocketAddr,
-) -> SimulationResult<(RpcDriver<SimProviders>, JournalRpc<SimProviders>)> {
+) -> SimulationResult<(
+    RpcDriver<SimProviders>,
+    RpcHandle<SimProviders>,
+    JournalRpc<SimProviders>,
+)> {
     let config = rpc_config(&journal(), RpcConfig::default());
     let providers = ctx.providers().clone();
     let listening = RpcDriver::listen(providers, &me.to_string(), config.clone()).await;
     let (driver, rpc) = listening.map_err(failed)?;
     let journals = JournalRpc::register(&rpc, &config).map_err(failed)?;
-    Ok((driver, journals))
+    Ok((driver, rpc, journals))
+}
+
+/// The registers of the election: one on each machine of the journal.
+fn registers(rpc: &RpcHandle<SimProviders>) -> RpcRegisters<SimProviders> {
+    let call = journal().tunables.call_timeout;
+    RpcRegisters::new(rpc.clone(), (CELL, JOURNAL), (1..=3).map(socket), call)
+}
+
+/// The register of this machine. It is new at each start of the machine.
+async fn answer_beats(ctx: &SimContext, rpc: &RpcHandle<SimProviders>) -> SimulationResult<()> {
+    let served = rpc.register_well_known::<Beat>(REGISTER, AccessClass::Public);
+    let (_, mut beats) = served.map_err(failed)?;
+    let mut register = Register::new(ctx.random().random());
+    while let Some(asked) = beats.recv().await {
+        asked
+            .reply
+            .send(&register.answer(Some(CELL), &asked.request));
+    }
+    Err(failed("the network stopped"))
 }
 
 /// A handle on the journal, from the process at `me`. A user of a cell gets
@@ -93,12 +119,14 @@ fn open(
 async fn candidate(
     ctx: &SimContext,
     n: u8,
+    rpc: &RpcHandle<SimProviders>,
     journal: &JournalHandle<SimProviders>,
 ) -> Result<(), Error> {
     let my_address = socket(n).to_string().into_bytes();
     let mut election = Election::new(
         ctx.providers().clone(),
         journal,
+        registers(rpc),
         my_address,
         Config::DEFAULT,
     );
@@ -110,7 +138,7 @@ async fn candidate(
         while ctx.time().now() < end {
             // A leader asks its lease before each step: it can be stopped
             // for a while between two of them.
-            assert!(lease.held(), "`lost` renews the lease beside the work");
+            assert!(lease.held(), "`lost` keeps the lease beside the work");
             let _ = ctx.time().sleep(Duration::from_millis(500)).await;
         }
     };
@@ -145,7 +173,7 @@ impl Process for Machine {
             .find(|n| socket(*n).ip().to_string() == ctx.my_ip())
             .ok_or_else(|| failed("a machine outside the journal"))?;
         let config = journal();
-        let (driver, journals) = listen(ctx, socket(n)).await?;
+        let (driver, rpc, journals) = listen(ctx, socket(n)).await?;
         let (node, matchmaker) = (NodeId(n.into()), MatchmakerId(n.into()));
         let network = |at| journals.network(&config, at).map_err(failed);
         let node_network = network(&config.nodes[&node])?;
@@ -189,7 +217,7 @@ impl Process for Machine {
 
         let (handle, receiver) = open(ctx, &journals, socket(n))?;
         let elect = async {
-            candidate(ctx, n, &handle).await.map_err(failed)?;
+            candidate(ctx, n, &rpc, &handle).await.map_err(failed)?;
             // The tasks of the journal go on after the candidate.
             future::pending::<SimulationResult<()>>().await
         };
@@ -198,6 +226,7 @@ impl Process for Machine {
             error = driver.run() => Err(failed(error)),
             error = receiver.run() => Err(failed(error)),
             _ = tasks => Err(failed("a task of the journal stopped")),
+            ended = answer_beats(ctx, &rpc) => ended,
             ended = elect => ended,
         }
     }
@@ -214,12 +243,12 @@ impl Workload for Observer {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let me: SocketAddr = format!("{}:6000", ctx.my_ip()).parse().map_err(failed)?;
-        let (driver, journals) = listen(ctx, me).await?;
+        let (driver, rpc, journals) = listen(ctx, me).await?;
         let (handle, receiver) = open(ctx, &journals, me)?;
         moonpool_sim::select! {
             error = driver.run() => Err(failed(error)),
             error = receiver.run() => Err(failed(error)),
-            seen = three_leaders(ctx, &handle) => seen.map_err(failed),
+            seen = three_leaders(ctx, &rpc, &handle) => seen.map_err(failed),
         }
     }
 }
@@ -227,10 +256,17 @@ impl Workload for Observer {
 /// Watches the election until three machines led.
 async fn three_leaders(
     ctx: &SimContext,
+    rpc: &RpcHandle<SimProviders>,
     journal: &JournalHandle<SimProviders>,
 ) -> Result<(), Error> {
     let providers = ctx.providers().clone();
-    let mut election = Election::new(providers, journal, Vec::new(), Config::DEFAULT);
+    let mut election = Election::new(
+        providers,
+        journal,
+        registers(rpc),
+        Vec::new(),
+        Config::DEFAULT,
+    );
     let mut seen = Vec::new();
     while seen.len() < 3 {
         let leader = match election.leader().await {

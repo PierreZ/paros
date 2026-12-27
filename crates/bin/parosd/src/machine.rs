@@ -138,7 +138,7 @@ pub struct Settings {
     pub slow_read: Duration,
     /// The times and the sizes of the election of the controller. Every
     /// machine of the cell uses the same ones. Floor of the lease: a term
-    /// outlives the lost answer of one renewal that landed
+    /// outlives one lost answer
     /// ([`election::Config::outlives`]).
     pub election: election::Config,
     /// The times of a reign of the controller.
