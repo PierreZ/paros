@@ -27,6 +27,10 @@ pub type Turn = (u64, Life);
 /// its clock runs fast.
 pub const NEMESIS: u128 = u128::MAX;
 
+/// The name of a leader from before the run: it put a small set of registers in force
+/// ([`crate::workload`]).
+pub const OLD_LEADER: u128 = u128::MAX - 1;
+
 /// What one record of the journal asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -220,6 +224,8 @@ struct Stream {
     callers: u64,
     /// The registers that answer nothing, and until when: `None` for good.
     away: BTreeMap<usize, Option<u64>>,
+    /// The journal starts with a small set of registers in force.
+    is_small: bool,
     /// The highest term that an answer named.
     term: u64,
     /// How often a candidate won the turn.
@@ -397,6 +403,19 @@ impl Registry {
         let stream = self.lock();
         let until = stream.away.get(&register);
         until.is_some_and(|until| until.is_none_or(|until| now < until && !stream.calm))
+    }
+
+    /// The journal starts with a small set of registers in force.
+    pub fn starts_small(&self) {
+        self.lock().is_small = true;
+    }
+
+    /// Did no read show the small set yet with which the journal starts?
+    #[must_use]
+    pub fn hides_a_set(&self) -> bool {
+        let stream = self.lock();
+        let is_shown = |act: &Act| matches!(act, Act::Hand { .. });
+        stream.is_small && !stream.records.values().any(is_shown)
     }
 
     /// Takes `register` away until a time, or for good.

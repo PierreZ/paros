@@ -44,14 +44,7 @@ fn red_with(planted: Break, judge: &str) {
         (Break::NoneComesBack | Break::OneRegister, _)
         | (Break::LongLease, "alone")
         | (Break::NoTruncate, "work") => RARE_SEEDS,
-        (
-            Break::TruncateIntoRun
-            | Break::Mute
-            | Break::NoNewSet
-            | Break::NoEnd
-            | Break::NoTruncate,
-            _,
-        ) => SLOW_SEEDS,
+        (Break::TruncateIntoRun | Break::Mute | Break::NoEnd | Break::NoTruncate, _) => SLOW_SEEDS,
         _ => PLANTED_SEEDS,
     };
     let mut answers = Vec::new();
