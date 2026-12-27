@@ -429,6 +429,21 @@ pub(crate) fn catalog<T: LocalTimeProvider, M: Metrics>(
     }
 }
 
+/// Whether `request` waits for a newer description of its journal than the one that
+/// its caller has, and `cell` has none yet ([`OpenRequest::known`]).
+pub(crate) fn waits_for_news(cell: Option<&Cell>, request: &CatalogRequest) -> bool {
+    let (Some(cell), CatalogRequest::Open(IncomingRequest { request, .. })) = (cell, request)
+    else {
+        return false;
+    };
+    let path = namespace(&request.tenant, &request.namespace);
+    let journal = path.zip(JournalName::new(&request.name));
+    let entry = journal.and_then(|(path, name)| cell.namespace(&path).ok()?.journals.get(&name));
+    let known = request.known.zip(entry);
+    is_for(Some(cell.id()), request)
+        && known.is_some_and(|(known, entry)| entry.booking.version() <= known)
+}
+
 /// Whether `cell`, an old state, is enough to answer `request`: it holds the
 /// journal to open, or the answer can come from an old state. A journal
 /// never goes away, but one that `cell` does not hold may be there now.
@@ -546,7 +561,7 @@ pub fn created(outcome: Result<Done, Refusal>) -> CreateReply {
         Ok(Done::CreatedTenant(new)) => (Status::Done, new.id.0, new.at.0),
         // The outcome of another command: a programmer error that promises
         // nothing to the caller.
-        Ok(Done::Registered | Done::Seated) => (Status::NotReady, 0, 0),
+        Ok(Done::Registered | Done::Seated | Done::Moved) => (Status::NotReady, 0, 0),
         Err(refusal) => (status(refusal), 0, 0),
     };
     CreateReply {

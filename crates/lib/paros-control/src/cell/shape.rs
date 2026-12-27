@@ -10,7 +10,7 @@
 //!   again. The machine that replaces a lost one runs a new task with a new id.
 //! - A task of an [`IndexRole`] has an **index** for the life of the
 //!   journal ([`IndexSeat`]). The machine that replaces a lost one runs the
-//!   same task, at the same address.
+//!   same task.
 
 use paros_consensus::membership::QuorumSystem;
 use paros_journal::config::Role;
@@ -41,6 +41,23 @@ impl IndexRole {
         Self::Unbatcher,
     ];
 
+    /// The role with this `name` ([`IndexRole::name`]).
+    #[must_use]
+    pub fn of_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|role| role.name() == name)
+    }
+
+    /// The name of the role in its journal
+    /// ([`Role::name`](paros_journal::config::Role::name)).
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        let first = IndexSeat {
+            role: self,
+            index: 0,
+        };
+        first.task().name()
+    }
+
     /// How many of the `count` tasks of the role a journal needs to do all its
     /// work: a majority of the replicas, because a move ends when that many hold
     /// the log, and one task of each other role.
@@ -65,7 +82,8 @@ impl IndexRole {
     /// run on a machine that has no seat for it ([`Start::Inherited`]).
     ///
     /// [`Start::Inherited`]: super::Start::Inherited
-    pub(super) fn keeps_nothing(self) -> bool {
+    #[must_use]
+    pub fn keeps_nothing(self) -> bool {
         match self {
             Self::ProxyLeader | Self::Batcher | Self::Unbatcher => true,
             Self::Replica => false,
@@ -87,6 +105,21 @@ pub struct IndexSeat {
 }
 
 impl IndexSeat {
+    /// The task with an index that the journal names `role`. `None` for a role
+    /// that has an id.
+    #[must_use]
+    pub fn of(role: Role) -> Option<Self> {
+        let (role, index) = match role {
+            Role::Replica(index) => (IndexRole::Replica, index),
+            Role::ProxyLeader(index) => (IndexRole::ProxyLeader, index),
+            Role::Batcher(index) => (IndexRole::Batcher, index),
+            Role::Unbatcher(index) => (IndexRole::Unbatcher, index),
+            Role::Node(_) | Role::Matchmaker(_) | Role::Controller(_) => return None,
+        };
+        let index = u32::try_from(index).ok()?;
+        Some(Self { role, index })
+    }
+
     /// The role as the journal names it.
     ///
     /// # Panics
@@ -128,9 +161,9 @@ impl Shape {
     const REPLICAS: u32 = 3;
 
     /// The tasks of each role that keeps nothing on disk. One is enough to
-    /// work, and nothing replaces a lost one before a machine comes back at its
-    /// address, so three of them live through two losses, as the nodes of a
-    /// journal with two spares do.
+    /// work, so three of them live through two losses at the same time, as the
+    /// nodes of a journal with two spares do. After a loss, another machine takes
+    /// the place of the lost one.
     const STATELESS: u32 = 3;
 
     /// The matchmakers that are members of the first set.

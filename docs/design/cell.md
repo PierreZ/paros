@@ -87,7 +87,8 @@ test them.
 - **No order to a machine.** A machine reads the control journal again and
   again, compares the state with its own manifest and starts what the state
   books on it. A read that fails changes nothing: the machine keeps the state
-  that it has, and it never stops a task.
+  that it has. It stops only a task that keeps nothing on disk, when a record gave
+  its place to another machine.
 - **A machine starts from its own disk.** Its manifest names the tasks that
   it runs, with their configurations. A cell that restarts as a whole comes
   back with no controller.
@@ -115,7 +116,8 @@ test them.
   the unbatchers of the old id keep nothing on disk, and their journals call them
   at this address. So the new machine runs them as soon as it has the plan, with
   no controller, and writes nothing in its manifest. When the seat comes, it
-  writes the task in its manifest, and the one that runs goes on. Without this
+  writes the task in its manifest, and runs it again with the new generation of its
+  place. Without this
   rule a journal of the cell misses one unbatcher in three until a controller
   gives the seat, and the slots that this one owes get no answer. On slow disks
   the journal of the election then loses each controller before it gives a seat
@@ -144,6 +146,44 @@ test them.
   tasks with an index. The node and the matchmaker are spares. So a journal has
   its spares again, and it can lose any number of machines, one after the
   other. While requests wait, the controller gives one seat between two of them.
+- **A task with no disk leaves a silent machine.** A batcher, an unbatcher, a proxy
+  leader and a controller of a journal keep nothing on disk, so another machine can
+  run them at once. The next section gives the rules.
+
+## The tasks of a silent machine
+
+A machine can be gone for good, with no new machine at its address. Then the cell
+gives its tasks that keep nothing on disk to other machines
+(`crates/lib/paros-control/src/cell/replace.rs`, #2286 (replace dead roles)). The
+stores wait for a machine at the same address: L36 of
+`docs/design/known-limits.md`.
+
+- **Two witnesses.** A controller of the journal finds a batcher, an unbatcher or a
+  proxy leader silent, and the machine that runs this controller says so in its
+  report. The cell controller must find the machine silent too. So a slow machine,
+  or a cut between two machines, moves no helper. Nobody asks a controller of a journal
+  from its journal, so the cell controller alone judges it, after ten rounds with no
+  answer (`CONTROLLER_SILENT_AFTER`). A machine whose disk hangs that long, or that is cut
+  from the cell controller alone, loses its controllers of journals. That costs one record
+  for each journal, and two controllers of a journal at once are safe.
+- **One record** (`Command::Replace`) for a journal and a silent machine, the control
+  journal first. It names the machine that loses the tasks. The state refuses it when
+  another record moved one of them before. The write needs a write quorum of the control
+  journal, as each record of the cell, and no answer of the old or of the new machine.
+- **A place keeps its index, a controller gets a new id.** The generation of a place
+  counts the machines that had it, and the highest one wins (D21 of
+  `docs/design/paper-departures.md`).
+- **The new machine** answers and has no task of the same role in the journal. A
+  machine that carries the journal goes first, then the one with the fewest tasks.
+  With no such machine, the task waits. One function chooses (`Free::take`).
+- **Each machine that reads the record** tells its tasks and its handles the new
+  place, while they run. The old machine stops its task when it reads the record. Until
+  then two tasks run at one index, which is safe (D21).
+- **A client learns it from an `open` that waits.** The request says which description
+  the client has (`OpenRequest::known`). The machine answers when it has a newer one,
+  or after some seconds. The client keeps its handle, and the calls that wait go on.
+- **All the machines of a cell run one version of parosd.** The packets carry no
+  version, and an older machine does not know the record.
 
 ## Decisions
 
@@ -160,7 +200,8 @@ test them.
    lost its disk comes back with a new id. The cell gives the old id no new
    journal. The old bookings stay, and the new machine takes the seats of the
    old one: a new spare node, a new spare matchmaker and a new controller, with
-   new ids. So a journal stays on the addresses of its birth.
+   new ids. So the stores of a journal stay on the addresses of its birth. Its tasks
+   that keep nothing on disk can leave them.
    The record names the machine that it replaces, and the state refuses it
    when another one is there by then.
 5. **Journals share copysets.** See the next section.
@@ -185,8 +226,9 @@ test them.
    machine in service for its id, once a second. A machine that misses two
    rounds, one after the other, is silent, and so is an address that gives
    another id. A new controller knows nothing: it creates no journal before one
-   whole round. `health` gives what it knows, for a person to see. Nothing
-   heals because of it. Only machines that answer are members. A machine that does not answer is a
+   whole round. `health` gives what it knows, for a person to see. A journal moves its
+   own nodes and matchmakers with no help of it. Only the tasks with no disk of a
+   silent machine move because of it. Only machines that answer are members. A machine that does not answer is a
    spare when no other one is left. With fewer than four that answer, `create`
    says "not ready".
 10. **The leader value of a journal says who writes it.** A new journal has no
@@ -202,7 +244,7 @@ test them.
 - Two nodes of one journal are never on one machine, spares included. So the
   loss of one machine takes one acceptor at most, also after a heal.
 - The same holds for each other role. Tasks of different roles share machines.
-- Every task is on a machine of the team of the journal.
+- Every task of a new journal is on a machine of its team.
 - The matchmakers are on the three members that carry the fewest members of other
   journals. The spare matchmakers are on the other machines of the team, the
   spares of the team last.
@@ -214,11 +256,12 @@ test them.
 
 A replica, a proxy leader, a batcher and an unbatcher have an index in place of
 an id. When their machine lost its disk, a new machine at the address runs the
-same index, and the configuration of the journal does not change. It runs a
+same index, and the configuration of the journal keeps the address. It runs a
 proxy leader, a batcher and an unbatcher at once, but a replica only with its
 seat, because a replica answers for a store. One proxy leader, one batcher and one unbatcher are
-enough to work, so three of each live through the loss of two machines, as the
-nodes of a journal with two spares do.
+enough to work, so three of each live through the loss of two machines at one time, as
+the nodes of a journal with two spares do. Then other machines take the places of the
+lost ones.
 
 A journal has three replicas, `2f + 1` for the loss of one machine (Matchmaker
 Paxos §4.5). They hold every chosen record and answer the writes. A handle reads from the nodes. The nodes
@@ -262,7 +305,7 @@ et al., USENIX ATC 2013).
   looks at every group of three.
 - When the cell has its teams, a new journal takes the team with the least
   load. A machine that is in fewer than two teams gets a new team first.
-- A team is a set of addresses: the replacement of a lost machine is in the
+- A team is the set of the addresses of the nodes: the replacement of a lost machine is in the
   same teams.
 - A team gets no new journal while it has a silent member, a silent spare that
   another machine can replace, or too few spares. The cell builds another team,

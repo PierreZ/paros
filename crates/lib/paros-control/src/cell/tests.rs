@@ -486,15 +486,22 @@ fn a_manifest_entry_of_each_role_reads_back() {
 }
 
 #[test]
-fn an_index_at_two_addresses_is_no_description() {
+fn only_a_helper_leaves_its_address() {
     let cell = cell();
-    let mut booking = orders(&cell).clone();
-    let on = booking.places.values_mut().next().expect("batcher 0");
-    on.push(MachineId(1));
-    assert_eq!(booking.check(|_| true), Ok(()));
-    let sockets = (1..=5).map(|n| (MachineId(n), socket(n))).collect();
-    let described = Description::new(booking, sockets, WriteLimits::DEFAULT);
-    assert_eq!(described, None);
+    let sockets: BTreeMap<_, _> = (1..=5).map(|n| (MachineId(n), socket(n))).collect();
+    // Machine 1 has none of the two roles that it gets.
+    for (role, index, is_described) in [
+        (IndexRole::Replica, 0, false),
+        (IndexRole::Batcher, 0, true),
+    ] {
+        let booking = [cell.control(), orders(&cell)][usize::from(is_described)];
+        let mut booking = booking.clone();
+        let on = booking.places.get_mut(&IndexSeat { role, index });
+        on.expect("a place").push(MachineId(1));
+        assert_eq!(booking.check(|_| true), Ok(()));
+        let described = Description::new(booking, sockets.clone(), WriteLimits::DEFAULT);
+        assert_eq!(described.is_some(), is_described, "{role:?}");
+    }
 }
 
 #[test]
@@ -586,20 +593,21 @@ fn each_index_role_has_its_own_count() {
 }
 
 #[test]
-fn an_index_at_another_address_is_no_state() {
+fn a_replica_at_another_address_is_no_state() {
     let mut good = cell();
     replace(&mut good, 5, 50);
-    let seat = good.seat(&missing(&good));
-    assert!(good.apply(Seq(3), seat).is_ok());
+    let first = good.missing().swap_remove(0);
+    assert_eq!(first.journal, good.control().journal);
+    assert!(good.apply(Seq(3), good.seat(&first)).is_ok());
     let restored = |cell: &Cell| Cell::restore(&cell.checkpoint());
     assert_eq!(restored(&good), Some(good.clone()));
-    // The bytes of batcher 1 on machine 50: machine 3 has no batcher, and it
+    // The bytes of replica 0 on machine 50: machine 1 has no replica, and it
     // is at another address.
-    let place = |on: u64| [&[3][..], &1_u32.to_le_bytes(), &on.to_le_bytes()].concat();
+    let place = |on: u64| [&[1][..], &0_u32.to_le_bytes(), &on.to_le_bytes()].concat();
     let mut bytes = good.checkpoint();
     let at = bytes.windows(13).position(|window| window == place(50));
     let at = at.expect("the place");
-    bytes[at..at + 13].copy_from_slice(&place(3));
+    bytes[at..at + 13].copy_from_slice(&place(1));
     assert_eq!(Cell::restore(&bytes), None);
     // Two indexes at one address: batcher 0 on the replacement of machine 5,
     // and batcher 1 on machine 5 only.

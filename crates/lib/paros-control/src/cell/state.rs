@@ -2,7 +2,7 @@
 //!
 //! Each command is judged at its place in the journal, so every machine
 //! holds the same cell at the same position. An id is never used again,
-//! and a booking is never withdrawn: it only grows.
+//! and a booking is never withdrawn.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -82,7 +82,7 @@ impl Missing {
 pub struct Cell {
     id: CellId,
     limits: WriteLimits,
-    next_id: u64,
+    pub(super) next_id: u64,
     machines: BTreeMap<MachineId, Machine>,
     last: Option<Seq>,
     tenants: BTreeMap<TenantName, Tenant>,
@@ -377,7 +377,7 @@ impl Cell {
     }
 
     /// The machine in service at the address of each lost one.
-    fn now(&self) -> Now {
+    pub(super) fn now(&self) -> Now {
         let in_service = self.machines.iter().filter(|(_, one)| one.in_service);
         let at: BTreeMap<SocketAddr, MachineId> =
             in_service.map(|(id, one)| (one.socket, *id)).collect();
@@ -404,7 +404,8 @@ impl Cell {
             any
         };
         let places = booking.places.iter();
-        let places = places.filter(|(_, seats)| misses(&mut seats.iter().copied()));
+        // Another machine can have the place of a helper, and then it misses nothing.
+        let places = places.filter(|(_, seats)| misses(&mut seats.last().copied().into_iter()));
         Missing {
             tenant: booking.tenant,
             journal: booking.journal,
@@ -420,9 +421,8 @@ impl Cell {
     /// first, then the ones of the journal of the election.
     ///
     /// A machine is lost for good when another one registered at its address.
-    /// The new machine takes its seats, so a journal stays on the addresses of
-    /// its birth. A machine that is only silent keeps its seats: nobody
-    /// registered at its address.
+    /// The new machine takes its seats. A machine that is only silent misses
+    /// nothing: nobody registered at its address ([`Cell::replace`]).
     #[must_use]
     pub fn missing(&self) -> Vec<Missing> {
         let now = self.now();
@@ -671,10 +671,56 @@ impl Cell {
         Ok(Done::Seated)
     }
 
-    /// Whether the addresses of `booking` are the ones of a birth: one for each
-    /// first member, for each controller and for each task with an index, and at
-    /// most [`Shape::SPARES`] more for the spares. A seat that comes later adds
-    /// no address.
+    /// Gives the helpers `places` and the `controller` of `gone` in `journal` of
+    /// `tenant` to other machines.
+    fn take_places(
+        &mut self,
+        (tenant, journal): (TenantId, JournalId),
+        gone: MachineId,
+        places: &BTreeMap<IndexSeat, MachineId>,
+        controller: Option<(NodeId, MachineId)>,
+    ) -> Result<Done, Refusal> {
+        let booking = self.booking(tenant, journal);
+        let booking = booking.ok_or(Refusal::UnknownJournal)?;
+        // The machine that replaced it takes its seats.
+        self.in_service(gone)?;
+        let has_no_store = places.keys().all(|seat| seat.role.keeps_nothing());
+        if !has_no_store || (places.is_empty() && controller.is_none()) {
+            return Err(Refusal::BadBooking(Fault::WrongCount));
+        }
+        let held = |seat: &IndexSeat| booking.places.get(seat).and_then(|on| on.last());
+        let mut controllers = booking.controllers.values();
+        if !places.keys().all(|seat| held(seat) == Some(&gone))
+            || (controller.is_some() && !controllers.any(|on| *on == gone))
+        {
+            return Err(Refusal::Stale);
+        }
+        let mut moved = booking.clone();
+        for (seat, on) in places {
+            self.in_service(*on)?;
+            moved.places.entry(*seat).or_default().push(*on);
+        }
+        if let Some((id, on)) = controller {
+            self.in_service(on)?;
+            // Also the ones that an earlier machine at that address lost.
+            let at = |on: &MachineId| self.machines.get(on).map(|one| one.socket);
+            moved.controllers.retain(|_, on| at(on) != at(&gone));
+            moved.controllers.insert(id, on);
+        }
+        if !self.on_its_addresses(&moved) {
+            return Err(Refusal::BadBooking(Fault::SharedMachine));
+        }
+        let ids = controller.iter().map(|(id, _)| id.0);
+        self.next_id = free_after(ids, self.next_id).map_err(Refusal::BadBooking)?;
+        let booking = self.booking_mut(tenant, journal);
+        *booking.ok_or(Refusal::UnknownJournal)? = moved;
+        Ok(Done::Moved)
+    }
+
+    /// Whether the addresses of `booking` keep the rules of the placement: one
+    /// for each first member, for each controller and for each task with an index,
+    /// and at most [`Shape::SPARES`] more for the spares. A seat that comes later
+    /// adds no address. A replica stays at its address, and a helper can leave it.
     fn on_its_addresses(&self, booking: &Booking) -> bool {
         let count = |seats: &mut dyn Iterator<Item = MachineId>| {
             let sockets: BTreeSet<SocketAddr> = seats
@@ -692,12 +738,11 @@ impl Cell {
             && count(&mut booking.controllers.values().copied()) == controllers
             && booking
                 .places
-                .values()
-                .all(|on| count(&mut on.iter().copied()) == 1)
+                .iter()
+                .all(|(seat, on)| seat.role.keeps_nothing() || count(&mut on.iter().copied()) == 1)
             && shape.counts().all(|(role, tasks)| {
-                let of_role = booking.places.iter().filter(|(seat, _)| seat.role == role);
-                let mut on = of_role.flat_map(|(_, on)| on.iter().copied());
-                u32::try_from(count(&mut on)) == Ok(tasks)
+                let of_role = booking.holders().filter(|(seat, ..)| seat.role == role);
+                u32::try_from(count(&mut of_role.map(|(_, on, _)| on))) == Ok(tasks)
             })
     }
 
@@ -826,6 +871,13 @@ impl StateMachine for Cell {
                 controller,
                 places,
             } => self.take_seats((tenant, journal), on, node, matchmaker, controller, &places),
+            Command::Replace {
+                tenant,
+                journal,
+                gone,
+                places,
+                controller,
+            } => self.take_places((tenant, journal), gone, &places, controller),
         }?;
         self.last = Some(at);
         Ok(done)

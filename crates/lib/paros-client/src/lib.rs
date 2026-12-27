@@ -20,6 +20,7 @@ pub mod client;
 pub mod connect;
 pub mod decided;
 pub mod election;
+mod follower;
 pub mod forming;
 pub mod init;
 pub mod journal;

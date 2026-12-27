@@ -216,6 +216,7 @@ impl Writer<'_> {
         let records = self.new_blocks(count);
         let values: Vec<Value> = records.iter().cloned().map(Value::from).collect();
         let in_flight = chain.begins_append();
+        let had_one = chain.one_proxy_leader();
         let journal = &mut self.journal;
         let first = async {
             // The planted break never uses the request of the append again.
@@ -245,6 +246,7 @@ impl Writer<'_> {
                     if let Some(at) = known("append", ended)? {
                         chain.ledger.appended(at.0, &records).map_err(failed)?;
                         self.counts_append(settles > 0, in_flight.after_release);
+                        chain.landed(had_one);
                         return Ok(End::Landed);
                     }
                 }

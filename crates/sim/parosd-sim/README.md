@@ -286,11 +286,21 @@ state.
 At the levels with long down times, in half of the windows with faults,
 `src/departure.rs` stops a machine that never starts again, at most one in a run.
 The fault engine refuses the stop when a journal cannot lose the machine. No
-machine takes its address, so the cell gives its seats to nobody, and must be
-whole with one machine less. A run that replaces every first machine has no
+machine takes its address, so the cell gives its seats with a store to nobody. It gives
+its other tasks to the machines that are left, and must be whole with one machine less. A run that replaces every first machine has no
 departure, because it needs each address again. An aimed run has none, because
 only the stops that hit the controller strike there. On half of the seeds the
 departure also takes a machine that lost its disk, before its new id registers.
+
+In the quiet tail, machines stop one after the other and stay away, as long as every
+journal can heal (`go_on_without`). After each stop, the judge "whole again" waits until
+every batcher, unbatcher, proxy leader and journal controller has its place on a machine
+that runs, runs there, and runs on no other machine. Only then the next machine stops.
+
+Before that, in a cell of more than five machines where machines restart, two machines
+stop at one time (`two_stop_at_one_time`). Both have a proxy leader of one created journal,
+and they stay away until a client wrote to it: a journal that takes no write is red. Then
+both start again, and the cell must be whole again.
 
 At the levels with rot, `src/rot.rs` also damages every copy of one record of
 a node. The store of that node then refuses to load, and its machine must
@@ -315,8 +325,8 @@ last "formatted" record. `LosesManifest` loses the whole manifest with no fault.
 leader, batcher, unbatcher) after a restart: the journals still answer on the
 tasks of the other machines, and only the judge "whole again" sees it.
 `WaitsForSeat` is a machine that lost its disk and runs no task of the machine
-before it until it starts again with the seat. `TwoProxyLeaders` leaves a journal two proxy leaders of its three, so the loss
-of two machines can end its writes.
+before it until it starts again with the seat. `TwoProxyLeaders` leaves a journal two proxy leaders of its three, in a cell that gives no place to
+another machine, so the loss of two machines can end its writes.
 `ReplicaFormatsAgain` forgets in the manifest that the stores of the replicas are
 formatted: a replica that reported then starts empty, and nobody said that it is lost.
 `TwoReplicas` leaves a journal two replicas of its three, and a machine with one of
@@ -385,7 +395,9 @@ journal with the same uuid each time. `ForgetsTheClaim` is a node that changes t
 refusal of an append or of a write, as if nobody had claimed the journal. `RegistersUnasked` writes the
 registration of an id that no machine has. `StopsWithNoFault` is a
 machine that stops as if its disk had failed. `NeverSeats` loses
-each record that gives the seats of a lost machine. `NeverBooks` loses each record
+each record that gives the seats of a lost machine. `NeverReplaces` is a controller of the cell
+that leaves the tasks of a silent machine where they are: only the judge "whole again"
+sees it. `KeepsMovedTasks` is a machine that never stops a task that moved. `NeverBooks` loses each record
 that creates a journal. `ListsAnOldState` is a machine that lists the tenants
 without the last one. `FewSpares` books one new
 journal in two with no spares. `OpensOld` gives for ever the

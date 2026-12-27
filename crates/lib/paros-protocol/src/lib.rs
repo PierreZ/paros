@@ -213,6 +213,13 @@ pub struct OpenRequest {
     /// The name of the namespace in its tenant.
     #[prost(string, tag = "4")]
     pub namespace: String,
+    /// The version of the description that the caller has
+    /// (`paros_control::cell::Booking::version`). The machine then answers when it
+    /// knows a newer one. When none comes for some time, below the wait of a caller
+    /// for one answer, it answers with the one that it knows, and the caller asks
+    /// again. None in the first call.
+    #[prost(uint64, optional, tag = "5")]
+    pub known: Option<u64>,
 }
 
 /// A request that only the machines of one cell serve.
@@ -649,6 +656,25 @@ pub struct DecisionReport {
     /// milliseconds.
     #[prost(uint64, tag = "4")]
     pub lasts_ms: u64,
+    /// The tasks with an index that do not answer the controller.
+    #[prost(message, repeated, tag = "5")]
+    pub silent: Vec<SilentTask>,
+}
+
+/// A batcher, an unbatcher, a proxy leader or a replica that does not answer the
+/// controllers of its journal.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct SilentTask {
+    /// The name of its role, such as `batcher`. A reader that does not know the name
+    /// leaves the task out.
+    #[prost(string, tag = "1")]
+    pub role: String,
+    /// Its index in the role.
+    #[prost(uint32, tag = "2")]
+    pub index: u32,
+    /// How many machines had its place when the controller asked it.
+    #[prost(uint64, tag = "3")]
+    pub generation: u64,
 }
 
 /// The answer to [`ReportRequest`].

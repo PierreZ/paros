@@ -64,7 +64,7 @@ use std::time::Duration;
 use futures::FutureExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::channel::oneshot;
-use futures::future::{Fuse, pending};
+use futures::future::{AbortHandle, Fuse, pending};
 use futures::stream::{FuturesUnordered, StreamExt};
 use moonpool_buggify::buggify_named;
 use moonpool_core::{LocalStorageProvider, LocalTimeProvider, RandomProvider};
@@ -75,7 +75,10 @@ use paros_client::election::{self, Leader};
 use paros_client::{CallError, Calls, Patience, forming, rpc_config};
 use paros_control::cell::health::{SILENT_AFTER, TaskHealth};
 use paros_control::cell::reign::Rules;
-use paros_control::cell::{Cell, CellId, Description, Plan, Start, Task, WriteLimits, lost, work};
+use paros_control::cell::replace::CONTROLLER_SILENT_AFTER;
+use paros_control::cell::{
+    Cell, CellId, Description, IndexSeat, News, Plan, Start, Task, WriteLimits, lost, stops, work,
+};
 use paros_journal::config::{Role, Tunables};
 use paros_journal::task::{Policy, TaskError};
 use paros_journal_moonpool::storage::{self, JournalConfig};
@@ -93,9 +96,11 @@ use crate::decisions::Decisions;
 use crate::disk::Disk;
 use crate::events::{self, Ended};
 use crate::follow::{Asked, follow};
+use crate::helpers::Helpers;
 use crate::join::{JoinError, Known};
 use crate::load::Window;
 use crate::metrics::{self, BEATS};
+use crate::parked::Parked;
 use crate::place::Maps;
 use crate::tasks::{Job, Runner};
 use crate::watch::Watch;
@@ -160,6 +165,17 @@ pub struct Settings {
     /// A machine is silent after this many rounds with no answer. Floor:
     /// above zero.
     pub silent_after: u32,
+    /// The cell gives the tasks of a silent machine that keep nothing on disk to other
+    /// machines. A machine loses its controllers of journals after this many rounds
+    /// with no answer, and its helpers when a controller of the journal calls them
+    /// silent. Floor: [`Settings::silent_after`]. `None`: the tasks wait for their
+    /// machine.
+    pub replace_after: Option<u32>,
+    /// How long a request waits for a newer description of its journal before the
+    /// machine answers with the one that it knows (`OpenRequest::known`). Below the
+    /// longest wait of a client ([`Patience::call`]). Floor: above zero, else each
+    /// open journal asks without a rest.
+    pub news: Duration,
     /// The newest map of the universe that the machine has. It starts with the one of its
     /// plan. Who learns a newer one in this process puts it here.
     pub maps: Maps,
@@ -193,6 +209,8 @@ impl Settings {
             truncate_again: election::Config::DEFAULT.lease,
             health: Duration::from_secs(1),
             silent_after: SILENT_AFTER,
+            replace_after: Some(CONTROLLER_SILENT_AFTER),
+            news: Patience::DEFAULT.call * 2 / 3,
             maps: Maps::default(),
         }
     }
@@ -287,7 +305,7 @@ async fn life<P: RpcProviders, W: Watch>(
     let (driver, rpc) = RpcDriver::listen(providers.clone(), &at, config.clone()).await?;
     let journals = JournalRpc::register(&rpc, &config)?;
     let (tell_ended, ended_tasks) = unbounded();
-    let decisions = Decisions::default();
+    let (decisions, helpers) = (Decisions::default(), Helpers::default());
     let runner = Runner {
         providers: providers.clone(),
         journals: journals.clone(),
@@ -297,6 +315,7 @@ async fn life<P: RpcProviders, W: Watch>(
         policy: settings.policy,
         watch,
         decisions: &decisions,
+        helpers: &helpers,
         ended: tell_ended,
     };
     let (jobs, started) = unbounded();
@@ -321,6 +340,7 @@ async fn life<P: RpcProviders, W: Watch>(
         journals: &journals,
         calls: &calls,
         maps: &settings.maps,
+        helpers: &helpers,
         settings,
         watch,
     };
@@ -391,6 +411,14 @@ fn calls<P: RpcProviders>(providers: &P, rpc: &RpcHandle<P>, settings: &Settings
     Calls::new(providers.clone(), rpc.clone(), others, settings.patience)
 }
 
+/// A task that runs.
+struct Running {
+    health: TaskHealth,
+    /// The generation of its place, as the task knows it.
+    generation: u64,
+    stop: AbortHandle,
+}
+
 /// The part of a machine that owns its manifest.
 struct Machine<'a, S: LocalStorageProvider> {
     disk: Disk<S>,
@@ -403,7 +431,7 @@ struct Machine<'a, S: LocalStorageProvider> {
     cell: Option<Cell>,
     jobs: UnboundedSender<Job>,
     /// The tasks that run, and the lost nodes that this machine answers for.
-    running: BTreeMap<Task, TaskHealth>,
+    running: BTreeMap<Task, Running>,
     /// The tasks that run for a journal whose name the machine did not read
     /// yet: the log does not have them.
     unnamed: Vec<Task>,
@@ -457,6 +485,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         let (ask, requests) = unbounded();
         let mut waits_for_plan = Some((requests, begin));
         let mut following = Fuse::terminated();
+        let mut parked = Parked::new();
         loop {
             BEATS.add(numbers, [], 1);
             let manifest = self.disk.manifest();
@@ -494,36 +523,49 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 }
                 request = catalog.next().fuse() => {
                     let request = request.ok_or_else(gone)?;
-                    let now = providers.time().now();
-                    self.answer((on.caller_of(&request), request), on.maps, &ask, now);
-                }
-                (ticket, known) = learning.select_next_some() => {
-                    match known {
-                        Ok(known) => self.join(ticket, known, on.calls).await?,
-                        // It asks again.
-                        Err(error) => self.finds(error)?,
+                    let asked = (on.caller_of(&request), request);
+                    if answer::waits_for_news(self.cell.as_ref(), &asked.1) {
+                        parked.hold(asked, providers.time().sleep(self.settings.news));
+                    } else {
+                        self.answer(asked, on.maps, &ask, providers.time().now());
                     }
                 }
+                asked = parked.over().fuse() => {
+                    self.answer(asked, on.maps, &ask, providers.time().now());
+                }
+                (ticket, known) = learning.select_next_some() => match known {
+                    Ok(known) => self.join(ticket, known, on.calls).await?,
+                    // It asks again.
+                    Err(error) => self.finds(error)?,
+                },
                 done = registering.select_next_some() => is_registered = is_taken(done)?,
                 cell = read.select_next_some() => {
                     metrics::read(numbers, &cell);
                     self.take(cell, on).await?;
+                    for asked in parked.ready(self.cell.as_ref()) {
+                        self.answer(asked, on.maps, &ask, providers.time().now());
+                    }
                 }
                 leader = leaders.select_next_some() => {
                     here.controller = leader.as_ref().and_then(controller);
                 }
-                (task, why) = ended_tasks.select_next_some() => {
-                    events::ended(self.disk.manifest(), self.cell.as_ref(), task, why);
-                    if matches!(why, Ended::Lost | Ended::Damaged) {
-                        self.running.insert(task, TaskHealth::Lost);
-                    }
-                }
+                (task, why) = ended_tasks.select_next_some() => self.ended(task, why),
                 error = following => return Err(error),
                 _ = checked => {
                     let next = self.check(providers).await?;
                     checked.set(providers.time().sleep(next).fuse());
                 }
             }
+        }
+    }
+
+    /// `task` of this machine ended, because of `why`.
+    fn ended(&mut self, task: Task, why: Ended) {
+        events::ended(self.disk.manifest(), self.cell.as_ref(), task, why);
+        if matches!(why, Ended::Lost | Ended::Damaged)
+            && let Some(running) = self.running.get_mut(&task)
+        {
+            running.health = TaskHealth::Lost;
         }
     }
 
@@ -546,9 +588,11 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 let machine = self.disk.manifest().machine();
                 let decided = self.decisions.at(now);
                 let load = self.load.load();
+                let tasks = self.running.iter();
+                let tasks = tasks.map(|(task, one)| (*task, one.health)).collect();
                 caller.gets(
                     reply,
-                    &answer::report(machine, cell, &self.running, &decided, &load),
+                    &answer::report(machine, cell, &tasks, &decided, &load),
                 );
             }
             (_, CatalogRequest::Map(IncomingRequest { reply, .. })) => {
@@ -663,7 +707,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
 
     /// The control journal says `cell`. A machine that was replaced starts
     /// nothing more.
-    async fn take<P: RpcProviders, W>(
+    async fn take<P: RpcProviders, W: Watch>(
         &mut self,
         cell: Cell,
         on: &Machinery<'_, P, W>,
@@ -674,10 +718,57 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         let news = self.disk.manifest().news(&cell);
         self.cell = Some(cell);
         self.is_new()?;
+        // Before anything that waits for the disk.
+        self.moves(&news, on);
         for journal in news {
-            self.disk.grew(journal).await?;
+            self.disk.grew(journal.now).await?;
         }
         self.start(on.calls).await
+    }
+
+    /// Tells everything that runs where the helpers of the journals of the machine are,
+    /// stops the tasks that have another place now, and starts the helpers that have
+    /// theirs here. A helper keeps nothing on disk, so it does not wait for the
+    /// manifest. The journal of an inherited helper is not in `news`.
+    fn moves<P: RpcProviders, W: Watch>(&mut self, news: &[News], on: &Machinery<'_, P, W>) {
+        for journal in news {
+            on.helpers.tell(&journal.now);
+        }
+        let manifest = self.disk.manifest();
+        let work = work(manifest, self.cell.as_ref());
+        let journals: BTreeMap<_, _> = work
+            .iter()
+            .map(|(task, work)| ((task.tenant, task.journal), &work.journal))
+            .collect();
+        for journal in journals.into_values() {
+            on.helpers.tell(journal);
+        }
+        let stopped = self
+            .running
+            .extract_if(.., |task, one| stops(&work, task, one.generation));
+        let stopped: Vec<_> = stopped.collect();
+        for (task, running) in stopped {
+            running.stop.abort();
+            self.decisions.forget(task);
+            self.unnamed.retain(|one| *one != task);
+            metrics::ended(on.watch.metrics(), task.role.name(), Ended::Moved);
+            events::ended(manifest, self.cell.as_ref(), task, Ended::Moved);
+        }
+        for journal in news {
+            for task in journal.left() {
+                copies::lost(task, &journal.before);
+            }
+        }
+        let is_helper = |task: &Task| {
+            let seat = IndexSeat::of(task.role);
+            seat.is_some_and(|seat| seat.role.keeps_nothing())
+        };
+        for (task, work) in work.into_iter().filter(|(task, _)| is_helper(task)) {
+            if !self.running.contains_key(&task) {
+                self.run(task, work.journal, false);
+                self.unnamed.push(task);
+            }
+        }
     }
 
     /// Whether the cell does not know this machine yet.
@@ -800,7 +891,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         }
         let mut started = std::mem::take(&mut self.unnamed);
         for (task, work) in work(self.disk.manifest(), self.cell.as_ref()) {
-            // An inherited task can run already when its seat comes.
+            // A helper can run already when the manifest gets it.
             if work.start == Start::First {
                 assert!(
                     !self.running.contains_key(&task) || !has_store(task.role),
@@ -839,12 +930,19 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         } else {
             TaskHealth::Runs
         };
-        self.running.insert(task, health);
-        // The tasks end only with the machine.
+        let (stop, stopped) = AbortHandle::new_pair();
+        let running = Running {
+            health,
+            generation: journal.generation(task.role),
+            stop,
+        };
+        self.running.insert(task, running);
+        // The runner takes the jobs as long as the machine runs.
         let _ = self.jobs.unbounded_send(Job {
             task,
             journal,
             lost,
+            stop: stopped,
         });
     }
 }

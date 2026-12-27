@@ -40,6 +40,7 @@ use moonpool_sim::{
 use paros_client::{
     Client, ClientError, Journal, JournalError, LeaderUuid, NamespacePath, Patience, Seq, Value,
 };
+use paros_consensus::journal::JournalId;
 use paros_journal::handle::CallError;
 
 use crate::creator::journal_name;
@@ -90,6 +91,7 @@ type Ended<T> = SimulationResult<Option<T>>;
 pub(crate) struct Chain {
     ctx: SimContext,
     record: Record,
+    journal: JournalId,
     ledger: Ledger,
     path: NamespacePath,
     planted: Option<Break>,
@@ -117,6 +119,24 @@ pub(crate) struct Writer<'a> {
 }
 
 impl Chain {
+    /// The one proxy leader of the journal that runs now, when the other ones do not.
+    pub(crate) fn one_proxy_leader(&self) -> Option<usize> {
+        let left = self
+            .record
+            .with_one_proxy_leader(&self.record.reigns().cell()?);
+        let mut left = left
+            .into_iter()
+            .filter(|(journal, _)| *journal == self.journal);
+        left.next().map(|(_, index)| index)
+    }
+
+    /// A write landed. When it was sent, `had_one` was [`Self::one_proxy_leader`].
+    fn landed(&self, had_one: Option<usize>) {
+        if had_one.is_some() && had_one == self.one_proxy_leader() {
+            self.record.count("journal went on with one proxy leader");
+        }
+    }
+
     /// The journal says that it starts at `first`, above `from`.
     fn trimmed(&self, from: Seq, first: Seq) -> SimulationResult<()> {
         let most = self.ledger.truncated();
@@ -130,14 +150,16 @@ impl Chain {
 
     pub(crate) fn new(
         ctx: &SimContext,
-        ledger: Ledger,
+        journal: JournalId,
         path: NamespacePath,
         planted: Option<Break>,
     ) -> Self {
+        let record = Record::of(ctx);
         Self {
             ctx: ctx.clone(),
-            record: Record::of(ctx),
-            ledger,
+            ledger: record.ledger(journal),
+            record,
+            journal,
             path,
             planted,
             open: Arc::default(),
@@ -181,7 +203,7 @@ impl Chain {
                         writer.live(moves, clients, is_rival).await
                     }
                 });
-                self.until(end, life).await?;
+                Box::pin(self.until(end, life)).await?;
             }
             Ok(())
         });
@@ -466,6 +488,7 @@ impl Writer<'_> {
         // It is in doubt from here on: this future can be dropped.
         let doubt = chain.ledger.sends_at(tail.next.0, records);
         let had_controller = chain.record.reigns().serves();
+        let had_one = chain.one_proxy_leader();
         self.tail = None;
         self.sent = Some(doubt.clone());
         match self.journal.write(values).await {
@@ -481,6 +504,7 @@ impl Writer<'_> {
                 if has_faults && !had_controller && !chain.record.reigns().serves() {
                     chain.record.count("chain: write with no controller");
                 }
+                chain.landed(had_one);
                 self.wrote = Some(digest);
                 self.tail = Some(Tail {
                     next: Seq(at.0 + count),

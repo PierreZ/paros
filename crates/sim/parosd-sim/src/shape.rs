@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
-use paros_control::cell::{Booking, Cell, MachineId, Task};
+use paros_control::cell::{Booking, Cell, Description, MachineId, Task};
 use paros_journal::config::{Address, JournalConfig, Role};
 use paros_journal_moonpool::address::host;
 
@@ -24,6 +24,20 @@ pub fn diskless(role: Role) -> bool {
 pub fn now(booking: &Booking) -> impl Iterator<Item = (Role, MachineId)> + '_ {
     let newest: BTreeMap<Role, MachineId> = booking.tasks().collect();
     newest.into_iter()
+}
+
+/// Whether `journal` gives the task `role` to the machine at `at` now.
+#[must_use]
+pub fn is_on(journal: &Description, role: Role, at: SocketAddr) -> bool {
+    let mut tasks = now(journal.booking());
+    tasks.any(|(one, on)| one == role && journal.machines()[&on] == at)
+}
+
+/// Whether `journal` gives the task `role` to the machine at `at`, now or before.
+#[must_use]
+pub fn was_on(journal: &Description, role: Role, at: SocketAddr) -> bool {
+    let mut tasks = journal.booking().tasks();
+    tasks.any(|(one, on)| one == role && journal.machines()[&on] == at)
 }
 
 /// [`shared`], for the tasks of `booking` whose machine is in service. A lost

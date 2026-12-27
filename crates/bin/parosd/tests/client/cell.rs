@@ -109,6 +109,9 @@ pub struct Faults {
     pub keeps_registers: bool,
     /// A machine whose reads of the journal of the election have no answer.
     pub blind: Option<String>,
+    /// A machine whose reads of the two journals of the cell have no answer. It does
+    /// not lead, and it answers from the state that it has.
+    pub stale: Option<String>,
     /// The machine of each step that asked for the control journal, in order.
     pub led: Vec<String>,
     /// The numbers of each machine.
@@ -385,9 +388,14 @@ impl<J> Watching<'_, J> {
         }
     }
 
-    /// The fault [`Faults::blind`].
+    /// The faults [`Faults::blind`] and [`Faults::stale`].
     async fn waits_for_an_answer(&self) {
-        while !self.control && self.machines.lock().blind.as_ref() == Some(&self.me) {
+        let has_none = || {
+            let faults = self.machines.lock();
+            let me = Some(&self.me);
+            faults.stale.as_ref() == me || !self.control && faults.blind.as_ref() == me
+        };
+        while has_none() {
             // It fails only when the run ends.
             let _ = self.time.sleep(POLL).await;
         }

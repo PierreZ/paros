@@ -27,10 +27,12 @@ paros-client, because a machine finds the controller as a client does.
   record. A declaration of `forming` ends with its `Declared`, unless the write
   was sent. `src/controller/register.rs` → what a registration checks first.
   `src/controller/seats.rs` → the seats of a lost machine.
+  `src/controller/replace.rs` → the tasks of a silent machine.
   `src/controller/compact.rs` → the checkpoint and the truncate.
 - `src/register.rs` → the register of the election, in memory, beside the loop that waits
   for the disk.
 - `src/journal.rs` → `open`, for the reader, the controller and the election.
+- `src/helpers.rs` → `Helpers`, the places that every configuration of one journal shares.
 - `src/tasks.rs` → one future for each task. `src/watch.rs` → `Watch`, the
   place where a simulation sees the ports of each task, the journals of the
   cell, the registers of the election and the steps of the controller.
@@ -42,6 +44,8 @@ paros-client, because a machine finds the controller as a client does.
   the gauges of a whole cell.
 - `src/decisions.rs` → `Decisions`: the last decision of each controller of a journal, and
   since when it stands.
+- `src/parked.rs` → `Parked`: the requests to open a journal that wait for a newer
+  description of it, each one until its limit.
 - `src/load.rs` → `Window`: the load between two readings of the host. An unknown number
   is absent, never zero. `load.rs` of parosd-sim judges it.
 - `src/answer.rs` → the answers, pure functions of `Option<&Cell>`. `None`, or a

@@ -125,6 +125,7 @@ fn decided(kind: Kind, nodes: &[u64]) -> Decided {
         kind,
         nodes: nodes.iter().copied().map(NodeId).collect(),
         matchmakers: Vec::new(),
+        silent: BTreeMap::new(),
         lasts: Duration::from_secs(90),
     }
 }
@@ -1118,6 +1119,27 @@ fn a_journal_with_a_dead_index_task_is_short() {
     users(&mut facts).members.as_mut().expect("members").moving = true;
     let healing = JournalState::Healing(Healing::Moving);
     assert_eq!(state(&facts, "acme/default/users"), healing);
+}
+
+/// The cell gave the other tasks of the dead node to node 5.
+#[test]
+fn the_slow_writes_have_the_role_that_is_down() {
+    let mut facts = well();
+    only_index_tasks_on_four(&mut facts);
+    let known = users(&mut facts).description.as_ref();
+    let mut booking = known.expect("a journal").booking().clone();
+    for (seat, on) in &mut booking.places {
+        if seat.index == 0 && seat.role != IndexRole::Replica {
+            on.push(id(5));
+        }
+    }
+    users(&mut facts).description = Some(described(&booking));
+    kill(&mut facts, 4);
+    let report = report(&facts);
+    let down = &line(&report, "acme/default/users").down;
+    assert_eq!(*down, [IndexRole::Replica].into());
+    let slow = "Some writes are slow: a replica of 1 journal is down.";
+    assert!(issues(&facts).iter().any(|issue| issue == slow));
 }
 
 #[test]

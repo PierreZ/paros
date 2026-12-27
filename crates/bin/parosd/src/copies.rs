@@ -12,7 +12,7 @@ use paros_journal::shard;
 use paros_journal_moonpool::address::host;
 
 /// `task` of `journal` never runs again: its store is lost, or its machine lost
-/// its disk and has another id.
+/// its disk and has another id, or another machine has its place, under another id.
 pub(crate) fn lost(task: Task, journal: &Description) {
     if !moonpool_buggify::shard::is_active() {
         return;
