@@ -20,7 +20,7 @@ const PLANTED_SEEDS: usize = 12;
 const SLOW_SEEDS: usize = 4;
 
 /// The most seeds of a break that its judge sees in some seeds only: a run must
-/// meet the fault that shows it. More than one seed in five turns red, so all of
+/// meet the fault that shows it, or ask for the work that does. More than one seed in five turns red, so all of
 /// them miss less than once in a million runs.
 const RARE_SEEDS: usize = 64;
 
