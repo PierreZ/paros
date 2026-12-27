@@ -92,6 +92,7 @@ pub mod full_disk;
 pub mod held;
 pub mod helpers;
 pub mod journals;
+pub mod large_files;
 pub mod late_move;
 pub mod lossy;
 mod offers;
@@ -2836,10 +2837,10 @@ impl System for ParosJournal {
             Members::Five(aim) => Some(aim),
         };
         let builder = nemeses(builder, self.level, &[self.journal], aim);
-        if self.storage == Storage::HardDisks {
-            builder.tune_storage_chaos(|disk| disk.iops = HARD_DISK)
-        } else {
-            builder
+        match self.storage {
+            Storage::Small => builder,
+            Storage::HardDisks => builder.tune_storage_chaos(|disk| disk.iops = HARD_DISK),
+            Storage::Shipped => builder.fault_factory(|| Box::new(large_files::LargeFiles)),
         }
     }
 

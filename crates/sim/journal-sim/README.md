@@ -140,9 +140,9 @@ The stores of a run have files of 64 KiB, so that a run fills and merges many of
 A journal on the stores that parosd ships (`ParosJournal::with_shipped_stores`) has the
 file sizes of parosd: a pair of 64 MiB, a growth step of 256 KiB and an open that reads
 1 MiB of hints at once. Its writes are those of every run, so its files reach a few
-megabytes, and it never fills one. The walk
-`the_journal_runs_on_the_stores_that_parosd_ships` runs it, and its red control is a
-store of these sizes that loses each vote
+megabytes: it never fills one, and never merges one. The walk
+`the_journal_runs_on_the_stores_that_parosd_ships` runs it, and checks that a file grows
+past 1 MiB at calm. Its red control is a store of these sizes that loses each vote
 (`a_loss_on_the_stores_that_parosd_ships_turns_red`).
 
 The fault levels stay inside what the journal can heal (Pierre,
@@ -386,6 +386,7 @@ node).
 | mark | `paros-journal: a replica reads old records from its disk` | the core of a replica waits for records below its window |
 | mark | `paros-journal: a page needs records on disk` | a reader asks for records that left the memory of its learner |
 | mark | `journal-sim: a reader reads the journal while a program writes` | the quiet tail reads old records from hard disks beside steady small writes |
+| mark | `journal-sim: a store writes a file of 1 MiB` | a store has the file sizes of parosd: the other stores start a new file after 64 KiB |
 | mark | `window: a fold waits for an old record` | a client writes again at an old position, and the verdict needs the record that is there |
 | mark | `window: a truncation waits for old records` | a truncation keeps slots below the window, so the client table at its floor comes from the disk |
 | mark | `window: a catch-up answer waits for old records` | a peer that is behind asks for slots below the window |

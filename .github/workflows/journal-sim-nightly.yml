@@ -5,7 +5,7 @@
 # A path that needs several rare faults in one seed shows up once in
 # thousands of seeds: the 20 to 150 seeds of each campaign in the
 # `journal-sim` jobs of campaigns.yml see it only by luck. The runner draws new
-# seeds each night. Five jobs run each level, one more runs rot and one more top (`part`); a run spreads its seeds
+# seeds each night. Five jobs run each level, one more runs rot, one more top and one more every level (`part`); a run spreads its seeds
 # over the four cores of the runner (`Campaign::run`). A job fails on a red or
 # stalled seed: its log line names the level and the seed, to replay with
 # `Campaign::replay`. The last job fails on an entry of the must-reach list of
@@ -87,7 +87,8 @@ jobs:
       max-parallel: ${{ fromJSON(inputs.parallel || '20') }}
       matrix:
         # The judge job below names the same levels, and
-        # the logs of the cell: change both together.
+        # the logs of the cell, and the part `shipped-stores` too: change the three
+        # together.
         level: [calm, reboot, messages, cuts, longdown, wipe, tornwrite, rot, top]
         part: [journal, cell-1, cell-2, cell-long, users]
         include:

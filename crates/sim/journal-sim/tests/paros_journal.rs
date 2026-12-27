@@ -637,13 +637,19 @@ fn a_page_read_one_record_at_a_time_turns_red() {
 }
 
 /// Stores with the file sizes that parosd ships: the journal loses nothing and
-/// settles on them too (#2291 (extra seeds with the store sizes that ship)).
+/// settles on them too (#2291 (extra seeds with the store sizes that ship)). Only
+/// the calm runs check that a file grows: few runs at top write that much.
 #[test]
 fn the_journal_runs_on_the_stores_that_parosd_ships() {
-    let report = Campaign::new(ParosJournal::default().with_shipped_stores(), Level::Top)
-        .seeds(BATCH)
-        .run();
-    assert!(report.is_green(), "{}\n{report:#?}", report.red_lines());
+    let run = |level| {
+        let journal = ParosJournal::default().with_shipped_stores();
+        let report = Campaign::new(journal, level).seeds(BATCH).run();
+        assert!(report.is_green(), "{}\n{report:#?}", report.red_lines());
+        report
+    };
+    let mark = "journal-sim: a store writes a file of 1 MiB";
+    assert!(run(Level::Calm).reached(mark), "no seed reached {mark:?}");
+    run(Level::Top);
 }
 
 /// The planted break of a node store with the file sizes that parosd ships: it
