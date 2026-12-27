@@ -2,6 +2,7 @@
 //!
 //! Each control breaks one rule, and the scenario must name it.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::pin::pin;
@@ -237,16 +238,45 @@ async fn create(
     created.await?.map_err(failed)
 }
 
+/// The names of the tasks that the machine at `at` runs. The network can lose a call,
+/// so it asks until the machine answers. `None` for a machine that is down, and for
+/// one with no answer before `end`.
+async fn tasks_at(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    at: SocketAddr,
+    end: Duration,
+) -> SimulationResult<Option<BTreeSet<String>>> {
+    while !machines.lock().down.contains(&ip(at)) {
+        let report = client.calls().report(at, Patience::DEFAULT.call).await;
+        if let Some(report) = report {
+            return Ok(Some(report.tasks.into_keys().collect()));
+        }
+        if ctx.time().now() >= end {
+            break;
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+    Ok(None)
+}
+
 /// A task that `journals` book on a machine that is up, and that does not run there.
 async fn not_started(
+    ctx: &SimContext,
     machines: &Machines,
     client: &Client<SimProviders>,
     journals: &[Description],
-) -> Option<String> {
+    end: Duration,
+) -> SimulationResult<Option<String>> {
+    let mut runs = BTreeMap::new();
     for journal in journals {
         let booking = journal.booking();
         for (role, on) in booking.tasks() {
             let at = journal.machines()[&on];
+            if let Entry::Vacant(asked) = runs.entry(at) {
+                asked.insert(tasks_at(ctx, machines, client, at, end).await?);
+            }
             if machines.lock().down.contains(&ip(at)) {
                 continue;
             }
@@ -256,13 +286,13 @@ async fn not_started(
                 role,
             };
             let task = task.name();
-            let report = client.calls().report(at, Patience::DEFAULT.call).await;
-            if !report.is_some_and(|report| report.tasks.contains_key(&task)) {
-                return Some(format!("{at} does not run {task}"));
+            let known = runs[&at].as_ref();
+            if !known.is_some_and(|tasks| tasks.contains(&task)) {
+                return Ok(Some(format!("{at} does not run {task}")));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// Waits until each machine that is up runs every task that `journals` book
@@ -274,7 +304,7 @@ async fn started(
     journals: &[Description],
 ) -> SimulationResult<()> {
     let end = ctx.time().now() + HEALS;
-    while let Some(why) = not_started(machines, client, journals).await {
+    while let Some(why) = not_started(ctx, machines, client, journals, end).await? {
         if ctx.time().now() >= end {
             return Err(failed(why));
         }
@@ -318,7 +348,7 @@ async fn quiet(
     let end = ctx.time().now() + HEALS;
     loop {
         let journals = every_journal(ctx, client).await?;
-        let Some(why) = not_started(machines, client, &journals).await else {
+        let Some(why) = not_started(ctx, machines, client, &journals, end).await? else {
             return Ok(());
         };
         if ctx.time().now() >= end {
