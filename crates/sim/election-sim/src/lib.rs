@@ -90,17 +90,21 @@ const MOVES: [&str; 39] = [
     "truncate with no answer",
 ];
 
+/// The moves that some seed of a campaign must do at `level`.
+#[must_use]
+pub fn must_reach(level: Level) -> Vec<&'static str> {
+    // From level longdown on, the power of a whole group goes too, so a fault
+    // restarts a candidate on most seeds. The faults of the levels below
+    // restart few.
+    let restarts = (level >= Level::LongDown).then_some("candidate restarted");
+    MOVES.into_iter().chain(restarts).collect()
+}
+
 /// The moves that no seed of the campaign `report` did: a judge that reads
 /// no such move proves nothing about it.
 #[must_use]
 pub fn unreached(report: &Report) -> Vec<&'static str> {
-    // From level longdown on, the power of a whole group goes too, so a fault
-    // restarts a candidate on most seeds. The faults of the levels below
-    // restart few.
-    let restarts = (report.level >= Level::LongDown).then_some("candidate restarted");
-    MOVES
-        .into_iter()
-        .chain(restarts)
-        .filter(|kind| report.answered(kind) == 0)
-        .collect()
+    let mut must = must_reach(report.level);
+    must.retain(|kind| report.answered(kind) == 0);
+    must
 }

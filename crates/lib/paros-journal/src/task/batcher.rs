@@ -46,10 +46,10 @@ use paros_consensus::NodeId;
 use paros_consensus::batcher::{Batch, BatchLimits, Batcher};
 use paros_consensus::journal::{ClientId, Request, RequestId};
 
-use crate::config::{Address, AddressBook, JournalConfig, Role};
+use crate::config::{Address, AddressBook, JournalConfig, Place as Home, Role};
 use crate::ports::{Clock, Network};
 use crate::race::{First, first};
-use crate::task::{TaskError, after, ask_matchmakers, learn_members, next_beat_after};
+use crate::task::{TaskError, after, ask_matchmakers, learn_members, next_beat_after, send_alive};
 use crate::wire::Packet;
 
 /// Runs batcher `index` of the journal ([`JournalConfig::batchers`]) until
@@ -75,8 +75,13 @@ where
     N: Network,
     C: Clock,
 {
-    let Some(me) = config.batchers.get(index).cloned() else {
-        return Err(TaskError::NotInJournal(Role::Batcher(index)));
+    let role = Role::Batcher(index);
+    let Some(Home {
+        generation,
+        address: me,
+    }) = config.place(role)
+    else {
+        return Err(TaskError::NotInJournal(role));
     };
     config.tunables.assert_valid();
     let tick = config.tunables.tick;
@@ -99,8 +104,12 @@ where
         if let First::Left(packet) =
             first(network.receive(), clock.sleep(wake.saturating_sub(now))).await
         {
-            let packet = packet.map_err(TaskError::Network)?;
-            lane.take(&network, packet, clock.now()).await;
+            match packet.map_err(TaskError::Network)? {
+                Packet::AskFeedback { reply_to, ask } => {
+                    send_alive(&network, &reply_to, ask, (role, generation)).await;
+                }
+                packet => lane.take(&network, packet, clock.now()).await,
+            }
         }
     }
 }
@@ -230,7 +239,7 @@ impl<'a> Lane<'a> {
             }
             Packet::Feedback { feedback, .. } => learn_members(&mut self.book, &feedback),
             // Only requests, refused batches and the feedback of the
-            // matchmakers come to a batcher; anything else is not for it.
+            // matchmakers come to the lane; anything else is not for it.
             _ => {}
         }
     }

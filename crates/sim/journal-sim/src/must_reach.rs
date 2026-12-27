@@ -10,15 +10,16 @@
 //! - a **mark** ([`Seen::Mark`]): the message of a coverage mark that
 //!   moonpool counts, a `probe!` of paros-journal or of paros-consensus, or
 //!   an `assert_sometimes!` of journal-sim. The marks share one table, and
-//!   the campaign asks moonpool's report for each listed mark by its whole
-//!   message (`SimulationReport::reached`);
+//!   moonpool gives the seeds that reached each one by its whole message
+//!   (`SimulationReport::reach`);
 //! - a **count** ([`Seen::Count`]): a kind of answer, of event or of input
 //!   that the workload counts ([`crate::campaign::Report::answers`]): an
 //!   answer that a client or the operator got, an event that the system
 //!   under test recorded, a `shard!` declaration that moonpool saw.
 //!
 //! Every input class of [`crate::inputs::CLASSES`] is a count of the list
-//! too ([`unreached`] reads them).
+//! too ([`seeds_of`] reads them). A night also shows the entries that the
+//! fewest seeds reached ([`crate::night`]).
 //!
 //! No entry is optional, and no list names an entry that a night may miss
 //! (the absolute rule of the root `AGENTS.md`). An entry that no seed
@@ -26,9 +27,8 @@
 //! paros-journal is an entry (the test `tests/must_reach.rs` fails when one
 //! is missing, or when an entry names a message that no source holds).
 
-use std::collections::BTreeSet;
+use moonpool_sim::SeedReach;
 
-use crate::campaign::Report;
 use crate::inputs::CLASSES;
 
 /// How the simulation sees that an entry held.
@@ -37,7 +37,7 @@ pub enum Seen {
     /// A coverage mark of moonpool held at least once: its message.
     Mark(&'static str),
     /// The workload counted at least one of this kind
-    /// ([`Report::answered`]).
+    /// ([`answered`](crate::campaign::Report::answered)).
     Count(&'static str),
 }
 
@@ -274,6 +274,47 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: a client passes over a silent batcher",
         "a client sends no copy to a batcher that left one with no reply, while another one is not silent",
+    ),
+    // The helpers that another machine replaces.
+    mark(
+        "paros-journal: controller: finds a helper or a replica silent",
+        "a controller names a batcher, an unbatcher, a proxy leader or a replica that answered none of its asks for a whole window (#2286 (replace dead roles))",
+    ),
+    mark(
+        "paros-journal: a proxy leader tells a node its new place",
+        "an acceptor whose list is old answers a proxy leader at the place that its message names",
+    ),
+    count(
+        "batcher moved",
+        "a batcher that is silent gets a place on another machine",
+    ),
+    count(
+        "unbatcher moved",
+        "an unbatcher that is silent gets a place on another machine",
+    ),
+    count(
+        "proxy leader moved",
+        "a proxy leader that is silent gets a place on another machine",
+    ),
+    mark(
+        "journal-sim: a batcher at a new place gets a request",
+        "a running client sends its requests to the new place of a batcher",
+    ),
+    mark(
+        "journal-sim: an unbatcher at a new place gets results",
+        "a running leader or replica sends results to the new place of an unbatcher",
+    ),
+    mark(
+        "journal-sim: a proxy leader at a new place gets a slot",
+        "a running leader hands a slot to the new place of a proxy leader",
+    ),
+    mark(
+        "journal-sim: a write lands under faults after a helper moved",
+        "clients write while helpers move",
+    ),
+    mark(
+        "journal-sim: a helper that was replaced runs beside the new one",
+        "the old helper of an index still runs when the new one starts: the judges hold with both",
     ),
     mark(
         "paros-journal: a client asks every node on a resend",
@@ -1081,23 +1122,8 @@ pub const MUST_REACH: &[Must] = &[
     ),
 ];
 
-/// What one run reached: the marks that held and the kinds that it
-/// counted.
-#[must_use]
-pub fn hits(report: &Report) -> BTreeSet<String> {
-    let marks = report
-        .reached
-        .iter()
-        .map(|message| format!("mark {message}"));
-    let counts = report
-        .answers
-        .iter()
-        .filter(|(_, n)| **n > 0)
-        .map(|(kind, _)| format!("count {kind}"));
-    marks.chain(counts).collect()
-}
-
-/// The line of `seen` in the hits of [`hits`].
+/// The name of `seen` in the reach of a campaign
+/// ([`Report::reach`](crate::campaign::Report::reach)).
 #[must_use]
 pub fn line(seen: Seen) -> String {
     match seen {
@@ -1106,14 +1132,15 @@ pub fn line(seen: Seen) -> String {
     }
 }
 
-/// Every entry of [`MUST_REACH`] and every class of [`CLASSES`] that is not
-/// in `hits` (the union of the hits of every run of a night).
+/// How many seeds of `reach` (the sum of every run of a night) reached each
+/// entry of [`MUST_REACH`] and each class of [`CLASSES`], 0 when none did.
+/// The night fails on an entry with 0.
 #[must_use]
-pub fn unreached(hits: &BTreeSet<String>) -> Vec<Seen> {
+pub fn seeds_of(reach: &SeedReach) -> Vec<(Seen, u64)> {
     MUST_REACH
         .iter()
         .map(|must| must.seen)
         .chain(CLASSES.iter().map(|class| Seen::Count(class)))
-        .filter(|seen| !hits.contains(&line(*seen)))
+        .map(|seen| (seen, reach.of(&line(seen))))
         .collect()
 }

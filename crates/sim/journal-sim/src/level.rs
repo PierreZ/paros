@@ -43,6 +43,11 @@
 //! draws. Each surface runs in swarm mode: each seed turns on a subset of
 //! the families that its level allows, so a seed with only one family
 //! happens as often as a seed with all of them (swarm testing).
+//!
+//! Only a task that holds no data is lost for good. From [`Level::Reboot`] on,
+//! a part of the seeds loses a batcher, an unbatcher or a proxy leader: it never
+//! answers at its address again, and a new one takes its place
+//! (`under_test::helpers`).
 
 use std::ops::Range;
 

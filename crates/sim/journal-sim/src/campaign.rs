@@ -20,14 +20,15 @@
 //! The campaign also names each seed when it starts and when it ends, and a
 //! seed that never ends turns it red ([`crate::watch`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use moonpool_sim::{SimulationBuilder, Workload};
+use moonpool_sim::{SeedReach, SimulationBuilder, Workload};
 
 use crate::event::Registry;
 use crate::level::Level;
+use crate::must_reach::{Seen, line};
 use crate::system::System;
 use crate::watch::{FAR_LIMIT, Names, Seat, Watch};
 use crate::workload::{JournalWorkload, RUN_FOR, Tally, waves};
@@ -180,15 +181,25 @@ impl Campaign {
             red: Vec::new(),
             stalled: Vec::new(),
             answers: BTreeMap::new(),
-            reached: BTreeSet::new(),
+            reach: SeedReach::default(),
         };
         for part in runs {
             report.seeds += part.seeds;
             report.red.extend(part.red);
             report.stalled.extend(part.stalled);
-            report.reached.extend(part.reached);
+            report.reach.seeds += part.reach.seeds;
+            for (mark, seeds) in part.reach.sites {
+                *report
+                    .reach
+                    .sites
+                    .entry(format!("mark {mark}"))
+                    .or_default() += seeds;
+            }
         }
         report.answers = tally.counts();
+        let counts = tally.seeds();
+        let counts = counts.map(|(kind, seeds)| (format!("count {kind}"), seeds));
+        report.reach.sites.extend(counts);
         report
     }
 
@@ -258,7 +269,7 @@ impl Campaign {
             seeds: report.iterations,
             red,
             stalled: report.seeds_stalled.clone(),
-            reached: reached(&report),
+            reach: report.reach,
         }
     }
 }
@@ -324,27 +335,8 @@ struct Part {
     seeds: usize,
     red: Vec<RedSeed>,
     stalled: Vec<u64>,
-    reached: BTreeSet<String>,
-}
-
-/// The marks that `report` reached: each mark of the must-reach list that
-/// moonpool reached, found by its whole message, and the name of every
-/// other slot that held.
-fn reached(report: &moonpool_sim::SimulationReport) -> BTreeSet<String> {
-    let listed = crate::must_reach::MUST_REACH
-        .iter()
-        .filter_map(|must| match must.seen {
-            crate::must_reach::Seen::Mark(message) => Some(message),
-            crate::must_reach::Seen::Count(_) => None,
-        })
-        .filter(|message| report.reached(message))
-        .map(str::to_owned);
-    let others = report
-        .assertion_results
-        .iter()
-        .filter(|(_, stats)| stats.successes > 0)
-        .map(|(message, _)| message.clone());
-    listed.chain(others).collect()
+    /// The marks alone, each by its message.
+    reach: SeedReach,
 }
 
 /// What a campaign found.
@@ -363,12 +355,11 @@ pub struct Report {
     /// How many answers of each kind the seeds got, and how many events of
     /// each kind the system under test recorded, across all seeds.
     pub answers: BTreeMap<&'static str, u64>,
-    /// The message of each coverage mark that held at least once across the
-    /// seeds: the `assert_sometimes!` of journal-sim and the `probe!` of
-    /// paros-journal and paros-consensus, which share moonpool's table. A
-    /// mark of the must-reach list is here by its whole message; another
-    /// mark by the name of its slot in the table.
-    pub reached: BTreeSet<String>,
+    /// How many seeds reached each thing, by the name that [`line`] gives:
+    /// each coverage mark (the `assert_sometimes!` of journal-sim and the
+    /// `probe!` of paros-journal and paros-consensus) by its whole message,
+    /// and each kind of `answers`.
+    pub reach: SeedReach,
 }
 
 /// One seed that failed.
@@ -425,8 +416,22 @@ impl Report {
 
     /// Did the coverage mark `message` hold on at least one seed?
     #[must_use]
-    pub fn reached(&self, message: &str) -> bool {
-        self.reached.contains(message)
+    pub fn reached(&self, message: &'static str) -> bool {
+        self.reach.of(&line(Seen::Mark(message))) > 0
+    }
+
+    /// How many seeds did each of `kinds`, 0 included, each named
+    /// `<run>: <kind>`: for the table of a night ([`crate::night`]).
+    #[must_use]
+    pub fn reach_of(&self, run: &str, kinds: &[&'static str]) -> SeedReach {
+        let sites = kinds.iter().map(|kind| {
+            let seeds = self.reach.of(&line(Seen::Count(kind)));
+            (format!("{run}: {kind}"), seeds)
+        });
+        SeedReach {
+            seeds: self.reach.seeds,
+            sites: sites.collect(),
+        }
     }
 
     /// Did `judge` turn red on at least one seed?

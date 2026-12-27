@@ -429,6 +429,7 @@ impl ReplicaNode {
         let marks = self.marks();
         let ticks = self.tick_count;
         self.tick_count += 1;
+        self.replica.tick_held_points();
         self.held_reads.expire(self.tick_count, READ_TTL_TICKS);
         self.serve_held_reads();
         let first_faulty = self.log.faulty().first().copied();
@@ -607,10 +608,9 @@ impl ReplicaNode {
         let writes = self.pending_writes.len();
         let me = self.config.id;
         match serve(
-            &self.replica,
+            &mut self.replica,
             &self.log,
-            from_slot,
-            table_from,
+            (from, from_slot, table_from),
             &self.limits,
         ) {
             Some(Served::Trimmed { point, pages }) => {

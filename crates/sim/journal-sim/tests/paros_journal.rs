@@ -748,6 +748,35 @@ fn a_handover_whose_pages_are_lost_turns_red() {
     a_change_that_never_ends_turns_red(Break::LostPage, "a handover was left half done");
 }
 
+/// The seeds of a leader that keeps its old list, at most: 26 of 96 seeds were
+/// red when measured, so 60 seeds miss it about once in a hundred million runs.
+const OLD_LIST_SEEDS: usize = 5 * BATCH;
+
+/// The planted break of a node that keeps its old list of the proxy leaders:
+/// it hears that a proxy leader has a new place, and it goes on handing slots
+/// to the old one (#2286 (replace dead roles)).
+#[test]
+fn a_leader_that_keeps_the_old_list_turns_red() {
+    let red = red_until(
+        ParosJournal::planted(Break::KeepsOldList),
+        Level::Reboot,
+        (OLD_LIST_SEEDS, BATCH),
+        "judge places:",
+    );
+    assert!(
+        red.iter().any(|red| red.cause.contains("judge places:")),
+        "no seed turned red for a leader that keeps its old list: {red:?}"
+    );
+    for red in &red {
+        assert!(
+            red.cause.contains("judge places:"),
+            "red without the judge of the places, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
 /// The seeds of a member that never learns the log. The judge named it in 10
 /// of 48 seeds when measured, so 60 seeds miss it about one run in a million.
 /// A seed that moves the member is red for the move instead: the old

@@ -63,6 +63,10 @@ pub enum Break {
     /// yet for the report of a spare: it counts a whole store that the node
     /// reported as a member (departure M12).
     MemberIsSpare,
+    /// A node keeps the list of helpers that it started with, whatever its
+    /// program tells it (#2286 (replace dead roles)): a leader goes on
+    /// handing slots to a proxy leader that is gone.
+    KeepsOldList,
 }
 
 /// The latest configuration that the reports to a controller named

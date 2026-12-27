@@ -104,6 +104,9 @@ control `table_none`, a replica without the table runs a write two times) and th
 - A lane flushes at the latest one `Tunables::batch_delay` after its first request. A batch that
   a node refused goes out again at the next beat.
 - A dead batcher loses only its queued and held batches, which its clients send again.
+- A batcher or an unbatcher whose machine is gone for good gets a new place on another machine,
+  under the same index, and the running clients and replicas change the address in place (D21 of
+  [`paper-departures.md`](../../design/paper-departures.md)).
 
 ## 8. Costs
 

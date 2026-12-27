@@ -34,7 +34,7 @@ red seed is a finding.
   quiet tail uses `journal_sim::workload::settle`.
 - `src/system.rs`: the journal and the group of the members as one `System`
   of `journal-sim`; `campaign` makes the campaign of a level.
-- `src/lib.rs`: `unreached`, the moves that a campaign of each writer mode must
+- `src/lib.rs`: `must_reach`, the moves that a campaign of each writer mode must
   reach. A move that a level does not reach gets a steer, never an exception.
 - `src/bin/campaign.rs`: runs seeds by hand and every night
   (`.github/workflows/journal-sim-nightly.yml`).
