@@ -39,7 +39,7 @@ fn the_alerts_name_each_wait_that_can_stay() {
         | Kind::NewConfigurationLost
         | Kind::NoSpare
         | Kind::NoSpareMatchmaker => true,
-        // The election, the leader or the announcement of a spare ends the first four.
+        // The election, the leader or the announcement of a spare mostly ends the first four soon.
         // The others are no waits.
         Kind::LeadershipMoves
         | Kind::Unsettled
