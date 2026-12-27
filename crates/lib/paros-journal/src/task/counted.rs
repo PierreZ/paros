@@ -49,6 +49,10 @@ impl<I: paros_consensus::Storage> paros_consensus::Storage for Counted<'_, I> {
         self.image.learned_last()
     }
 
+    fn learned_window(&self) -> Slot {
+        self.image.learned_window()
+    }
+
     fn learned_faulty(&self) -> Vec<Slot> {
         self.image.learned_faulty()
     }
