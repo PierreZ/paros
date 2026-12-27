@@ -942,6 +942,38 @@ async fn one_machine_dies(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     typed.judge(&read_all(ctx).await?).map_err(failed)
 }
 
+/// Cuts this client for a little longer than one call of a journal handle.
+async fn cut_one_round(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
+    let handle_waits = WriteLimits::DEFAULT.tunables().call_timeout;
+    let long = handle_waits + Patience::DEFAULT.pause * 3;
+    cut(ctx, &run.machines, long).await
+}
+
+/// Takes the journal over once the machines answer again, and gives its end.
+async fn takes_over(
+    ctx: &SimContext,
+    journal: &mut Journal<'_, SimProviders>,
+) -> SimulationResult<Seq> {
+    let far = ctx.time().now() + HEALS;
+    loop {
+        match journal.take_over().await {
+            Err(error) if is_unanswered(&error) => {
+                assert!(ctx.time().now() < far, "nobody leads: {error}");
+            }
+            taken => return taken.map(|view| view.next_seq).map_err(failed),
+        }
+    }
+}
+
+/// Whether a call says to ask again. One machine can refuse a call while the
+/// others are still silent.
+fn is_unanswered(error: &JournalError) -> bool {
+    matches!(
+        error,
+        JournalError::NoAnswer | JournalError::Open(ClientError::NotReady)
+    )
+}
+
 /// What a write does when its answers do not come.
 async fn no_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     // A call of the cell is short here, so that a round over its machines is.
@@ -955,19 +987,33 @@ async fn no_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
             &client.namespace(NamespacePath::default_of(acme())),
             &orders(),
             async |journal| {
-                journal.take_over().await.map_err(failed)?;
+                let mut end = journal.take_over().await.map_err(failed)?.next_seq;
+                assert_eq!(end, Seq(0));
                 // The one round ends before the cut does. The journal opens
                 // again, and the write goes again.
                 let old = journal.handle().map_err(failed)?.clone();
-                let handle_waits = WriteLimits::DEFAULT.tunables().call_timeout;
-                cut(ctx, &run.machines, handle_waits + once.pause * 3).await?;
-                let at = journal.write(vec![value("one")]).await.map_err(failed)?;
-                assert_eq!(at, Seq(0));
+                let far = ctx.time().now() + HEALS;
+                let mut lost = 0;
+                let first = loop {
+                    cut_one_round(ctx, run).await?;
+                    match journal.write(vec![value("one")]).await {
+                        // The round that opens it also ended before the cut.
+                        Err(error) if is_unanswered(&error) => {
+                            assert!(ctx.time().now() < far, "it never opens again");
+                            lost += 1;
+                            end = takes_over(ctx, journal).await?;
+                        }
+                        written => break written.map_err(failed)?,
+                    }
+                };
+                assert_eq!(first, end);
+                // Each lost write is there one time at most.
+                assert!(first.0 <= lost, "{first:?} after {lost} lost writes");
                 // Nobody receives for the old handle any more.
                 let answer = old.read(Seq(0), 1).await;
                 assert_eq!(answer, Err(CallError::Unknown), "it did not open again");
                 let at = journal.write(vec![value("two")]).await.map_err(failed)?;
-                assert_eq!(at, Seq(1));
+                assert_eq!(at, Seq(first.0 + 1));
 
                 // Nothing answers for longer than the patience: the program does
                 // not know, and it is no writer.
@@ -978,16 +1024,10 @@ async fn no_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
                 let next = journal.write(vec![value("four")]).await;
                 assert!(matches!(next, Err(JournalError::NotWriter)));
                 ctx.time().sleep(long).await.map_err(failed)?;
-                while let Err(error) = journal.take_over().await {
-                    // One machine can refuse a call while the others are still
-                    // silent. Both errors say: ask again.
-                    let again = matches!(
-                        error,
-                        JournalError::NoAnswer | JournalError::Open(ClientError::NotReady)
-                    );
-                    assert!(again, "{error}");
-                }
-                let read = journal.read(Seq(0), Seq(u64::MAX)).await.map_err(failed)?;
+                takes_over(ctx, journal).await?;
+                let before = journal.read(Seq(0), first).await.map_err(failed)?;
+                assert!(before.iter().all(|record| *record == value("one")));
+                let read = journal.read(first, Seq(u64::MAX)).await.map_err(failed)?;
                 // The third record can be there, one time.
                 let records = ["one", "two", "three"].map(value);
                 assert!(read == records || read == records[..2], "{read:?}");
@@ -1001,7 +1041,7 @@ async fn no_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
                 let end = journal.take_over().await.map_err(failed)?.next_seq;
                 let at = journal.write(vec![value("seven")]).await;
                 assert_eq!(at.map_err(failed)?, end);
-                let after = Seq(read.len() as u64);
+                let after = Seq(first.0 + read.len() as u64);
                 let read = journal.read(after, Seq(u64::MAX)).await.map_err(failed)?;
                 let records = ["five", "seven"].map(value);
                 assert!(read == records || read == records[1..], "{read:?}");
@@ -1088,7 +1128,7 @@ async fn released_claim(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
                 for _ in 0..CUT_CLAIMS {
                     let before = match journal.view().await {
                         Ok(view) => view.leader,
-                        Err(JournalError::NoAnswer) => continue,
+                        Err(error) if is_unanswered(&error) => continue,
                         Err(error) => return Err(failed(error)),
                     };
                     run.lock().released = None;
@@ -1096,7 +1136,7 @@ async fn released_claim(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
                     let cuts = async {
                         let wait = Duration::from_micros(ctx.random().random_range(0..100_000));
                         ctx.time().sleep(wait).await.map_err(failed)?;
-                        cut(ctx, &run.machines, handle_waits + once.pause * 3).await
+                        cut_one_round(ctx, run).await
                     };
                     let (taken, cuts) = join(journal.take_over(), cuts).await;
                     cuts?;
@@ -1105,7 +1145,8 @@ async fn released_claim(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
                     heal(ctx, &run.machines).await?;
                     let end = match taken {
                         Ok(view) => view.next_seq,
-                        Err(JournalError::NoAnswer | JournalError::Busy) => continue,
+                        Err(JournalError::Busy) => continue,
+                        Err(error) if is_unanswered(&error) => continue,
                         Err(error) => return Err(failed(error)),
                     };
                     // A take over that ended in time had its answer. A release
@@ -1299,9 +1340,17 @@ async fn unsettled_append(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
                 let writer = journal.view().await.map_err(failed)?.leader;
                 let writer = writer.expect("it is claimed");
                 let old = journal.handle().map_err(failed)?.clone();
-                let handle_waits = WriteLimits::DEFAULT.tunables().call_timeout;
-                cut(ctx, &run.machines, handle_waits + once.pause * 3).await?;
-                let released = journal.release(writer).await.map_err(failed)?;
+                let far = ctx.time().now() + HEALS;
+                let released = loop {
+                    cut_one_round(ctx, run).await?;
+                    match journal.release(writer).await {
+                        // The round that opens it also ended before the cut.
+                        Err(error) if is_unanswered(&error) => {
+                            assert!(ctx.time().now() < far, "it never opens again");
+                        }
+                        released => break released.map_err(failed)?,
+                    }
+                };
                 assert_eq!(released.leader, None);
                 let answer = old.read(Seq(0), 1).await;
                 assert_eq!(answer, Err(CallError::Unknown), "it did not open again");
