@@ -76,11 +76,55 @@ struct Inner {
     taking: BTreeSet<u64>,
     /// The highest floor that a writer asked for.
     truncated: u64,
+    /// Do its clients append beside each other? `None` before the first one came.
+    is_open: Option<bool>,
 }
 
 impl Ledger {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Do the clients of the journal append beside each other, and claim it only at
+    /// times? Else they write one hash chain. The first client calls `draw`.
+    pub(crate) fn is_open_or(&self, draw: impl FnOnce() -> bool) -> bool {
+        // `draw` makes no call of the ledger.
+        *self.lock().is_open.get_or_insert_with(draw)
+    }
+
+    /// [`Ledger::is_open_or`]: `false` when no client came.
+    pub(crate) fn is_open(&self) -> bool {
+        self.lock().is_open.unwrap_or(false)
+    }
+
+    /// The journal took `records`, all of them, from the position `at` on.
+    ///
+    /// # Errors
+    ///
+    /// Another record is at one of these positions.
+    pub(crate) fn appended(&self, at: u64, records: &[Vec<u8>]) -> Result<(), String> {
+        let mut each = (at..).zip(records);
+        each.try_for_each(|(at, record)| self.acknowledge(at, record))
+    }
+
+    /// The journal refused `records`: they are not in it, and never will be.
+    ///
+    /// # Errors
+    ///
+    /// It acknowledged one of them before.
+    pub(crate) fn refused(&self, records: &[Vec<u8>]) -> Result<(), String> {
+        let mut inner = self.lock();
+        for record in records {
+            let there = inner.acknowledged.iter().find(|(_, held)| *held == record);
+            if let Some((at, _)) = there {
+                let record = record.escape_ascii();
+                return Err(format!(
+                    "ledger: position {at} holds {record}, and its write was refused"
+                ));
+            }
+            inner.sent.insert(record.clone(), 0);
+        }
+        Ok(())
     }
 
     /// A writer sends `record` now, which no other write
@@ -352,6 +396,23 @@ mod tests {
         drop(second);
         let last = ledger.takes().place();
         assert!(!ledger.has_rival(last));
+    }
+
+    #[test]
+    fn a_refused_append_is_never_there() {
+        let ledger = Ledger::default();
+        let (there, gone) = ([b"a".to_vec(), b"b".to_vec()], [b"c".to_vec()]);
+        for record in there.iter().chain(&gone) {
+            ledger.sends(record);
+        }
+        let all = [&there[..], &gone].concat();
+        assert_eq!(ledger.appended(0, &there), Ok(()));
+        let before = ledger.acknowledged();
+        assert_eq!(ledger.judge_range(&before, 0..9, &all), Ok(()));
+        assert_eq!(ledger.refused(&gone), Ok(()));
+        assert!(ledger.judge_range(&before, 0..9, &all).is_err());
+        assert!(ledger.refused(&there).is_err());
+        assert!(ledger.appended(1, &there).is_err());
     }
 
     #[test]

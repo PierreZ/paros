@@ -1,7 +1,9 @@
-//! The clients of a created journal. They write one hash chain, the workload
-//! of journal-sim, through [`Journal`]: the client that a user of a cell has.
+//! The clients of a created journal, through [`Journal`]: the client that a user of
+//! a cell has. The seed draws one of two ways for each journal: they write one hash
+//! chain, the workload of journal-sim, or they append beside each other (the module
+//! `open`).
 //!
-//! One to three clients share each journal, so they take the place of the
+//! One to three clients share the chain, so they take the place of the
 //! writer from each other, until the last fault. A client makes random moves, and
 //! each journal turns some of them on:
 //!
@@ -24,7 +26,10 @@
 //! - after a client took the place, a read tells for good whether a write from
 //!   before it is there: all its blocks, or none and never.
 
+mod open;
+
 use std::pin::pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::{self, Either};
@@ -88,11 +93,15 @@ pub(crate) struct Chain {
     ledger: Ledger,
     path: NamespacePath,
     planted: Option<Break>,
+    /// What the clients of an open journal share.
+    open: Arc<Mutex<open::Shared>>,
 }
 
 /// One client, with the journal open.
 pub(crate) struct Writer<'a> {
     chain: Chain,
+    /// The program that opened the journal.
+    client: &'a Client<SimProviders>,
     journal: Journal<'a, SimProviders>,
     /// Known while the client has the place, as far as it knows.
     tail: Option<Tail>,
@@ -129,6 +138,7 @@ impl Chain {
             ledger,
             path,
             planted,
+            open: Arc::default(),
         }
     }
 
@@ -141,12 +151,16 @@ impl Chain {
         client: &Client<SimProviders>,
         end: Duration,
     ) -> SimulationResult<()> {
-        let clients = self.ctx.random().random_range(1..CLIENTS + 1);
+        let is_open = self.is_open();
+        // One client alone appends beside nobody.
+        let fewest = if is_open { 2 } else { 1 };
+        let clients = self.ctx.random().random_range(fewest..CLIENTS + 1);
         let ways = [Move::Leave, Move::Read, Move::Truncate, Move::TakeOver];
         let on = ways.into_iter();
         let mut moves: Vec<Move> = on.filter(|_| self.ctx.random().random_bool(0.6)).collect();
         moves.extend([Move::Write; 4]);
         let moves = &moves;
+        let open = &self.open_moves();
         let runs = (0..clients).map(|number| async move {
             let is_rival = number > 0;
             // About half of the clients have no patience, so more of their
@@ -159,7 +173,11 @@ impl Chain {
             while self.ctx.time().now() < end && !(is_rival && self.record.is_over()) {
                 // A client that left comes back as a new one.
                 let life = self.on_journal(client, async |mut writer| {
-                    writer.live(moves, clients, is_rival).await
+                    if is_open {
+                        Box::pin(writer.live_open(open, clients, is_rival)).await
+                    } else {
+                        writer.live(moves, clients, is_rival).await
+                    }
                 });
                 self.until(end, life).await?;
             }
@@ -195,6 +213,7 @@ impl Chain {
         };
         let writer = Writer {
             chain: self.clone(),
+            client,
             journal,
             tail: None,
             place: None,
@@ -223,10 +242,7 @@ impl Writer<'_> {
     ) -> SimulationResult<()> {
         let random = self.chain.ctx.random().clone();
         loop {
-            // More clients do not make more moves.
-            let pause = self.chain.record.between_writes() * u32::try_from(clients).unwrap_or(1);
-            let pause = pause.mul_f64(random.random_ratio());
-            self.chain.ctx.time().sleep(pause).await.map_err(failed)?;
+            self.rests(clients).await?;
             if is_rival && self.chain.record.is_over() {
                 return Ok(());
             }
@@ -251,6 +267,14 @@ impl Writer<'_> {
                 }
             }
         }
+    }
+
+    /// The pause before a move. More clients do not make more moves.
+    async fn rests(&self, clients: usize) -> SimulationResult<()> {
+        let ctx = &self.chain.ctx;
+        let pause = self.chain.record.between_writes() * u32::try_from(clients).unwrap_or(1);
+        let pause = pause.mul_f64(ctx.random().random_ratio());
+        ctx.time().sleep(pause).await.map_err(failed)
     }
 
     /// The planted break: the last write, which has no answer, counts as
@@ -280,6 +304,9 @@ impl Writer<'_> {
     /// Writes one block more. `false` when it did not before `end`. It looks at
     /// the time only between two calls.
     pub(crate) async fn write_one(&mut self, end: Duration) -> SimulationResult<bool> {
+        if self.chain.is_open() {
+            return Box::pin(self.append_one(end)).await;
+        }
         loop {
             if let Some(tail) = self.lead().await?
                 && self.append(tail, 1).await?
@@ -495,7 +522,9 @@ impl Writer<'_> {
         let read: Vec<Vec<u8>> = read.iter().map(|one| one.as_bytes().to_vec()).collect();
         let judged = chain.ledger.judge_range(&before, from.0..to.0, &read);
         judged.map_err(failed)?;
-        judge(from.0, &read).map_err(failed)?;
+        if !chain.is_open() {
+            judge(from.0, &read).map_err(failed)?;
+        }
         chain.record.count("chain: range read");
         Ok(())
     }

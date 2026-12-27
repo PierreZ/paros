@@ -47,6 +47,7 @@ use paros_control::cell::{
 use paros_journal::config::Role;
 use parosd::Found;
 
+use crate::calls::Calls;
 use crate::creator::{Asks, journals};
 use crate::ledger::Ledger;
 use crate::load::Lives;
@@ -98,6 +99,7 @@ enum FirstMachines {
 #[derive(Default)]
 struct Inner {
     ledgers: BTreeMap<JournalId, Ledger>,
+    calls: BTreeMap<JournalId, Calls>,
     machines: BTreeMap<String, Machine>,
     /// The tasks whose store is lost.
     lost: BTreeSet<Task>,
@@ -255,7 +257,7 @@ impl Drop for Run {
     }
 }
 
-fn now_ms(ctx: &SimContext) -> u64 {
+pub(crate) fn now_ms(ctx: &SimContext) -> u64 {
     u64::try_from(ctx.time().now().as_millis()).unwrap_or(u64::MAX)
 }
 
@@ -474,6 +476,16 @@ impl Record {
     #[must_use]
     pub fn ledger(&self, journal: JournalId) -> Ledger {
         self.lock().ledgers.entry(journal).or_default().clone()
+    }
+
+    /// The calls of `journal`, as its machines see them.
+    pub(crate) fn calls(&self, journal: JournalId) -> Calls {
+        self.lock().calls.entry(journal).or_default().clone()
+    }
+
+    /// The calls of every journal.
+    pub(crate) fn all_calls(&self) -> BTreeMap<JournalId, Calls> {
+        self.lock().calls.clone()
     }
 
     /// The last position of each journal whose write had its answer.
