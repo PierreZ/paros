@@ -36,6 +36,14 @@ without breaking it, so that the work makes progress.**
 - **Bend, do not break.** A fault stays inside the contract of the code (for example, the disk
   keeps what an fsync covered). Faults sit near the limit of what the system can heal, never
   past it. After the faults stop, the system converges to a stable state.
+- **No longer wait.** Do not make a timeout longer to make a red run green, and do not
+  propose it. A test waits for the healthy state, with one far limit that means "never
+  converges".
+- **No lost data.** No judge accepts the loss of a record that a client got an answer for.
+- **No tuned seed.** A test or a control never depends on one seed, or on a seed chosen to
+  pass.
+- **A workload finishes its work.** It waits and tries again until each operation is done.
+  The check then runs with the faults off and expects a healthy system.
 
 If you think that a case needs an exception, stop and ask Pierre. Do not add the exception.
 
@@ -63,6 +71,16 @@ If you think that a case needs an exception, stop and ask Pierre. Do not add the
   lint, a `scripts/check-*.sh`, a test, an oracle) in the PR that fixes it.
 - **Never guess.** Find a missing fact in the code, the papers or the docs, or ask Pierre.
   Mark your reading as your reading.
+- **Read the references before a design.** For a protocol: the paper, then frankenpaxos. For
+  how a system is run (roles, failure contract, status, placement, command line):
+  FoundationDB first, then the best system for the subject. Name what you read in the PR or
+  the issue.
+- **The simplest design that works.** Each field, argument and mechanism has a use that you
+  can name. Remove what has none, in the same PR.
+- **Fix the cause.** A faster disk, a larger number or a new special case that hides a
+  problem is not a fix. Find why the state can be reached.
+- **No compatibility mode.** paros has no user to keep: replace, and do not keep the old
+  path or a fallback.
 - **A job runs only when it can find something.** CI shares 40 jobs with moonpool. A path
   filter may skip a job only when it provably runs the job for every change of its inputs
   (`scripts/ci-plan.py`); the comment of the job names those inputs. Small checks of one
@@ -141,6 +159,11 @@ Each line points to the file that owns the detail.
   `scripts/check-module-style.sh`.
 - **Keep the knowledge base in step.** A PR that adds or changes a Paxos concept updates its
   card in `docs/knowledge/concepts/` and the index `docs/knowledge/concepts.md`.
+- **Tenants never share a file.** No file on disk holds records of two tenants.
+- **Each write names its rule.** The code and the design note say for each write if it needs
+  a quorum or every member.
+- **paros keeps its own state in paros.** Cell, universe and tenant data live in journals of
+  the tenant `paros`, like the data of a user.
 
 ## Where to look
 
