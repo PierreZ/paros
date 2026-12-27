@@ -2496,6 +2496,9 @@ pub fn record_drawn(ctx: &SimContext, system: &dyn System) {
     if let Some(tasks) = system.write_path(ctx) {
         record(Event::WritePath(tasks));
     }
+    if let Some(replicas) = system.replicas(ctx) {
+        record(Event::Replicas(replicas));
+    }
     if let Some(pool) = system.matchmaker_pool(ctx) {
         record(Event::MatchmakerPool(pool));
     }
@@ -2624,6 +2627,9 @@ fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judg
     }
     if judge.retired_any() {
         assert_sometimes!(true, "journal-sim: a node retired");
+    }
+    if judge.waited_for_a_replica() {
+        assert_sometimes!(true, "journal-sim: the journal waits for a replica alone");
     }
     if crate::helix::reached(events) {
         assert_sometimes!(true, "journal-sim: every node holds a faulty slot at once");

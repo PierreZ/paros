@@ -657,8 +657,11 @@ impl ParosJournal {
                 recorder: recorder.clone(),
                 inner: Planted::new(
                     Starving::new(slowed, state, self.journal, task),
-                    self.planted
-                        .filter(|planted| *planted != Break::Lag || id == LAGS),
+                    self.planted.filter(|planted| match planted {
+                        Break::Lag => id == LAGS,
+                        Break::ReplicaLag => false,
+                        _ => true,
+                    }),
                 ),
                 shards: ctx.shards(),
                 hosts: Self::declared_hosts(config),
@@ -2056,6 +2059,10 @@ impl ParosJournal {
         let held = Learners::of(ctx.state(), self.journal).judge(task.id);
         let network =
             RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {})).holding(held.clone());
+        let planted = self
+            .planted
+            .filter(|planted| *planted == Break::ReplicaLag && index == 0);
+        let network = Planted::new(network, planted);
         let _serving = recorder.serves();
         let replica = async {
             let mut lost = false;
@@ -2068,6 +2075,7 @@ impl ParosJournal {
                     inner,
                     again,
                     held: held.clone(),
+                    recorder: recorder.clone(),
                 };
                 let store = HeldBack::new(store, self.late());
                 let clock = MoonpoolClock(ctx.time().clone());
@@ -2617,6 +2625,13 @@ impl System for ParosJournal {
                 .map(|task| task.id)
                 .collect(),
         )
+    }
+
+    fn replicas(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
+        let topology = Topology::drawn(ctx.state())?;
+        let tasks = topology.tasks.iter();
+        let replicas = tasks.filter(|task| task.role == REPLICA);
+        Some(replicas.map(|task| task.id).collect())
     }
 
     fn stale_shards(&self, ctx: &SimContext) -> Vec<String> {

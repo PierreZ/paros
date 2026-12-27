@@ -542,6 +542,13 @@ impl Recorder {
         });
     }
 
+    /// The store of the replica of this recorder holds each slot below `end`
+    /// ([`Event::ReplicaHolds`]).
+    pub fn replica_holds(&self, end: u64) {
+        let replica = self.task();
+        self.record(Event::ReplicaHolds { replica, end });
+    }
+
     /// The task of this recorder runs a role of the write path
     /// ([`Event::Serves`]) until the guard drops ([`Event::Stops`]): its
     /// task ends, or its process stops.

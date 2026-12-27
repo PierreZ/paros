@@ -48,6 +48,10 @@ pub enum Break {
     /// never hears what was chosen, from the leader or from a peer. It votes
     /// and follows the leader like any other.
     Lag,
+    /// Replica 0 of the replica tier never learns the log: it hears no chosen
+    /// slot, from the leader or from a peer. The other replicas answer every
+    /// client that sends again.
+    ReplicaLag,
     /// The floor point asks for two learners, whatever the size of the
     /// configuration: a leader of five members lets them drop their votes
     /// below a slot that two disks hold (#1968 (the floor point uses
@@ -118,7 +122,7 @@ impl Break {
 
     /// Does this break hide `packet` from the task that receives it?
     fn hides(self, packet: &Packet) -> bool {
-        self == Break::Lag
+        matches!(self, Break::Lag | Break::ReplicaLag)
             && (teaches(packet)
                 || matches!(
                     packet,

@@ -137,6 +137,13 @@ impl HeldSlots {
         }
     }
 
+    /// The store holds each slot below this one, or the state that it folded
+    /// to.
+    #[must_use]
+    pub fn end(&self) -> u64 {
+        self.held().end
+    }
+
     /// The report `watermark` of the learner leaves.
     pub fn reports(&self, watermark: Slot) {
         let end = self.held().end;

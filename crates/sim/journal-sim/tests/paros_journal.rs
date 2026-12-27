@@ -813,6 +813,32 @@ fn a_member_that_never_learns_the_log_turns_red() {
     }
 }
 
+/// The planted break of a replica that never learns the log: replica 0 hears no
+/// chosen slot. The other replicas answer each client that sends again, so
+/// only the quiet tail shows it.
+#[test]
+fn a_replica_that_never_learns_the_log_turns_red() {
+    let red = red_until(
+        ParosJournal::planted(Break::ReplicaLag),
+        Level::Calm,
+        (LAG_SEEDS, LAG_BATCH),
+        "judge settle:",
+    );
+    let named = |red: &RedSeed| red.cause.contains("did not learn the log up to");
+    assert!(
+        red.iter()
+            .any(|red| red.cause.contains("replicas [(") && named(red)),
+        "no seed turned red for a replica that never learns the log: {red:?}"
+    );
+    for red in &red {
+        assert!(
+            red.cause.contains("judge settle:"),
+            "red without the judge of the quiet tail: {}",
+            red.cause
+        );
+    }
+}
+
 /// The seeds of the control of the aimed loss and of its green twin, and the
 /// seeds of one batch. 18 of 80 seeds named a lost block when measured, so 60
 /// seeds miss it about one run in four million. In 80 seeds of the twin, 38
