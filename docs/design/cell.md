@@ -372,9 +372,10 @@ library in its own machine, and the journal of the election is the only server.
   at once no machine that only it reaches, and one broken link costs few changes of controller. `Hand` also ends every open session, so
   each session has one set for its whole life, and nobody judges one session with two
   sets. The leader ends its own lease before it sends the record. The price is one
-  change of controller for each new set. So a cell of six keeps a controller when it
+  change of controller for each new set. So a cell of six keeps a majority of its registers when it
   loses three machines one after the other, when the leader wrote the smaller set before the
-  next loss: about one timeout after each.
+  next loss: about one timeout after each. The journals of the cell can still stop at the third
+  loss: #2297 (a cell of six with no controller).
 - **The term is no lock.** What the controller changes needs a fence: the
   winner takes the control journal with `SetLeader`, and the control journal
   then refuses the writer before it.
