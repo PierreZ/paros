@@ -3,7 +3,7 @@
 //!
 //! It runs beside the loop of the machine, which waits for the disk, and it
 //! needs no seat in the journal of the election and no controller. It takes beats
-//! from the moment that the machine has a plan. A machine that starts again has an empty one.
+//! from the moment that the machine has a plan, also while it makes its first stores. A machine that starts again has an empty one.
 
 use std::io;
 

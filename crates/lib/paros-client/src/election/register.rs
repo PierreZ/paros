@@ -51,16 +51,20 @@ impl Register {
                 ..BeatReply::default()
             };
         }
-        let held = self.beats.entry(request.election).or_default();
-        if let Some(open) = &request.open {
+        if let Some(open) = &request.open
+            && let Some(held) = self.beats.get_mut(&request.election)
+        {
             held.retain(|session, _| *session >= open.position || open.sessions.contains(session));
         }
         if let Some(SessionBeat { session, number }) = request.beat {
+            let held = self.beats.entry(request.election).or_default();
             // A beat that comes late lowers no number.
             let highest = held.entry(session).or_default();
             *highest = number.max(*highest);
         }
-        let beats = held.iter();
+        // An election with no candidate takes no place.
+        self.beats.retain(|_, held| !held.is_empty());
+        let beats = self.beats.get(&request.election).into_iter().flatten();
         BeatReply {
             status: Status::Done.into(),
             birth: self.birth,

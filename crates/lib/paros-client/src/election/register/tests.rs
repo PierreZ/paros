@@ -92,4 +92,9 @@ fn a_register_keeps_two_elections_apart() {
     assert_eq!(reply.beats, [mine(1)]);
     let reply = register.answer(Some(CELL), &of(1, beat(7, 1)));
     assert_eq!(reply.beats, [mine(5)]);
+    // Every session of both ended.
+    for election in [1, 2, 3] {
+        register.answer(Some(CELL), &of(election, read(9, &[])));
+    }
+    assert_eq!(register, Register::new(1));
 }
