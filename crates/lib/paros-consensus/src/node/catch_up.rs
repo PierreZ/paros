@@ -1,6 +1,7 @@
 use super::{BTreeMap, Ballot, ColocatedNode, Command, Message, NodeId, NodeRole, Slot};
 use crate::contract::write::WriteOp;
 use crate::journal::ClientId;
+use crate::journal::state::JournalState;
 use crate::replica::catch_up::Page;
 use crate::replica::catch_up::serve::{Served, SlotPage, TablePage, serve};
 use std::collections::BTreeSet;
@@ -248,27 +249,47 @@ impl ColocatedNode {
         );
     }
 
-    /// Whether this node, a leader, answered a push of the trim point `point`
-    /// with a request for the page that the push cannot bring
-    /// ([`CatchUp::push_falls_short`]). A leader never pulls for a beat, so a
-    /// push is its only retry when its request for the later pages, or the
-    /// answer, was lost.
+    /// Gather `page` of the client table of the trim point `point`: the whole
+    /// journal state at the point once every page came. Until then `None`,
+    /// and the node asks `from` for the page that it waits for when no
+    /// request of its own still brings it.
+    ///
+    /// A beat makes a leader pull nothing, so with no replica tier and no
+    /// stall a push is its only retry of a lost request
+    /// ([`CatchUp::push_falls_short`]).
     ///
     /// [`CatchUp::push_falls_short`]: crate::replica::catch_up::CatchUp::push_falls_short
-    fn asks_past_push(&mut self, from: NodeId, point: Slot, page: &TablePage) -> bool {
+    fn gather_table(&mut self, from: NodeId, point: Slot, page: TablePage) -> Option<JournalState> {
         let rows = page.state.clients.len();
-        if self.role != NodeRole::Leader
-            || !(self.catch_up).push_falls_short(point, page.start, rows)
-        {
-            return false;
+        let retry = self.role == NodeRole::Leader
+            && self.catch_up.push_falls_short(point, page.start, rows);
+        let patience = self.limits.table_patience;
+        let took = (self.catch_up).take_page(point, page.state, page.start, page.next, patience);
+        if matches!(took, Page::More(_) | Page::Ended(_)) {
+            probe!(
+                reachable,
+                "catch-up: a trim point crosses in several pages of the client table"
+            );
         }
-        probe!(
-            reachable,
-            "catch-up: a push of taken pages asks for the page after them"
-        );
-        let request = self.catch_up_request(self.catch_up_need());
-        self.send(from, request);
-        true
+        let asks = match took {
+            Page::Whole(state) => return Some(state),
+            Page::More(_) => false,
+            Page::Ended(_) | Page::Restart => true,
+            Page::Ignore => {
+                if retry {
+                    probe!(
+                        reachable,
+                        "catch-up: a push of taken pages asks for the page after them"
+                    );
+                }
+                retry
+            }
+        };
+        if asks {
+            let request = self.catch_up_request(self.catch_up_need());
+            self.send(from, request);
+        }
+        None
     }
 
     /// Jump below a peer's trim point (#186): the peer trimmed the prefix
@@ -318,34 +339,8 @@ impl ColocatedNode {
             }
             return;
         }
-        if self.asks_past_push(from, point, &page) {
+        let Some(state) = self.gather_table(from, point, page) else {
             return;
-        }
-        let state = match self.catch_up.take_page(
-            point,
-            page.state,
-            page.start,
-            page.next,
-            self.limits.table_patience,
-        ) {
-            Page::Whole(state) => state,
-            took @ (Page::More(_) | Page::Ended(_)) => {
-                probe!(
-                    reachable,
-                    "catch-up: a trim point crosses in several pages of the client table"
-                );
-                if matches!(took, Page::Ended(_)) {
-                    let request = self.catch_up_request(self.catch_up_need());
-                    self.send(from, request);
-                }
-                return;
-            }
-            Page::Restart => {
-                let request = self.catch_up_request(self.catch_up_need());
-                self.send(from, request);
-                return;
-            }
-            Page::Ignore => return,
         };
         self.end_past_floor(point);
         let promised = self.acceptor.promised();

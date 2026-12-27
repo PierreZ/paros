@@ -99,7 +99,7 @@ leadership (the `on_heartbeat` comment).
   (`CatchUp::take_page`). When an answer ends (`Page::Ended`), it asks the peer that sent the
   last page for the next ones (`CatchUpRequest::table_from`). It takes a page from any peer,
   since the pages of one point are the same everywhere, and jumps only with the last one.
-  A leader that is behind never pulls, and a push always starts at the first page. So when
+  A beat makes a leader pull nothing, and a push always starts at the first page. So when
   the leader holds every page that a push can bring and still waits for a later one, the push makes
   it ask that peer for the later page, at most once in one batch: the retry of a lost request.
   It keeps a page that comes before its turn. A duplicate or a page of a lower point is ignored;

@@ -286,6 +286,9 @@ impl CatchUp {
     /// `start`, begins a push that ends before the page that this learner waits
     /// for. A push always starts at the first page, so it cannot bring that page
     /// however often it comes: the learner asks for it. Not twice in one batch.
+    /// Every node of one deployment cuts its table in pages of the same rows
+    /// ([`Limits`](crate::contract::limits::Limits)), so the taken pages count
+    /// as the pages of the push.
     pub(crate) fn push_falls_short(
         &self,
         point: Slot,
