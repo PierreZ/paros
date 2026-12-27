@@ -115,14 +115,16 @@ state.
   takes the control journal, and that is not its step. Or a writer wrote after
   the next one took the journal. The judge reads the election with
   `truth.rs` of election-sim. It judges each step, and each call that changes the
-  control journal when it leaves: also the lease must hold then. The fence of
+  control journal when it leaves: also the lease must hold then, from the last beat that a
+  majority of the registers took and from the last answered call of the journal of the
+  election. The fence of
   the control journal judges a call that lands late.
 - **Tries** (`src/terms.rs`): a controller that the control journal refused takes it
-  again with no renewal sent after that, serves while a write of a creation or
+  again with no answer of the journal of the election to a call sent after that, serves while a write of a creation or
   a registration has no answer and is not settled, or tries for longer than its limit and
   keeps its turn. Only a refused write or takeover counts as a refusal here: not a
   refused truncate, and not another writer that the controller finds in a read. The
-  renewal is the last one that it sent, also when it did not land.
+  call is the last one that this journal answered.
 - **Create**: one request gets two answers, a request that was served finds its
   name taken, or the control journal does not hold the creation where the
   answer says. Or one request has two records, or a second client gets the name of
@@ -332,7 +334,8 @@ matchmakers while a machine is held down: the sets stay on that machine.
 `StopsReading` is a machine that reads the control journal one time after its
 start, and then only when a client asks for something that it does not hold.
 `LeadsWithoutTerm` takes the control journal with no turn. `LeadsLate` takes it
-after its lease ran out, in a step that it began before. `StopsOnRefusal` is a
+after its lease ran out, in a step that it began before. `LeadsWithNoBeat` goes on
+when no register took a beat of it, and only its reads get an answer. `StopsOnRefusal` is a
 controller that keeps its turn after a refusal and does nothing more.
 `NewIdOnRepeat` writes another request id than the one of the client, and
 `TwoRecords` writes the id of an older request. `NeverResigns` keeps its turn and

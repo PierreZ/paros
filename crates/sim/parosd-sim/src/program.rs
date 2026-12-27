@@ -54,12 +54,13 @@ use moonpool_sim::{
     RandomProvider, SimContext, SimProviders, SimulationError, SimulationResult, TimeProvider,
     Workload, chaos_ended_at, in_chaos,
 };
+use paros_client::election::command::{Command::Resign, Session};
 use paros_client::{
     CallError as CallsError, Calls, Client, ClientError, Formed, InitError, JournalHandle,
     JournalReceiver, ListedTenant, Patience, Universe, forming, rpc_config,
 };
 use paros_consensus::NodeId;
-use paros_consensus::journal::{JournalId, JournalView, Seq};
+use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_control::cell::{
     Booking, Cell, CellIds, Description, IndexRole, MachineId, NamespaceName, NamespacePath, Plan,
@@ -70,6 +71,7 @@ use paros_journal::handle::{CallError, Handle};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address};
 use paros_protocol::{Health, HealthRequest, OpenRequest};
 use paros_replicated_state_machine::journal::Page;
+use paros_replicated_state_machine::record::Record as LogRecord;
 use parosctl::status::{MachineState, Report};
 use parosd::join::{self, JoinError};
 
@@ -252,8 +254,9 @@ pub(crate) type SimHandle = JournalHandle<SimProviders>;
 enum Pen<'a, 'c> {
     /// The controller of the cell: each record is a new tenant.
     Controller(&'a Creator),
-    /// The candidates of the election: they renew their sessions.
-    Candidates,
+    /// A candidate of the election that left: the others write nothing while a leader
+    /// lives.
+    Candidate,
     /// A client of a created journal.
     Client(&'a Mutex<Writer<'c>>),
 }
@@ -1690,7 +1693,7 @@ impl Runtime {
         self.step(Journals, "every task has its seat", self.all_seated(end))
             .await?;
         let [control, election] = configs(&self.cell());
-        let settled = self.settles_alone(&election, Pen::Candidates, end, &[]);
+        let settled = self.settles_alone(&election, Pen::Candidate, end, &[]);
         let settled = self.step(Journals, "the election journal settles", settled);
         let cell = Box::pin(self.controller_works(&control, creator, end));
         let (cell, ()) = future::try_join(cell, settled).await?;
@@ -2019,7 +2022,7 @@ impl Runtime {
             .await?;
         self.record.count("machine started again in the quiet tail");
         let settled = self.settles_alone(&control, Pen::Controller(creator), self.far(), &[]);
-        let others = self.settles_alone(&election, Pen::Candidates, self.far(), &[]);
+        let others = self.settles_alone(&election, Pen::Candidate, self.far(), &[]);
         let settled = future::try_join(Box::pin(settled), Box::pin(others));
         self.step(Journals, "the two journals settle again", settled)
             .await?;
@@ -3126,7 +3129,7 @@ impl Runtime {
                 let pen = if booking.journal == plan.control().journal {
                     Pen::Controller(creator)
                 } else if booking.journal == plan.election().journal {
-                    Pen::Candidates
+                    Pen::Candidate
                 } else {
                     let created = journals(cell)
                         .find(|one| one.entry.booking.journal == booking.journal)
@@ -3360,26 +3363,38 @@ impl Runtime {
     ) -> SimulationResult<bool> {
         match pen {
             Pen::Controller(creator) => creator.create_tenant(end).await,
-            Pen::Candidates => self.grows(journal, end).await,
+            Pen::Candidate => self.resigns_late(journal, end).await,
             Pen::Client(writer) => writer.lock().await.write_one(end).await,
         }
     }
 
-    /// Waits until another program wrote to `journal`. `false` when that did
-    /// not happen before `end`.
-    async fn grows(&self, journal: &SimHandle, end: Duration) -> SimulationResult<bool> {
-        let mut first = None;
-        loop {
-            if let Some(view) = view(journal).await?
-                && view.next_seq > *first.get_or_insert(view.next_seq)
-            {
-                return Ok(true);
-            }
-            if self.over(end) {
-                return Ok(false);
+    /// Writes one record to `journal`, the one of the election: a resignation that
+    /// lands late, for a session that is not there. It ends nothing. `false` when the
+    /// journal did not take it before `end`.
+    async fn resigns_late(&self, journal: &SimHandle, end: Duration) -> SimulationResult<bool> {
+        let session = Session(Seq(u64::MAX));
+        let record = LogRecord::Command(Resign { session }.encode()).encode();
+        let ledger = self.record.ledger(self.cell().election().journal);
+        while !self.over(end) {
+            if let Some(view) = view(journal).await? {
+                ledger.sends_one_more(record.as_bytes());
+                let records = vec![record.clone()];
+                match journal
+                    .write(LeaderUuid::UNSET, view.next_seq, records)
+                    .await
+                {
+                    Ok(written) => {
+                        let took = ledger.acknowledge(written.seq.0, record.as_bytes());
+                        took.map_err(failed)?;
+                        return Ok(true);
+                    }
+                    Err(CallError::Unknown) => {}
+                    Err(error) => return Err(refused(&error)),
+                }
             }
             self.sleep_up_to(POLL).await?;
         }
+        Ok(false)
     }
 }
 

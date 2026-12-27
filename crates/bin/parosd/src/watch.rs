@@ -1,5 +1,6 @@
 //! What a program sees of the disk and of the tasks of its machine.
 
+use paros_client::election::Registers;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
 use paros_control::cell::{Description, MachineId, Step, Task, View};
 use paros_journal::ports::{LearnedStorage, Network, Storage};
@@ -64,6 +65,9 @@ pub trait Watch {
     /// A journal of the cell that the machine itself calls.
     type Journal<J: Journal>: Journal;
 
+    /// The registers of the election, as the candidate of the machine calls them.
+    type Registers<R: Registers>: Registers;
+
     /// Where the numbers of the machine go.
     type Metrics: Metrics;
 
@@ -105,6 +109,9 @@ pub trait Watch {
         handle: J,
     ) -> Self::Journal<J>;
 
+    /// The candidate of this machine sends its beats to `registers`.
+    fn registers<R: Registers>(&self, registers: R) -> Self::Registers<R>;
+
     /// The controller of this machine is about to do `step`.
     fn step(&self, step: Step);
 
@@ -145,6 +152,8 @@ impl<F: Fn(MachineId, Found), M: Metrics> Watch for Reports<F, M> {
 
     type Journal<J: Journal> = J;
 
+    type Registers<R: Registers> = R;
+
     fn metrics(&self) -> &M {
         &self.1
     }
@@ -181,6 +190,10 @@ impl<F: Fn(MachineId, Found), M: Metrics> Watch for Reports<F, M> {
 
     fn journal<J: Journal>(&self, _: CellJournal, _: &Description, handle: J) -> J {
         handle
+    }
+
+    fn registers<R: Registers>(&self, registers: R) -> R {
+        registers
     }
 
     fn step(&self, _: Step) {}

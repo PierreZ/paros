@@ -14,8 +14,6 @@ struct Open {
     session: u64,
     candidate: u128,
     life: Life,
-    last: u64,
-    number: u64,
 }
 
 /// The whole life of a session.
@@ -27,6 +25,9 @@ pub struct Session {
     pub life: Life,
     /// The position of the record that ended it.
     pub end: Option<u64>,
+    /// The registers in force at its join, one bit for each place. `None` for every
+    /// one.
+    pub set: Option<u64>,
 }
 
 /// Who has the turn at each position, and what the records did.
@@ -37,6 +38,8 @@ pub struct Truth {
     pub turns: Vec<Option<Turn>>,
     /// Every session, in the order of the joins.
     pub sessions: Vec<Session>,
+    /// The registers in force at the end, as [`Session::set`].
+    pub set: Option<u64>,
     /// How often a record did each thing that a campaign must reach.
     pub counts: BTreeMap<&'static str, u64>,
 }
@@ -83,6 +86,19 @@ impl Truth {
                 }
                 _ => {}
             }
+            if let Act::Hand { session, set } = *act
+                && open.first().is_some_and(|first| first.session == session)
+            {
+                let all = |set: Option<u64>| set.map_or(u32::MAX, u64::count_ones);
+                let kind = if all(Some(set)) < all(truth.set) {
+                    "registers taken out"
+                } else {
+                    "registers taken in"
+                };
+                *truth.counts.entry(kind).or_default() += 1;
+                truth.set = Some(set);
+            }
+            let first = open.first().map(|first| first.session);
             if let Some(did) = apply(&mut open, at, act) {
                 *truth.counts.entry(did).or_default() += 1;
             }
@@ -92,6 +108,7 @@ impl Truth {
                     join: at,
                     life,
                     end: None,
+                    set: truth.set,
                 });
             }
             for one in &mut truth.sessions {
@@ -99,9 +116,9 @@ impl Truth {
                     one.end = Some(at);
                 }
             }
-            let turn = open.first().map(|first| match before {
-                Some((term, life)) if life == first.life => (term, life),
-                _ => (at, first.life),
+            let turn = open.first().map(|now| match before {
+                Some((term, life)) if first == Some(now.session) => (term, life),
+                _ => (at, now.life),
             });
             truth.turns.push(turn);
         }
@@ -124,39 +141,27 @@ fn apply(open: &mut Vec<Open>, at: u64, act: &Act) -> Option<&'static str> {
                 session: at,
                 candidate,
                 life,
-                last: at,
-                number: 0,
             });
             Some("joined")
         }
-        Act::Renew { session, number } => {
-            let Some(place) = place(open, session) else {
-                return Some("record of an ended session");
-            };
-            let one = &mut open[place];
-            if number <= one.number {
-                return Some("late renewal");
+        Act::Hand { session, .. } => {
+            let has_turn = open.first().is_some_and(|first| first.session == session);
+            if has_turn {
+                open.clear();
             }
-            one.last = at;
-            one.number = number;
-            Some("renewed")
+            (!has_turn).then_some("record of an ended session")
         }
-        Act::Resign { session } => {
+        Act::Resign { session } | Act::Expire { session, .. } => {
             let Some(place) = place(open, session) else {
                 return Some("record of an ended session");
             };
             open.remove(place);
-            (place == 0).then_some("resigned")
-        }
-        Act::Expire { session, last } => {
-            let Some(place) = place(open, session) else {
-                return Some("record of an ended session");
-            };
-            if open[place].last != last {
-                return Some("session saved by a renewal");
-            }
-            open.remove(place);
-            (place == 0).then_some("ended by another")
+            let resigned = matches!(act, Act::Resign { .. });
+            (place == 0).then_some(if resigned {
+                "resigned"
+            } else {
+                "ended by another"
+            })
         }
     }
 }

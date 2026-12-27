@@ -23,6 +23,7 @@
 //! `numbers.rs`, and [`Break::LoadOfTwoWindows`] and [`Break::LoadSaysZero`] in
 //! `load.rs`.
 //! [`Break::NeverEnds`] holds the thread of the run (`program.rs`).
+//! [`Break::LeadsWithNoBeat`] changes the calls of the registers ([`crate::beats`]).
 //! The other ones change the calls of the control journal ([`crate::line`]). The
 //! machine itself runs
 //! unchanged.
@@ -92,6 +93,8 @@ pub enum Break {
     /// A machine that began to take the control journal goes on after its lease
     /// ran out.
     LeadsLate,
+    /// The beats of a machine reach no register, and it takes them for counted.
+    LeadsWithNoBeat,
     /// A controller that is refused keeps its turn, and never takes the
     /// control journal again.
     StopsOnRefusal,
@@ -306,6 +309,7 @@ impl Break {
             | Self::RetiresNodes
             | Self::LeadsWithoutTerm
             | Self::LeadsLate
+            | Self::LeadsWithNoBeat
             | Self::StopsOnRefusal
             | Self::NewIdOnRepeat
             | Self::NeverSilent

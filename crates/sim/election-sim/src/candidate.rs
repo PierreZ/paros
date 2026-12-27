@@ -5,15 +5,15 @@
 //! while, and then resigns, waits again with the same session, or forgets all
 //! it knew and starts again as a new candidate, as after a crash. It also
 //! gives up a wait, and its whole program stops at times and starts again. A
-//! leader is cut from the journal or blind at times, for longer than
-//! the timeout too. On some seeds one member stops for good. The observer asks
+//! leader is cut from the journal or from the registers, or blind, at times, for
+//! longer than the timeout too. On some seeds one member stops for good. The observer asks
 //! who leads, and writes what the fold must survive: it ends a session that is
-//! alive, copies old records, and writes garbage.
+//! alive, and writes garbage and records of a session that is not there.
 //!
 //! Once the attacks stop ([`Event::Finish`]), a leader hands the turn on only
 //! while the work of the run asks for more terms. In the quiet tail the
 //! candidate only leads when it has the turn, and the
-//! observer only asks.
+//! observer asks, and writes records that do nothing.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
@@ -24,16 +24,17 @@ use moonpool_sim::{
     Process, RandomProvider, SimContext, SimProviders, SimTimeProvider, SimulationResult,
     TimeProvider, swarm_op_enabled,
 };
-use paros_client::election::command::{Command, Session};
-use paros_client::election::{Config, Error, Leader, Lease, Lost, State};
+use paros_client::election::command::{CandidateId, Command, Session};
+use paros_client::election::{Config, Error, Leader, Lease, Lost, RpcRegisters, State};
 use paros_client::{Election, Term};
 use paros_consensus::journal::{LeaderUuid, Seq};
 use paros_replicated_state_machine::Tunables;
 use paros_replicated_state_machine::record::Record;
 
-use crate::event::{Event, Life, MemberId, Registry, Turn};
+use crate::event::{self, Event, Life, MemberId, Registry, Turn};
 use crate::line::Line;
 use crate::planted::Break;
+use crate::register;
 
 /// The group of the processes of the members, and the name of each one.
 pub const GROUP: &str = "candidate";
@@ -54,6 +55,7 @@ const NEMESIS: u8 = 12;
 const CUT: u8 = 13;
 const GONE: u8 = 14;
 const BLIND: u8 = 15;
+const AWAY: u8 = 17;
 
 /// The time between two looks of a leader at its lease.
 const LOOK: Duration = Duration::from_millis(100);
@@ -67,6 +69,17 @@ const ENDED_WHILE_CUT: f64 = 0.15;
 
 /// The odds that a program stops by itself some time after its start.
 const STOPS: f64 = 0.3;
+
+/// The odds that a cut from the registers takes one of them.
+const CUT_FROM_ONE: f64 = 0.6;
+
+/// The odds that an observer writes a record that does nothing before a question.
+const GROWS: f64 = 0.4;
+
+/// A record of a session that is not there: it does nothing.
+const VOID: Command = Command::Resign {
+    session: Session(Seq(u64::MAX)),
+};
 
 /// The longest life of such a program, in milliseconds.
 const LIFE_MS: u64 = 40_000;
@@ -91,6 +104,8 @@ pub struct Pace {
     cut: f64,
     /// The odds that a leader is blind for a while.
     blind: f64,
+    /// The odds that a leader is cut from the registers.
+    away: f64,
     /// The member that stops for good, and when, in milliseconds.
     gone: Option<(MemberId, u64)>,
 }
@@ -114,7 +129,8 @@ impl Pace {
         };
         let call =
             call_timeout(ctx).unwrap_or(paros_journal::config::Tunables::DEFAULT.call_timeout);
-        let heartbeat = millis(200..800);
+        // Up to the pause of `Config::DEFAULT`.
+        let poll = millis(50..501);
         let read_max = if random.random_bool(0.5) {
             Tunables::DEFAULT.read_max
         } else {
@@ -128,12 +144,11 @@ impl Pace {
         let candidates = ctx.topology().ips_in_group(GROUP).len() + 1;
         let reads = u32::try_from(candidates.div_ceil(read_max)).unwrap_or(u32::MAX);
         let to_read = 2 * reads * paros_journal::config::Tunables::DEFAULT.resend;
-        let lease = heartbeat + (2 * call).max(to_read) + millis(0..1_000);
+        let lease = 2 * poll + (2 * call).max(to_read) + millis(0..1_000);
         let chunk_max = write_bytes.min(4 * 1024) - CHUNK_HEADER;
         let pace = Self {
             config: Config {
-                poll: millis(50..300),
-                heartbeat,
+                poll,
                 lease,
                 // The clocks of two machines run up to 5 % fast or slow.
                 timeout: lease + lease / 8 + millis(300..1_500),
@@ -146,6 +161,7 @@ impl Pace {
             nemesis: 0.05 + odds(NEMESIS, 0.3),
             cut: 0.2 + odds(CUT, 0.6),
             blind: 0.2 + odds(BLIND, 0.6),
+            away: 0.2 + odds(AWAY, 0.6),
             gone: swarm_op_enabled(GONE).then(|| {
                 (
                     random.random_range(0..3usize),
@@ -177,6 +193,13 @@ pub fn call_timeout(ctx: &SimContext) -> Option<Duration> {
     timeout
 }
 
+/// The record of a candidate whose clock runs fast: it ends `session` before
+/// the timeout.
+fn forge(session: Session) -> Vec<u8> {
+    let by = CandidateId(event::NEMESIS);
+    Command::Expire { session, by }.encode()
+}
+
 /// The process of one member. moonpool creates a new one at each boot.
 pub struct CandidateProcess {
     journal: ParosJournal,
@@ -198,12 +221,7 @@ impl Process for CandidateProcess {
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
-        let mut ips = ctx.topology().ips_in_group(GROUP);
-        ips.sort();
-        let me = ips
-            .iter()
-            .position(|ip| ip == ctx.my_ip())
-            .expect("a member runs in a process of its group");
+        let me = place_in(ctx, GROUP);
         let registry = Registry::of(ctx.state());
         while registry.time().is_none() {
             let _ = ctx.time().sleep(LOOK).await;
@@ -214,7 +232,7 @@ impl Process for CandidateProcess {
             let pace = Pace::of(ctx, opened.config.tunables.write_bytes);
             moonpool_sim::select! {
                 () = ctx.shutdown().cancelled() => return Ok(()),
-                () = run(ctx, opened, self.planted, me) => {},
+                ended = run(ctx, opened, self.planted, me) => ended?,
                 () = until_gone(ctx, &registry, pace, me) => registry.record(Event::Gone(me)),
                 () = life(ctx, &registry) => registry.record(Event::Count(STOPPED)),
             }
@@ -223,6 +241,15 @@ impl Process for CandidateProcess {
         ctx.shutdown().cancelled().await;
         Ok(())
     }
+}
+
+/// The place of the process of `ctx` in its `group`.
+pub(crate) fn place_in(ctx: &SimContext, group: &str) -> usize {
+    let mut ips = ctx.topology().ips_in_group(group);
+    // As the addresses that the registers of a candidate have.
+    ips.sort_by_key(|ip| ip.parse::<std::net::IpAddr>().ok());
+    let place = ips.iter().position(|ip| ip == ctx.my_ip());
+    place.expect("a process runs in its group")
 }
 
 /// Ends when member `me` stops for good. It never does after the attacks
@@ -257,17 +284,27 @@ async fn life(ctx: &SimContext, registry: &Registry) {
 
 /// Runs member `me` on `opened`, for ever.
 ///
+/// # Errors
+///
+/// The network runtime that calls the registers does not start.
+///
 /// # Panics
 ///
 /// When the network of the handle stops: the seed is red.
-pub async fn run(ctx: &SimContext, opened: Opened, planted: Option<Break>, me: MemberId) {
+pub async fn run(
+    ctx: &SimContext,
+    opened: Opened,
+    planted: Option<Break>,
+    me: MemberId,
+) -> SimulationResult<()> {
     let Opened {
         handle,
         config,
         driver,
         ..
     } = opened;
-    let line = Line::new(handle, me, planted, ctx);
+    let (calls, registers) = register::reach(ctx, config.tunables.call_timeout).await?;
+    let line = Line::new((handle, registers), me, planted, ctx);
     let program = Program {
         ctx,
         registry: Registry::of(ctx.state()),
@@ -278,15 +315,19 @@ pub async fn run(ctx: &SimContext, opened: Opened, planted: Option<Break>, me: M
     };
     moonpool_sim::select! {
         () = driver => panic!("the network runtime of member {me} stopped"),
-        () = program.candidate() => {},
-        () = program.observer() => {},
+        error = calls.run() => panic!("the runtime of the beats of member {me} stopped: {error}"),
+        () = program.candidate() => Ok(()),
+        () = program.observer() => Ok(()),
     }
 }
 
-type OnLine<'a> = &'a Line<JournalHandle>;
+type OnLine<'a> = &'a Line<JournalHandle, RpcRegisters<SimProviders>>;
 
 /// One candidate of the simulation.
-type Candidate<'a> = Election<SimProviders, OnLine<'a>>;
+type Candidate<'a> = Election<SimProviders, OnLine<'a>, OnLine<'a>>;
+
+/// The turn of one.
+type Reign<'a, 'e> = Term<'e, SimProviders, OnLine<'a>, OnLine<'a>>;
 
 /// The lease of a leader of the simulation.
 type Held = Lease<SimTimeProvider>;
@@ -340,13 +381,15 @@ impl<'a> Program<'a> {
         }
         if self.me == 0 && self.planted == Some(Break::Hasty) {
             config.poll /= 4;
-            config.heartbeat /= 4;
             config.lease /= 4;
             config.timeout /= 4;
         }
         let data = life.to_le_bytes().to_vec();
         let providers = self.ctx.providers().clone();
-        (Election::new(providers, self.line, data, config), life)
+        (
+            Election::new(providers, self.line, self.line, data, config),
+            life,
+        )
     }
 
     /// Records the error of `call`, which no contract permits here.
@@ -427,6 +470,10 @@ impl<'a> Program<'a> {
             }
         };
         let turn = (term.number().0.0, life);
+        if !term.lease().held() {
+            let why = format!("term {} started with no lease", turn.0);
+            self.registry.record(Event::Broken(self.me, why));
+        }
         if leases.iter().any(|(_, lease)| lease.held()) {
             self.count("led again while the old lease held");
         }
@@ -467,11 +514,10 @@ impl<'a> Program<'a> {
     /// leader, and the leader is cut from the journal just then. It stops to
     /// lead once the next term is known, while its own lease still holds: its
     /// next call must not name the old term.
-    async fn ended_while_cut(&self, term: &Term<'_, SimProviders, OnLine<'a>>, turn: Turn) {
+    async fn ended_while_cut(&self, term: &Reign<'a, '_>, turn: Turn) {
         let leader = term.election().state().and_then(|s| s.sessions().next());
-        if let Some((session, row)) = leader {
-            let last = row.last;
-            self.write(self.forge(session, last)).await;
+        if let Some((session, _)) = leader {
+            self.write(forge(session)).await;
         }
         self.line.cut(self.pace.config.timeout);
         let lease = term.lease();
@@ -482,16 +528,6 @@ impl<'a> Program<'a> {
             }
             self.sleep(LOOK / 2).await;
         }
-    }
-
-    /// The record of a candidate whose clock runs fast: it ends `session`
-    /// before the timeout.
-    fn forge(&self, session: Session, last: Seq) -> Vec<u8> {
-        self.registry.record(Event::Forged {
-            session: session.0.0,
-            last: last.0,
-        });
-        Command::Expire { session, last }.encode()
     }
 
     /// Writes the command in `bytes` beside the election, which learns from
@@ -505,31 +541,54 @@ impl<'a> Program<'a> {
     }
 
     /// Does the planted break [`Break::BlindAndSure`] hold? Its leaders are
-    /// blind for long and keep their session, so that a late renewal shows.
+    /// blind for long and keep their session, so that a late beat shows.
     fn is_sure(&self) -> bool {
         self.planted == Some(Break::BlindAndSure)
     }
 
     /// Leads until the term is lost, or until the leader has enough.
-    async fn hold(
-        &self,
-        term: &mut Term<'_, SimProviders, OnLine<'a>>,
-        turn: Turn,
-        leases: &[(Turn, Held)],
-    ) {
+    async fn hold(&self, term: &mut Reign<'a, '_>, turn: Turn, leases: &[(Turn, Held)]) {
         let timeout = self.pace.config.timeout;
         // The lease that is too long shows only when its leader is cut for
         // longer than the timeout, and does not leave.
         let long = self.me == 0 && self.planted == Some(Break::LongLease);
         let sure = self.is_sure();
-        let up_to = |most: Duration| if long || sure { most } else { self.below(most) };
+        // The register that member 0 trusts is the only one that a leader loses.
+        let one = self.planted == Some(Break::OneRegister);
+        let up_to = |most: Duration| {
+            if long || sure || one {
+                most
+            } else {
+                self.below(most)
+            }
+        };
         let cut = async {
-            if !sure && self.draws(if long { 1.0 } else { self.pace.cut }) {
+            if !sure && self.draws(if long || one { 1.0 } else { self.pace.away }) {
                 self.sleep(self.below(timeout / 2)).await;
+                let time = up_to(4 * timeout);
+                if long {
+                    self.line.away(time, false, |_| true);
+                } else if one {
+                    self.line.away(time, false, |register| register == 0);
+                } else {
+                    let random = self.ctx.random();
+                    let is_deaf = random.random_bool(0.3);
+                    self.line
+                        .away(time, is_deaf, |_| random.random_bool(CUT_FROM_ONE));
+                }
+                self.count("leader cut from the registers");
+            }
+            if !sure && !one && self.draws(if long { 1.0 } else { self.pace.cut }) {
+                self.sleep(if long {
+                    Duration::ZERO
+                } else {
+                    self.below(timeout / 2)
+                })
+                .await;
                 self.line.cut(up_to(4 * timeout));
                 self.count("leader cut");
             }
-            if !long && self.draws(if sure { 1.0 } else { self.pace.blind }) {
+            if !long && !one && self.draws(if sure { 1.0 } else { self.pace.blind }) {
                 self.sleep(self.below(timeout / 2)).await;
                 self.line.blind(up_to(4 * timeout));
             }
@@ -605,15 +664,27 @@ impl<'a> Program<'a> {
     /// The observer, for ever.
     async fn observer(&self) {
         let (mut election, life) = self.new_election();
+        let mut answered: Option<Duration> = None;
         loop {
             let pause = Duration::from_millis(self.ctx.random().random_range(50..ASK_MS));
             self.sleep(pause).await;
             if self.draws(self.pace.nemesis) {
                 self.nemesis(&election).await;
             }
+            // An election where nothing happens writes nothing, and the rules of the
+            // checkpoints need records. A program that got no answer for one lease
+            // does not lead, and stops its writes.
+            let now = self.ctx.time().now();
+            let reads = answered.is_some_and(|at| now.saturating_sub(at) < self.pace.config.lease);
+            if reads && self.ctx.random().random_bool(GROWS) {
+                self.write(VOID.encode()).await;
+            }
             let since = self.registry.len();
             match election.leader().await {
-                Ok(leader) => self.learned(&election, leader.as_ref(), since, life),
+                Ok(leader) => {
+                    answered = Some(self.ctx.time().now());
+                    self.learned(&election, leader.as_ref(), since, life);
+                }
                 Err(Error::NoAnswer) => self.count("question with no answer"),
                 Err(error) => {
                     self.broken("a question", &error).await;
@@ -652,7 +723,7 @@ impl<'a> Program<'a> {
     }
 
     /// Writes a record that a correct candidate can write at a bad time, a
-    /// copy of an old one, or garbage.
+    /// record of a session that is not there, or garbage.
     async fn nemesis(&self, election: &Candidate<'_>) {
         let random = self.ctx.random();
         let sessions: Vec<_> = election
@@ -662,20 +733,18 @@ impl<'a> Program<'a> {
             .collect();
         // The leader on half of the writes.
         let any = random.random_range(0..2 * sessions.len().max(1));
-        let Some((session, row)) = sessions.get(any).or(sessions.first()) else {
+        let Some((session, _)) = sessions.get(any).or(sessions.first()) else {
             return;
         };
-        let (session, last) = (*session, row.last);
-        let bytes = match random.random_range(0..5u8) {
-            // Its clock runs fast.
-            0 | 4 => self.forge(session, last),
-            // It saw an old state.
-            1 => self.forge(session, Seq(last.0.saturating_sub(1))),
-            2 => Command::Renew {
-                session,
-                number: random.random_range(0..row.number + 1),
+        let bytes = match random.random_range(0..4u8) {
+            3 => {
+                self.line.forges_beats(session.0.0).await;
+                self.count("beat of the nemesis");
+                return;
             }
-            .encode(),
+            // Its clock runs fast.
+            0 => forge(*session),
+            1 => VOID.encode(),
             _ => {
                 let byte = || random.random::<u8>();
                 (0..random.random_range(0..40usize))
