@@ -459,6 +459,7 @@ impl Cluster {
         self.control.retiring.remove(&id);
         self.crash_node(id, cx);
         cx.crashed(&super::Party::Node(id));
+        self.held_back_campaigns(id, cx);
     }
 
     /// When the faults stop, `f` members of the configuration in force are

@@ -4,7 +4,9 @@
 //! The [`Tracer`] watches the driver loop at three seams: a batch of a
 //! node whose writes reached the disk, a batch that a proxy leader sends,
 //! and a matchmaker that persisted its answer. A
-//! batch that a crash lost before its persist took no step. For a persisted
+//! batch that a crash lost before its persist took no step. A crash inside the
+//! persist can keep the records of the batch without its scalars: its steps are
+//! the ones that these records show (`Cluster::tear_node`). For a persisted
 //! batch of a node, the tracer records, in this order:
 //!
 //! 1. `stepdown`: the node led at a ballot before the batch, and leads no
@@ -650,6 +652,12 @@ impl Tracer {
             self.read_ack(audience, message, &mut events);
         }
         events
+    }
+
+    /// The ballot that node `id` leads at, as the tracer recorded it, with no
+    /// frontier: a [`Batch::leading`] that changes nothing.
+    pub(super) fn leading(&self, id: NodeId) -> Option<(Ballot, Slot)> {
+        self.leads.get(&id).map(|ballot| (*ballot, Slot(0)))
     }
 
     /// The leadership events of a batch: the node stopped leading the

@@ -62,7 +62,7 @@ impl Cluster {
             .collect();
         if let Some(&slot) = cx.rng().pick(&learned) {
             sometimes!(true, reach::ROT_LEARNED);
-            self.node_mut(id).rot_learned(slot);
+            self.node_mut(id).disk.rot_learned(slot);
         }
         let disk = &self.node(id).disk;
         let first = disk.first_slot().0;
@@ -78,7 +78,7 @@ impl Cluster {
         };
         let chosen = disk.hard_state().chosen_index.is_some_and(|c| slot <= c);
         sometimes!(chosen, reach::ROT_CHOSEN);
-        self.node_mut(id).rot(slot);
+        self.node_mut(id).disk.rot(slot);
         // A scrub finds the damage while the node runs, or it stays latent
         // until the next boot reads the disk.
         if cx.rng().chance(1, 2)
@@ -100,9 +100,13 @@ impl Cluster {
     fn learned_elsewhere(&self, id: NodeId, slot: Slot) -> bool {
         self.nodes.iter().all(|site| site.disk.first_slot() <= slot)
             || self.nodes.iter().any(|site| {
-                site.id != id && (site.durable_learned(slot) || site.disk.learned_first() > slot)
+                site.id != id
+                    && (site.disk.durable_learned(slot) || site.disk.learned_first() > slot)
             })
-            || self.replicas.iter().any(|site| site.durable_learned(slot))
+            || self
+                .replicas
+                .iter()
+                .any(|site| site.disk.durable_learned(slot))
     }
 
     /// The split floor: each slot that a node already trimmed, that a
@@ -161,11 +165,11 @@ impl Cluster {
         sometimes!(true, reach::ROT_SPLIT_FLOOR);
         for &id in &holders {
             if self.node(id).disk.accepted(slot).is_some() {
-                self.node_mut(id).rot(slot);
+                self.node_mut(id).disk.rot(slot);
             }
             // The learned copy goes too: only the trim point is left.
             if self.node(id).disk.learned(slot).is_some() {
-                self.node_mut(id).rot_learned(slot);
+                self.node_mut(id).disk.rot_learned(slot);
             }
         }
         // The nodes that trimmed the slot stop too, so the nodes that lag

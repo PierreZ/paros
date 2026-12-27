@@ -52,6 +52,9 @@ pub struct NodeImage {
     /// A fingerprint of the identity mark: what the program formatted the
     /// store with.
     pub identity: u64,
+    /// The id of the node in the ballots that it owns, in a journal with
+    /// matchmakers. `None` without them: no node then notes the ballot it won.
+    pub owner: Option<u64>,
     /// The promise.
     pub promise: Ballot,
     /// The floor of the acceptor.
