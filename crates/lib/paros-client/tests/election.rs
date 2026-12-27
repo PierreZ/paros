@@ -1187,9 +1187,14 @@ fn a_new_set_with_no_answer_leaves_no_leader_behind() {
             journal.set(Mode::ReadOnly);
             assert_eq!(term.lost().await, Ok(Lost::Silent));
             assert!(!lease.held());
+            let time = journal.ctx.time();
+            let led = time.timeout(config().lease, a.lead()).await;
+            assert!(led.is_err(), "no record lands");
             journal.set(Mode::Well);
             let next = a.lead().await.expect("the journal answers").number();
             assert!(next.0 > Seq(0) && !lease.held());
+            let resigns = |command: &Command| matches!(command, Command::Resign { .. });
+            assert_eq!(journal.commands(resigns), 1);
         })
     });
 }

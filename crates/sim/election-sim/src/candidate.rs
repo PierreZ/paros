@@ -73,7 +73,7 @@ const STOPS: f64 = 0.3;
 /// The odds that a cut from the registers takes one of them.
 const CUT_FROM_ONE: f64 = 0.6;
 
-/// The odds that an observer writes a record that does nothing after an answer.
+/// The odds that an observer writes a record that does nothing before a question.
 const GROWS: f64 = 0.4;
 
 /// A record of a session that is not there: it does nothing.
@@ -664,22 +664,26 @@ impl<'a> Program<'a> {
     /// The observer, for ever.
     async fn observer(&self) {
         let (mut election, life) = self.new_election();
+        let mut answered: Option<Duration> = None;
         loop {
             let pause = Duration::from_millis(self.ctx.random().random_range(50..ASK_MS));
             self.sleep(pause).await;
             if self.draws(self.pace.nemesis) {
                 self.nemesis(&election).await;
             }
+            // An election where nothing happens writes nothing, and the rules of the
+            // checkpoints need records. A program that got no answer for one lease
+            // does not lead, and stops its writes.
+            let now = self.ctx.time().now();
+            let reads = answered.is_some_and(|at| now.saturating_sub(at) < self.pace.config.lease);
+            if reads && self.ctx.random().random_bool(GROWS) {
+                self.write(VOID.encode()).await;
+            }
             let since = self.registry.len();
             match election.leader().await {
                 Ok(leader) => {
+                    answered = Some(self.ctx.time().now());
                     self.learned(&election, leader.as_ref(), since, life);
-                    // An election where nothing happens writes nothing, and the rules
-                    // of the checkpoints need records. A program writes after a read
-                    // that got its answer, as an election does.
-                    if self.ctx.random().random_bool(GROWS) {
-                        self.write(VOID.encode()).await;
-                    }
                 }
                 Err(Error::NoAnswer) => self.count("question with no answer"),
                 Err(error) => {

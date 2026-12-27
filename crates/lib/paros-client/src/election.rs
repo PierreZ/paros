@@ -358,7 +358,7 @@ pub struct Election<P: LocalProviders, J, R> {
     behind: bool,
     /// The session that the candidate gives up: it gets no beat any more.
     leaving: Option<Session>,
-    /// The last session whose end this candidate wrote.
+    /// The last session that this candidate tried to end with a record.
     left: Option<Session>,
     /// The registers that go in force with the record that ends the session it
     /// leaves, once: with no answer, the candidate resigns.
