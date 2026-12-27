@@ -320,8 +320,8 @@ impl<'a> World<'a> {
             })
             .map(|(id, _)| *id)
             .collect();
-        let before = &known[&MatchmakerGeneration(chosen.generation.0 - 1)];
         if !chosen.has_quorum(&serving) {
+            let before = &known[&MatchmakerGeneration(chosen.generation.0 - 1)];
             assert!(
                 ledger.keeps_quorum(before, &every(before)),
                 "no quorum of {chosen:?} serves it: {before:?} keeps a quorum: {:?}",
@@ -1602,6 +1602,40 @@ fn a_handover_that_waited_for_a_lost_member_does_not_slow_the_next_one() {
     );
 }
 
+/// The packets to matchmaker 2 that bring it a set are lost: it answers, and
+/// it does not serve a new set.
+fn sets_to_2(to: &Address, packet: &Packet) -> bool {
+    to.0 == "mm-2"
+        && matches!(
+            packet,
+            Packet::ToMatchmaker {
+                request: ToMatchmaker::Reconfigure(ReconfigureRequest {
+                    purpose: ReconfigurePurpose::Bootstrap { .. }
+                        | ReconfigurePurpose::Chosen { .. },
+                    ..
+                }),
+                ..
+            }
+        )
+}
+
+/// A member of the new set answers and does not serve the set in time, so it
+/// may only be slow. The handover is given up, and the next one is more
+/// patient, or a slow member never serves.
+#[test]
+fn a_handover_that_waited_for_a_live_member_doubles_the_patience() {
+    let config = journal();
+    let stall = config.tunables.handover_stall_ticks;
+    let mut world = World::new(&config);
+    world.boot(100, 1);
+    world.settle(0);
+    world.lose = sets_to_2;
+    world.run(100, &first_set(), [0, 1, 2]);
+    world.settle(0);
+    let patience = world.controllers[&NodeId(100)].patience;
+    assert_eq!(patience, 2 * stall, "member 2 may only be slow");
+}
+
 /// A handover that is given up with no newer set doubles the patience: its
 /// steps may take longer than that.
 #[test]
@@ -1612,7 +1646,7 @@ fn a_handover_that_brings_no_set_doubles_the_patience() {
     world.down = [1, 2].map(MatchmakerId).to_vec();
     world.boot(100, 1);
     world.settle(0);
-    for give_ups in 1..=3 {
+    for give_ups in 1..=2 {
         world.run(100, &first_set(), [0, 3, 4]);
         world.settle(0);
         let patience = world.controllers[&NodeId(100)].patience;

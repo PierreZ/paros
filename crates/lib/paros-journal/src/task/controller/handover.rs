@@ -83,8 +83,9 @@ const PATIENCE_DOUBLINGS: u32 = 6;
 /// would give up every try for ever. The doubling makes the patience pass
 /// any step time that the cap allows, so the handover ends once the faults
 /// stop. The patience is `stall` again once the matchmakers report a newer
-/// set, at a beat with no handover or at the give-up itself
-/// ([`Controller::renew_patience`]).
+/// set: at a beat with no handover, or at the give-up of a handover that
+/// waited only for members that are gone
+/// ([`Controller::waits_only_for_the_gone`]).
 pub(super) fn patience_after_give_up(patience: u64, stall: u64) -> u64 {
     let cap = stall.saturating_mul(1 << PATIENCE_DOUBLINGS);
     patience.saturating_mul(2).min(cap).max(stall)
@@ -459,12 +460,13 @@ impl<N: Network> Controller<'_, N> {
                 reachable,
                 "paros-journal: handover: a stalled handover is given up"
             );
-            let _ = self.handover.abandon();
-            self.answering = None;
             // The rules can order the next handover at this same beat, so no
             // idle beat comes between the two: the patience starts again
-            // here when this handover brought a newer set.
-            if !self.renew_patience() {
+            // here, when no step of this handover was slow.
+            let renewed = self.waits_only_for_the_gone() && self.renew_patience();
+            let _ = self.handover.abandon();
+            self.answering = None;
+            if !renewed {
                 self.patience = patience_after_give_up(
                     self.patience,
                     self.config.tunables.handover_stall_ticks,
@@ -488,13 +490,32 @@ impl<N: Network> Controller<'_, N> {
         self.flush_handover().await;
     }
 
+    /// Whether the handover that runs chose its set, and each member of the
+    /// set that does not serve it is gone: it sent no fresh feedback, or it
+    /// lost its store. The time that such a handover waits tells nothing of
+    /// the time that a step takes, so it must not make the next handover,
+    /// which replaces the member, wait longer. A member that answers and does
+    /// not serve yet may only be slow: then the next handover needs more
+    /// patience.
+    fn waits_only_for_the_gone(&self) -> bool {
+        let ReconfigurerPhase::Publishing { successor, .. } = self.handover.phase() else {
+            return false;
+        };
+        let matchmakers = self.view.matchmakers();
+        let serving = serving_members(matchmakers, successor, None);
+        successor
+            .members()
+            .iter()
+            .filter(|member| !serving.contains(member))
+            .all(|member| {
+                matchmakers
+                    .get(member)
+                    .is_none_or(|aged| aged.age > self.policy.max_age || aged.feedback.lost)
+            })
+    }
+
     /// Starts the patience again once the matchmakers report a newer set:
     /// the patience that give-ups raised belongs to one set. Whether it did.
-    ///
-    /// A handover whose set was chosen can wait for a member that is gone
-    /// for good, and is given up. That tells nothing of the time that a step
-    /// takes, so it must not make the next handover, which replaces the
-    /// member, wait longer.
     fn renew_patience(&mut self) -> bool {
         let latest = self
             .view
