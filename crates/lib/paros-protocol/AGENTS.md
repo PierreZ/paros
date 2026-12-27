@@ -3,7 +3,7 @@
 The wire protocol of a cell. Layer 6 of `scripts/layers.sh`: it depends on
 moonpool-rpc and prost, and on no crate of paros.
 
-- `src/lib.rs` → `WhereIs` (the one well-known endpoint), the interfaces
+- `src/lib.rs` → `WhereIs` and `Beat` (the well-known endpoints), the interfaces
   `Catalog`, `Formation` and `CellController` (`moonpool_rpc::service`), their messages,
   `Status` and `Health`. The ids start with "pc" (`0x7063`), the ones of the
   journal with "pj".

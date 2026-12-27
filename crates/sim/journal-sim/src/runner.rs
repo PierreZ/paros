@@ -578,10 +578,17 @@ impl Recorder {
         });
     }
 
-    /// Did the faults stop ([`Event::Quiet`])?
+    /// Are the faults stopped now ([`Registry::quiet`])?
     #[must_use]
     pub fn quiet(&self) -> bool {
         self.registry.quiet()
+    }
+
+    /// How many times the faults stopped or started again
+    /// ([`Registry::phase`]).
+    #[must_use]
+    pub fn phase(&self) -> u64 {
+        self.registry.phase()
     }
 
     /// The members of the matchmaker set in force

@@ -67,8 +67,8 @@ test them.
   first machines by their random ids, and only `cell init` makes a machine
   format its part of the control journal.
 - **Every call names its cell.** The plan holds two random ids that `cell init`
-  draws: the id of the cell and the id of its universe. Each call of the catalog
-  and of the controller carries the id of the cell, and a machine that has a plan
+  draws: the id of the cell and the id of its universe. Each call of the catalog,
+  of the controller and of the register of the election carries the id of the cell, and a machine that has a plan
   refuses a call that carries another id or none (`OtherCell`). So an address of
   another cell in a list never gives a wrong answer, and never registers a
   machine in the wrong cell. Three calls carry no id. `WhereIs` answers with the

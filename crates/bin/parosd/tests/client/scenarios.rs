@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::future::join;
+use futures::future::{join, try_join};
 use moonpool_rpc::{AccessClass, BootstrapAddress, ErrorReason, RpcHandle, WellKnownRef};
 use moonpool_sim::{
     RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider, Workload,
@@ -18,7 +18,10 @@ use paros_client::{
     NamespacePath, Owner, Patience, RequestId, Seq, TenantName, Universe, Value, WriteLimits,
 };
 use paros_control::cell::{Description, MachineId, Task};
-use paros_protocol::{CatalogPlan, CatalogRef, PlanRequest, WHERE_IS, WhereIs, WhereRequest};
+use paros_protocol::{
+    Beat, BeatRequest, CatalogPlan, CatalogRef, PlanRequest, REGISTER, Status, WHERE_IS, WhereIs,
+    WhereRequest,
+};
 use parosctl::status::{JournalFact, gather};
 use parosd::metrics::{CONTROLLER, MACHINES as MACHINES_SEEN};
 
@@ -113,6 +116,8 @@ enum Case {
         /// The candidate of the slow machine waits for the disk too.
         candidate_waits: bool,
     },
+    /// `a_register_answers_while_its_machine_starts_on_a_slow_disk`
+    SlowStart,
 }
 
 /// The one client process of a run.
@@ -127,6 +132,9 @@ impl Workload for Program {
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let Self(machines, case) = self;
         with_runtime(ctx, Patience::DEFAULT, async |client, universe, rpc| {
+            if let Case::SlowStart = case {
+                slow_start(ctx, machines, client, rpc).await?;
+            }
             client.init(WriteLimits::DEFAULT).await.map_err(failed)?;
             create_tenant(ctx, client, &acme()).await?;
             let done = match *case {
@@ -150,8 +158,10 @@ impl Workload for Program {
                 Case::StatusTime => status_time(ctx, client).await,
                 Case::LostMap => lost_map(ctx, universe).await,
                 Case::SlowStore { candidate_waits } => {
-                    slow_store(ctx, machines, client, candidate_waits).await
+                    slow_store(ctx, machines, client, rpc, candidate_waits).await
                 }
+                // It is done: it comes before the cell is formed.
+                Case::SlowStart => Ok(()),
             };
             done?;
             quiet(ctx, machines, client).await
@@ -1008,6 +1018,7 @@ async fn slow_store(
     ctx: &SimContext,
     machines: &Machines,
     client: &Client<SimProviders>,
+    rpc: &RpcHandle<SimProviders>,
     candidate_waits: bool,
 ) -> SimulationResult<()> {
     let of = client.namespace(NamespacePath::default_of(acme()));
@@ -1019,6 +1030,7 @@ async fn slow_store(
         faults.candidate_waits = candidate_waits;
     }
     create(ctx, &of, &journal("late")).await?;
+    beats_a_slow_machine(ctx, machines, client, rpc).await?;
     let end = ctx.time().now() + HEALS;
     while machines.lock().waited == 0 {
         if ctx.time().now() >= end {
@@ -1034,6 +1046,72 @@ async fn slow_store(
         )));
     }
     Ok(())
+}
+
+/// One machine is slow to make its first stores, which `cell init` waits for. It
+/// answers no other call in that time. Its register answers, and knows its cell.
+async fn slow_start(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    rpc: &RpcHandle<SimProviders>,
+) -> SimulationResult<()> {
+    machines.lock().slow = Some(ip(socket(ctx.random().random_range(1..MACHINES + 1))));
+    let forms = async {
+        let end = ctx.time().now() + HEALS;
+        while let Err(error) = client.init(WriteLimits::DEFAULT).await {
+            if ctx.time().now() >= end {
+                return Err(failed(error));
+            }
+            ctx.time().sleep(POLL).await.map_err(failed)?;
+        }
+        Ok(())
+    };
+    let beats = async {
+        beats_a_slow_machine(ctx, machines, client, rpc).await?;
+        machines.lock().slow = None;
+        Ok(())
+    };
+    try_join(forms, beats).await.map(|_| ())
+}
+
+/// The slow machine takes a beat of the election while it waits for its disk.
+async fn beats_a_slow_machine(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    rpc: &RpcHandle<SimProviders>,
+) -> SimulationResult<()> {
+    let slow = machines.lock().slow.clone().expect("a slow machine");
+    let slow = sockets().find(|at| ip(*at) == slow).expect("its address");
+    let at = BootstrapAddress::Resolved(slow);
+    let target = WellKnownRef::<Beat>::new(at, REGISTER, AccessClass::Public);
+    let calls = target.at(slow).bind(rpc);
+    // Before the client found the cell, the register refuses a call for no cell.
+    let (cell, right) = match client.calls().cell() {
+        Some(cell) => (cell.0, Status::Done),
+        None => (0, Status::OtherCell),
+    };
+    let request = BeatRequest {
+        cell,
+        ..BeatRequest::default()
+    };
+    let end = ctx.time().now() + HEALS;
+    while ctx.time().now() < end {
+        machines.until(ctx, |faults| faults.waits_for_disk).await?;
+        let asked = calls.try_get_reply_within(&request, Patience::DEFAULT.call);
+        let reply = asked.await;
+        if machines.lock().waits_for_disk
+            && let Ok(reply) = reply
+        {
+            return match reply.status() {
+                status if status == right => Ok(()),
+                other => Err(failed(format!("register: a slow machine says {other:?}"))),
+            };
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+    Err(failed("register: a slow machine gives no answer"))
 }
 
 fn red(case: Case) -> Option<(u64, String)> {
@@ -1161,6 +1239,11 @@ fn a_slow_new_store_costs_the_controller_no_term() {
     holds(Case::SlowStore {
         candidate_waits: false,
     });
+}
+
+#[test]
+fn a_register_answers_while_its_machine_starts_on_a_slow_disk() {
+    holds(Case::SlowStart);
 }
 
 #[test]

@@ -10,7 +10,12 @@
 //! The recorder records a report when it changes and once more after
 //! [`Event::Quiet`], so the last report of a task that runs is its state
 //! now, and a task whose last report comes before [`Event::Quiet`] did not
-//! report since the faults stopped. A node is **live** when its disk was
+//! report since the faults stopped. A run in waves has a quiet gap between
+//! two windows of faults: the judge reads [`Event::Gap`] as
+//! [`Event::Quiet`], and [`Event::Resume`] clears what it learned in the
+//! gap (the polls, the steady windows, the write, the learn target), so
+//! nothing of a gap counts in the last tail. The workload judges each gap
+//! with [`crate::workload::settle`]. A node is **live** when its disk was
 //! not wiped, its store did not refuse on damage, and it did not retire: a
 //! wiped or damaged node never runs again under its id, and a retired node
 //! stops for good.
@@ -142,7 +147,8 @@ use crate::operation::{Answer, Operation};
 /// The judge of the quiet tail.
 #[derive(Debug, Default)]
 pub struct Settle {
-    /// The place of [`Event::Quiet`].
+    /// The place of [`Event::Quiet`], or of the [`Event::Gap`] that starts
+    /// the quiet gap now.
     quiet: Option<u64>,
     /// The place of the last event read.
     last: u64,
@@ -213,6 +219,16 @@ impl Settle {
             settle.observe(event);
         }
         settle
+    }
+
+    /// The faults start again after a quiet gap ([`Event::Resume`]): the
+    /// next gap or the quiet tail is judged from its own start.
+    fn resume(&mut self) {
+        self.quiet = None;
+        self.polled = None;
+        self.steady = None;
+        self.written = false;
+        self.learn_to = None;
     }
 
     /// Is `node` live: not wiped, not retired?
@@ -703,7 +719,8 @@ impl Judge for Settle {
         self.last = event.seq;
         self.calls.observe(event);
         match &event.event {
-            Event::Quiet => self.quiet = Some(event.seq),
+            Event::Quiet | Event::Gap => self.quiet = Some(event.seq),
+            Event::Resume => self.resume(),
             // A window of no time is no window: a journal is never steady
             // over it.
             Event::Pace { window_ms } => self.window_ms = (*window_ms > 0).then_some(*window_ms),
