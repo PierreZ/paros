@@ -438,10 +438,12 @@ mod tests {
         let among_the_counts = whole.1.replace(END, "");
         let empty = ("wipe.log".to_owned(), String::new());
         let cut = ("rot.log".to_owned(), among_the_counts);
-        let judged = seeds_of(&[whole, empty, cut]);
+        let no_seeds = whole.1.replace("calm: 9 seeds, 0 red", "");
+        let headless = ("top.log".to_owned(), no_seeds);
+        let judged = seeds_of(&[whole, empty, cut, headless]);
         assert_eq!(
             judged,
-            Err("a run did not end: wipe.log, rot.log".to_owned())
+            Err("a run did not end: wipe.log, rot.log, top.log".to_owned())
         );
     }
 }

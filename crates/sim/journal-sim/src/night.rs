@@ -161,7 +161,7 @@ impl History {
             let ran = row(
                 tonight.reach.seeds,
                 ran,
-                "seeds that ran (this night | the ones before it, newest first)",
+                "seeds of all its runs (this night | the ones before it, newest first)",
             );
             let _ = writeln!(text, "{ran}");
             for (entry, seeds) in entries.into_iter().take(NAMED) {
@@ -203,7 +203,7 @@ mod tests {
             lines,
             [
                 "journal: the 3 entries of 3 that the fewest seeds reached",
-                "100 | 90 | seeds that ran (this night | the ones before it, newest first)",
+                "100 | 90 | seeds of all its runs (this night | the ones before it, newest first)",
                 "0 | - | never",
                 "3 | 4 | rare",
                 "80 | - | common",

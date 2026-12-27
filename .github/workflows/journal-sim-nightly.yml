@@ -191,6 +191,11 @@ jobs:
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Two nights that read the same history at one time would each write it, and the
+    # last one would lose the other.
+    concurrency:
+      group: reach-history-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: read
       # To read the artifact of the night before.
@@ -254,8 +259,9 @@ jobs:
           fi
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > history.zip
           unzip -o history.zip -d target/history
-      # A list that a run did not finish has no sum, and the step above is red. Without the
-      # old history this step does not run: a new one would take its place.
+      # A night with a run that was cut is red in the steps above. It is in the history
+      # with the seeds that ran, and without the list of the cell when a report of a cell was
+      # cut. Without the old history this step does not run: a new one would take its place.
       - name: Count the seeds that reached each entry
         id: count
         if: ${{ !cancelled() && steps.history.outcome == 'success' }}
