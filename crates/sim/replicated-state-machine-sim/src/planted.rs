@@ -53,8 +53,8 @@ pub enum Break {
     /// A member forgets the checkpoint run whose write got no answer, and
     /// writes a new one ([`crate::member`]). The judge `converge` turns red:
     /// a member that gets no answer to any write of its checkpoint never ends
-    /// it. Each seed of this break gives its members no answer to these writes
-    /// ([`crate::member::Pace`]).
+    /// it. In each seed of this break, no member gets an answer to these writes
+    /// in its turn ([`crate::member::Pace`]).
     ForgetsRun,
     /// A member sends no write of its checkpoint run until it read the one
     /// before. The judge `converge` turns red: where a run is many writes and
