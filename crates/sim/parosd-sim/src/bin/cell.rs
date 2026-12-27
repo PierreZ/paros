@@ -18,7 +18,9 @@
 //! - `cell pair <level> <seed>`: one seed with the numbers of the machines and
 //!   without them ([`Campaign::parts`]). Both runs must go the same way.
 //! - `cell judge <report>...`: reads the reports of the runs of a night, and
-//!   fails when no seed reached a count of [`must_reach`].
+//!   fails when no seed reached a count of [`must_reach`]. `cell judge --sum
+//!   <sum> <report>...` also writes how many seeds reached each count to the file
+//!   `sum`, for `nightly history` of journal-sim.
 //! - `cell <command> <level> <seeds> <machines>`: a cell of that many machines.
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
@@ -52,6 +54,7 @@
 use std::process::ExitCode;
 
 use journal_sim::level::Level;
+use journal_sim::night;
 use parosd_sim::campaign::Campaign;
 use parosd_sim::must_reach;
 use parosd_sim::planted::Break;
@@ -63,7 +66,10 @@ fn main() -> ExitCode {
         && command == "judge"
         && !files.is_empty()
     {
-        return judge(files);
+        return match files {
+            [flag, sum, files @ ..] if flag == "--sum" => judge(files, Some(sum)),
+            files => judge(files, None),
+        };
     }
     if let [command, level, seed] = args.as_slice()
         && command == "pair"
@@ -108,7 +114,7 @@ fn main() -> ExitCode {
              <level> <seeds> [<machines>] \
              | cell replay|replay-beside|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
              | cell pair <level> <seed> \
-             | cell judge <report>..."
+             | cell judge [--sum <sum>] <report>..."
         );
         return ExitCode::FAILURE;
     };
@@ -127,21 +133,29 @@ fn main() -> ExitCode {
 }
 
 /// Reads the report of each run of a night. It is red when no run reached a count
-/// of [`must_reach`].
-fn judge(files: &[String]) -> ExitCode {
+/// of [`must_reach`]. It writes how many seeds reached each one to `sum` when it is
+/// given.
+fn judge(files: &[String], sum: Option<&String>) -> ExitCode {
     let reports = files.iter().map(|file| {
         let text = std::fs::read_to_string(file);
         let text = text.map_err(|error| format!("cannot read {file}: {error}"))?;
         Ok((file.clone(), text))
     });
     let reports: Result<Vec<_>, String> = reports.collect();
-    let unreached = match reports.and_then(|reports| must_reach::unreached(&reports)) {
-        Ok(unreached) => unreached,
+    let judged = reports.and_then(|reports| {
+        let reach = must_reach::seeds_of(&reports)?;
+        sum.map_or(Ok(()), |sum| night::write(sum, &reach))?;
+        Ok(reach)
+    });
+    let reach = match judged {
+        Ok(reach) => reach,
         Err(why) => {
             eprintln!("{why}");
             return ExitCode::FAILURE;
         }
     };
+    let unreached = reach.sites.iter().filter(|(_, seeds)| **seeds == 0);
+    let unreached: Vec<_> = unreached.map(|(one, _)| one).collect();
     for one in &unreached {
         println!("UNREACHED {one}");
     }
