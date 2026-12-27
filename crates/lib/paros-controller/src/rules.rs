@@ -12,7 +12,7 @@
 //! | 1 | No fresh feedback of a leader | The order of item M2, if any; else the order of item M3, if any; else the order of rule 1b, if any; else hold: [`HoldReason::NoLeader`] |
 //! | 1b | Rule 1 holds and items M2 and M3 give no order, or rule 2 would hold on [`HoldReason::LeadershipMoves`] and items M2 and M3 give no order; rule 3 gives a set in force `S`, a fresh node that does not lead and whose retire mark is not checked has a **blocked** campaign configuration (below), and a fresh active member of `S` keeps a registration `(at, c)` that names no node it holds retired ([`MatchmakerFeedback::unretired`]) where `c` is not blocked, is drawn from the pool of that node, is not its campaign configuration, and the fresh nodes are a Phase-1 quorum of `c` that holds a Phase-2 quorum of each column | Order: [`Order::Adopt`] to the lowest such node, of the candidate with the highest `at` |
 //! | 2 | A fresh node or proxy reports a ballot above the ballot of `L`, or a fresh, active member of the matchmaker set in force keeps a registration above it ([`MatchmakerFeedback::registered`]; a later step of the round of `L` is its own move and does not count) while a campaign above it can win: the fresh nodes hold a Phase 1 quorum of the configuration of `L` and of the newest reconfiguration above `L` that each such member reports ([`MatchmakerFeedback::reconfigured`]) | Order: [`Order::StepDown`] of `L` when each such node is **stranded** above `L` and no such proxy reports (the controller takes a registration with no node above `L` as stranded), with the highest such registration as `above`, when a matchmaker set is in force and the fresh nodes hold that Phase 1 quorum (else rule 2 gives nothing: rules 3 to 14); else the order of item M2, if any; else the order of item M3, if any; else the order of rule 1b, if any; else hold: [`HoldReason::LeadershipMoves`] |
-//! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`], with that set and its members that do not serve it |
+//! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`], with that set and its members that do not serve it; in the second case [`HoldReason::LeaderBehind`] |
 //! | M2 | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6, and in rules 1 and 2, where only its order counts | Order: [`Order::RunHandover`] of `S` to `S` with the first spare matchmaker outside `S` that answers and whose store is not lost, in place of the lowest such member; else, when a member that does not serve `S` sends a fresh feedback and its store is not lost ([`MatchmakerFeedback::lost`]), [`Order::RunHandover`] of `S` to `S` itself; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`], with `C` and its members that are not fresh |
 //! | 5 | A column of `C` has no Phase-2 quorum of fresh members | No hold by itself: a lost column is a hold only when Phase 1 is lost too, which is rule 4 (Pierre, 2026-11-26) |
@@ -692,21 +692,10 @@ fn matchmakers_hold(
     })
 }
 
-/// The hold of rule 3, when `in_force` is what [`set_in_force`] gives. With no
-/// set in force, it names the set of the latest generation that the fresh, active
+/// The hold of rule 3 with no set in force. It names the set of the latest generation that the fresh, active
 /// matchmakers report (of several, the one that misses the fewest), else that any
 /// matchmaker reported, and its members that do not serve it.
-fn matchmakers_missing(
-    view: &View,
-    policy: &Policy,
-    in_force: Option<&MatchmakerSet>,
-) -> HoldReason {
-    if let Some(set) = in_force {
-        return HoldReason::Matchmakers {
-            set: Some(set.clone()),
-            missing: Vec::new(),
-        };
-    }
+fn matchmakers_missing(view: &View, policy: &Policy) -> HoldReason {
     let serves = |aged: &Aged<MatchmakerFeedback>| {
         let feedback = &aged.feedback;
         aged.age <= policy.max_age && feedback.active && feedback.set.contains(feedback.id)
@@ -1097,11 +1086,10 @@ fn rules_3_to_14(
     // Rule 3.
     let in_force = set_in_force(view, policy);
     if matchmakers_hold(in_force.as_ref(), leader) {
-        return Decision::Hold(matchmakers_missing(
-            view,
-            policy,
-            in_force.map(|(set, _)| set),
-        ));
+        return Decision::Hold(match in_force {
+            Some((set, _)) => HoldReason::LeaderBehind { set: set.clone() },
+            None => matchmakers_missing(view, policy),
+        });
     }
     let Some((set, _)) = in_force else {
         unreachable!("rule 3 holds when no set is in force");

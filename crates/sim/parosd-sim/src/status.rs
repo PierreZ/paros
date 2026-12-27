@@ -27,7 +27,7 @@
 //! and `status tenant` show their own journals, all of them and no other
 //! ([`Looker::parts`]). `status journal` says what each controller of the journal
 //! waits for: the reason, the member that is down or lost its store, and a time
-//! ([`Looker::waits`]).
+//! that grows as the clock does ([`Looker::waits`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -56,6 +56,9 @@ use crate::record::{Presence, Record};
 
 /// A `status journal` of a journal whose controllers wait was true.
 pub(crate) const OF_A_STUCK_JOURNAL: &str = "status of a journal whose repair waits";
+
+/// The time between two `status journal` of a journal that waits.
+const BETWEEN: Duration = Duration::from_secs(3);
 
 /// A person who runs `parosctl status cell` again and again.
 pub(crate) struct Looker {
@@ -178,30 +181,62 @@ impl Looker {
         states: &BTreeMap<MachineId, MachineState>,
     ) -> Option<String> {
         let waiting = journals.iter().filter(|one| one.wait(states).is_some());
-        let looks = [
-            (self.one_of(journals.iter()), "status of a journal"),
-            (self.one_of(waiting), OF_A_STUCK_JOURNAL),
-        ];
-        for (journal, seen) in looks {
-            let Some(journal) = journal else { continue };
-            let why = self.waits_of(client, cell, journal, states).await;
-            if why.is_some() {
-                return why;
+        if let Some(any) = self.one_of(journals.iter()) {
+            if let Err(why) = self.waits_of(client, cell, any, states).await {
+                return Some(why);
             }
-            self.record.count(seen);
+            self.record.count("status of a journal");
+        }
+        if let Some(stuck) = self.one_of(waiting) {
+            let why = self.wait_goes_on(client, cell, stuck, states).await;
+            if why.is_err() {
+                return why.err();
+            }
+            self.record.count(OF_A_STUCK_JOURNAL);
         }
         None
     }
 
-    /// One `status` of `journal`: why it does not say what each of its controllers
-    /// waits for.
+    /// Two `status` of `journal`, which waits: its time grows as the clock does.
+    async fn wait_goes_on(
+        &self,
+        client: &Client<SimProviders>,
+        cell: &Cell,
+        journal: &InForce,
+        states: &BTreeMap<MachineId, MachineState>,
+    ) -> Result<(), String> {
+        let time = self.ctx.time();
+        let began = time.now();
+        let first = self.waits_of(client, cell, journal, states).await?;
+        if time.sleep(BETWEEN).await.is_err() {
+            return Err("the run ended".to_owned());
+        }
+        let second = self.waits_of(client, cell, journal, states).await?;
+        // A time is in whole seconds, and the timer of a machine can be a little ahead.
+        let least = BETWEEN.as_secs() - 1;
+        let most = time.now().saturating_sub(began).as_secs() + 2;
+        let grows = first.iter().zip(&second).all(|(first, second)| {
+            let grown = second.checked_sub(*first);
+            grown.is_some_and(|grown| (least..=most).contains(&grown))
+        });
+        if first.len() == second.len() && grows {
+            return Ok(());
+        }
+        Err(format!(
+            "the wait of {}: its controllers wait since {first:?} s, and {least} to {most} s later since {second:?} s",
+            journal.name
+        ))
+    }
+
+    /// One `status` of `journal`: the seconds that each controller gives, or why it does
+    /// not say what each of them waits for.
     async fn waits_of(
         &self,
         client: &Client<SimProviders>,
         cell: &Cell,
         journal: &InForce,
         states: &BTreeMap<MachineId, MachineState>,
-    ) -> Option<String> {
+    ) -> Result<Vec<u64>, String> {
         let name = &journal.name;
         let level = Level::Journal {
             journal: name.parse().expect("the name of a journal"),
@@ -210,9 +245,15 @@ impl Looker {
         if self.planted == Some(Break::StatusMistakesTheWait) {
             self.mistake_the_wait(&mut facts);
         }
+        if self.planted == Some(Break::StatusForgetsTheTime) {
+            for fact in journals_mut(&mut facts) {
+                let decided = fact.decided.values_mut();
+                decided.for_each(|decided| decided.lasts = Duration::ZERO);
+            }
+        }
         let answer = match view(&level, &facts) {
             Ok((answer, _)) => answer,
-            Err(error) => return Some(format!("{name}: {error}")),
+            Err(error) => return Err(format!("{name}: {error}")),
         };
         let why = journal.false_wait(cell, states, &answer.json, self.ctx.time().now());
         let issue = answer.text.contains("\nThe repair waits ");
@@ -220,14 +261,18 @@ impl Looker {
             let is_true = issue == journal.wait(states).is_some();
             (!is_true).then(|| format!("a line says that the repair waits: {issue}"))
         });
-        why.map(|why| format!("the wait of {name}: {why}, in:\n{}", answer.text))
+        if let Some(why) = why {
+            return Err(format!("the wait of {name}: {why}, in:\n{}", answer.text));
+        }
+        let controllers = answer.json["controllers"].as_array().into_iter().flatten();
+        Ok(controllers
+            .filter_map(|one| one["seconds"].as_u64())
+            .collect())
     }
 
     /// Changes what the controllers in `facts` said, as a wrong machine would.
     fn mistake_the_wait(&self, facts: &mut Facts) {
-        let tenants = facts.tenants.iter_mut().flat_map(BTreeMap::values_mut);
-        let journals = tenants.flatten().flat_map(BTreeMap::values_mut);
-        for fact in journals.chain([&mut facts.control, &mut facts.election]) {
+        for fact in journals_mut(facts) {
             let Some(description) = &fact.description else {
                 continue;
             };
@@ -655,6 +700,13 @@ fn journals(facts: &Facts) -> impl Iterator<Item = &JournalFact> {
     let tenants = facts.tenants.iter().flat_map(BTreeMap::values).flatten();
     let journals = tenants.flat_map(BTreeMap::values);
     journals.chain([&facts.control, &facts.election])
+}
+
+/// As [`journals`], to change them.
+fn journals_mut(facts: &mut Facts) -> impl Iterator<Item = &mut JournalFact> {
+    let tenants = facts.tenants.iter_mut().flat_map(BTreeMap::values_mut);
+    let journals = tenants.flatten().flat_map(BTreeMap::values_mut);
+    journals.chain([&mut facts.control, &mut facts.election])
 }
 
 /// The id of the journal of `fact`, with what it says of itself.

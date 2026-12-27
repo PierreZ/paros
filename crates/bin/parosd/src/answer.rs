@@ -242,7 +242,7 @@ pub fn health(seen: Option<(&View, &BTreeMap<MachineId, SocketAddr>)>) -> Health
         let of_report = |report: &cell::Report| -> Vec<TaskReport> {
             let tasks = report.tasks.iter();
             tasks
-                .map(|(name, health)| of_task(name.clone(), *health, report.decided.get(name)))
+                .map(|(name, health)| of_task(name.clone(), *health, None))
                 .collect()
         };
         Some(MachineHealth {

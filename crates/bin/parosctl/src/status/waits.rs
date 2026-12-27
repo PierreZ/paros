@@ -125,8 +125,8 @@ impl Names {
     fn sentence(&self) -> String {
         let acceptors = self.acceptors.join(", ");
         let matchmakers = self.matchmakers.join(", ");
-        // The members that did not answer, when the decision names one.
-        let silent = |what: &str, who: &str| match who {
+        // The acceptors that did not answer, when the decision names one.
+        let silent = |what: &str| match acceptors.as_str() {
             "" => what.to_owned(),
             who => format!("{what} (no answer from {who})"),
         };
@@ -150,15 +150,18 @@ impl Names {
             Kind::NoLeader => "waits for a leader".to_owned(),
             Kind::LeadershipMoves => "waits for the end of an election".to_owned(),
             Kind::Matchmakers if self.matchmakers.is_empty() => {
-                "waits until the leader knows the newest acceptors".to_owned()
+                "waits for the first answer of a matchmaker".to_owned()
             }
-            Kind::Matchmakers => silent("waits for a majority of the matchmakers", &matchmakers),
-            Kind::Phase1Lost => silent("waits for a quorum of the acceptors", &acceptors),
+            // One that answers can be there too: it lost its store, or a handover froze it.
+            Kind::Matchmakers => {
+                format!("waits for a majority of the matchmakers (without {matchmakers})")
+            }
+            Kind::LeaderBehind => "waits until the leader knows the newest acceptors".to_owned(),
+            Kind::Phase1Lost => silent("waits for a quorum of the acceptors"),
             Kind::Unsettled => "waits until a new leader has read the old votes".to_owned(),
-            Kind::GcNotEffective => silent(
-                "waits until the acceptors before the last move are out",
-                &acceptors,
-            ),
+            Kind::GcNotEffective => {
+                silent("waits until the acceptors before the last move are out")
+            }
             Kind::NoSpare => format!("waits for a spare to replace the acceptor of {acceptors}"),
             Kind::SpareNotAdmitted => {
                 format!("waits until each acceptor knows the spare that replaces {acceptors}")
@@ -213,6 +216,32 @@ mod tests {
                 assert_ne!(none.sentence(), said);
             }
         }
+    }
+
+    /// Three waits of the third rule: each one says its own reason.
+    #[test]
+    fn a_wait_for_the_matchmakers_blames_nobody_else() {
+        let said = |kind, matchmakers: &[&str]| {
+            let names = Names {
+                kind,
+                acceptors: Vec::new(),
+                matchmakers: matchmakers.iter().map(ToString::to_string).collect(),
+                lasts: Duration::ZERO,
+            };
+            names.sentence()
+        };
+        assert_eq!(
+            said(Kind::Matchmakers, &[]),
+            "waits for the first answer of a matchmaker"
+        );
+        assert_eq!(
+            said(Kind::Matchmakers, &["a", "b"]),
+            "waits for a majority of the matchmakers (without a, b)"
+        );
+        assert_eq!(
+            said(Kind::LeaderBehind, &[]),
+            "waits until the leader knows the newest acceptors"
+        );
     }
 
     #[test]

@@ -260,9 +260,16 @@ pub enum HoldReason {
         /// reported, or `None`.
         set: Option<MatchmakerSet>,
         /// Its members that do not serve it with a fresh feedback, lowest
-        /// first. It is empty when the others are a majority: the hold then waits
-        /// for the leader, which does not know the newest configuration yet.
+        /// first: a silent one, and one that answers and is not active, or lost
+        /// its store. It is empty only when `set` is `None`.
         missing: Vec<MatchmakerId>,
+    },
+    /// Rule 3: a set is in force, and one of its members reports a configuration
+    /// above the one that the leader believes: the leader does not know the newest
+    /// one yet.
+    LeaderBehind {
+        /// The set in force.
+        set: MatchmakerSet,
     },
     /// Rule 4: the fresh members of the configuration are not a Phase-1
     /// quorum of it.
@@ -337,6 +344,7 @@ impl HoldReason {
             HoldReason::NoLeader
             | HoldReason::LeadershipMoves
             | HoldReason::Matchmakers { .. }
+            | HoldReason::LeaderBehind { .. }
             | HoldReason::Phase1Lost { .. }
             | HoldReason::Unsettled
             | HoldReason::GcNotEffective { .. }

@@ -798,6 +798,13 @@ fn a_status_that_mistakes_a_wait_turns_red() {
 }
 
 #[test]
+fn a_status_whose_time_stands_still_turns_red() {
+    let campaign = || Campaign::new(Level::Calm, 2).machines(4);
+    let rules = &["its controllers wait since"];
+    turn_red(campaign, Break::StatusForgetsTheTime, rules);
+}
+
+#[test]
 fn a_load_over_the_wrong_time_turns_red() {
     // Every seed shows it: a formed cell writes on each disk.
     let campaign = || Campaign::new(Level::Calm, 2);

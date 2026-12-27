@@ -12,7 +12,11 @@ macro_rules! kinds {
     ($($(#[$doc:meta])* $kind:ident = $name:literal,)*) => {
         /// What a [`Decision`] is, with no detail.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+        #[cfg_attr(
+            feature = "serde",
+            derive(serde::Serialize, serde::Deserialize),
+            serde(rename_all = "snake_case")
+        )]
         pub enum Kind {
             $($(#[$doc])* $kind,)*
         }
@@ -54,6 +58,8 @@ kinds! {
     LeadershipMoves = "leadership_moves",
     /// [`HoldReason::Matchmakers`]
     Matchmakers = "matchmakers",
+    /// [`HoldReason::LeaderBehind`]
+    LeaderBehind = "leader_behind",
     /// [`HoldReason::Phase1Lost`]
     Phase1Lost = "phase1_lost",
     /// [`HoldReason::Unsettled`]
@@ -91,6 +97,7 @@ impl Kind {
             Kind::NoLeader
             | Kind::LeadershipMoves
             | Kind::Matchmakers
+            | Kind::LeaderBehind
             | Kind::Phase1Lost
             | Kind::Unsettled
             | Kind::GcNotEffective
@@ -110,6 +117,7 @@ impl HoldReason {
             HoldReason::NoLeader => Kind::NoLeader,
             HoldReason::LeadershipMoves => Kind::LeadershipMoves,
             HoldReason::Matchmakers { .. } => Kind::Matchmakers,
+            HoldReason::LeaderBehind { .. } => Kind::LeaderBehind,
             HoldReason::Phase1Lost { .. } => Kind::Phase1Lost,
             HoldReason::Unsettled => Kind::Unsettled,
             HoldReason::GcNotEffective { .. } => Kind::GcNotEffective,
@@ -166,6 +174,7 @@ impl Decision {
                 HoldReason::NoLeader
                 | HoldReason::LeadershipMoves
                 | HoldReason::Matchmakers { .. }
+                | HoldReason::LeaderBehind { .. }
                 | HoldReason::Unsettled
                 | HoldReason::NoSpareMatchmaker { .. },
             ) => Vec::new(),

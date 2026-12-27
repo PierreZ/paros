@@ -60,8 +60,8 @@ pub struct Decided {
     pub nodes: Vec<NodeId>,
     /// The matchmakers that it names.
     pub matchmakers: Vec<MatchmakerId>,
-    /// How long each decision of the controller had this kind. A controller that
-    /// starts again counts from zero.
+    /// How long the controller has decided this, about one of these members. A
+    /// controller that starts again counts from zero.
     pub lasts: Duration,
 }
 

@@ -357,7 +357,7 @@ an index (`StatusForgetsRoles`), shows the spares of a machine that lost its dis
 (`StatusKeepsRecords`), gives no number or one that is too large
 (`StatusMiscountsRecords`), mistakes who writes a journal
 (`StatusMistakesTheWriter`), hides what a controller waits for or names another
-member (`StatusMistakesTheWait`), says a wrong id of its cell or of the one of another
+member (`StatusMistakesTheWait`), gives no time to it (`StatusForgetsTheTime`), says a wrong id of its cell or of the one of another
 machine (`StatusMistakesTheCell`), says that a machine of another cell is silent
 (`StatusForgetsAnotherCell`), shows for a namespace the journals of its whole tenant
 (`StatusMixesNamespaces`), and has no time limit (`StatusHasNoLimit`).

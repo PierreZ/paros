@@ -763,6 +763,10 @@ pub const MUST_REACH: &[Must] = &[
         "rule 3: the matchmakers are not a majority, no order",
     ),
     mark(
+        "paros-journal: controller: hold, the leader is behind",
+        "rule 3: a matchmaker holds a newer configuration than the leader, no order",
+    ),
+    mark(
         "paros-journal: controller: hold, unsettled",
         "rule 8: a recovery is open, no order",
     ),

@@ -11,7 +11,7 @@ use paros_journal::task::Decision;
 /// The last decision of one controller.
 struct Last {
     decision: Decision,
-    /// When the first decision of this kind came, with no other kind since.
+    /// When the first decision like it came, with no other one since.
     since: Duration,
 }
 
@@ -28,7 +28,7 @@ impl Decisions {
     pub(crate) fn take(&self, task: Task, decision: &Decision, now: Duration) {
         let mut all = self.lock();
         let before = all.get(&task);
-        let before = before.filter(|last| last.decision.kind() == decision.kind());
+        let before = before.filter(|last| goes_on(&last.decision, decision));
         let last = Last {
             decision: decision.clone(),
             since: before.map_or(now, |last| last.since),
@@ -52,6 +52,16 @@ impl Decisions {
     }
 }
 
+/// Whether `now` is the decision `before` that goes on: the same kind, which still names
+/// one of the same members, or named none and names none.
+fn goes_on(before: &Decision, now: &Decision) -> bool {
+    let (nodes, matchmakers) = (before.nodes(), before.matchmakers());
+    let shares = now.nodes().iter().any(|id| nodes.contains(id))
+        || now.matchmakers().iter().any(|id| matchmakers.contains(id));
+    let names = |one: &Decision| !one.nodes().is_empty() || !one.matchmakers().is_empty();
+    before.kind() == now.kind() && (shares || !names(before) && !names(now))
+}
+
 #[cfg(test)]
 mod tests {
     use paros_consensus::NodeId;
@@ -62,25 +72,35 @@ mod tests {
 
     use super::*;
 
-    /// The time goes on while the kind stays, also when the hold names another
-    /// node, and starts again with another kind.
+    /// The time goes on while the hold names one of the same nodes, and starts again
+    /// with another node or another kind.
     #[test]
-    fn a_decision_lasts_as_long_as_its_kind() {
+    fn a_decision_lasts_as_long_as_what_it_names() {
         let task = Task {
             tenant: TenantId(1),
             journal: JournalId(2),
             role: Role::Controller(NodeId(3)),
         };
         let no_spare = |node| Decision::Hold(HoldReason::NoSpare { node: NodeId(node) });
+        let lost = |missing: &[u64]| {
+            Decision::Hold(HoldReason::GcNotEffective {
+                prior: Vec::new(),
+                missing: missing.iter().copied().map(NodeId).collect(),
+            })
+        };
         let decisions = Decisions::default();
         let second = Duration::from_secs;
         assert!(decisions.at(second(1)).is_empty());
         let mut seen = Vec::new();
         for (at, decision) in [
             (1, Decision::Steady),
+            (2, Decision::Steady),
             (5, no_spare(7)),
-            (6, no_spare(8)),
-            (9, Decision::Steady),
+            (6, no_spare(7)),
+            (7, no_spare(8)),
+            (9, lost(&[8, 9])),
+            (10, lost(&[9])),
+            (12, Decision::Steady),
         ] {
             decisions.take(task, &decision, second(at));
             let decided = decisions.at(second(at + 1)).remove(&task);
@@ -89,8 +109,12 @@ mod tests {
         }
         let expected = [
             (Kind::Steady, vec![], 1),
+            (Kind::Steady, vec![], 2),
             (Kind::NoSpare, vec![NodeId(7)], 1),
-            (Kind::NoSpare, vec![NodeId(8)], 2),
+            (Kind::NoSpare, vec![NodeId(7)], 2),
+            (Kind::NoSpare, vec![NodeId(8)], 1),
+            (Kind::GcNotEffective, vec![NodeId(8), NodeId(9)], 1),
+            (Kind::GcNotEffective, vec![NodeId(9)], 2),
             (Kind::Steady, vec![], 1),
         ];
         assert_eq!(seen, expected);

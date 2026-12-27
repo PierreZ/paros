@@ -1420,6 +1420,12 @@ fn mark_decision(decision: &Decision) {
                 "paros-journal: controller: hold, the matchmakers"
             );
         }
+        Decision::Hold(HoldReason::LeaderBehind { .. }) => {
+            probe!(
+                reachable,
+                "paros-journal: controller: hold, the leader is behind"
+            );
+        }
         Decision::Hold(HoldReason::Phase1Lost { .. }) => {
             probe!(reachable, "paros-journal: controller: hold, phase 1 lost");
         }

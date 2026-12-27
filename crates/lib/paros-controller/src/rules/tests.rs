@@ -141,6 +141,14 @@ fn lacks(missing: &[u64]) -> Decision {
     })
 }
 
+/// The hold of rule 3 when the set of [`matchmaker`] is in force and the leader does
+/// not know its newest configuration.
+fn behind() -> Decision {
+    Decision::Hold(HoldReason::LeaderBehind {
+        set: matchmaker(0, &majority(&[1])).set,
+    })
+}
+
 /// The hold of rule 4 on `config`, whose members `missing` are not fresh.
 fn lost(config: &AcceptorConfig, missing: &[u64]) -> Decision {
     Decision::Hold(HoldReason::Phase1Lost {
@@ -300,7 +308,7 @@ fn rule_2_keeps_the_leader_while_a_reconfiguration_above_it_has_no_quorum() {
     });
     assert_eq!(
         decide(&view),
-        lacks(&[]),
+        behind(),
         "the leader stays: rule 3 holds for the reconfiguration"
     );
 }
@@ -351,7 +359,7 @@ fn rule_2_keeps_the_leader_while_a_campaign_above_a_registration_cannot_win() {
     });
     assert_eq!(
         decide(&view),
-        lacks(&[]),
+        behind(),
         "the leader that works stays: rule 3 holds for the registration"
     );
     // Node 4 reports again: {2, 4} is a quorum of the target, and the
@@ -607,7 +615,7 @@ fn rule_3_holds_when_a_matchmaker_holds_a_later_configuration() {
         registered: Some((ballot(4, 2), majority(&[1, 2, 4]))),
         ..matchmaker(2, &config)
     });
-    assert_eq!(decide(&view), lacks(&[]));
+    assert_eq!(decide(&view), behind());
     // Above the leader's ballot, rule 2 comes first.
     view.observe_matchmaker(MatchmakerFeedback {
         reconfigured: Some((ballot(5, 2), majority(&[1, 2, 4]))),

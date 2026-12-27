@@ -17,6 +17,7 @@ paros-client and the crates below it, never on parosd.
   is pure too.
 - `src/status/layout.rs` → `Page`: the one layout of all the levels, the one of
   `fdbcli status`.
+- `src/status/waits.rs` → what each controller of a journal does or waits for, in text and JSON.
 - `src/status/load.rs` → how each level prints the load of a node.
 - `src/status/gather.rs` → the calls of `status`, which fill `Facts`. A call with no
   answer leaves its fact unknown. `crates/sim/parosd-sim` judges it.

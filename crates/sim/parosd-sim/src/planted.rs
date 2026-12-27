@@ -134,6 +134,8 @@ pub enum Break {
     /// `status journal` says that no controller waits, or that it waits for another
     /// member.
     StatusMistakesTheWait,
+    /// `status journal` says that each controller decided just now.
+    StatusForgetsTheTime,
     /// `parosctl status` says a wrong id: of its cell, or of the cell of a machine that
     /// is in another one.
     StatusMistakesTheCell,
@@ -316,6 +318,7 @@ impl Break {
             | Self::StatusMiscountsRecords
             | Self::StatusMistakesTheWriter
             | Self::StatusMistakesTheWait
+            | Self::StatusForgetsTheTime
             | Self::StatusMistakesTheCell
             | Self::StatusForgetsAnotherCell
             | Self::StatusMixesNamespaces

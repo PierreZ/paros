@@ -626,7 +626,8 @@ pub struct TaskReport {
     #[prost(bool, tag = "2")]
     pub lost: bool,
     /// The last decision of a controller of a journal. Another task has none,
-    /// and neither does a controller that did not decide yet.
+    /// and neither does a controller that did not decide yet. Only [`ReportReply`]
+    /// has it: in a [`HealthReply`] its age would be an old one.
     #[prost(message, optional, tag = "3")]
     pub decision: Option<DecisionReport>,
 }
@@ -644,7 +645,8 @@ pub struct DecisionReport {
     /// The ids of the matchmakers of the journal that the decision names.
     #[prost(uint64, repeated, tag = "3")]
     pub matchmakers: Vec<u64>,
-    /// How long the decisions have had this kind, in milliseconds.
+    /// How long the controller has decided this, about one of these members, in
+    /// milliseconds.
     #[prost(uint64, tag = "4")]
     pub lasts_ms: u64,
 }

@@ -134,7 +134,8 @@ holds the state of its cell and never moves. The `load` of a node has
 `claimed`, or `paros` for a journal that only paros writes. Each of its `controllers` has
 the `decision` (`steady`, `no_spare` and the other labels of the metric
 `paros_journal_holding`), whether it `waits`, the nodes that the decision names (`acceptors`,
-`matchmakers`) and its age in `seconds`: all `null` when the controller did not answer. An error is one object on stderr, with `code`, `message` and `hint`:
+`matchmakers`) and its age in `seconds`: all `null` when the controller did not answer. `controllers` is
+`null` when no node described the journal. An error is one object on stderr, with `code`, `message` and `hint`:
 
 ```
 $ parosctl journal read acme/default/orders --json

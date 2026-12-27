@@ -2862,7 +2862,11 @@ impl Runtime {
                 || !mixed.is_empty()
                 || matches!(
                     self.planted,
-                    Some(Break::HidesAWait | Break::StatusMistakesTheWait)
+                    Some(
+                        Break::HidesAWait
+                            | Break::StatusMistakesTheWait
+                            | Break::StatusForgetsTheTime
+                    )
                 )
                 || self.ctx.random().random_bool(0.5));
         if held {
