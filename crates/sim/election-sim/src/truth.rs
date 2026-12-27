@@ -3,7 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::event::{Act, Life, Turn};
+use crate::SMALL_SET;
+use crate::event::{Act, Life, OLD_LEADER, Turn};
 
 /// How many started checkpoints can wait for their end. One more drops the
 /// one for the lowest position.
@@ -87,10 +88,12 @@ impl Truth {
                 _ => {}
             }
             if let Act::Hand { session, set } = *act
-                && open.first().is_some_and(|first| first.session == session)
+                && let Some(first) = open.first().filter(|first| first.session == session)
             {
                 let all = |set: Option<u64>| set.map_or(u32::MAX, u64::count_ones);
-                let kind = if all(Some(set)) < all(truth.set) {
+                let kind = if first.candidate == OLD_LEADER {
+                    SMALL_SET
+                } else if all(Some(set)) < all(truth.set) {
                     "registers taken out"
                 } else {
                     "registers taken in"

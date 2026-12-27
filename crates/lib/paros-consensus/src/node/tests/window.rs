@@ -2,6 +2,7 @@
 //! its old learned records are only on disk.
 
 use super::*;
+use crate::contract::limits::CATCHUP_BATCH;
 use crate::contract::write::MustSync;
 use crate::journal::Seq;
 use crate::replica::LogRead;
@@ -251,6 +252,37 @@ fn a_read_below_the_window_names_the_slots_on_disk() {
         LogRead::OnDisk(vec![Slot(1)]),
         "no more than it wants"
     );
+}
+
+/// A page of small writes names every slot that it can hold, also more than one
+/// catch-up answer of them: each ask costs the driver a pass over its files.
+#[test]
+fn a_page_of_small_writes_names_all_its_slots_at_once() {
+    let mut nodes = small_leader();
+    let more = CATCHUP_BATCH as u64 + 10;
+    for seq in 2..2 + more {
+        let _ = nodes[0].propose_entry(entry(1, seq, 10));
+        pump(&mut nodes, 0);
+    }
+    for _ in 0..3 {
+        nodes[0].tick();
+        pump(&mut nodes, 0);
+    }
+    let end = nodes[0].replica().window();
+    assert!(end > Slot(more), "the writes are only on disk");
+    let all: Vec<Slot> = (1..end.0).map(Slot).collect();
+    assert_eq!(
+        nodes[0].read_log(Seq(0), 1000, 1 << 20),
+        LogRead::OnDisk(all.clone())
+    );
+    let recalled = on_disk(&nodes[1], &all);
+    assert_eq!(
+        nodes[0].read_log_with(&recalled, Seq(0), 1000, 1 << 20),
+        nodes[1].read_log(Seq(0), 1000, 1 << 20)
+    );
+    // No more than the reader wants.
+    let named = nodes[0].read_log(Seq(0), CATCHUP_BATCH + 1, 1 << 20);
+    assert_eq!(named, LogRead::OnDisk(all[..=CATCHUP_BATCH].to_vec()));
 }
 
 /// The request of a learner that waits for old records ends when a truncation

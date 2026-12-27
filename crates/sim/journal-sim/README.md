@@ -114,6 +114,9 @@ rule.
   leadership is answered within the call timeout of its handle. One that
   ends `Unknown` then is red, also while a replica learns a later write (#1844 (batcher walks through dead nodes),
   #2043 (a read asks spares before members)).
+  One walk makes every acceptor answer the readers after the read window
+  (`under_test/slow_watermarks.rs`), and its control, a handle that forgets the
+  question by then, turns this judge red.
 
 A campaign in waves (`Campaign::waves`, #1870 (several chaos windows))
 runs three windows of faults with a quiet gap of 120 to 150 s between two
@@ -126,6 +129,14 @@ window. The quiet tail of the last window is the one of
 every run. The walk `the_journal_settles_between_waves_of_faults` runs the
 top level in waves, and its red control is a move that never ends
 (`a_move_that_never_ends_turns_red_in_a_quiet_gap`).
+
+A journal on hard disks (`ParosJournal::on_hard_disks`) gives every machine a disk
+of 100 operations each second and keeps no old record in memory. In its quiet
+tail, a program writes one block after the other, and three readers read the
+journal beside it. The walk
+`readers_beside_a_writer_get_their_pages_from_hard_disks` runs it, and its red
+control is a store that reads each old record with a disk call of its own
+(`a_page_read_one_record_at_a_time_turns_red`).
 
 The fault levels stay inside what the journal can heal (Pierre,
 2026-12-12: no excuses, and the system always converges), but at the edge
@@ -166,7 +177,8 @@ fails the night. A share of the seeds runs two journals on the same machines
 its journal, so no two journals of a run hold equal bytes: a record of one
 journal (one tenant) that shows in another one is red. The controls are the two
 crossings of `src/under_test/crossed.rs`. One more job at rot runs a
-strike that needs some hundred seeds of its own (`nightly old-base`). Each red seed is
+strike that needs some hundred seeds of its own (`nightly old-base`), and one more
+at top runs a journal on hard disks (`nightly hard-disks`). Each red seed is
 named in the log, to replay with `Campaign::replay`. Nothing starts a fix by itself.
 
 An entry of a must-reach list that three seeds of a night reached is green, and a night
@@ -197,11 +209,12 @@ A seed of a campaign in waves replays with `nightly replay-waves <level> <seed>`
 A campaign draws new seeds on each run and reports at its end. So that a run that is cut
 still names what it ran, it prints a line when a seed starts and when it ends, with the
 time it took (`src/watch.rs`). nextest shows no output of a test that it had to stop, so the
-lines also go to the file that `JOURNAL_SIM_SEEDS_FILE` names, and each campaign job of CI
+lines also go to the file that `SIM_SEEDS_FILE` names, and each campaign job of CI
 prints that file at its end, also when it was cut. A seed that runs for more than 20 minutes turns the campaign
 red at once: the red line names the seed and the last event of each journal. The
 other seeds of that campaign get no verdict then. A seed near the limit
 is a finding too: most take under a minute, and the slowest ones in waves take some minutes.
+parosd-sim names its seeds with the same code.
 
 ## The must-reach list
 
@@ -364,6 +377,7 @@ node).
 | mark | `paros-journal: a node reads old records from its disk` | the core of a node waits for records below its window (`Limits::window_bytes`) |
 | mark | `paros-journal: a replica reads old records from its disk` | the core of a replica waits for records below its window |
 | mark | `paros-journal: a page needs records on disk` | a reader asks for records that left the memory of its learner |
+| mark | `journal-sim: a reader reads the journal while a program writes` | the quiet tail reads old records from hard disks beside steady small writes |
 | mark | `window: a fold waits for an old record` | a client writes again at an old position, and the verdict needs the record that is there |
 | mark | `window: a truncation waits for old records` | a truncation keeps slots below the window, so the client table at its floor comes from the disk |
 | mark | `window: a catch-up answer waits for old records` | a peer that is behind asks for slots below the window |

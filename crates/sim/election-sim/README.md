@@ -13,7 +13,8 @@ memory, and moonpool-rpc carries the beats.
 
 ## A run
 
-1. **Faults on** (45 s). The seed draws the work of the run: 1 to 4 won turns,
+1. **Faults on** (45 s). On some seeds the journal starts with a small set of registers in force, from a
+   leader before the run, and the other registers are back: the leaders take them in. The seed draws the work of the run: 1 to 4 won turns,
    and one truncate on most seeds. The members go on when it is done. A candidate waits for its turn, leads for a while, and
    resigns, waits again with the same session, or forgets its session. It also
    gives up a wait. A leader is cut from the journal at times, for longer than

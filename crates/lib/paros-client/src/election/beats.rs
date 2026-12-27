@@ -205,8 +205,9 @@ impl<P: LocalProviders, R: Registers> Beats<P, R> {
 
     /// The registers that the leader puts in force, when others are better.
     pub(super) fn next_set(&self) -> Option<RegisterSet> {
-        let known = self.known();
-        known.pulse.next_set(known.leads_from?.1)
+        let mut known = self.known();
+        let (_, leads_from) = known.leads_from?;
+        known.pulse.next_set(self.now(), leads_from)
     }
 
     /// The first session of another candidate that is silent.

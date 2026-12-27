@@ -53,7 +53,10 @@ buckets in a fixed order (the `Ready` doc, `paros-consensus/src/node/ready.rs`):
    `Sync`.
 2. **Send** `Ready::messages`, only after step 1 is durable. Until the flush ends, the driver gives
    the node no other input: a second copy of a `Prepare` would get a `Promise` that needs no write
-   of its own, and that answer would leave before the promise is durable.
+   of its own, and that answer would leave before the promise is durable. The same holds for a
+   second copy of an `Accept`: the acceptor holds the vote, so it answers and writes nothing. A
+   leader with proxy leaders gets one for each round, because it voted when it opened the round and
+   its proxy leader then asks every acceptor.
 3. **Learn** `Ready::committed`: ack the clients waiting on those slots.
 4. **Answer** `Ready::read_states`, after step 3.
 5. Call `Ready::advance`.
@@ -125,8 +128,16 @@ quorum of durable votes.
 ## 7. Liveness
 
 The rule costs latency, not liveness. A disk that never syncs blocks the node, the same as a
-crash. paros quarantines a journal on a storage fault and re-opens it later
-(`DriverTunables::quarantine_ticks`), and a full disk makes the journal read-only, not dead.
+crash. A batch that fails stops the task, and its process starts again from what the disk holds.
+
+A disk is full for a node when a vote does not fit in the space that its files already hold.
+The node then stops at each vote and starts again. A promise still fits, because it writes over
+the metainfo. One full disk costs one copy, and the journal goes on. When fewer nodes than a
+Phase-2 quorum have room, the journal stops: a truncate is a chosen command, so it needs votes
+too, and each new leader first proposes again the writes that were in flight. Only room that
+comes from outside the journal ends that state today
+([#2292 (full disks and the truncate)](https://github.com/PierreZ/paros/issues/2292)). No record
+is lost.
 
 A slow disk should not cost the leadership. A node of paros-journal is one task: it waits for its
 disk before it sends, so one call that outlasts the election timeout would depose a leader that
@@ -212,7 +223,7 @@ etcd-raft's.
 - [Multi-Paxos log](multi-paxos-log.md): one durable write per acceptor per command.
 - [Catch-up](catch-up.md): how a lost relaxed chosen index heals.
 - [Corrupted storage recovery](corrupted-storage-recovery.md): torn tails, faulty records and
-  quarantine.
+  failed writes.
 - [Boot safety](boot-safety.md): the format marker lands before the first promise.
 
 ## 12. Sources

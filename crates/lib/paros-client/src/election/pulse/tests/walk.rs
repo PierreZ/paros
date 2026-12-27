@@ -2,11 +2,12 @@
 //! and cut in one direction. The registers start again or are gone for long, the candidates stop, and
 //! each clock runs up to 5 % fast or slow.
 //!
-//! Four rules are judged. **Alone**: a new set of registers ends a session only when
+//! Five rules are judged. **Alone**: a new set of registers ends a session only when
 //! its own candidate gave it up, or when it only waits. **Healthy**: a candidate ends the session of another one
 //! only when that one is over for its own candidate, at the moment of the
 //! decision and at any later one. **Steady**: a leader takes a register in only after
-//! it led for [`BACK`] timeouts, also when one candidate never reaches that register. **Settles**: after the faults stop, each session
+//! it led for [`BACK`] timeouts, also when one candidate never reaches that register. **Answers**: each register of a new set
+//! answered a call that its leader sent after it found a better set. **Settles**: after the faults stop, each session
 //! has a live candidate, and none ends any more.
 
 use std::cmp::Reverse;
@@ -35,6 +36,10 @@ const SETTLES: u64 = 15_000;
 
 /// The end of the walk.
 const END: u64 = CALM + SETTLES + 10_000;
+
+/// A new set of registers can end every session just before [`END`], and the candidates then
+/// join again. A journal with no session until this time means that they never do.
+const NEVER: u64 = END + SETTLES;
 
 /// How long a candidate waits for an answer.
 const CALL: u64 = 1_200;
@@ -65,6 +70,8 @@ enum Break {
     AnyoneHands,
     /// A new leader counts the time for which it heard a register before its term.
     TakesInAtOnce,
+    /// The leader writes the better set and asks nobody.
+    NamesSilent,
 }
 
 impl Break {
@@ -129,6 +136,10 @@ struct Candidate {
     joined: Duration,
     /// The session that it last led with, and since when.
     led: Option<(Session, Duration)>,
+    /// The better set that it found, with its session, and since when on its clock.
+    found: Option<(Session, BTreeSet<usize>, Duration)>,
+    /// When the last call that each place answered was sent, on its clock.
+    heard: BTreeMap<usize, Duration>,
 }
 
 impl Candidate {
@@ -201,6 +212,8 @@ impl World {
                 session: None,
                 joined: Duration::ZERO,
                 led: None,
+                found: None,
+                heard: BTreeMap::new(),
             }
         });
         // The journal can hold a small set from before, with registers that are back.
@@ -317,7 +330,7 @@ impl World {
 
     fn run(&mut self) -> Result<(), String> {
         while let Some(Reverse((at, _, next))) = self.next.pop()
-            && at < END
+            && (at < END || self.journal.is_empty() && at < NEVER)
         {
             self.at = at;
             if let Next::Send(candidate, _) | Next::Reads(candidate) = next {
@@ -410,6 +423,8 @@ impl World {
         }
         self.answered
             .insert((call.candidate, call.place, call.sent.1));
+        let heard = one.heard.entry(call.place).or_default();
+        *heard = call.sent.0.max(*heard);
         let reply = call.reply.as_ref().expect("an answer");
         let shown = Shown {
             sent: if self.planted == Some(Break::FromAnswer) {
@@ -510,9 +525,23 @@ impl World {
             Some(Break::TakesInAtOnce) => Duration::ZERO,
             _ => leads_from,
         };
-        let Some(set) = one.pulse.next_set(leads_from) else {
+        let better = one.pulse.better_set(leads_from);
+        let before = one.found.take();
+        one.found = better.clone().map(|better| {
+            let same = before.filter(|(of, set, _)| *of == session && *set == better);
+            same.unwrap_or((session, better, now))
+        });
+        let next = match self.planted {
+            Some(Break::NamesSilent) => better.and_then(|better| {
+                RegisterSet::new(better.into_iter().filter_map(|one| u32::try_from(one).ok()))
+            }),
+            _ => one.pulse.next_set(now, leads_from),
+        };
+        let Some(set) = next else {
             return Ok(());
         };
+        self.answered_since(candidate, &set)?;
+        let one = &mut self.candidates[candidate];
         let is_new = |place| {
             let before = self.set.as_ref();
             before.is_some_and(|before| !before.places().any(|one| one == place))
@@ -538,6 +567,23 @@ impl World {
             .random
             .random_range(0..if self.draws(0.3) { 4_000 } else { 20 });
         self.after(late, Next::Lands(self.hands.len() - 1));
+        Ok(())
+    }
+
+    /// Each register of `set` answered a call that `candidate` sent after it found a
+    /// better set: it did not stop before.
+    fn answered_since(&self, candidate: usize, set: &RegisterSet) -> Result<(), String> {
+        let one = &self.candidates[candidate];
+        let since = one.found.as_ref().map(|(.., since)| *since);
+        for place in set.places() {
+            let of = usize::try_from(place).expect("a small number");
+            if one.heard.get(&of).copied() < since {
+                return Err(format!(
+                    "answers: a new set at {} names register {place}, which answered no call since {since:?}",
+                    self.at
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -794,6 +840,11 @@ fn a_new_set_of_a_candidate_with_no_turn_turns_the_walk_red() {
 #[test]
 fn a_new_leader_that_takes_a_register_in_at_once_turns_the_walk_red() {
     turns_red(Break::TakesInAtOnce, "steady:");
+}
+
+#[test]
+fn a_new_set_with_a_silent_register_turns_the_walk_red() {
+    turns_red(Break::NamesSilent, "answers:");
 }
 
 #[test]

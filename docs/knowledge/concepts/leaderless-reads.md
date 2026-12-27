@@ -83,8 +83,8 @@ A **sequential** read asks a replica for at least the highest index its client s
 ## 5. Recovery flow
 
 - **A row that never answers whole, a watermark never reached, a lost `Read`.** The round or the
-  held read surfaces nothing and is dropped after the read window (`READ_TTL_TICKS`, 20 ticks,
-  at the reader and at the replica); the driver's timeout answers the client **unserved**
+  held read surfaces nothing and is dropped after a window: `READ_TTL_TICKS` (20 ticks) at the
+  replica, and at the reader the window that its driver gives (§7). The driver's timeout answers the client **unserved**
   (ambiguous), and the client asks again.
 - **A newer configuration.** An answer whose read fence sits above the round's basis ballot is a
   refusal (`PreReadFold::Refused`): it is never counted, and the reader asks the replica for its
@@ -165,8 +165,12 @@ and does not read the segment table at a matchmaker quorum on each read (decided
   `FILL_PAGE` (64) rounds per call, whatever the recovery page: D12 of
   [`paper-departures.md`](../../design/paper-departures.md), checked by [`specs/tla/reads-live/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads-live/)
   (#1673 (reads/ checks for the fill and the expiry)).
-- The read window is fixed (`READ_TTL_TICKS` = 20 ticks); a driver answers the client inside
-  it. The sim floors the driver's `read_retry_ticks` at two round trips of the slowest link it keeps,
+- A replica holds a read for `READ_TTL_TICKS` (20 ticks). A reader keeps a round open for its own
+  window, the same or longer (`Reader::with_window`). A node of the journal waits for its disk
+  before it answers, so its watermark or its page can come after 20 ticks. The handle of the
+  journal takes both until its call ends: a late watermark is as good as an early one, because
+  the acceptor named it after the read began. A round with no quorum of answers still asks the
+  replica for its basis after `READ_TTL_TICKS`. The sim floors the driver's `read_retry_ticks` at two round trips of the slowest link it keeps,
   because a shorter window is not winnable (PR #789 (fix main: three sim reds)).
 - A round that the fences of campaigns end queues its reads again; they read on the newest basis at
   the next tick. When the campaign won, the replica learns the new basis from the first beat of

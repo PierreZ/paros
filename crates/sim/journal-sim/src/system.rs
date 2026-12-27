@@ -53,6 +53,12 @@ pub trait System: Send + Sync + 'static {
         let _ = level;
     }
 
+    /// Does the quiet tail read the journal while a program writes it, one
+    /// block after the other ([`crate::workload`])? No by default.
+    fn reads_beside_writes(&self) -> bool {
+        false
+    }
+
     /// The names of the groups of processes of the system, as
     /// [`System::processes`] registers them: the groups that lose power
     /// together in an outage ([`Level::apply_to`]). A system that gives

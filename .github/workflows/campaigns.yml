@@ -21,9 +21,9 @@ env:
   CARGO_TERM_COLOR: always
   # The campaigns of faults in waves: the job `journal-sim-waves` runs them.
   WAVES: package(journal-sim) & binary(paros_journal) & test(/^(the_journal_settles_between_waves_of_faults|a_move_that_never_ends_turns_red_in_a_quiet_gap)$/)
-  # Each campaign of journal-sim adds a line here when a seed starts and ends
+  # Each campaign of the simulations adds a line here when a seed starts and ends
   # (`journal_sim::watch`).
-  JOURNAL_SIM_SEEDS_FILE: /tmp/journal-sim-seeds.log
+  SIM_SEEDS_FILE: /tmp/sim-seeds.log
 
 jobs:
   # The test binaries, built once and kept as one nextest archive. Each shard
@@ -86,7 +86,7 @@ jobs:
       # still ran then.
       - name: Show the seeds that ran
         if: always()
-        run: cat "$JOURNAL_SIM_SEEDS_FILE" || echo "no campaign of journal-sim started"
+        run: cat "$SIM_SEEDS_FILE" || echo "no campaign started"
 
   journal-sim:
     needs: build
@@ -112,4 +112,4 @@ jobs:
       # still ran then.
       - name: Show the seeds that ran
         if: always()
-        run: cat "$JOURNAL_SIM_SEEDS_FILE" || echo "no campaign of journal-sim started"
+        run: cat "$SIM_SEEDS_FILE" || echo "no campaign started"

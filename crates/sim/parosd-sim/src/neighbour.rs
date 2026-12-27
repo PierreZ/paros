@@ -47,7 +47,7 @@ use crate::record::Record;
 use crate::{GROUP, failed, socket};
 
 /// The name of the group of the machines of the neighbour.
-pub(crate) const NEIGHBOUR: &str = "neighbour";
+pub const NEIGHBOUR: &str = "neighbour";
 
 /// The name of the program of the cell that every run has.
 pub(crate) const PROGRAM: &str = "program";

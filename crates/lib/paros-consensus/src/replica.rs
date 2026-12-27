@@ -1268,9 +1268,10 @@ impl Replica {
                     write.slot < self.window,
                     "a record that is not in memory lies below the window"
                 );
-                let mut slots = window::slots_on_disk(log, write.slot, self.window);
-                // Each write holds a record at least.
-                slots.truncate(left);
+                // Each write holds a record at least, so the page has no use for
+                // more slots. The driver reads as many of them as its bytes
+                // allow.
+                let slots = window::slots_on_disk(log, write.slot, self.window, left);
                 return LogRead::OnDisk(slots);
             }
             let entry = self

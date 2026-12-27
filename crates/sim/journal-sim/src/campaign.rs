@@ -26,10 +26,11 @@ use std::time::Duration;
 
 use moonpool_sim::{SeedReach, SimulationBuilder, Workload};
 
+use crate::event::Registry;
 use crate::level::Level;
 use crate::must_reach::{Seen, line};
 use crate::system::System;
-use crate::watch::{FAR_LIMIT, Seat, Watch};
+use crate::watch::{FAR_LIMIT, Names, Seat, Watch};
 use crate::workload::{JournalWorkload, RUN_FOR, Tally, waves};
 
 /// The run of many seeds of one system at one level.
@@ -167,7 +168,7 @@ impl Campaign {
     #[must_use]
     pub fn run(self) -> Report {
         let tally = Tally::default();
-        let watch = Watch::new(self.level, self.in_waves, self.far_limit);
+        let watch = Watch::new(self.names(), self.far_limit);
         let run_part = |seeds, base| self.run_part(seeds, base, tally.clone(), &watch.seat());
         let runs: Vec<Part> = watch.over(|| match self.replay {
             Some(_) => vec![run_part(1, 0)],
@@ -200,6 +201,21 @@ impl Campaign {
         let counts = counts.map(|(kind, seeds)| (format!("count {kind}"), seeds));
         report.reach.sites.extend(counts);
         report
+    }
+
+    /// How the watch names this campaign.
+    fn names(&self) -> Names {
+        let level = format!("{:?}", self.level).to_lowercase();
+        let waves = if self.in_waves { " in waves" } else { "" };
+        // Only the campaign in waves has one command, whatever its system.
+        let replay = format!("nightly replay-waves {level} <seed>");
+        Names {
+            simulation: "journal-sim",
+            campaign: format!("{level}{waves}"),
+            level,
+            replay: self.in_waves.then_some(replay),
+            last: Registry::last_of_all,
+        }
     }
 
     /// Runs `seeds` seeds drawn from `base` in one simulation (the replayed
