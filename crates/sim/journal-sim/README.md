@@ -136,6 +136,15 @@ journal beside it. The walk
 control is a store that reads each old record with a disk call of its own
 (`a_page_read_one_record_at_a_time_turns_red`).
 
+The stores of a run have files of 64 KiB, so that a run fills and merges many of them.
+A journal on the stores that parosd ships (`ParosJournal::with_shipped_stores`) has the
+file sizes of parosd: a pair of 64 MiB, a growth step of 256 KiB and an open that reads
+1 MiB of hints at once. Its writes are those of every run, so its files reach a few
+megabytes, and it never fills one. The walk
+`the_journal_runs_on_the_stores_that_parosd_ships` runs it, and its red control is a
+store of these sizes that loses each vote
+(`a_loss_on_the_stores_that_parosd_ships_turns_red`).
+
 The fault levels stay inside what the journal can heal (Pierre,
 2026-12-12: no excuses, and the system always converges), but at the edge
 of what its F allows. No process is lost for good at any level, and moonpool
@@ -176,7 +185,9 @@ its journal, so no two journals of a run hold equal bytes: a record of one
 journal (one tenant) that shows in another one is red. The controls are the two
 crossings of `src/under_test/crossed.rs`. One more job at rot runs a
 strike that needs some hundred seeds of its own (`nightly old-base`), and one more
-at top runs a journal on hard disks (`nightly hard-disks`). Each red seed is
+at top runs a journal on hard disks (`nightly hard-disks`). The last extra job runs a
+twelfth of the seeds of each level on the stores that parosd ships
+(`nightly shipped-stores`). Each red seed is
 named in the log, to replay with `Campaign::replay`. Nothing starts a fix by itself.
 
 An entry of a must-reach list that three seeds of a night reached is green, and a night

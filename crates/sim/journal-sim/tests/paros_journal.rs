@@ -510,15 +510,15 @@ fn red_until(
 /// red without it: the judge names the loss at the boot, before it does
 /// harm.
 fn a_loss_of_a_store_turns_red(loss: Loss, level: Level) {
-    let red = red_until(
-        ParosJournal::losing(loss),
-        level,
-        (LOSS_SEEDS, BATCH),
-        "judge stores:",
-    );
+    a_loss_turns_red(ParosJournal::losing(loss), level);
+}
+
+/// As [`a_loss_of_a_store_turns_red`], for a `journal` whose stores lose writes.
+fn a_loss_turns_red(journal: ParosJournal, level: Level) {
+    let red = red_until(journal, level, (LOSS_SEEDS, BATCH), "judge stores:");
     assert!(
         !red.is_empty(),
-        "no seed turned red on a store that loses {loss:?}"
+        "no seed turned red on a store that loses writes: {journal:?}"
     );
     for red in &red {
         assert!(
@@ -633,6 +633,26 @@ fn a_page_read_one_record_at_a_time_turns_red() {
     assert!(
         red.iter().any(unanswered),
         "every read got its page: {red:#?}"
+    );
+}
+
+/// Stores with the file sizes that parosd ships: the journal loses nothing and
+/// settles on them too (#2291 (extra seeds with the store sizes that ship)).
+#[test]
+fn the_journal_runs_on_the_stores_that_parosd_ships() {
+    let report = Campaign::new(ParosJournal::default().with_shipped_stores(), Level::Top)
+        .seeds(BATCH)
+        .run();
+    assert!(report.is_green(), "{}\n{report:#?}", report.red_lines());
+}
+
+/// The planted break of a node store with the file sizes that parosd ships: it
+/// loses each vote.
+#[test]
+fn a_loss_on_the_stores_that_parosd_ships_turns_red() {
+    a_loss_turns_red(
+        ParosJournal::losing(Loss::Votes).with_shipped_stores(),
+        Level::Reboot,
     );
 }
 

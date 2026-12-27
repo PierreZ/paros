@@ -27,6 +27,8 @@
 # only: 600 seeds of journal-sim with one aimed strike (`under_test/base_again.rs`).
 # The part `hard-disks` exists at top only: 60 seeds of journal-sim on disks of 100
 # operations each second, about half a minute of one core for each.
+# The part `shipped-stores` is one job for all the levels: 100 seeds of journal-sim at
+# each level, on stores with the file sizes of parosd, about 2 minutes for a level.
 #
 # A run that is cut gives no verdict. The runs have 40 minutes of the 55 of a
 # job; the setup and the upload have the rest. At messages, the slowest level,
@@ -93,6 +95,8 @@ jobs:
             part: old-base
           - level: top
             part: hard-disks
+          - level: every
+            part: shipped-stores
     name: level (${{ matrix.level }}, ${{ matrix.part }})
     steps:
       - uses: actions/checkout@v7
@@ -179,6 +183,11 @@ jobs:
             # A program writes and three readers read old records on slow disks.
             record -hard-disks target/campaigns/nightly hard-disks "$LEVEL" "$((SEEDS / 20))" "target/nightly/$LEVEL-hard-disks.hits"
             ;;
+          shipped-stores)
+            for LEVEL in calm reboot messages cuts longdown wipe tornwrite rot top; do
+              record -shipped-stores target/campaigns/nightly shipped-stores "$LEVEL" "$((SEEDS / 12))" "target/nightly/$LEVEL-shipped-stores.hits"
+            done
+            ;;
           *)
             echo "no runs for the part $PART"
             status=1
@@ -234,6 +243,10 @@ jobs:
           for level in calm reboot messages cuts longdown wipe tornwrite rot top; do
             if [ ! -f "target/nightly/$level.hits.done" ]; then
               echo "MISSING hits of $level: the run did not finish"
+              status=1
+            fi
+            if [ ! -f "target/nightly/$level-shipped-stores.hits.done" ]; then
+              echo "MISSING hits of $level on the stores of parosd: the run did not finish"
               status=1
             fi
           done
