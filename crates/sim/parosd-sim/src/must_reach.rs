@@ -7,9 +7,8 @@
 //! one of these counts is red. No entry is optional. A count that no seed
 //! reaches gets a move of the walk.
 
-use std::collections::BTreeSet;
-
 use journal_sim::level::Level;
+use moonpool_sim::SeedReach;
 
 use crate::MACHINES;
 use crate::creator::TENANT_UNDER_FAULTS;
@@ -337,45 +336,78 @@ const NIGHT: [&str; 5] = [
 /// The last line of a report. A run that was cut does not have it.
 pub(crate) const END: &str = "end of the report";
 
-/// The counts that no run of a night reached. `reports` holds the name and the
+/// How many seeds of a night reached each count that the night must reach, 0 when
+/// none did: the night fails on such a count. `reports` holds the name and the
 /// text of each run ([`crate::campaign::Report::text`]).
 ///
 /// # Errors
 ///
-/// It names each report that does not end with its last line: the run was cut.
-pub fn unreached(reports: &[(String, String)]) -> Result<Vec<&'static str>, String> {
-    let cut = reports
-        .iter()
-        .filter(|(_, text)| text.lines().last() != Some(END));
-    let cut: Vec<&str> = cut.map(|(name, _)| name.as_str()).collect();
+/// It names each report that does not end with its last line, or that does not say
+/// how many seeds ran: the run was cut.
+pub fn seeds_of(reports: &[(String, String)]) -> Result<SeedReach, String> {
+    let mut night = SeedReach::default();
+    let mut cut = Vec::new();
+    for (name, text) in reports {
+        match reach(text) {
+            Some(reach) => night.absorb(&reach),
+            None => cut.push(name.as_str()),
+        }
+    }
     if !cut.is_empty() {
         return Err(format!("a run did not end: {}", cut.join(", ")));
     }
-    let lines = reports.iter().flat_map(|(_, text)| text.lines());
-    let seen: BTreeSet<&str> = lines.filter_map(count).collect();
     let levels = WANTED.iter().flat_map(|one| of(one.level, one.machines));
     let runs = levels.chain(waves(Level::Top)).chain(REPLACES);
-    let runs = runs.chain(neighbour::MUST);
-    let night: BTreeSet<_> = runs.chain(NIGHT).collect();
-    Ok(night
-        .into_iter()
-        .filter(|one| !seen.contains(one))
-        .collect())
+    let must = runs.chain(neighbour::MUST).chain(NIGHT);
+    let sites = must.map(|what| (what.to_owned(), night.of(what)));
+    Ok(SeedReach {
+        seeds: night.seeds,
+        sites: sites.collect(),
+    })
 }
 
-/// The name of the count on `line` of a report.
-fn count(line: &str) -> Option<&str> {
-    let (number, name) = line.trim_start().split_once(' ')?;
-    number.parse::<u64>().ok().map(|_| name)
+/// The seeds of the report `text`, and how many did each count. `None` when the
+/// report has no end.
+fn reach(text: &str) -> Option<SeedReach> {
+    if text.lines().last() != Some(END) {
+        return None;
+    }
+    Some(SeedReach {
+        seeds: text.lines().find_map(ran)?,
+        sites: text.lines().filter_map(count).collect(),
+    })
+}
+
+/// The seeds that ran, on the line `<level>: <seeds> seeds, <red> red` of a report.
+fn ran(line: &str) -> Option<u64> {
+    let (_, seeds) = line.split_once(": ")?;
+    let (ran, red) = seeds.strip_suffix(" red")?.split_once(" seeds, ")?;
+    red.parse::<u64>().ok()?;
+    ran.parse().ok()
+}
+
+/// The line of a report that says that `seeds` seeds did `what`, `times` times in
+/// all.
+pub(crate) fn line(what: &str, times: u64, seeds: u64) -> String {
+    format!("  {times:>6} times, {seeds:>4} seeds: {what}")
+}
+
+/// The name of the count on a [`line`] of a report, and its seeds.
+fn count(line: &str) -> Option<(String, u64)> {
+    let (numbers, what) = line.split_once(" seeds: ")?;
+    let (times, seeds) = numbers.split_once(" times, ")?;
+    times.trim().parse::<u64>().ok()?;
+    Some((what.to_owned(), seeds.trim().parse().ok()?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A run of 9 seeds, where 2 seeds did each of `counts`, 5 times in all.
     fn report(counts: impl Iterator<Item = &'static str>) -> (String, String) {
-        let lines = counts.map(|one| format!("       1 {one}"));
-        let lines: Vec<_> = ["calm: 1 seeds, 0 red".to_owned()]
+        let lines = counts.map(|one| line(one, 5, 2));
+        let lines: Vec<_> = ["calm: 9 seeds, 0 red".to_owned()]
             .into_iter()
             .chain(lines)
             .chain([END.to_owned()])
@@ -391,9 +423,13 @@ mod tests {
         let missed = "whole cell restarted with no first machine";
         let rest = REPLACES.into_iter().filter(|one| *one != missed);
         let mut night = vec![report(all.into_iter()), report(rest)];
-        assert_eq!(unreached(&night), Ok(vec![missed]));
+        let judged = seeds_of(&night).expect("whole reports");
+        let zero = judged.sites.iter().filter(|(_, seeds)| **seeds == 0);
+        assert_eq!(zero.map(|(what, _)| what).collect::<Vec<_>>(), [missed]);
         night.push(report([missed].into_iter()));
-        assert_eq!(unreached(&night), Ok(Vec::new()));
+        let judged = seeds_of(&night).expect("whole reports");
+        assert_eq!((judged.seeds, judged.of(missed)), (27, 2));
+        assert!(judged.sites.values().all(|seeds| *seeds > 0));
     }
 
     #[test]
@@ -402,10 +438,12 @@ mod tests {
         let among_the_counts = whole.1.replace(END, "");
         let empty = ("wipe.log".to_owned(), String::new());
         let cut = ("rot.log".to_owned(), among_the_counts);
-        let judged = unreached(&[whole, empty, cut]);
+        let no_seeds = whole.1.replace("calm: 9 seeds, 0 red", "");
+        let headless = ("top.log".to_owned(), no_seeds);
+        let judged = seeds_of(&[whole, empty, cut, headless]);
         assert_eq!(
             judged,
-            Err("a run did not end: wipe.log, rot.log".to_owned())
+            Err("a run did not end: wipe.log, rot.log, top.log".to_owned())
         );
     }
 }

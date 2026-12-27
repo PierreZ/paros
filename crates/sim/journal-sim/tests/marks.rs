@@ -2,9 +2,8 @@
 //! keeps for its message.
 //!
 //! moonpool-assertions stores the message of a mark in 64 bytes, the last
-//! one a null, and cuts a longer message: a campaign that asks whether a
-//! seed reached the full message then never finds it, and the mark looks
-//! unreached for ever. So no message is longer than 63 bytes.
+//! one a null, and shows a longer message cut: a report then names a mark that
+//! no source holds. So no message is longer than 63 bytes.
 
 use std::fs;
 use std::path::{Path, PathBuf};
