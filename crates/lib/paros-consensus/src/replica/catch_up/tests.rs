@@ -1,12 +1,27 @@
-use super::serve::{TablePage, answer_pages, pages_of_table};
+use super::serve::{self, TablePage};
 use super::{CatchUp, Page};
-use crate::contract::limits::{TABLE_ANSWER, TABLE_PAGE};
+use crate::contract::limits::{Limits, TABLE_ANSWER, TABLE_PAGE};
 use crate::journal::state::{Executed, JournalState, Outcome};
 use crate::journal::{ClientId, RequestId, Seq};
 use crate::types::Slot;
 
 /// The answers of lower points before a learner gives its point up.
 const PATIENCE: u32 = 4;
+/// The limits of the learner of these tests.
+const LIMITS: Limits = Limits {
+    table_patience: PATIENCE,
+    ..Limits::DEFAULT
+};
+
+/// The pages that answer one request, at the ceiling of their number.
+fn pages_of_table(state: JournalState, from: Option<ClientId>, rows: usize) -> Vec<TablePage> {
+    serve::pages_of_table(state, from, rows, TABLE_ANSWER)
+}
+
+/// How many pages of `rows` rows answer one request, at that ceiling.
+fn answer_pages(rows: usize) -> usize {
+    serve::answer_pages(rows, TABLE_ANSWER)
+}
 
 /// A trim point is taken only below an open request.
 #[test]
@@ -75,6 +90,33 @@ fn an_answer_holds_many_small_pages_or_one_full_page() {
     assert_eq!(answer_pages(TABLE_PAGE), 1);
 }
 
+/// A deployment may cut its answers shorter: the server and the learner then
+/// both count by that limit.
+#[test]
+fn an_answer_ends_at_the_limit_of_its_deployment() {
+    let limits = Limits {
+        table_answer: 2,
+        ..LIMITS
+    };
+    let mut pull = CatchUp::default();
+    let mut answers = 0;
+    let state = loop {
+        let from = pull.table_from(Slot(0));
+        let answer = serve::pages_of_table(table(5), from, 1, limits.table_answer);
+        assert!(answer.len() <= 2, "an answer holds two pages at most");
+        answers += 1;
+        let mut took = Page::Ignore;
+        for page in answer {
+            took = pull.take_page(Slot(9), page.state, page.start, page.next, &limits);
+        }
+        match took {
+            Page::Whole(state) => break state,
+            took => assert!(matches!(took, Page::Ended(_)), "the answer ended"),
+        }
+    };
+    assert_eq!((state, answers), (table(5), 3));
+}
+
 /// Gathers a table of `rows` one-row pages at one point. Each answer comes
 /// in the order that `order` gives it. Returns how many requests it took.
 fn gather(rows: u64, mut order: impl FnMut(&mut Vec<TablePage>)) -> usize {
@@ -87,7 +129,7 @@ fn gather(rows: u64, mut order: impl FnMut(&mut Vec<TablePage>)) -> usize {
         order(&mut answer);
         let last = answer.len() - 1;
         for (place, page) in answer.into_iter().enumerate() {
-            match pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE) {
+            match pull.take_page(Slot(9), page.state, page.start, page.next, &LIMITS) {
                 Page::Whole(state) => {
                     assert_eq!(state, table(rows));
                     return asked;
@@ -120,18 +162,18 @@ fn far_early_pages_give_way_to_near_ones() {
     let state = table(3 * TABLE_ANSWER as u64);
     let mut pull = CatchUp::default();
     for page in pages_of_table(state.clone(), Some(ClientId(50)), 1) {
-        let took = pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE);
+        let took = pull.take_page(Slot(9), page.state, page.start, page.next, &LIMITS);
         assert_eq!(took, Page::Ignore, "a page before its turn");
     }
     let mut answer = pages_of_table(state, None, 1);
     answer.reverse();
     let first = answer.pop().expect("an answer holds a page");
     for page in answer {
-        let took = pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE);
+        let took = pull.take_page(Slot(9), page.state, page.start, page.next, &LIMITS);
         assert_eq!(took, Page::Ignore, "a page before its turn");
     }
     assert_eq!(
-        pull.take_page(Slot(9), first.state, first.start, first.next, PATIENCE),
+        pull.take_page(Slot(9), first.state, first.start, first.next, &LIMITS),
         Page::Ended(ClientId(TABLE_ANSWER as u64 + 1)),
         "the whole answer is taken"
     );
@@ -147,7 +189,7 @@ fn a_whole_answer_of_early_pages_has_room() {
     let far = pages_of_table(state.clone(), Some(ClientId(answer + 1)), 1);
     let mut took = Page::Ignore;
     for page in far.into_iter().chain(pages_of_table(state, None, 1)) {
-        took = pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE);
+        took = pull.take_page(Slot(9), page.state, page.start, page.next, &LIMITS);
     }
     assert_eq!(took, Page::Ended(ClientId(2 * answer + 1)));
 }
@@ -162,7 +204,7 @@ fn an_answer_of_larger_pages_ends_after_fewer_of_them() {
     for place in 1..=7 {
         let from = pull.table_from(Slot(0));
         let page = pages_of_table(state.clone(), from, rows).swap_remove(0);
-        let took = pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE);
+        let took = pull.take_page(Slot(9), page.state, page.start, page.next, &LIMITS);
         if matches!(took, Page::Ended(_)) {
             ended.push(place);
         }
@@ -179,7 +221,7 @@ fn the_pages_after_a_lost_one_are_kept() {
     let mut answer = pages_of_table(state.clone(), None, 1);
     answer.remove(3);
     for page in answer {
-        let took = pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE);
+        let took = pull.take_page(Slot(9), page.state, page.start, page.next, &LIMITS);
         assert!(matches!(took, Page::More(_) | Page::Ignore));
     }
     let from = pull.table_from(Slot(0));
@@ -187,7 +229,7 @@ fn the_pages_after_a_lost_one_are_kept() {
     let page = pages_of_table(state, from, 1).swap_remove(0);
     let after = ClientId(TABLE_ANSWER as u64 + 1);
     assert_eq!(
-        pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE),
+        pull.take_page(Slot(9), page.state, page.start, page.next, &LIMITS),
         Page::Ended(after)
     );
 }
@@ -202,7 +244,7 @@ fn a_pull_inside_an_answer_does_not_move_its_end() {
     let last = answer.len() - 1;
     for (place, page) in answer.into_iter().enumerate() {
         let next = page.next.expect("the table goes on");
-        let took = pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE);
+        let took = pull.take_page(Slot(9), page.state, page.start, page.next, &LIMITS);
         let expected = if place == last {
             Page::Ended(next)
         } else {
@@ -229,8 +271,12 @@ fn a_learner_with_no_first_page_takes_a_lower_point() {
 fn one_answer_of_a_lower_point_counts_once() {
     let mut pull = CatchUp::default();
     assert_eq!(page(&mut pull, 9, None), Page::More(ClientId(3)));
+    let limits = Limits {
+        table_patience: 2,
+        ..LIMITS
+    };
     for page in pages_of_table(table(40), Some(ClientId(3)), 1) {
-        let took = pull.take_page(Slot(7), page.state, page.start, page.next, 2);
+        let took = pull.take_page(Slot(7), page.state, page.start, page.next, &limits);
         assert_eq!(took, Page::Ignore);
     }
     assert_eq!(
@@ -272,7 +318,7 @@ fn the_pages_of_one_point_gather_to_the_whole_table() {
     let mut from = None;
     let gathered = loop {
         let (page, next) = page_of_table(table(5), from, 2);
-        match pull.take_page(Slot(9), page, from, next, PATIENCE) {
+        match pull.take_page(Slot(9), page, from, next, &LIMITS) {
             Page::More(at) => {
                 assert_eq!(
                     pull.table_from(Slot(0)),
@@ -298,7 +344,7 @@ fn the_pages_of_one_point_gather_to_the_whole_table() {
 fn page(pull: &mut CatchUp, point: u64, from: Option<u64>) -> Page {
     let from = from.map(ClientId);
     let (state, next) = page_of_table(table(5), from, 2);
-    pull.take_page(Slot(point), state, from, next, PATIENCE)
+    pull.take_page(Slot(point), state, from, next, &LIMITS)
 }
 
 /// Two request chains answered in lockstep (the beat pull beside the
@@ -396,7 +442,7 @@ fn a_page_that_does_not_follow_is_ignored() {
     let (mut state, next) = page_of_table(table(5), Some(ClientId(3)), 2);
     state.next_seq = Seq(8);
     assert_eq!(
-        pull.take_page(Slot(9), state, Some(ClientId(3)), next, PATIENCE),
+        pull.take_page(Slot(9), state, Some(ClientId(3)), next, &LIMITS),
         Page::Ignore,
         "other scalars"
     );
@@ -423,7 +469,7 @@ fn pages_below_the_need_are_dropped() {
 fn a_page_outside_its_range_is_ignored() {
     let mut pull = CatchUp::default();
     assert_eq!(
-        pull.take_page(Slot(9), table(3), None, Some(ClientId(2)), PATIENCE),
+        pull.take_page(Slot(9), table(3), None, Some(ClientId(2)), &LIMITS),
         Page::Ignore,
         "a row past next"
     );
@@ -433,13 +479,13 @@ fn a_page_outside_its_range_is_ignored() {
             table(0),
             Some(ClientId(4)),
             Some(ClientId(4)),
-            PATIENCE
+            &LIMITS
         ),
         Page::Ignore,
         "a cursor that does not move"
     );
     assert_eq!(
-        pull.take_page(Slot(9), table(2), None, Some(ClientId(2)), PATIENCE),
+        pull.take_page(Slot(9), table(2), None, Some(ClientId(2)), &LIMITS),
         Page::Ignore,
         "a row at next belongs to the next page"
     );

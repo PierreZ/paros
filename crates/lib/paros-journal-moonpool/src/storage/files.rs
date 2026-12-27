@@ -14,6 +14,9 @@ use paros_consensus::journal::JournalId as ParosJournal;
 
 use super::MERGE_BUDGET;
 
+/// The bytes on the disk that a load reads at once, one entry at least.
+pub(super) const PART_BYTES: u64 = 1024 * 1024;
+
 /// The kind of a store, a part of the id of its moonpool journal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -348,6 +351,8 @@ pub(super) async fn commit<P: LocalStorageProvider>(
 ///   matchmaker refuses, as one damaged entry loses its store. A merge
 ///   reports a known damaged entry at each call until the node writes it
 ///   again, and that is no news.
+/// - A live entry and its hint record are both damaged: a refusal on evidence
+///   of damage ([`damaged`]), as the next open would give.
 /// - The merge failed after a write: the journal is poisoned.
 pub(super) async fn merge<P: LocalStorageProvider>(
     journal: &mut Journal<P>,

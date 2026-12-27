@@ -1,13 +1,14 @@
 //! The store rot: at the levels with rot, it damages every location of one
-//! record of a node, then crashes the machine for a short time.
+//! record of a node, then crashes the machine for a short time, or lets it run
+//! on.
 //!
 //! Random rot mostly hits one location of a record, and the node heals the
 //! record from its peers. With every location gone, the store refuses at its
-//! next load: the machine deletes it and answers that the node is lost. This
+//! next load, or before, when it needs the record: the machine deletes it and answers that the node is lost. This
 //! path is rare without a strike.
 //!
 //! moonpool's fault engine judges each damage, and places none where the
-//! copy may not be lost. The crash is then a plain restart. So a strike stays
+//! copy may not be lost. The crash, if any, is then a plain restart. So a strike stays
 //! inside what the journal can heal.
 
 use std::time::Duration;
@@ -71,6 +72,10 @@ fn strike(ctx: &FaultContext) -> SimulationResult<()> {
         if ctx.corrupt_bytes(ip, path, bytes.clone()).is_err() {
             break;
         }
+    }
+    // Half of the machines run on, and find the damage under their work.
+    if ctx.random().random_bool(0.5) {
+        return Ok(());
     }
     let down = ctx.random().random_range(50..1_000u64);
     ctx.crash_for(ip, Duration::from_millis(down))

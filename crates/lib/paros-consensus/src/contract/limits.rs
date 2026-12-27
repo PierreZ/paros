@@ -131,7 +131,7 @@ pub const TABLE_PAGE: usize = 4096;
 const _: () = assert!(TABLE_PAGE > 0);
 
 /// The most pages of the client table that answer one `CatchUpRequest`,
-/// each in its own `TrimmedTo`. An answer holds at most [`TABLE_PAGE`] rows
+/// each in its own `TrimmedTo`: the ceiling of [`Limits::table_answer`]. An answer holds at most [`TABLE_PAGE`] rows
 /// in all, so only a page smaller than that ceiling has company.
 pub const TABLE_ANSWER: usize = 32;
 
@@ -169,6 +169,10 @@ pub struct Limits {
     /// The most rows of the client table that one `TrimmedTo` carries, in
     /// `1..=TABLE_PAGE`.
     pub table_page: usize,
+    /// The most pages of the client table that answer one `CatchUpRequest`,
+    /// in `1..=TABLE_ANSWER`. The server and the learner count by it, so
+    /// every node of a deployment has the same.
+    pub table_answer: usize,
     /// The answers of lower trim points that a learner gets before it gives up
     /// the trim point whose client table it gathers, in
     /// `1..=TABLE_PATIENCE`. The only peer that serves that point can be
@@ -207,6 +211,7 @@ impl Limits {
         apply_page: APPLY_BATCH,
         registry_page: REGISTRY_PAGE,
         table_page: TABLE_PAGE,
+        table_answer: TABLE_ANSWER,
         table_patience: TABLE_PATIENCE,
         bootstrap_transfers: BOOTSTRAP_TRANSFERS,
         page_bytes: u64::MAX,
@@ -266,6 +271,14 @@ impl Limits {
             "a table page never exceeds its ceiling"
         );
         assert!(
+            self.table_answer > 0,
+            "an answer holds at least one table page"
+        );
+        assert!(
+            self.table_answer <= TABLE_ANSWER,
+            "an answer of table pages never exceeds its ceiling"
+        );
+        assert!(
             self.table_patience > 0,
             "a learner gives a trim point up after at least one answer"
         );
@@ -289,6 +302,7 @@ const _: () = assert!(Limits::DEFAULT.promise_page > 0);
 const _: () = assert!(Limits::DEFAULT.apply_page > 0);
 const _: () = assert!(Limits::DEFAULT.registry_page > 0);
 const _: () = assert!(Limits::DEFAULT.table_page > 0);
+const _: () = assert!(Limits::DEFAULT.table_answer > 0);
 const _: () = assert!(Limits::DEFAULT.table_patience > 0);
 const _: () = assert!(Limits::DEFAULT.page_bytes > 0);
 

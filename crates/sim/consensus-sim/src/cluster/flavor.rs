@@ -1250,6 +1250,22 @@ impl Flavor {
         }
     }
 
+    /// The same flavor with the smallest pages ([`Flavor::paged`]), and one
+    /// page of the client table in an answer (`Limits::table_answer`). A push
+    /// then never brings the whole table of the two clients of a walk: a leader
+    /// that is behind must ask again when its request for the rest is lost.
+    #[must_use]
+    pub fn short_answers(self) -> Self {
+        let paged = self.paged();
+        Self {
+            limits: Limits {
+                table_answer: 1,
+                ..paged.limits
+            },
+            ..paged
+        }
+    }
+
     /// The same flavor with a page byte budget of one byte
     /// (`Limits::page_bytes`): a promise page and a catch-up page carry one
     /// command with bytes, and the entries that weigh nothing beside it, so

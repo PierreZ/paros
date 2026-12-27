@@ -7,7 +7,7 @@
 //! below its rule with no check failing. This judge catches that where the
 //! store sees the damage, not later as a stall.
 //!
-//! - A store that refuses on evidence of damage (at its open or a scrub)
+//! - A store that refuses on evidence of damage (at its open, a read, a commit or a scrub)
 //!   loses its whole copy. In each declared shard that the store is a copy
 //!   of and that names its machine, the engine must count the copy as lost.
 //! - A node store that opens with damaged records (a faulty vote, a faulty
@@ -24,7 +24,7 @@ use std::io;
 use std::net::IpAddr;
 
 use moonpool_sim::runner::replica_ip;
-use moonpool_sim::{SimContext, assert_always};
+use moonpool_sim::{SimContext, assert_always, assert_sometimes};
 use paros_consensus::journal::JournalId;
 use paros_journal_moonpool::storage::{self, NodeRecord};
 
@@ -187,6 +187,21 @@ impl Agreement {
             self.refused(error);
         }
         result
+    }
+
+    /// Judges a read or a commit of a store that runs, as [`Self::judge`]
+    /// does: it finds a record that lost both of its copies since the load.
+    ///
+    /// # Errors
+    ///
+    /// The error of `result`, unchanged.
+    pub fn judge_running<T>(&self, result: io::Result<T>) -> io::Result<T> {
+        let refused = result.as_ref().is_err_and(storage::is_damage);
+        assert_sometimes!(
+            refused,
+            "journal-sim: a read or a commit of a store refuses on damage"
+        );
+        self.judge(result)
     }
 
     /// The store refused on damage: in each declared shard that it is a

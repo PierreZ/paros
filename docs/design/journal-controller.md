@@ -349,6 +349,8 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     The stop needs a majority of the set before that is still frozen. With a set of three, one
     member lost for good and another that already serves the chosen set leave one, so the stop can
     never close. The run then knows the chosen set from the refusal of the member that serves it.
+    When each member of the set before that moved on is lost too, no refusal comes: the run then
+    knows the chosen set from the feedback of a new member that serves it.
     It sends the `Chosen` to the other members, at that refusal and at each re-send
     (`Controller::tell_served_set`), since no `Publish` of M3 goes out while the run lives. A
     member that holds the bootstrap needs nothing more. A member of the set before that is not

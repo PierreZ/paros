@@ -368,7 +368,11 @@ impl<N: Network> Controller<'_, N> {
     }
 
     /// Tells the chosen set to its members while a stop waits, once a member
-    /// of the stopped set refused the stop because it serves that set.
+    /// of the stopped set refused the stop because it serves that set, or
+    /// once the feedback of a member of the target says that it serves it. A
+    /// member that is new in the target gets no stop, so only its feedback
+    /// tells: when each member of the stopped set that moved on is lost, no
+    /// refusal ever comes.
     ///
     /// The owner that chose the set can be gone before its `Chosen` reached
     /// the other members. When too few frozen members of the stopped set are
@@ -394,13 +398,28 @@ impl<N: Network> Controller<'_, N> {
         else {
             return;
         };
-        if activated.is_empty() {
-            return;
-        }
         // A member that moved on made the run take the set it serves as its
         // target (`MatchmakerReconfigurer::on_reply`): one generation above
-        // `old`, with the endpoint of each member.
-        let chosen = target.clone();
+        // `old`, with the endpoint of each member. A member serves a set only
+        // once a decree chose it, so its feedback is proof at any age.
+        let reported = self
+            .view
+            .matchmakers()
+            .values()
+            .map(|aged| &aged.feedback)
+            .find(|feedback| {
+                feedback.active
+                    && feedback.set.contains(feedback.id)
+                    && feedback.set.generation == target.generation
+                    && feedback.set.members() == target.members()
+            })
+            .map(|feedback| &feedback.set);
+        let by_feedback = activated.is_empty();
+        let chosen = match reported {
+            _ if !by_feedback => target.clone(),
+            Some(set) => set.clone(),
+            None => return,
+        };
         let missing: Vec<MatchmakerId> = chosen
             .members()
             .iter()
@@ -412,10 +431,17 @@ impl<N: Network> Controller<'_, N> {
         self.book_target();
         for member in missing {
             if self.told.insert(member) {
-                probe!(
-                    reachable,
-                    "paros-journal: handover: a stop tells the set a member serves"
-                );
+                if by_feedback {
+                    probe!(
+                        reachable,
+                        "paros-journal: handover: a stop tells the set in a feedback"
+                    );
+                } else {
+                    probe!(
+                        reachable,
+                        "paros-journal: handover: a stop tells the set a member serves"
+                    );
+                }
                 self.publish_to_matchmaker(&chosen, member).await;
             }
         }

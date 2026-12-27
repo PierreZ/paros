@@ -94,11 +94,14 @@ leadership (the `on_heartbeat` comment).
 - **A client table larger than one page.** The journal state carries the client table, which
   grows with the clients that ever sent a request. A `TrimmedTo` carries at most
   `Limits::table_page` rows of it, from the cursor `start` up to the first client of the next
-  page, `next`. One request brings up to `TABLE_ANSWER` (32) pages, `TABLE_PAGE` (4,096) rows in
+  page, `next`. One request brings up to `Limits::table_answer` (32) pages, `TABLE_PAGE` (4,096) rows in
   all: small pages do not cost one round trip each. The requester gathers the pages of one point
   (`CatchUp::take_page`). When an answer ends (`Page::Ended`), it asks the peer that sent the
   last page for the next ones (`CatchUpRequest::table_from`). It takes a page from any peer,
   since the pages of one point are the same everywhere, and jumps only with the last one.
+  A beat makes a leader pull nothing, and a push always starts at the first page. So when
+  the leader holds every page that a push can bring and still waits for a later one, the push makes
+  it ask that peer for the later page, at most once in one batch: the retry of a lost request.
   It keeps a page that comes before its turn. A duplicate or a page of a lower point is ignored;
   a later page of a higher point drops the held pages and
   asks for the first page (#1874 (bound the client table)). The only peer at the held point can
@@ -197,6 +200,7 @@ and in the comments of `on_heartbeat`.
 - `"catch-up: one request brings several pages of decided slots"`.
 - `"catch-up: a trim-point jump resolves a repair probe's blocked slot"`.
 - `"catch-up: a trim point crosses in several pages of the client table"`.
+- `"catch-up: a push of taken pages asks for the page after them"`.
 - `"catch-up: a learner gives up a trim point that no peer serves"`.
 
 **Judges today:**
