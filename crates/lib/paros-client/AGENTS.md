@@ -26,7 +26,8 @@ it stands on paros-journal-moonpool (layer 6).
 - `src/election.rs` → `Election`, `Term`, `Lease`, `Config`: the election of one
   leader on a journal with many writers. It is the only module that does not
   go through a cell. `election/state.rs` (the fold and its rules),
-  `election/command.rs` (the bytes) and `election/clock.rs` (who is silent, how
+  `election/command.rs` (the bytes), `election/register.rs` (what a machine keeps in
+  memory of the beats) and `election/clock.rs` (who is silent, how
   long a lease holds) are pure: the caller gives the time.
   `crates/sim/election-sim` judges it, so a change of a rule changes
   the second copy of the rules there too.

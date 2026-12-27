@@ -45,6 +45,9 @@
 //! (`candidate`), because that loop waits for the disk: a slow check of the
 //! manifest or a slow new store must not cost the candidate its lease.
 //!
+//! **The register.** Every machine that has the plan answers the beats of the
+//! candidates from its memory (`src/register.rs`), also beside that loop.
+//!
 //! **Nothing stops a task.** A read of the control journal that fails changes
 //! nothing: the machine keeps the state that it has, and reads again
 //! (`src/follow.rs`).
@@ -95,7 +98,7 @@ use crate::metrics::{self, BEATS};
 use crate::place::Maps;
 use crate::tasks::{Job, Runner};
 use crate::watch::Watch;
-use crate::{answer, copies, join};
+use crate::{answer, copies, join, register};
 
 /// How a machine runs.
 #[derive(Clone, Debug)]
@@ -336,11 +339,13 @@ async fn life<P: RpcProviders, W: Watch>(
         )
         .fuse()
     );
+    let register = pin!(register::run(&on).fuse());
     let (mut driver, mut tasks, mut candidate) = (driver, tasks, candidate);
-    let (mut served, mut sampled) = (served, sampled);
+    let (mut register, mut served, mut sampled) = (register, served, sampled);
     futures::select_biased! {
         error = driver => Err(MachineError::Failed(error)),
         error = tasks => Err(error),
+        error = register => Err(error),
         error = candidate => Err(error),
         ended = served => ended,
         never = sampled => match never {},
@@ -424,7 +429,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             mut leaders,
         } = inputs;
         metrics::starts(numbers);
-        self.start().await?;
+        self.start(on.calls).await?;
         let public = AccessClass::Public;
         let mut catalog = CatalogServer::register(rpc, public)?;
         let mut formation = FormationServer::register(rpc, public)?;
@@ -454,9 +459,6 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 && let Some((requests, begin)) = waits_for_plan.take()
             {
                 here.cell = Some(plan.cell().0);
-                on.calls
-                    .keep_to(plan.cell())
-                    .expect("the first cell of these calls");
                 on.maps.begin(plan);
                 let cell = Cell::formed(plan);
                 let follow = follow(
@@ -490,7 +492,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 }
                 (ticket, known) = learning.select_next_some() => {
                     match known {
-                        Ok(known) => self.join(ticket, known).await?,
+                        Ok(known) => self.join(ticket, known, on.calls).await?,
                         // It asks again.
                         Err(error) => self.finds(error)?,
                     }
@@ -498,7 +500,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 done = registering.select_next_some() => is_registered = is_taken(done)?,
                 cell = read.select_next_some() => {
                     metrics::read(numbers, &cell);
-                    self.take(cell, on.maps).await?;
+                    self.take(cell, on).await?;
                 }
                 leader = leaders.select_next_some() => {
                     here.controller = leader.as_ref().and_then(controller);
@@ -567,7 +569,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             FormationRequest::Form(asked) => {
                 let status = self.form(&asked.request).await?.into();
                 // The answer says that the stores are formatted.
-                self.start().await?;
+                self.start(on.calls).await?;
                 caller.gets(asked.reply, &FormReply { status });
             }
         }
@@ -628,7 +630,12 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
     ///
     /// The newest descriptions of the journals of the cell go on the disk
     /// first: with the plan alone, a machine never asks again.
-    async fn join(&mut self, ticket: Option<u64>, known: Known) -> Result<(), MachineError> {
+    async fn join<P: RpcProviders>(
+        &mut self,
+        ticket: Option<u64>,
+        known: Known,
+        calls: &Calls<P>,
+    ) -> Result<(), MachineError> {
         let Known { plan, journals } = known;
         let held = self.disk.manifest().plan().is_some();
         if !held && ticket == self.ticket && !self.is_named(&plan) {
@@ -639,16 +646,20 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             let cell = plan.cell();
             self.disk.take(plan).await?;
             tracing::info!("took the plan of the cell {cell} from another machine");
-            self.start().await?;
+            self.start(calls).await?;
         }
         Ok(())
     }
 
     /// The control journal says `cell`. A machine that was replaced starts
     /// nothing more.
-    async fn take(&mut self, cell: Cell, maps: &Maps) -> Result<(), MachineError> {
+    async fn take<P: RpcProviders, W>(
+        &mut self,
+        cell: Cell,
+        on: &Machinery<'_, P, W>,
+    ) -> Result<(), MachineError> {
         if let Some(id) = self.cell_id() {
-            maps.moved(id, cell.machines());
+            on.maps.moved(id, cell.machines());
         }
         let news = self.disk.manifest().news(&cell);
         self.cell = Some(cell);
@@ -656,7 +667,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         for journal in news {
             self.disk.grew(journal).await?;
         }
-        self.start().await
+        self.start(on.calls).await
     }
 
     /// Whether the cell does not know this machine yet.
@@ -761,11 +772,15 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         plan.machines().get(&manifest.machine()) == Some(&manifest.socket())
     }
 
-    /// Starts every task that does not run yet.
-    async fn start(&mut self) -> Result<(), MachineError> {
+    /// Starts every task that does not run yet. `calls` are for the cell of the plan
+    /// from here on: the register of the election answers before the stores are made.
+    async fn start<P: RpcProviders>(&mut self, calls: &Calls<P>) -> Result<(), MachineError> {
         let manifest = self.disk.manifest();
         if let Some(plan) = manifest.plan() {
             self.fits(plan)?;
+            calls
+                .keep_to(plan.cell())
+                .expect("a machine is in one cell for ever");
             forming::took(plan, manifest.socket());
         }
         // Before a new task runs at the address of a lost one.

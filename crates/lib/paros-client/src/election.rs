@@ -51,6 +51,7 @@
 //! checkpoint away: then every new candidate gets [`Error::Journal`].
 
 pub mod command;
+pub mod register;
 pub mod state;
 
 mod clock;
