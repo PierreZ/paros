@@ -16,7 +16,8 @@
 //! On a walk that moves the members, the journal moves as the steer starts:
 //! GC then waits for `f + 1` replicas past the fence of the move, and one of
 //! them loses its disk
-//! ([`GC_HELD`](crate::oracle::ledger::GC_HELD)).
+//! ([`GC_HELD`](crate::oracle::ledger::GC_HELD)). The empty store stays behind the
+//! longest there, so GC goes on the word of the two others.
 
 use moonpool_walk::{Cx, Model, sometimes};
 use paros_consensus::matchmaker::GcRequest;
@@ -33,6 +34,8 @@ const ALONE_TICKS: u64 = 100;
 const AHEAD: u64 = 2;
 /// The ticks for which the empty store and one other replica learn nothing.
 const EMPTY_TICKS: u64 = 40;
+/// The same for the other replica, on a walk that moves the members.
+const BEHIND_TICKS: u64 = 10;
 /// One loss starts in this many ticks, once the last one healed.
 const LOSS_ODDS: u64 = 12;
 /// The ticks between two campaigns of the steer.
@@ -148,9 +151,13 @@ impl Cluster {
             return;
         };
         self.wipe_replica(loss.replica);
-        for id in [loss.replica, loss.behind] {
-            self.slow_learners.insert(id, Some(EMPTY_TICKS));
-        }
+        // On a walk that moves the members the other replica learns soon: the
+        // GC of the move then goes while the empty store is still behind, and
+        // before a later ballot moves the fence past what the lost one held.
+        let moves = self.flavor.allows(Action::Reconfigure);
+        let behind = if moves { BEHIND_TICKS } else { EMPTY_TICKS };
+        self.slow_learners.insert(loss.replica, Some(EMPTY_TICKS));
+        self.slow_learners.insert(loss.behind, Some(behind));
         self.restart(&Party::Replica(loss.replica), cx);
         if cx.rng().chance(1, 2) {
             self.leads_again(leader, loss.replica, cx);
