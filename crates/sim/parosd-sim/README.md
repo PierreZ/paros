@@ -107,6 +107,11 @@ end. After these judges one machine stops and starts again. It then reads a
 control journal that starts at a checkpoint, and the cell must come back to the same
 state.
 
+In a fifth kind of run (`src/large_files.rs`), the stores of the machines have the file sizes
+that parosd ships: a pair of 64 MiB, and not of 64 KiB. The files reach a few megabytes at
+calm, so no run fills one. The test `a_cell_holds_on_the_stores_that_parosd_ships` checks
+that a file grows past 1 MiB, which no small store writes.
+
 ## What turns a seed red
 
 - **One cell**: two machines hold two plans.
@@ -434,6 +439,7 @@ target/campaigns/cell waves wipe 4
 target/campaigns/cell replay-waves wipe <seed>
 target/campaigns/cell replaces calm 4
 target/campaigns/cell beside wipe 4
+target/campaigns/cell shipped-stores calm 4
 target/campaigns/cell older-manifest reboot 8
 ```
 

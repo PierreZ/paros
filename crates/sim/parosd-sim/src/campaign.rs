@@ -15,6 +15,7 @@ use moonpool_sim::engine::Kind;
 use moonpool_sim::{GroupFaults, SimulationBuilder, current_sim_seed};
 
 use crate::departure::Departure;
+use crate::large_files::LargeFiles;
 use crate::load::DiskSizes;
 use crate::machine::Machine;
 use crate::must_reach;
@@ -85,6 +86,9 @@ pub enum Mode {
     Replaces,
     /// In one long window, with a second cell in the run ([`Campaign::beside`]).
     Beside,
+    /// In one long window, on the file sizes that parosd ships
+    /// ([`Campaign::on_shipped_stores`]).
+    ShippedStores,
 }
 
 impl Mode {
@@ -100,6 +104,7 @@ impl Mode {
             Self::Aimed => "aimed ",
             Self::Replaces => "replaces ",
             Self::Beside => "beside ",
+            Self::ShippedStores => "shipped-stores ",
         };
         format!("{mode}{}", name(level))
     }
@@ -112,6 +117,7 @@ impl Mode {
             Self::Aimed => "replay-aimed",
             Self::Replaces => "replay-replaces",
             Self::Beside => "replay-beside",
+            Self::ShippedStores => "replay-shipped-stores",
         }
     }
 }
@@ -243,6 +249,15 @@ impl Campaign {
         self
     }
 
+    /// Runs machines whose stores have the file sizes that parosd ships
+    /// ([`crate::large_files`]). The machines of every other run write small files, so that
+    /// a run fills many.
+    #[must_use]
+    pub fn on_shipped_stores(mut self) -> Self {
+        self.mode = Mode::ShippedStores;
+        self
+    }
+
     /// Runs each seed two times. A seed that draws differently is red.
     #[must_use]
     pub fn check_determinism(mut self) -> Self {
@@ -350,7 +365,7 @@ impl Campaign {
     /// Does one machine stop for good? A run that replaces every first machine needs
     /// each of them back. An aimed run has only the stops that hit the controller.
     fn departs(&self) -> bool {
-        let stops = matches!(self.mode, Mode::Long | Mode::Waves | Mode::Beside);
+        let stops = !matches!(self.mode, Mode::Aimed | Mode::Replaces);
         self.level >= Level::LongDown && stops
     }
 
@@ -404,6 +419,7 @@ impl Campaign {
             ..
         } = *self;
         let (waves, replaces) = (mode.is_in_waves(), mode == Mode::Replaces);
+        let shipped_stores = mode == Mode::ShippedStores;
         let (kinds, departs) = (self.kinds(), self.departs());
         let faults_for = if replaces {
             replacements::FAULTS_FOR
@@ -425,6 +441,7 @@ impl Campaign {
                             level,
                             planted,
                             keeps,
+                            shipped_stores,
                         })
                     })
                     .faults(GroupFaults::Dynamic)
@@ -460,6 +477,11 @@ impl Campaign {
             builder
         };
         let builder = builder.fault_factory(|| Box::new(DiskSizes));
+        let builder = if shipped_stores {
+            builder.fault_factory(|| Box::new(LargeFiles))
+        } else {
+            builder
+        };
         let builder = if departs {
             groups.iter().fold(builder, |builder, group| {
                 builder.fault_factory(|| Box::new(Departure { group }))
@@ -571,6 +593,11 @@ mod tests {
                 new().beside(),
                 "beside longdown",
                 "replay-beside longdown <seed>",
+            ),
+            (
+                new().on_shipped_stores(),
+                "shipped-stores longdown",
+                "replay-shipped-stores longdown <seed>",
             ),
         ] {
             assert_eq!(named(campaign), (name.to_owned(), format!("cell {replay}")));

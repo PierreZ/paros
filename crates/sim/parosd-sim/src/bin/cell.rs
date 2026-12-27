@@ -8,6 +8,9 @@
 //!   disk in turn. `cell replay-replaces <level> <seed>` replays one.
 //! - `cell beside <level> <seeds>`: two cells in one run ([`Campaign::beside`]).
 //!   `cell replay-beside <level> <seed>` replays one.
+//! - `cell shipped-stores <level> <seeds>`: machines whose stores have the file
+//!   sizes that parosd ships ([`Campaign::on_shipped_stores`]).
+//!   `cell replay-shipped-stores <level> <seed>` replays one.
 //! - `cell waves <level> <seeds>`: seeds whose faults come in waves, so that
 //!   they strike a controller that serves. It fails also when no window of
 //!   faults opened on such a controller.
@@ -89,7 +92,7 @@ fn main() -> ExitCode {
     };
     let Some(campaign) = campaign else {
         eprintln!(
-            "usage: cell run|beside|waves|aimed|replaces|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
+            "usage: cell run|beside|shipped-stores|waves|aimed|replaces|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
              |no-diskless|waits-for-seat|two-proxy-leaders|two-replicas|replica-formats-again\
              |past-the-edge|init-trusts-machines|init-trusts-plan|matchmakers-stay|retires-nodes|stops-reading\
              |leads-without-term|leads-late|leads-with-no-beat\
@@ -113,7 +116,7 @@ fn main() -> ExitCode {
              |forgets-a-store|keeps-a-call|keeps-a-lead|hides-a-wait|hides-the-controller\
              |load-of-two-windows|load-says-zero|status-hides-the-load|status-keeps-the-load|writes-the-load \
              <level> <seeds> [<machines>] \
-             | cell replay|replay-beside|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
+             | cell replay|replay-beside|replay-shipped-stores|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
              | cell pair <level> <seed> \
              | cell judge [--sum <sum>] <report>..."
         );
@@ -199,6 +202,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
         "replay-replaces" => Some(Campaign::new(level, 1).replaces().replay(number)),
         "beside" => Some(Campaign::new(level, seeds).beside()),
         "replay-beside" => Some(Campaign::new(level, 1).beside().replay(number)),
+        "shipped-stores" => Some(Campaign::new(level, seeds).on_shipped_stores()),
+        "replay-shipped-stores" => Some(Campaign::new(level, 1).on_shipped_stores().replay(number)),
         "canary" => Some(Campaign::new(level, seeds).check_determinism()),
         "canary-waves" => Some(Campaign::new(level, seeds).in_waves().check_determinism()),
         "replay" => Some(Campaign::new(level, 1).replay(number)),

@@ -32,11 +32,6 @@ use crate::{LIMITS, socket};
 /// The directory of the disk of a machine.
 pub(crate) const DIR: &str = "parosd";
 
-/// How each store writes its files: small ones, so that a run fills many.
-pub(crate) fn store() -> JournalConfig {
-    JournalConfig::small()
-}
-
 /// Longer than a run.
 const NEVER: Duration = Duration::from_hours(24);
 
@@ -57,6 +52,20 @@ pub struct Machine {
     pub(crate) planted: Option<Break>,
     /// What becomes of its numbers.
     pub(crate) keeps: Keeps,
+    /// Do its stores have the file sizes that parosd ships?
+    pub(crate) shipped_stores: bool,
+}
+
+impl Machine {
+    /// How each store writes its files: small ones, so that a run fills many, or
+    /// the ones that parosd ships ([`crate::large_files`]).
+    fn store(&self) -> JournalConfig {
+        if self.shipped_stores {
+            JournalConfig::default()
+        } else {
+            JournalConfig::small()
+        }
+    }
 }
 
 /// The times of the machines and of the program, which each run draws one time.
@@ -118,7 +127,12 @@ impl Pace {
 }
 
 /// The settings of the machine of `ctx`.
-fn settings(ctx: &SimContext, record: &Record, planted: Option<Break>) -> Settings {
+fn settings(
+    ctx: &SimContext,
+    record: &Record,
+    planted: Option<Break>,
+    store: JournalConfig,
+) -> Settings {
     let Pace {
         election,
         mut reign,
@@ -158,7 +172,7 @@ fn settings(ctx: &SimContext, record: &Record, planted: Option<Break>) -> Settin
         maps: one_universe::first(ctx, planted),
         cell: cell.filter(|_| planted != Some(Break::NamesNoCell)),
         limits: LIMITS,
-        store: store(),
+        store,
         scrub: Duration::from_secs(2),
         election,
         reign,
@@ -212,7 +226,7 @@ impl Process for Machine {
         let faults = disk_faults(ctx);
         let life = async {
             if let Some(planted) = self.planted {
-                planted.before_start(ctx, &record).await?;
+                planted.before_start(ctx, &record, self.store()).await?;
             }
             if let Some(task) = record.takes_doomed(ctx.my_ip()) {
                 let dir = format!("{DIR}/tasks/{}", task.name());
@@ -229,7 +243,7 @@ impl Process for Machine {
             }
             let numbers = Arc::new(Numbers::new(ctx, self.keeps, self.planted));
             let watch = Watched::new(ctx, &record, self.level, self.planted, numbers);
-            let settings = settings(ctx, &record, self.planted);
+            let settings = settings(ctx, &record, self.planted, self.store());
             let run = parosd::run(ctx.providers().clone(), &settings, &watch);
             let learns = one_universe::learns(ctx, &settings.maps, self.planted);
             let run = Box::pin(async {

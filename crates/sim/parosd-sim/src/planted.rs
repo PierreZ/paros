@@ -37,7 +37,7 @@ use paros_control::cell::Entry;
 use paros_journal::config::Role;
 use paros_journal_moonpool::storage::{EntryList, JournalConfig, clear};
 
-use crate::machine::{DIR, store};
+use crate::machine::DIR;
 use crate::record::Record;
 use crate::socket;
 
@@ -403,7 +403,12 @@ impl Break {
     /// # Panics
     ///
     /// When the plan names no machine at the address of `ctx`.
-    pub async fn before_start(self, ctx: &SimContext, record: &Record) -> io::Result<()> {
+    pub async fn before_start(
+        self,
+        ctx: &SimContext,
+        record: &Record,
+        store: JournalConfig,
+    ) -> io::Result<()> {
         if !self.changes_the_disk() {
             return Ok(());
         }
@@ -432,13 +437,13 @@ impl Break {
         // A kill can stop the change in the middle: the next start ends it.
         let entries = match record.planting(ctx) {
             Some(entries) => entries,
-            None => match self.change(ctx, &dir, record).await? {
+            None => match self.change(ctx, &dir, record, store.clone()).await? {
                 Some(entries) => entries,
                 None => return Ok(()),
             },
         };
         record.plants(ctx, Some(entries.clone()));
-        write(ctx, &dir, store(), &entries).await?;
+        write(ctx, &dir, store, &entries).await?;
         record.plants(ctx, None);
         record.count("planted break");
         Ok(())
@@ -450,8 +455,9 @@ impl Break {
         ctx: &SimContext,
         dir: &str,
         record: &Record,
+        store: JournalConfig,
     ) -> io::Result<Option<Vec<Vec<u8>>>> {
-        let open = EntryList::open(ctx.storage().clone(), dir, store()).await;
+        let open = EntryList::open(ctx.storage().clone(), dir, store).await;
         let kept = match open {
             Ok(kept) => kept,
             Err(error) if paros_journal_moonpool::storage::is_damage(&error) => None,
