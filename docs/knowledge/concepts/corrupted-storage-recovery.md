@@ -125,10 +125,10 @@ order.
   that the store knows to be damaged is written again (departure M12 in
   `docs/design/paper-departures.md`; `Feedback::Node::whole` in `paros-journal`).
 - **A double fault, a lost batch, a damaged file.** The journal refuses to open: a crash verdict.
-- **A storage error at run time.** It quarantines its journal, not the process, and the journal
-  re-opens after `DriverTunables::quarantine_ticks`. A full disk (`StorageError::Full`, #360)
-  re-opens the journal read-only, with Phase 1 and reads and no Phase-2 vote, until
-  `read_only_ticks` after the fault.
+- **A storage error at run time.** The task stops at its first batch that fails, and its process
+  starts again and reads only what the disk holds. A full disk is such an error at each vote that
+  does not fit; a merge or a scrub that finds no room stops no task. What a full disk costs is in
+  [persist before send](persist-before-send.md), section 7.
 
 ## 6. Why it is safe
 
