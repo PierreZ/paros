@@ -1641,9 +1641,12 @@ test("/playground/: three dead nodes, the keyboard, Skip, and too many commands"
   await expect(count).toHaveText(/^Tour 5\//);
 
   // From a fault to the next answer, the page says that it does not know.
+  // The picture asks each second, so the new journal comes in one of its next
+  // answers. A paused cell answers nothing more.
   const nodes = page.locator(".node");
+  await expect(page.locator(".journal")).toHaveCount(3, waits);
   await expect(health).toHaveText("healthy", waits);
-  await expect(page.locator(".leads")).toHaveCount(1);
+  await expect(page.locator(".leads")).toHaveCount(1, waits);
   await page.click("#pause");
   await nodes.nth(4).locator('[data-fault="cut"]').click();
   await expect(health).toContainText("asking again");
