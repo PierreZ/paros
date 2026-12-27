@@ -163,7 +163,8 @@ Phase-1 answers stay what they were (`"a trim-point jump never moves the promise
 - A leader behind its followers catches up through the push.
 - With no leader, the election timer's broadcast is the repair.
 - A learner below the floor jumps after the round trips of one client table, however often the
-  floor moves (`a_client_table_crosses_while_each_round_trip_moves_the_floor`).
+  floor moves (`a_client_table_crosses_while_each_round_trip_moves_the_floor`), when one round trip
+  takes less than `HOLD_TICKS` (200) ticks.
 
 ## 8. Costs
 

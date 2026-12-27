@@ -35,7 +35,9 @@ use crate::types::{NodeId, Slot};
 /// The ticks that a server holds a trim point for a learner that asks for no
 /// later page of it. A learner that is behind asks at each beat, so this is far
 /// above the time that a slow disk holds it back, and a learner that stopped
-/// does not keep a client table in memory for long.
+/// does not keep a client table in memory for long. It must be more than one
+/// round trip: a learner whose next request comes later than this finds the
+/// point gone, and starts again when the floor moved.
 pub(crate) const HOLD_TICKS: u32 = 200;
 
 /// The most learners that a server holds a trim point for at once. It answers
