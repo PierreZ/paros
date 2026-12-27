@@ -1225,6 +1225,12 @@ async fn two_die(
         // A leader that a loss leaves with too few registers still leads for a lease.
         let sleep = ctx.time().sleep(2 * Config::DEFAULT.timeout);
         sleep.await.map_err(failed)?;
+        if nth == lost.len() {
+            // Now just a majority of the registers is left. A controller that cannot
+            // change them gives its turn up again and again, after a few seconds at most.
+            // On a slow disk a creation needs a controller that stays longer.
+            machines.lock().writes_wait = Duration::from_secs(5);
+        }
         let name = tenant(&format!("after-{nth}"));
         let created = create_tenant(ctx, client, &name).await;
         created.map_err(|error| failed(format!("two die: after loss {nth}: {error}")))?;

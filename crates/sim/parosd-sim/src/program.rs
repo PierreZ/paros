@@ -1673,7 +1673,6 @@ impl Runtime {
             let stop = self.stops_at_a_newer_record(&creator, self.far());
             self.step(Part::State, "a machine stops at a newer record", stop)
                 .await?;
-            self.record.seal(&self.ctx);
         }
         Ok(())
     }
