@@ -38,6 +38,8 @@ paros-client, because a machine finds the controller as a client does.
   drop. Measure time with `Exact`: another clock of a simulation moves when it is
   read. `numbers.rs` of parosd-sim judges the counts of the stores and the packets, and
   the gauges of a whole cell.
+- `src/load.rs` → `Window`: the load between two readings of the host. An unknown number
+  is absent, never zero. `load.rs` of parosd-sim judges it.
 - `src/answer.rs` → the answers, pure functions of `Option<&Cell>`. `None`, or a
   copy below the position of the request, is `NotReady`, never `NotFound`.
   `is_enough` names the only answers that an old state may give.
@@ -62,6 +64,7 @@ paros-client, because a machine finds the controller as a client does.
   `cell init` refuse, and what a machine says of its disk. parosd-sim runs the machine under faults.
 - `tests/client/` → clients of a cell of five real machines, in the campaigns
   profile. `cell.rs` has the machines and the faults that a test asks for,
+  `slow_disk.rs` a disk that is slow to make a store,
   `journal_calls.rs` two clients that write and read one journal, and
   `scenarios.rs` the client scenarios of `docs/design/cell.md`. A client or a
   machine that breaks a rule must turn its judge red.

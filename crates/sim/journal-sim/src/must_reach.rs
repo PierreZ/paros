@@ -832,6 +832,10 @@ pub const MUST_REACH: &[Must] = &[
         "a client or a batcher that hears no node asks the matchmakers where the members are",
     ),
     mark(
+        "paros-journal: a controller tells a task whom to contact",
+        "a controller passes the feedback of the matchmakers on to a task that hears no node",
+    ),
+    mark(
         "paros-journal: a matchmaker tells a task where a member is",
         "a client or a batcher learns a member that joined later from a matchmaker",
     ),

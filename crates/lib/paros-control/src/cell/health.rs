@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use paros_consensus::journal::Seq;
 
 use super::id::MachineId;
+use super::load::Load;
 use super::shape::Shape;
 use super::state::Cell;
 
@@ -55,6 +56,8 @@ pub struct Report {
     pub position: Option<Seq>,
     /// Its tasks, by [`Task::name`](super::Task::name).
     pub tasks: BTreeMap<String, TaskHealth>,
+    /// How busy it is.
+    pub load: Load,
 }
 
 /// What the controller knows about one machine.

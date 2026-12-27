@@ -78,9 +78,9 @@ test("no file of the site but tokens.css and the logo files holds a colour", () 
   const walk = (d) => {
     for (const f of readdirSync(d)) {
       const p = join(d, f);
-      // public/shared/ is the copy of website/shared/, public/paxos/wasm/ the built wasm.
+      // public/shared/ is the copy of website/shared/, public/paxos/wasm/ and public/playground/wasm/ the built wasm.
       if (statSync(p).isDirectory()) {
-        if (!["public/shared", "public/paxos/wasm", "node_modules"].includes(p.replace(SITE, ""))) walk(p);
+        if (!["public/shared", "public/paxos/wasm", "public/playground/wasm", "node_modules"].includes(p.replace(SITE, ""))) walk(p);
       } else if (/\.(css|js|mjs|ts|astro|md|svg|html)$/.test(f) && !f.endsWith(".test.mjs") && !LOGOS.has(p.replace(SITE, ""))) files.push(p);
     }
   };

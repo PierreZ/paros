@@ -280,6 +280,7 @@ fn a_journal_healed_when_its_move_ended_and_its_quorums_run() {
                     (task.name(), health)
                 })
                 .collect(),
+            load: paros_control::cell::Load::default(),
         };
         plan.machines().keys().map(report).collect()
     };

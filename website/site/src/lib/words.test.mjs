@@ -21,7 +21,7 @@ test("tables, code, drawings, widgets, definition lists, links and data do not c
     <dl><dt>term</dt><dd>a definition here</dd></dl>
     <nav class="links"><a href="x">See it here</a></nav>
     <ol data-from="src/course.ts"><li>a lesson goal</li></ol>
-    <div class="callout status" data-tag="x"><p>status words</p></div>`);
+`);
   assert.equal(measure(prose(body)).words, 5);
 });
 

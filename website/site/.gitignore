@@ -2,7 +2,7 @@ node_modules/
 dist/
 .astro/
 public/shared/
-public/playground/
+public/playground/wasm/
 public/paxos/wasm/
 test-results/
 playwright-report/

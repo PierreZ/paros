@@ -1,0 +1,504 @@
+// The playground: a live cell of five nodes in a web worker (worker.js), its
+// picture, the blocks that write `parosctl` lines, and a terminal. Each click
+// prints the line that it runs. The cell itself is the libraries of parosd and
+// parosctl (crates/support/paros-wasm, "The live cell").
+import { FAULTS, TOUR, free, heard, numberOf, ofParos, record, rolesOn, shown, time, word } from "./cell.js";
+
+const $ = (id) => document.getElementById(id);
+// The most lines of the terminal: an old line goes when a new one comes.
+const LINES = 400;
+const WAITS = "The clock is paused: it goes on with Resume.";
+
+function el(tag, props = {}, ...children) {
+  const made = Object.assign(document.createElement(tag), props);
+  made.append(...children);
+  return made;
+}
+
+/** A button that is off keeps the focus, so the keyboard keeps its place. */
+function off(button, yes) {
+  button.setAttribute("aria-disabled", String(yes));
+}
+const isOff = (button) => button.getAttribute("aria-disabled") === "true";
+
+/** Writes `text` in `node` only when it changed, so nothing blinks. */
+function put(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+// ---- what the page knows ----
+
+const fresh = () => ({
+  worker: null,
+  // A cell that is loading, running, or failed.
+  phase: "off",
+  step: null,
+  rate: null,
+  tenants: [],
+  cell: null,
+  // When the picture asked for `cell`, and when the last fault came.
+  cellAt: 0,
+  faultAt: -1,
+  // Why the cell gives no answer now, or null.
+  silent: null,
+  // The commands of the visitor leave no room for a question of the picture.
+  full: false,
+  // The journal of the picture: its name, and what the cell says of it.
+  follows: null,
+  journal: null,
+  // The requests that the worker did not answer yet, by id.
+  asked: new Map(),
+  // The commands that the terminal shows, by the number of the engine.
+  commands: new Map(),
+  tour: 0,
+  // Whether the step of the tour runs.
+  touring: false,
+  error: null,
+});
+let state = fresh();
+let ids = 0;
+let paused = false;
+
+const nodes = () => (state.phase === "runs" ? state.step?.nodes ?? [] : []);
+const journals = () => (state.phase === "runs" ? state.cell?.journals ?? [] : []);
+
+function view() {
+  const { cell, step, silent } = state;
+  const old = state.cellAt <= state.faultAt;
+  // Who controls the cell is not known until it answers.
+  const known = !old && !silent;
+  const controllerNode = known && cell?.controller_state === "up" ? numberOf(cell.controller, nodes()) : null;
+  return { nodes: nodes(), acts: step?.acts ?? [], cell, old, silent, controllerNode };
+}
+
+// ---- the worker ----
+
+function start() {
+  state.worker?.terminate();
+  state = fresh();
+  state.phase = "loading";
+  paused = false;
+  speaker = null;
+  $("log").replaceChildren();
+  $("running").replaceChildren();
+  const seed = Math.max(0, Math.floor(Number($("seed").value) || 0));
+  $("seed").value = String(seed);
+  const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+  state.worker = worker;
+  worker.onmessage = ({ data }) => {
+    if (state.worker === worker) receive(data);
+  };
+  worker.onerror = (event) => {
+    if (state.worker === worker) failed(event.message || "the worker does not start");
+  };
+  worker.postMessage({ type: "speed", value: Number($("speed").value) });
+  worker.postMessage({ type: "start", seed });
+  clock();
+  draw();
+}
+
+function clock() {
+  state.worker?.postMessage({ type: "pause", value: paused || document.hidden });
+}
+
+function receive(data) {
+  if (data.type === "started") {
+    state.phase = "runs";
+  } else if (data.type === "reply") {
+    const answered = state.asked.get(data.id);
+    state.asked.delete(data.id);
+    answered(data.reply);
+  } else if (data.type === "went") {
+    went(data);
+  } else if (data.type === "saw") {
+    saw(data);
+  } else if (data.type === "follows") {
+    state.follows = data.journal;
+    state.journal = null;
+  } else if (data.type === "failed") {
+    failed(data.message);
+  }
+  draw();
+}
+
+function failed(message) {
+  put($("failed-say"), state.phase === "loading"
+    ? "The cell did not load. Look at the network of this browser, then start again."
+    : "This is a bug of the page or of paros. Start the cell again.");
+  state.phase = "failed";
+  state.error = message;
+  state.worker?.terminate();
+  state.worker = null;
+  $("running").replaceChildren();
+  draw();
+}
+
+function ask(request, answered) {
+  ids += 1;
+  state.asked.set(ids, answered);
+  state.worker.postMessage({ type: "ask", id: ids, request });
+}
+
+function saw({ what, at, json }) {
+  if (what === "tenants" && json.tenants) {
+    state.tenants = json.tenants.filter((one) => !one.used_by_paros).map((one) => one.tenant);
+  }
+  if (what === "cell") {
+    state.cellAt = at;
+    Object.assign(state, heard(state.cell, json));
+  }
+  if (what === "journal") state.journal = json.error ? null : json;
+}
+
+function went({ step, rate, full }) {
+  Object.assign(state, { step, rate, full });
+  for (const one of step.printed) {
+    if (one.command === null) print("world", one.text, one.at_ms);
+    else print(one.from, one.text, one.at_ms, one.command);
+  }
+  for (const { command, status } of step.exits) ended(command, status);
+}
+
+// ---- the terminal ----
+
+const log = () => $("log");
+// The command whose text came last: the text of another one says whose it is.
+let speaker = null;
+
+function add(node) {
+  const box = log();
+  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+  box.append(node);
+  while (box.childElementCount > LINES) box.firstElementChild.remove();
+  if (atEnd) box.scrollTop = box.scrollHeight;
+  put($("last"), node.textContent.trim().split("\n").at(-1));
+  return node;
+}
+
+function print(from, text, at, command = null) {
+  if (command !== speaker && command !== null) {
+    add(el("div", { className: "line again", textContent: `… ${shown(state.commands.get(command).line)}` }));
+  }
+  speaker = command;
+  const line = el("div", { className: `line ${from}` });
+  if (from === "world") line.append(el("span", { className: "at", textContent: time(at) }), " ");
+  line.append(text.replace(/\n$/, ""));
+  add(line);
+}
+
+/** Runs a line of `parosctl`, and prints it as a shell does. */
+function run(line, done = () => {}) {
+  const prompt = el("div", { className: "line prompt" }, `$ ${shown(line)}`);
+  ask({ ask: "run", line }, (reply) => {
+    add(prompt);
+    if (reply.reply === "refused") {
+      speaker = null;
+      print("note", refusal(reply), 0);
+      return done(false);
+    }
+    // Under the terminal, so that it stays when the first lines of the command go.
+    const stop = el("button", { className: "stop", type: "button", textContent: `Stop ${shown(line)}`, title: "Stops the command, as Ctrl-C" });
+    stop.onclick = () => ask({ ask: "stop", command: reply.command }, () => {});
+    $("running").append(stop);
+    speaker = reply.command;
+    state.commands.set(reply.command, { line, stop, done });
+  });
+}
+
+const refusal = ({ why }) => `Error: ${why}`;
+
+function ended(number, status) {
+  const command = state.commands.get(number);
+  if (!command) return;
+  command.stop.remove();
+  state.commands.delete(number);
+  if (speaker === number) speaker = null;
+  command.done(status === 0);
+}
+
+function act(one, done = () => {}) {
+  ask({ ask: "break", ...one }, (reply) => {
+    if (reply.reply === "refused") {
+      speaker = null;
+      print("note", refusal(reply), 0);
+    } else {
+      // It comes at the start of the next step.
+      state.faultAt = state.step.now_ms;
+    }
+    done(reply.reply !== "refused");
+  });
+}
+
+// ---- the tour ----
+
+function next() {
+  if (isOff($("tour-next"))) return;
+  const [mine, at] = [state, state.tour];
+  const step = TOUR[at];
+  state.touring = true;
+  const done = (worked) => {
+    // A skip or a new cell can come before the answer.
+    if (mine !== state || at !== state.tour) return;
+    state.touring = false;
+    if (worked) state.tour += 1;
+    draw();
+  };
+  if (step.run) run(step.run, done);
+  else act(step.act(view()), done);
+  draw();
+}
+
+function drawTour() {
+  const step = TOUR[state.tour];
+  $("tour").hidden = state.phase !== "runs";
+  put($("tour-count"), step ? `Tour ${state.tour + 1}/${TOUR.length}` : "Tour");
+  put($("tour-say"), step ? step.say : "The tour ends here. Now break the cell in your own way.");
+  $("tour-next").hidden = !step;
+  $("tour-skip").hidden = !step;
+  if (!step) { put($("tour-why"), ""); return; }
+  const why = state.touring ? (paused ? WAITS : "It runs.") : (step.why?.(view()) ?? null);
+  const fault = step.act && !why ? step.act(view()) : null;
+  put($("tour-next"), step.run ? shown(step.run) : fault ? `${FAULTS[fault.fault]}: node ${fault.node}` : "Wait");
+  off($("tour-next"), Boolean(why));
+  put($("tour-why"), why ?? "");
+}
+
+// ---- the picture ----
+
+const HEALTH = { healthy: "done", healing: "shared", short: "gap" };
+// The states are the words of parosctl, as `no_answer`.
+const chip = (text, kind = "") => el("span", { className: `chip-status ${kind}`, textContent: text.replaceAll("_", " ") });
+
+/** Builds the children of `box` again only when `seen` changed. */
+function redraw(box, seen, build) {
+  const now = JSON.stringify(seen);
+  if (box.dataset.seen === now) return;
+  box.dataset.seen = now;
+  // The button that has the focus can go with its state, as Kill when a node is
+  // down. The first button of the box then takes the focus.
+  const at = box.contains(document.activeElement) ? document.activeElement.textContent : null;
+  box.replaceChildren(...build());
+  if (at === null) return;
+  const buttons = [...box.querySelectorAll("button")];
+  (buttons.find((one) => one.textContent === at) ?? buttons[0])?.focus({ preventScroll: true });
+}
+
+const STATE = { up: ["● up", "done"], starting: ["◌ starting", ""], down: ["✕ down", "gap"] };
+const GLYPH = { up: "●", down: "✕" };
+
+function drawNode(card, node, number) {
+  if (!node) {
+    card.className = "node off";
+    redraw(card, number, () => [el("div", { className: "node-head" }, el("b", { textContent: `Node ${number}` }))]);
+    return;
+  }
+  const { acts, controllerNode } = view();
+  const roles = rolesOn(node, state.journal);
+  const mine = acts.filter((one) => one.node === node.node).map((one) => one.fault);
+  const leads = controllerNode === node.node;
+  card.className = `node ${node.state}${node.cut ? " cut" : ""}`;
+  redraw(card, [node, roles, mine, leads], () => {
+    const head = el("div", { className: "node-head" }, el("b", { textContent: `Node ${node.node}` }));
+    if (leads) head.append(el("span", { className: "leads", textContent: "★", title: "The controller of the cell" }));
+    head.append(chip(...STATE[node.state]));
+    if (node.cut) head.append(chip("✕ cut", "shared"));
+    const about = el("div", { className: "about", textContent: node.address });
+    if (node.disks > 1) about.append(` · disk ${node.disks}`);
+    const list = el("ul", { className: "roles" }, ...roles.map((one) => el("li", {
+      className: `${one.spare ? "spare" : ""} ${one.state}`,
+      textContent: `${GLYPH[one.state] ?? "?"} ${one.text}`,
+    })));
+    const buttons = Object.entries(FAULTS).filter(([fault]) => mine.includes(fault)).map(([fault, text]) => {
+      const button = el("button", { type: "button", textContent: text });
+      button.dataset.fault = fault;
+      button.setAttribute("aria-label", `${text}: node ${node.node}`);
+      button.onclick = () => act({ fault, node: node.node });
+      return button;
+    });
+    return [head, about, list, el("div", { className: "faults" }, ...buttons)];
+  });
+}
+
+function drawPicture() {
+  const box = $("nodes");
+  const now = nodes();
+  // The page itself has the empty nodes.
+  for (const [at, card] of [...box.children].entries()) drawNode(card, now[at], at + 1);
+  const { cell, silent, full } = state;
+  const { old } = view();
+  redraw($("health"), [state.phase, cell?.state, cell?.issues, old, silent, full], () => {
+    if (state.phase !== "runs") return [];
+    if (full) return [chip("not asked"), el("span", { textContent: "Your commands take every place. Stop one, and the picture asks again." })];
+    if (silent) return [chip("no answer", "gap"), el("span", { textContent: silent })];
+    if (!cell) return [el("span", { textContent: "The nodes are in no cell." })];
+    if (old) return [chip("asking again"), el("span", { textContent: "You changed a node, and the cell did not answer since." })];
+    return [chip(cell.state, HEALTH[cell.state]), el("span", { textContent: cell.issues.join(" ") })];
+  });
+  // The state of a journal from before a fault says nothing of it now.
+  const known = !old && !silent;
+  redraw($("journals"), [journals(), state.follows, known], () => journals().map((one) => {
+    const says = known ? chip(one.state, HEALTH[one.state]) : chip("not known now");
+    const button = el("button", { type: "button", className: "journal" }, one.journal, " ", says);
+    button.setAttribute("aria-pressed", String(one.journal === state.follows));
+    button.onclick = () => { state.worker.postMessage({ type: "pick", journal: one.journal }); };
+    return button;
+  }));
+}
+
+// ---- the blocks ----
+
+const text = (key, label, suggest) => ({ key, label, suggest });
+const list = (key, label, options) => ({ key, label, options });
+const formedFirst = (spec) => (state.cell || spec.id === "init" || spec.id === "status-cell" ? null : "Form the cell first.");
+const mine = () => journals().map((one) => one.journal).filter((name) => !ofParos(name));
+const journal = list("journal", "Journal", mine);
+const names = () => mine().map((name) => name.split("/").at(-1));
+const owned = (yes) => ({ journal: name }) => {
+  // Only the journal of the picture has a known writer, and only while it answers.
+  if (state.journal?.journal !== name || !state.journal.writer) return null;
+  return (state.journal.writer === "everyone") === yes ? null : yes ? "It is claimed." : "It is not claimed.";
+};
+
+const BLOCKS = [
+  { id: "init", parts: ["cell init"], why: () => (state.cell ? "The cell is formed." : null) },
+  { id: "tenant", parts: ["tenant create", text("name", "Tenant", () => free(["acme", "globex", "tenant"], state.tenants))] },
+  {
+    id: "create",
+    parts: ["journal create", list("tenant", "Tenant", () => state.tenants), "/default/", text("name", "Journal", () => free(["orders", "bills", "refunds", "journal"], names()))],
+    line: ({ tenant, name }) => `journal create ${word(`${tenant}/default/${name}`)}`,
+  },
+  {
+    id: "write",
+    parts: ["journal write", journal, text("record", "Record", () => "hello")],
+    line: (values) => `journal write ${word(values.journal)} ${record(values.record)}`,
+  },
+  { id: "read", parts: ["journal read", journal] },
+  { id: "follow", parts: ["journal read", journal, "--follow"] },
+  { id: "claim", parts: ["journal claim", journal], why: owned(true) },
+  { id: "release", parts: ["journal release", journal], why: owned(false) },
+  { id: "status-cell", parts: ["status cell"] },
+  { id: "status-journal", parts: ["status journal", journal] },
+];
+
+const mounted = BLOCKS.map((spec) => {
+  const block = el("div", { className: "block" });
+  block.dataset.act = spec.id;
+  const inputs = {};
+  const button = el("button", { type: "button", className: "go", textContent: "▶" });
+  block.append(button);
+  for (const part of spec.parts) {
+    if (typeof part === "string") { block.append(el("span", { className: "word", textContent: part })); continue; }
+    const input = part.options ? el("select", { className: "field" }) : el("input", { className: "field", type: "text", autocomplete: "off", spellcheck: false });
+    input.setAttribute("aria-label", part.label);
+    input.addEventListener("input", () => { input.dataset.edited = input.value ? "1" : ""; });
+    input.addEventListener("keydown", (event) => { if (event.key === "Enter") go(); });
+    inputs[part.key] = input;
+    block.append(input);
+  }
+  const one = { spec, block, inputs, button };
+  const go = () => {
+    if (isOff(button)) return;
+    const values = valuesOf(one);
+    run(spec.line?.(values) ?? spec.parts.map((part) => (typeof part === "string" ? part : word(values[part.key]))).join(" "));
+    for (const input of Object.values(inputs)) if (input.tagName === "INPUT") input.dataset.edited = "";
+    draw();
+  };
+  // The bar is a large target for a finger; the button is for the keyboard.
+  block.addEventListener("click", (event) => { if (!event.target.closest(".field")) go(); });
+  return one;
+});
+
+const valuesOf = ({ inputs }) => Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value]));
+
+function drawBlock(one) {
+  const { spec, block, inputs, button } = one;
+  const runs = state.phase === "runs";
+  let empty = null;
+  for (const part of spec.parts) {
+    if (typeof part === "string") continue;
+    const input = inputs[part.key];
+    if (part.suggest) {
+      if (!input.dataset.edited && document.activeElement !== input) input.value = part.suggest();
+      continue;
+    }
+    const options = part.options();
+    // The blocks go with the picture until the visitor picks another journal.
+    const wanted = part.key === "journal" && !input.dataset.edited ? state.follows : input.value;
+    redraw(input, options, () => (options.length ? options : [""]).map((value) => el("option", { value, textContent: value || "none" })));
+    if (options.includes(wanted) && input.value !== wanted) input.value = wanted;
+    if (!options.length) empty ??= part.key === "tenant" ? "Create a tenant first." : "Create a journal first.";
+  }
+  // The fields stay open when only their values are wrong.
+  const closed = runs ? empty : "Start the cell first.";
+  const why = (runs ? formedFirst(spec) : null) ?? closed ?? spec.why?.(valuesOf(one)) ?? null;
+  block.classList.toggle("disabled", Boolean(why));
+  block.title = why ?? "";
+  off(button, Boolean(why));
+  button.setAttribute("aria-label", `Run: ${spec.parts.map((part) => (typeof part === "string" ? part : part.label)).join(" ")}`);
+  for (const input of Object.values(inputs)) input.disabled = Boolean(closed);
+}
+
+// ---- the page ----
+
+function drawBar() {
+  const { phase, step, rate } = state;
+  put($("time"), step ? time(step.now_ms) : "0.0 s");
+  const wanted = Number($("speed").value);
+  const slow = rate !== null && rate < wanted * 0.8;
+  put($("rate"), phase === "loading" ? "loading" : paused ? "paused" : slow ? `${rate.toFixed(1)}× at most` : "");
+  put($("pause"), paused ? "▶ Resume" : "❚❚ Pause");
+  $("pause").disabled = phase !== "runs";
+  put($("start"), phase === "off" ? "▶ Start the cell" : "Start again");
+  $("start").classList.toggle("primary", phase === "off" || phase === "failed");
+  $("start").disabled = phase === "loading";
+  $("line").disabled = phase !== "runs";
+  $("failed").hidden = phase !== "failed";
+  put($("why"), state.error ?? "");
+}
+
+let drawing = false;
+/** Draws once for each frame of the screen, however fast the cell runs. */
+function draw() {
+  if (drawing) return;
+  drawing = true;
+  requestAnimationFrame(() => {
+    drawing = false;
+    drawBar();
+    drawTour();
+    drawPicture();
+    for (const one of mounted) drawBlock(one);
+  });
+}
+
+function mount() {
+  $("blocks").replaceChildren(...mounted.map((one) => one.block));
+  $("start").onclick = start;
+  $("pause").onclick = () => { paused = !paused; clock(); draw(); };
+  $("speed").onchange = () => { state.worker?.postMessage({ type: "speed", value: Number($("speed").value) }); draw(); };
+  $("tour-next").onclick = next;
+  $("tour-skip").onclick = () => { state.tour += 1; state.touring = false; draw(); };
+  document.addEventListener("visibilitychange", clock);
+  const typed = [];
+  let at = 0;
+  $("terminal").onsubmit = (event) => {
+    event.preventDefault();
+    const line = $("line").value.trim();
+    if (!line) return;
+    typed.push(line);
+    at = typed.length;
+    $("line").value = "";
+    run(line);
+  };
+  $("line").onkeydown = (event) => {
+    const by = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+    if (!by || !typed.length) return;
+    event.preventDefault();
+    at = Math.min(typed.length, Math.max(0, at + by));
+    $("line").value = typed[at] ?? "";
+  };
+  $("app").hidden = false;
+  draw();
+}
+
+if (typeof Worker === "function" && typeof WebAssembly === "object") mount();
+else $("no-wasm").hidden = false;

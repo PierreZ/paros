@@ -95,6 +95,24 @@ export function goals(text = repoFile("docs/design/goals.md")) {
 }
 
 /**
+ * The roles of a journal: the list of the section "The roles in `status journal`"
+ * of `docs/demo.md` (`- **Role**: what it does.`).
+ * @returns {{ role: string, does: string }[]}
+ */
+export function journalRoles(text = repoFile("docs/demo.md")) {
+  const at = text.indexOf("## The roles in `status journal`\n");
+  if (at < 0) throw new Error("demo.md has no section The roles in `status journal`");
+  const section = text.slice(at, text.indexOf("\n## ", at + 1));
+  const items = section.split("\n- ").slice(1);
+  if (!items.length) throw new Error("demo.md: the section of the roles has no role");
+  return items.map((item) => {
+    const m = /^\*\*([^*]+)\*\*: ([\s\S]+)$/.exec(item.trim());
+    if (!m) throw new Error(`demo.md: a role that the site cannot read: ${item}`);
+    return { role: m[1], does: m[2].replace(/`/g, "").replace(/\s+/g, " ") };
+  });
+}
+
+/**
  * The safety oracles of the walks: each `pub const NAME: &str = "…";` of
  * `crates/sim/consensus-sim/src/oracle/*.rs`, with the sentence that a failing
  * run prints. A walk names an oracle by this constant.

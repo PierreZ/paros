@@ -26,6 +26,7 @@ use paros_protocol::{
 };
 
 use crate::events::Ended;
+use crate::load::Window;
 
 /// `paros.cell.calls`
 ///
@@ -510,7 +511,7 @@ fn sees(metrics: &impl Metrics, machines: impl Fn(Health) -> u64) {
 const SAMPLE: Duration = Duration::from_secs(5);
 
 /// Records what the host says of its disk and its CPU, and the traffic of the
-/// journals, again and again. `dir` is on the disk that counts.
+/// journals, again and again. `load` takes each reading. `dir` is on the disk that counts.
 ///
 /// The call blocks the thread, and it asks the filesystem for its size. A disk of
 /// the host answers from memory. A dead network filesystem can never answer.
@@ -519,13 +520,16 @@ pub(crate) async fn sample<P: LocalProviders>(
     dir: &str,
     traffic: impl Fn() -> Traffic,
     metrics: &impl Metrics,
+    load: &Window,
 ) -> Infallible {
     let mut host = Host::default();
     let mut warned = false;
     let mut last = Traffic::default();
     loop {
         carried(metrics, &mut last, traffic());
-        match providers.system().sample(dir) {
+        let now = providers.system().sample(dir);
+        load.read(now.as_ref().ok());
+        match now {
             Ok(now) => host.says(metrics, &now),
             Err(error) if !warned => {
                 warned = true;

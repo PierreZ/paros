@@ -37,7 +37,6 @@ const SKIP = [
   /<(table)\b/, /<(dl)\b/, /<([a-z]+)\b[^>]*\bdata-from="/, /<(pre)\b/,
   /<(div)\b[^>]*class="[^"]*\b(?:arch|strip|seq)\b/,
   /<(div)\b[^>]*data-(?:widget|steps|lab|quorum-picker)\b/,
-  /<(div)\b[^>]*class="[^"]*\bcallout status\b/,
 ];
 
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", nbsp: " " };

@@ -49,6 +49,7 @@ use parosd::Found;
 
 use crate::creator::{Asks, journals};
 use crate::ledger::Ledger;
+use crate::load::Lives;
 use crate::machine::Pace;
 use crate::neighbour;
 use crate::numbers::Numbers;
@@ -111,6 +112,7 @@ struct Inner {
     matchmakers: BTreeMap<Task, Written>,
     /// The machines that run now.
     up: BTreeSet<String>,
+    lives: Lives,
     plan: Option<Plan>,
     reigns: Reigns,
     asks: Asks,
@@ -854,6 +856,19 @@ impl Record {
         if matches!(found, Found::New { damaged: true, .. }) {
             *inner.counts.entry("damaged manifest").or_default() += 1;
         }
+    }
+
+    /// Gives the lives of the machines to `look`.
+    pub(crate) fn with_lives<T>(&self, look: impl FnOnce(&mut Lives) -> T) -> T {
+        look(&mut self.lock().lives)
+    }
+
+    /// The address of the machine `id`, also of one that lost its disk.
+    pub(crate) fn home_of(&self, id: MachineId) -> Option<String> {
+        let inner = self.lock();
+        let mut machines = inner.machines.iter();
+        let home = machines.find(|(_, one)| one.id == Some(id) || one.gone.contains(&id));
+        home.map(|(ip, _)| ip.clone())
     }
 
     /// The controller on the machine at `ip` ended a round of the health check

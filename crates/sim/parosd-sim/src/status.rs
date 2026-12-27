@@ -34,13 +34,14 @@ use moonpool_sim::{LocalTimeProvider, RandomProvider, SimContext, SimProviders};
 use paros_client::{CellId, Client, MachineId};
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::QuorumSystem;
-use paros_control::cell::{Booking, Cell, IndexRole, Machine, Owner, Plan, Shape};
+use paros_control::cell::{Booking, Cell, IndexRole, Load, Machine, Owner, Plan, Shape};
 use paros_protocol::{Health, MachineHealth};
 use parosctl::status::{
     Asked, Controller, ControllerFact, Duty, FACTS, Facts, JournalFact, JournalLine, JournalState,
     LONGEST, MachineLine, MachineState, Report, RoleLine, cell, gather, report,
 };
 
+use crate::load;
 use crate::neighbour;
 use crate::numbers::{NO_SPARE, NO_SPARE_MATCHMAKER};
 use crate::planted::Break;
@@ -63,6 +64,8 @@ pub(crate) struct Looker {
     mistakes_its_own: bool,
     /// The first controller that a planted break saw.
     first: Mutex<Option<ControllerFact>>,
+    /// The first load of each machine that it saw.
+    loads: Mutex<BTreeMap<MachineId, Load>>,
     /// The first answer of the journal of the election that it saw.
     election: Mutex<Option<JournalFact>>,
     /// The first positions of each journal that it saw.
@@ -81,6 +84,7 @@ impl Looker {
             mistakes_its_own: planted == Some(Break::StatusMistakesTheCell)
                 && ctx.random().random_bool(0.5),
             first: Mutex::default(),
+            loads: Mutex::default(),
             election: Mutex::default(),
             records: Mutex::default(),
         }
@@ -92,6 +96,7 @@ impl Looker {
         let before = self.record.presence();
         let theirs = self.theirs();
         let written = self.record.written();
+        let was_over = self.record.is_over();
         let began = self.ctx.time().timer();
         let facts_for = match self.planted {
             Some(Break::StatusHasNoLimit) => Duration::from_secs(3_600),
@@ -177,6 +182,8 @@ impl Looker {
         if !said.asked.values().any(|answered| *answered) {
             self.record.count("status with no answer");
         }
+        let machines = said.machines.as_deref().unwrap_or_default();
+        load::judge_status(&self.ctx, &self.record, machines, was_over);
         let after = self.record.presence();
         let cell = self.record.reigns().cell();
         for why in lies(&said, &before, &after, cell.as_ref()) {
@@ -261,6 +268,22 @@ impl Looker {
             for machine in machines {
                 machine.tasks.pop();
             }
+        }
+    }
+
+    /// Changes the loads of `controller` as a wrong `gather` would fill them.
+    fn change_loads(&self, controller: &mut ControllerFact) {
+        match self.planted {
+            Some(Break::StatusHidesTheLoad) => controller.load.clear(),
+            Some(Break::StatusKeepsTheLoad) => {
+                let mut first = self.loads.lock().unwrap_or_else(PoisonError::into_inner);
+                for (id, load) in &mut controller.load {
+                    if load.disk_busy.is_some() {
+                        load.clone_from(first.entry(*id).or_insert(load.clone()));
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -352,7 +375,10 @@ impl Looker {
                     }
                 }
             }
-            _ => {}
+            _ => facts
+                .controller
+                .iter_mut()
+                .for_each(|one| self.change_loads(one)),
         }
     }
 }
@@ -663,6 +689,8 @@ pub(crate) fn truth(
                 journals.iter().filter(waits).count(),
             )),
             controller: machine.in_service && controller == Some(machine.socket),
+            // The judge of the load says if it is the truth (`load.rs`).
+            load: None,
         }
     };
     let mut machines: Vec<MachineLine> = cell.machines().iter().map(line).collect();

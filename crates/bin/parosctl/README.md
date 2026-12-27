@@ -66,11 +66,11 @@ Data:
   Fewest spares left     - 0
 
 Node details:
-  127.0.0.1:4501         (up; 3 journals)
+  127.0.0.1:4501         (up; 3 journals; cpu 4%; disk 2%; 28.9 GB free)
   127.0.0.1:4502         (DOWN; 3 journals)
-  127.0.0.1:4503         (up; 3 journals)
-  127.0.0.1:4504         (up; 3 journals; controller)
-  127.0.0.1:4505         (up; 3 journals)
+  127.0.0.1:4503         (up; 3 journals; cpu 3%; disk 2%; 28.9 GB free)
+  127.0.0.1:4504         (up; 3 journals; controller; cpu 5%; disk 2%; 28.9 GB free)
+  127.0.0.1:4505         (up; 3 journals; cpu 3%; disk 2%; 28.9 GB free)
 ```
 
 `status` needs one node that answers, and no controller. The command ends in 12
@@ -107,7 +107,13 @@ worst journal:
 - `UNAVAILABLE`: too many tasks of one role are down or lost their store. Start the
   nodes that are down.
 
-`status` prints only what `parosd` measures: it has no load, no disk space and no rate.
+The load of a node is the one of its last 5 seconds: `cpu` is the CPU time of its
+`parosd`, where 100% is one core, and `disk` is the part of the time in which its disk
+was busy. `status node` gives more: `Run loop of parosd` is the part of the time in which `parosd` works, and
+at 100% it can do no more. The controller keeps the last load of a node that no longer
+answers, and `status node` prints it as `Load, when the controller last heard the node`. A number
+that a node did not measure is absent, or `not measured`. No decision of paros uses these numbers.
+`parosd --metrics` gives them over time to Prometheus.
 
 ## JSON
 
@@ -115,7 +121,8 @@ worst journal:
 prints one object on each line: none when it has no record to print. A record that is
 no UTF-8 has `record_hex` in place of `record`. In `status`, `available` is `true`,
 `false`, or `null` when nobody could say. `tenant list` gives for each tenant its name
-(`tenant`) and `used_by_paros`, which is `true` for the tenant of paros itself. `writer` of `status journal` is `everyone`,
+(`tenant`) and `used_by_paros`, which is `true` for the tenant of paros itself. The `load` of a node has
+`null` for a number that the node did not measure, and `is_old` is `true` when the controller no longer hears the node. `writer` of `status journal` is `everyone`,
 `claimed`, or `paros` for a journal that only paros writes. An error is one object on stderr, with `code`, `message` and `hint`:
 
 ```

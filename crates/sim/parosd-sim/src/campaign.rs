@@ -14,6 +14,7 @@ use moonpool_sim::engine::Kind;
 use moonpool_sim::{GroupFaults, SimulationBuilder};
 
 use crate::departure::Departure;
+use crate::load::DiskSizes;
 use crate::machine::Machine;
 use crate::must_reach;
 use crate::neighbour::NEIGHBOUR;
@@ -356,6 +357,7 @@ impl Campaign {
         } else {
             builder
         };
+        let builder = builder.fault_factory(|| Box::new(DiskSizes));
         let builder = if departs {
             groups.iter().fold(builder, |builder, group| {
                 builder.fault_factory(|| Box::new(Departure { group }))

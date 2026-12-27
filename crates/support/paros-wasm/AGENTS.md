@@ -7,7 +7,8 @@ cover them:
 - `paxos`: the engine of the `/paxos/` pages and live widgets. It runs `paros-consensus` one step
   at a time. `scripts/build-wasm.sh` stages its bundle `paros_paxos` into
   `website/site/public/paxos/wasm/`.
-- `cell`: a live cell, bundle `paros_cell`. See "The live cell".
+- `cell`: a live cell, bundle `paros_cell`, staged into `website/site/public/playground/wasm/`. See
+  "The live cell".
 
 ## The live cell
 
