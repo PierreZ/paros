@@ -489,3 +489,9 @@ library in its own machine, and the journal of the election is the only server.
   client reads every tenant. There is no quota either.
 - The cell deletes and moves no journal and no tenant.
 - The format of the bytes is version 3. It is not frozen.
+- **A newer version stops the older machines of its cell.** A machine that meets a
+  record of the control journal that it cannot read stops, and names its position
+  (`Cell::READS_ALL`). So the first such record of a newer controller stops every older
+  machine, and the journals wait until enough machines run the newer version. No
+  record is lost. Anything else that writes such a record there stops the cell in the
+  same way.

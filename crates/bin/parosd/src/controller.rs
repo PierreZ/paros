@@ -467,8 +467,12 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     ///
     /// # Errors
     ///
-    /// The answer is one that a correct journal never gives.
+    /// The answer is one that a correct journal never gives, or this version
+    /// cannot read a record.
     async fn ended<T>(&mut self, result: &Result<T, Error>) -> Result<Answer, MachineError> {
+        if let Err(Error::Fold(error)) = result {
+            return Err((*error).into());
+        }
         let Some(answer) = Answer::of(result) else {
             let error = result.as_ref().err();
             let what = format!("the control journal gives a wrong answer: {error:?}");

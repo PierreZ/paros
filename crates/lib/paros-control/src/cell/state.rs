@@ -786,6 +786,10 @@ impl StateMachine for Cell {
     type Command = Command;
     type Outcome = Result<Done, Refusal>;
 
+    /// Only the controller writes the control journal, and a machine that passes
+    /// over a record decides from another state than the other machines.
+    const READS_ALL: bool = true;
+
     fn encode(command: &Command) -> Vec<u8> {
         command.to_bytes()
     }

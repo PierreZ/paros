@@ -6,6 +6,7 @@ paros-journal for `JournalConfig` and its types, never for a task.
 
 - `src/cell/command.rs` → `Command` (`Register`, `CreateTenant`,
   `CreateNamespace`, `Create`, `Seat`), `Created`, `Done`, `Refusal`. A refusal is data: a record never panics a machine.
+  A record that does not decode stops it (`READS_ALL` in `state.rs`).
 - `src/cell/state.rs` → `Cell`, a `StateMachine` of
   paros-replicated-state-machine. `Cell::formed(plan)` is the state before
   the first record. `Cell::create` and `Cell::join` give what the controller writes;

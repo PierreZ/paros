@@ -85,6 +85,7 @@ use paros_protocol::{
     CatalogRequest, CatalogServer, CellControllerRef, FormReply, FormRequest, FormationRequest,
     FormationServer, IdentifyReply, Status, WHERE_IS, WhereIs,
 };
+use paros_replicated_state_machine::FoldError;
 
 use prost::Message;
 
@@ -242,6 +243,14 @@ impl From<TaskError> for MachineError {
             TaskError::Network(error) => Self::Failed(error),
             other => Self::Broken(other.to_string()),
         }
+    }
+}
+
+/// The fold of the control journal cannot go on: another start reads the same
+/// records.
+impl From<FoldError> for MachineError {
+    fn from(error: FoldError) -> Self {
+        Self::Broken(format!("the control journal: {error}"))
     }
 }
 
