@@ -18,7 +18,12 @@ recorders and the judges of journal-sim, and the truth of election-sim.
   (`Campaign::in_waves`) the faults come in two windows with a gap, so that the
   second one strikes a controller that serves.
 - `src/chain.rs` → `Chain`, the clients of a created journal, which write one
-  hash chain through `paros_client::Journal`, and the judge "chain".
+  hash chain through `paros_client::Journal`, and the judge "chain". `src/chain/open.rs` →
+  the clients of a journal that everyone writes: they append beside each other, claim
+  the journal and release it.
+- `src/calls.rs` → `Calls`, each request and each answer of a journal as its machines
+  see them, and the judges "fence", "views", "one lead" and "writers". It holds also the
+  calls that `Journal` makes inside, for example each try of a take over.
 - `src/whole.rs` → the judge "whole": the six parts of the quiet tail, each with
   its name in the report and in an error.
 - `src/departure.rs` → a machine that stops while the faults run and never starts

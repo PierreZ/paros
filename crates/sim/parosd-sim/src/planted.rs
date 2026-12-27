@@ -16,7 +16,8 @@
 //! journal send, and [`Break::RetiresNodes`] adds a call to it (`watch.rs`).
 //! The breaks of `status` change what
 //! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
-//! read (`status.rs`). The breaks of the chain are in its clients (`chain.rs`).
+//! read (`status.rs`). The breaks of the clients of a created journal are in `chain.rs` and `chain/open.rs`,
+//! and [`Break::ForgetsTheClaim`] is in `journals.rs`.
 //! [`Break::ForgetsAStore`], [`Break::KeepsACall`], [`Break::HidesTheController`],
 //! [`Break::HidesAWait`], [`Break::KeepsALead`] and [`Break::RecordingDraws`] are in
 //! `numbers.rs`, and [`Break::LoadOfTwoWindows`] and [`Break::LoadSaysZero`] in
@@ -148,6 +149,13 @@ pub enum Break {
     /// A client of a created journal takes a write with no answer for one that
     /// landed.
     ChainTrustsSilence,
+    /// A client of a created journal that appended and got no answer sends the records
+    /// again as a new request.
+    AppendsAgain,
+    /// A client of a created journal claims it with one id each time.
+    ClaimsWithOneId,
+    /// A node of a created journal forgets that one program claimed it.
+    ForgetsTheClaim,
     /// The controller registers an id that no machine has, at the address of
     /// a machine. It shows that the judge sees such a record; the check at the
     /// address itself has the test
@@ -314,6 +322,9 @@ impl Break {
             | Self::StatusHasNoLimit
             | Self::ChainKeepsItsEnd
             | Self::ChainTrustsSilence
+            | Self::AppendsAgain
+            | Self::ClaimsWithOneId
+            | Self::ForgetsTheClaim
             | Self::RegistersUnasked
             | Self::TakesAgainAtOnce
             | Self::NeverSettles

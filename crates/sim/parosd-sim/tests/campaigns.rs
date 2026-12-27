@@ -683,6 +683,30 @@ fn a_client_that_takes_silence_for_an_answer_turns_red() {
     );
 }
 
+/// The clients see it in a read, and the judge of the machines in the calls.
+#[test]
+fn a_client_that_appends_again_after_no_answer_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::AppendsAgain,
+        &["and is there again", "lands twice"],
+    );
+}
+
+#[test]
+fn a_client_that_claims_with_one_id_turns_red() {
+    turns_red(Level::Calm, Break::ClaimsWithOneId, &["one lead: journal"]);
+}
+
+#[test]
+fn a_node_that_forgets_a_claim_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::ForgetsTheClaim,
+        &["fence: journal", "views: journal"],
+    );
+}
+
 #[test]
 fn a_machine_that_opens_by_the_name_alone_turns_red() {
     turns_red(

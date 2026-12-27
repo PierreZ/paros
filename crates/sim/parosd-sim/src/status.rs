@@ -531,8 +531,8 @@ pub(crate) type Positions = BTreeMap<JournalId, Seen>;
 
 /// What `said` says wrong of the positions of the journals. They were `before`
 /// when the `status` started, and `after` when it was over, and they only grow. A
-/// journal is claimed or open to everyone, the same before and after: no program
-/// of the simulation releases a journal.
+/// client can claim a journal and release it between the two: then `status` can name
+/// a writer that neither shows, and the caller looks again.
 pub(crate) fn miscounted(
     said: &Positions,
     before: &Positions,

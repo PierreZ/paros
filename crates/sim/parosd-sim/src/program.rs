@@ -1420,7 +1420,7 @@ impl Runtime {
             }
         }
         ledger.judge(&before, first, &read).map_err(failed)?;
-        if !self.is_of_the_cell(id) {
+        if !self.is_of_the_cell(id) && !ledger.is_open() {
             chain::judge(first, &read).map_err(failed)?;
         }
         self.record.count("whole read");

@@ -34,7 +34,8 @@
 //!   `status-miscounts-records`,
 //!   `status-mistakes-the-writer`,
 //!   `status-mixes-namespaces`, `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
-//!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
+//!   `chain-trusts-silence`, `appends-again`, `claims-with-one-id`, `forgets-the-claim`,
+//!   `never-truncates`, `truncates-at-once`,
 //!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`, `books-lost`,
 //!   `opens-old`,
 //!   `opens-by-name-alone`, `lists-an-old-state`, `stores-another-value`,
@@ -93,6 +94,7 @@ fn main() -> ExitCode {
              |status-miscounts-records\
              |status-mistakes-the-writer|status-mixes-namespaces|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
+             |appends-again|claims-with-one-id|forgets-the-claim\
              |never-truncates|truncates-at-once|stops-with-no-fault\
              |never-seats|never-books|stops-after-the-faults|few-spares|books-lost|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
@@ -255,6 +257,9 @@ fn planted(name: &str) -> Option<Break> {
         "registers-unasked" => Break::RegistersUnasked,
         "chain-keeps-its-end" => Break::ChainKeepsItsEnd,
         "chain-trusts-silence" => Break::ChainTrustsSilence,
+        "appends-again" => Break::AppendsAgain,
+        "claims-with-one-id" => Break::ClaimsWithOneId,
+        "forgets-the-claim" => Break::ForgetsTheClaim,
         "never-books" => Break::NeverBooks,
         "stops-after-the-faults" => Break::StopsAfterTheFaults,
         "never-seats" => Break::NeverSeats,
