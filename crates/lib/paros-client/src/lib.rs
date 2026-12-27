@@ -18,6 +18,7 @@
 pub mod calls;
 pub mod client;
 pub mod connect;
+pub mod decided;
 pub mod election;
 pub mod forming;
 pub mod init;

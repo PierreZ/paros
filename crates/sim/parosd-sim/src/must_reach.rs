@@ -18,10 +18,11 @@ use crate::load::{IDLE, NO_WINDOW, OF_A_WINDOW, OF_THE_CPU, OF_THE_SPACE};
 use crate::neighbour;
 use crate::numbers::{OF_A_CELL, OF_A_LIFE, OF_A_WAIT, OF_THE_JOURNALS};
 use crate::program::DONE_UNDER_FAULTS;
+use crate::status::OF_A_STUCK_JOURNAL;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 62] = [
+const ALWAYS: [&str; 63] = [
     "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
@@ -66,6 +67,7 @@ const ALWAYS: [&str; 62] = [
     "status of a namespace",
     "status of a namespace beside a journal of its tenant",
     "status of a tenant",
+    "status of a journal",
     "late register of a lost machine",
     "control journal truncated",
     "read starts at a checkpoint",
@@ -222,6 +224,7 @@ const WANTED: [Wanted; 12] = [
             "status with no answer",
             "journal went on short of a node",
             OF_A_WAIT,
+            OF_A_STUCK_JOURNAL,
             "machine with a matchmaker in force held down",
             "cell settled with its machine back",
             "too few machines for a new journal",

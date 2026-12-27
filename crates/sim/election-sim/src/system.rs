@@ -1,7 +1,7 @@
 //! The system: the journal of journal-sim with many writers, and the members
-//! above it in a group of processes of their own.
+//! above it and the registers in two groups of processes of their own.
 //!
-//! The members hold nothing on a disk, so the fault engine takes any of
+//! The members and the registers hold nothing on a disk, so the fault engine takes any of
 //! them, all at once too (`GroupFaults::Random`), with the kinds of fault
 //! that the level gives.
 
@@ -19,11 +19,15 @@ use moonpool_sim::{GroupFaults, SimContext, SimulationBuilder, SimulationResult}
 
 use crate::candidate::{CandidateProcess, GROUP, RECORD_FLOOR};
 use crate::planted::Break;
+use crate::register::{self, RegisterProcess};
 use crate::workload::ElectionWorkload;
 
 /// How many members a seed may run. One of them can stop for good, and two
 /// candidates are left then.
 const MEMBERS: std::ops::RangeInclusive<usize> = 3..=5;
+
+/// How many registers a seed runs.
+const REGISTERS: std::ops::RangeInclusive<usize> = 3..=6;
 
 /// The members of one election on one journal.
 #[derive(Clone, Copy, Debug)]
@@ -71,6 +75,7 @@ impl System for Candidates {
     fn groups(&self) -> Vec<&'static str> {
         let mut groups = System::groups(&self.journal);
         groups.push(GROUP);
+        groups.push(register::GROUP);
         groups
     }
 
@@ -85,6 +90,9 @@ impl System for Candidates {
             .processes(MEMBERS, move || {
                 Box::new(CandidateProcess::new(journal, planted))
             })
+            .faults(GroupFaults::Random)
+            .only(&level.kinds())
+            .processes(REGISTERS, move || Box::new(RegisterProcess::new(planted)))
             .faults(GroupFaults::Random)
             .only(&level.kinds())
     }

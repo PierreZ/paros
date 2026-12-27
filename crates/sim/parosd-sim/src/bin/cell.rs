@@ -28,13 +28,13 @@
 //!   `two-replicas`, `replica-formats-again`, `past-the-edge`,
 //!   `init-trusts-machines`, `init-trusts-plan`,
 //!   `matchmakers-stay`, `retires-nodes`, `stops-reading`, `leads-without-term`,
-//!   `leads-late`, `stops-on-refusal`, `new-id-on-repeat`,
+//!   `leads-late`, `leads-with-no-beat`, `stops-on-refusal`, `new-id-on-repeat`,
 //!   `never-silent`, `health-hides-task`, `health-trusts-address`,
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`, `status-forgets-lost`,
 //!   `status-forgets-roles`, `status-keeps-lost-spares`, `status-keeps-records`,
 //!   `status-miscounts-records`,
-//!   `status-mistakes-the-writer`,
+//!   `status-mistakes-the-writer`, `status-mistakes-the-wait`, `status-forgets-the-time`,
 //!   `status-mixes-namespaces`, `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `appends-again`, `claims-with-one-id`, `forgets-the-claim`,
 //!   `never-truncates`, `truncates-at-once`,
@@ -91,14 +91,14 @@ fn main() -> ExitCode {
             "usage: cell run|beside|waves|aimed|replaces|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
              |no-diskless|waits-for-seat|two-proxy-leaders|two-replicas|replica-formats-again\
              |past-the-edge|init-trusts-machines|init-trusts-plan|matchmakers-stay|retires-nodes|stops-reading\
-             |leads-without-term|leads-late\
+             |leads-without-term|leads-late|leads-with-no-beat\
              |stops-on-refusal|new-id-on-repeat|never-silent\
              |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
              |status-keeps-members|status-forgets-lost|status-forgets-roles\
              |status-keeps-lost-spares|status-keeps-records\
              |status-miscounts-records\
-             |status-mistakes-the-writer|status-mixes-namespaces|status-has-no-limit\
+             |status-mistakes-the-writer|status-mistakes-the-wait|status-forgets-the-time|status-mixes-namespaces|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |appends-again|claims-with-one-id|forgets-the-claim\
              |never-truncates|truncates-at-once|stops-with-no-fault\
@@ -246,6 +246,7 @@ fn planted(name: &str) -> Option<Break> {
         "stops-reading" => Break::StopsReading,
         "leads-without-term" => Break::LeadsWithoutTerm,
         "leads-late" => Break::LeadsLate,
+        "leads-with-no-beat" => Break::LeadsWithNoBeat,
         "stops-on-refusal" => Break::StopsOnRefusal,
         "new-id-on-repeat" => Break::NewIdOnRepeat,
         "never-silent" => Break::NeverSilent,
@@ -265,6 +266,8 @@ fn planted(name: &str) -> Option<Break> {
         "status-keeps-records" => Break::StatusKeepsRecords,
         "status-miscounts-records" => Break::StatusMiscountsRecords,
         "status-mistakes-the-writer" => Break::StatusMistakesTheWriter,
+        "status-mistakes-the-wait" => Break::StatusMistakesTheWait,
+        "status-forgets-the-time" => Break::StatusForgetsTheTime,
         "status-mixes-namespaces" => Break::StatusMixesNamespaces,
         "status-has-no-limit" => Break::StatusHasNoLimit,
         "registers-unasked" => Break::RegistersUnasked,

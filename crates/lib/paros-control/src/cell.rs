@@ -54,7 +54,7 @@ mod tests;
 
 pub use command::{Command, Created, Done, Refusal};
 pub use description::Description;
-pub use health::{Health, Report, View};
+pub use health::{Decided, Health, Report, View};
 pub use id::{
     BadId, CellId, JournalName, MachineId, NamespaceName, NamespacePath, RequestId, TenantId,
     TenantName, UniverseId,

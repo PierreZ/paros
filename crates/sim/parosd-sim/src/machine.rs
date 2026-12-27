@@ -77,11 +77,11 @@ impl Pace {
     pub(crate) fn draw(ctx: &SimContext) -> Self {
         let random = ctx.random();
         let millis = |range| Duration::from_millis(random.random_range(range));
-        let (poll, heartbeat) = (millis(100..400), millis(300..1_000));
+        let poll = millis(100..400);
         // The rule of `Config::DEFAULT`, which the machine asserts: a term
-        // outlives slow calls and the lost answer of one renewal.
+        // outlives slow calls and one lost answer.
         let call = Tunables::DEFAULT.call_timeout;
-        let lease = Config::lease_for(poll, heartbeat, call) + millis(0..2_000);
+        let lease = Config::lease_for(poll, call) + millis(0..2_000);
         // Above one call with no answer, and the time to take the journal and
         // to read it. Half of the runs give up after the lease, so a takeover
         // can also outlive it.
@@ -94,7 +94,6 @@ impl Pace {
         Self {
             election: Config {
                 poll,
-                heartbeat,
                 lease,
                 // The clocks of two machines run up to 5 % fast or slow.
                 timeout: lease + lease / 8 + millis(300..1_500),

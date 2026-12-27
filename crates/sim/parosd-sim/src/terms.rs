@@ -2,8 +2,8 @@
 //! each step of the controller:
 //!
 //! - **The refusal.** After the control journal refused the controller, it takes
-//!   the journal again only after a renewal that it sent after that. A renewal
-//!   from before says nothing about who has the turn now.
+//!   the journal again only after a call of the journal of the election that it sent
+//!   after that. An answer from before says nothing about who has the turn now.
 //! - **The silence.** After a write of the control journal had no answer, the
 //!   controller settles it before it serves again: only then it knows whether
 //!   the write landed. A truncate that lands twice changes nothing, so it is
@@ -54,7 +54,7 @@ impl Tries {
     }
 
     /// The controller is about to do `step` `now`, in `term`. It sent its last
-    /// record to the journal of the election at `sent`, and gives its turn up
+    /// answered call of the journal of the election at `sent`, and gives its turn up
     /// after `takeover`.
     ///
     /// # Errors
@@ -94,8 +94,8 @@ impl Tries {
             self.refused = None;
             return Ok(());
         }
-        // It served, and its lease ran out: it waits for its own renewal, or
-        // for the one that takes the turn. It keeps nobody from the turn.
+        // It served, and its lease ran out: it waits for an answer that
+        // renews it, or for the record that takes the turn. It keeps nobody from the turn.
         if step == Step::Wait && self.since.is_none() && self.refused.is_none() {
             return Ok(());
         }
@@ -105,7 +105,7 @@ impl Tries {
                 "reign: a controller tries for {tried:?} and keeps its turn, above {takeover:?}"
             ));
         }
-        // The clock of a machine can stand still between a refusal and the renewal
+        // The clock of a machine can stand still between a refusal and the call
         // after it, so equal times break no rule.
         if matches!(step, Step::Lead(_))
             && let Some(refused) = self.refused.take()
@@ -113,7 +113,7 @@ impl Tries {
         {
             return Err(format!(
                 "reign: refused at {refused:?}, a controller takes the control journal again on a \
-                 renewal of {sent:?}"
+                 call of {sent:?}"
             ));
         }
         Ok(())
@@ -134,7 +134,7 @@ mod tests {
     }
 
     #[test]
-    fn a_takeover_after_a_refusal_needs_a_later_renewal() {
+    fn a_takeover_after_a_refusal_needs_a_later_call() {
         let mut tries = Tries::default();
         tries.refused(at(2));
         assert!(tries.step(LEAD, 0, at(3), at(1), TAKEOVER).is_err());

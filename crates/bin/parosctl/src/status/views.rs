@@ -14,11 +14,11 @@ use paros_control::cell::{CellId, IndexRole, Shape};
 use serde_json::{Value as Json, json};
 
 use super::layout::Page;
-use super::load;
 use super::{
     Controller, Duty, Facts, Healing, JournalFact, JournalLine, JournalState, MachineLine,
     MachineState, NamespaceFact, Report, RoleLine, note, report,
 };
+use super::{load, waits};
 use crate::{Answer, CommandError, JournalPath, Level};
 
 /// The answer for `level`, and whether what it asks about is available.
@@ -431,7 +431,7 @@ fn node_state(state: MachineState) -> &'static str {
 }
 
 /// The same for a program.
-fn node_word(state: MachineState) -> &'static str {
+pub(super) fn node_word(state: MachineState) -> &'static str {
     match state {
         MachineState::Silent => "down",
         state => node_state(state),
@@ -1053,6 +1053,7 @@ fn journal(
         Some(false) => "everyone",
         None => "unknown",
     };
+    let controllers = waits::lines(fact, report);
     let mut issues = line.roles.as_deref().map_or_default(away);
     if line.roles.is_none() {
         // The nodes that the cell booked for it can still say what is wrong.
@@ -1065,6 +1066,7 @@ fn journal(
         issues.extend(down.map(|machine| down_node(machine.socket)));
         issues.push("Nobody could say which nodes have its roles.".to_owned());
     }
+    issues.extend(waits::issues(&controllers));
     if issues.is_empty() && line.state != JournalState::Healthy {
         issues.push(health(Some(line)));
     }
@@ -1093,6 +1095,9 @@ fn journal(
         Some(roles) => page.section("Roles", role_lines(roles)),
         None => page,
     };
+    let known = fact.description.as_ref();
+    let details = known.map(|_| waits::details(&controllers));
+    let page = page.details("Controller details", details);
     let object = |role: &RoleLine| -> Json {
         json!({
             "role": title(role.duty),
@@ -1114,6 +1119,7 @@ fn journal(
         "first_position": fact.records.map(|records| records.0),
         "next_position": fact.records.map(|records| records.1),
         "roles": line.roles.as_ref().map(|roles| roles.iter().map(object).collect::<Vec<_>>()),
+        "controllers": known.map(|_| waits::json(&controllers)),
     });
     let text = page.end();
     Ok((Answer { text, json }, line.state.works()))

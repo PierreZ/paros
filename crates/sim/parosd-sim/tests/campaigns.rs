@@ -451,6 +451,11 @@ fn a_takeover_that_goes_on_after_the_lease_turns_red() {
 }
 
 #[test]
+fn a_controller_that_goes_on_with_no_beat_turns_red() {
+    turns_red(Level::Calm, Break::LeadsWithNoBeat, &["ran out"]);
+}
+
+#[test]
 fn a_controller_that_stops_on_a_refusal_turns_red() {
     turns_red(
         Level::Calm,
@@ -483,7 +488,7 @@ fn a_cell_that_never_heals_after_the_faults_turns_red() {
 
 #[test]
 fn a_controller_that_takes_the_journal_again_at_once_turns_red() {
-    turns_red(Level::Calm, Break::TakesAgainAtOnce, &["on a renewal of"]);
+    turns_red(Level::Calm, Break::TakesAgainAtOnce, &["on a call of"]);
 }
 
 #[test]
@@ -787,6 +792,21 @@ fn a_wait_that_the_numbers_hide_turns_red() {
     let campaign = || Campaign::new(Level::Calm, 2).machines(4);
     let rules = &["numbers:", "0 controllers wait"];
     turn_red(campaign, Break::HidesAWait, rules);
+}
+
+#[test]
+fn a_status_that_mistakes_a_wait_turns_red() {
+    // Four machines, as above.
+    let campaign = || Campaign::new(Level::Calm, 2).machines(4);
+    let rules = &["status: the wait of "];
+    turn_red(campaign, Break::StatusMistakesTheWait, rules);
+}
+
+#[test]
+fn a_status_whose_time_stands_still_turns_red() {
+    let campaign = || Campaign::new(Level::Calm, 2).machines(4);
+    let rules = &["its controllers wait since"];
+    turn_red(campaign, Break::StatusForgetsTheTime, rules);
 }
 
 #[test]

@@ -1,4 +1,3 @@
-use paros_consensus::NodeId;
 use paros_metrics::{MemoryMetrics, check_definitions};
 
 use super::*;
@@ -44,15 +43,14 @@ fn a_controller_waits_for_one_thing_at_a_time() {
     let metrics = MemoryMetrics::new();
     let mut holding = Holding::new(&metrics);
     let value = |reason: &'static str| metrics.value(HOLDING.definition(), &[reason]);
-    let no_spare = HoldReason::NoSpare { node: NodeId(1) };
-    holding.set(Some(&HoldReason::NoLeader));
-    holding.set(Some(&no_spare));
-    // The same reason for another node.
-    holding.set(Some(&HoldReason::NoSpare { node: NodeId(2) }));
+    holding.set(Kind::NoLeader);
+    holding.set(Kind::NoSpare);
+    // The same reason again.
+    holding.set(Kind::NoSpare);
     assert_eq!((value("no_leader"), value("no_spare")), (Some(0), Some(1)));
-    holding.set(None);
+    holding.set(Kind::Configure);
     assert_eq!(value("no_spare"), Some(0));
-    holding.set(Some(&no_spare));
+    holding.set(Kind::NoSpare);
     drop(holding);
     assert_eq!(value("no_spare"), Some(0));
 }

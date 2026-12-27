@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 use std::pin::{Pin, pin};
 use std::time::Duration;
 
-use futures::future::{Either, join, join_all, join4, select};
+use futures::future::{Either, join, join_all, join3, join4, select};
 use futures::stream::{self, FuturesUnordered, StreamExt};
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
@@ -23,6 +23,8 @@ use paros_client::{
     Patience, Seq, TenantName, UniverseId, Who,
 };
 use paros_control::cell::health::TaskHealth;
+use paros_control::cell::{Decided, Report, Task};
+use paros_journal::config::Role;
 use paros_journal::handle::{CallError, Page};
 use paros_protocol::{Health, HealthReply, MachinesRequest};
 
@@ -272,37 +274,19 @@ pub(crate) async fn gather_about<P: RpcProviders>(
                 },
             ))
             .await;
-        let more = machines.iter().flat_map(BTreeMap::values);
-        let more: BTreeSet<SocketAddr> = more.map(|machine| machine.socket).collect();
-        let more = more.into_iter().filter(|at| !asked.contains_key(at));
-        // One that was too slow has a second chance.
-        let more = more.chain(slow);
-        let silent = controller.iter().flat_map(|one| &one.health);
-        let silent = silent.filter(|(_, health)| **health == Health::Silent);
-        // One that is gone gave no answer before, and it costs no second wait.
-        let silent = silent.filter_map(|(id, _)| {
-            let at = machines.as_ref()?.get(id)?.socket;
-            let can_answer = match asked.get(&at) {
-                Some(Asked::Is(other)) => other == id,
-                Some(Asked::Late | Asked::Answers) | None => true,
-                Some(Asked::Silent | Asked::OtherCell(_)) => false,
-            };
-            can_answer.then_some((*id, at))
-        });
+        (facts.machines, facts.controller, facts.tenants) = (machines, controller, tenants);
+        facts.named = named;
+        facts.namespace = namespace;
+        facts.universe = universe;
+        [facts.control, facts.election] = journals;
+        let of_one = matches!(about, Some(About::Journal(_)));
         let now = time.timer();
         let wait = limits.last(started, now);
         let last = Until {
             end: now + wait,
             client: client.reaching(Vec::new(), TRY),
         };
-        let (more, still) = join(who(client, more, wait), heard(&last, silent)).await;
-        asked.extend(more);
-        facts.heard = still;
-        (facts.machines, facts.controller, facts.tenants) = (machines, controller, tenants);
-        facts.named = named;
-        facts.namespace = namespace;
-        facts.universe = universe;
-        [facts.control, facts.election] = journals;
+        asked.extend(ask_the_rest(&last, wait, &mut facts, &asked, slow, of_one).await);
     }
     // The person can name the cell, and a node with no plan answers too, so the id is a
     // fact only when a node said it. With no answer at all, it is the cell that the
@@ -312,6 +296,57 @@ pub(crate) async fn gather_about<P: RpcProviders>(
     facts.cell = client.calls().cell().filter(|_| is_fact);
     facts.asked = asked;
     facts
+}
+
+/// The last step: what answers at the addresses that only the cell knows, and at the
+/// `slow` ones, which have a second chance. In `facts` it fills in the machines that
+/// the controller does not hear, and with `of_one` what the controllers of its
+/// journals decided. `asked` is what answered before.
+async fn ask_the_rest<P: RpcProviders>(
+    last: &Until<P>,
+    wait: Duration,
+    facts: &mut Facts,
+    asked: &BTreeMap<SocketAddr, Asked>,
+    slow: BTreeSet<SocketAddr>,
+    of_one: bool,
+) -> BTreeMap<SocketAddr, Asked> {
+    let machines = facts.machines.iter().flatten();
+    let more: BTreeSet<SocketAddr> = machines.map(|(_, machine)| machine.socket).collect();
+    let more = more.into_iter().filter(|at| !asked.contains_key(at));
+    let more = more.chain(slow);
+    // One that is gone gave no answer before, and it costs no second wait.
+    let can_answer = |id: &MachineId, at: &SocketAddr| match asked.get(at) {
+        Some(Asked::Is(other)) => other == id,
+        Some(Asked::Late | Asked::Answers) | None => true,
+        Some(Asked::Silent | Asked::OtherCell(_)) => false,
+    };
+    let silent = facts.controller.iter().flat_map(|one| &one.health);
+    let silent = silent.filter(|(_, health)| **health == Health::Silent);
+    let silent = silent.filter_map(|(id, _)| {
+        let at = facts.machines.as_ref()?.get(id)?.socket;
+        can_answer(id, &at).then_some((*id, at))
+    });
+    // The controllers of a journal say themselves what they decided: the journal that
+    // waits can be one that the controller of the cell needs.
+    let mut deciding = BTreeMap::new();
+    if of_one {
+        let journals = facts.named().into_iter();
+        deciding.extend(journals.flat_map(|(_, fact)| controllers_of(fact)));
+        deciding.retain(|id, at| can_answer(id, at));
+    }
+    let (more, heard, reports) = join3(
+        who(&last.client, more, wait),
+        heard(last, silent),
+        reports(last, deciding.into_iter()),
+    )
+    .await;
+    facts.heard = heard;
+    let tenants = facts.tenants.iter_mut().flat_map(BTreeMap::values_mut);
+    let journals = tenants.flatten().flat_map(BTreeMap::values_mut);
+    for fact in journals.chain([&mut facts.control, &mut facts.election]) {
+        fact.decided = decided_in(fact, &reports);
+    }
+    more
 }
 
 /// Runs `each`, [`AT_ONCE`] at a time.
@@ -407,12 +442,58 @@ async fn machines<P: RpcProviders>(near: &Until<P>) -> Option<BTreeMap<MachineId
     reply.ok()?.machines.into_iter().map(fact).collect()
 }
 
+/// The controllers of the journal of `fact`: their machines, and where these are.
+fn controllers_of(fact: &JournalFact) -> impl Iterator<Item = (MachineId, SocketAddr)> + '_ {
+    let descriptions = fact.description.iter();
+    descriptions.flat_map(|description| {
+        let on = description.booking().controllers.values();
+        on.map(|on| (*on, description.machines()[on]))
+    })
+}
+
+/// What the controllers of the journal of `fact` decided, by the `reports` of their
+/// machines.
+fn decided_in(
+    fact: &JournalFact,
+    reports: &BTreeMap<MachineId, Report>,
+) -> BTreeMap<MachineId, Decided> {
+    let bookings = fact.description.iter().map(Description::booking);
+    let decided = bookings.flat_map(|booking| {
+        let controllers = booking.controllers.iter();
+        controllers.filter_map(|(id, on)| {
+            let task = Task {
+                tenant: booking.tenant,
+                journal: booking.journal,
+                role: Role::Controller(*id),
+            };
+            let decided = reports.get(on)?.decided.get(&task.name())?;
+            Some((*on, decided.clone()))
+        })
+    });
+    decided.collect()
+}
+
 /// The machines of `silent` that still answer, each with its tasks whose store is gone.
 /// The controller called them silent, so only an answer that comes after that counts.
 async fn heard<P: RpcProviders>(
     until: &Until<P>,
     silent: impl Iterator<Item = (MachineId, SocketAddr)>,
 ) -> BTreeMap<MachineId, BTreeSet<String>> {
+    let said = reports(until, silent).await.into_iter();
+    said.map(|(id, report)| {
+        let lost = report.tasks.into_iter();
+        let lost = lost.filter(|(_, health)| *health == TaskHealth::Lost);
+        (id, lost.map(|(name, _)| name).collect())
+    })
+    .collect()
+}
+
+/// What each of `machines` says about itself. One that gives no answer until the end of
+/// `until`, or whose address another machine has, is not there.
+async fn reports<P: RpcProviders>(
+    until: &Until<P>,
+    machines: impl Iterator<Item = (MachineId, SocketAddr)>,
+) -> BTreeMap<MachineId, Report> {
     let calls = until.client.calls();
     let time = calls.providers().time();
     let ask = |(id, at)| {
@@ -426,14 +507,8 @@ async fn heard<P: RpcProviders>(
             }
         })
     };
-    let said = join_all(silent.map(ask)).await.into_iter().flatten();
-    let said = said.filter(|(id, report)| report.machine == *id);
-    said.map(|(id, report)| {
-        let lost = report.tasks.into_iter();
-        let lost = lost.filter(|(_, health)| *health == TaskHealth::Lost);
-        (id, lost.map(|(name, _)| name).collect())
-    })
-    .collect()
+    let said = join_all(machines.map(ask)).await.into_iter().flatten();
+    said.filter(|(id, report)| report.machine == *id).collect()
 }
 
 /// The controller that a machine names, when it answers as the controller.

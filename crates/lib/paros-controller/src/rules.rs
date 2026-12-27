@@ -12,14 +12,14 @@
 //! | 1 | No fresh feedback of a leader | The order of item M2, if any; else the order of item M3, if any; else the order of rule 1b, if any; else hold: [`HoldReason::NoLeader`] |
 //! | 1b | Rule 1 holds and items M2 and M3 give no order, or rule 2 would hold on [`HoldReason::LeadershipMoves`] and items M2 and M3 give no order; rule 3 gives a set in force `S`, a fresh node that does not lead and whose retire mark is not checked has a **blocked** campaign configuration (below), and a fresh active member of `S` keeps a registration `(at, c)` that names no node it holds retired ([`MatchmakerFeedback::unretired`]) where `c` is not blocked, is drawn from the pool of that node, is not its campaign configuration, and the fresh nodes are a Phase-1 quorum of `c` that holds a Phase-2 quorum of each column | Order: [`Order::Adopt`] to the lowest such node, of the candidate with the highest `at` |
 //! | 2 | A fresh node or proxy reports a ballot above the ballot of `L`, or a fresh, active member of the matchmaker set in force keeps a registration above it ([`MatchmakerFeedback::registered`]; a later step of the round of `L` is its own move and does not count) while a campaign above it can win: the fresh nodes hold a Phase 1 quorum of the configuration of `L` and of the newest reconfiguration above `L` that each such member reports ([`MatchmakerFeedback::reconfigured`]) | Order: [`Order::StepDown`] of `L` when each such node is **stranded** above `L` and no such proxy reports (the controller takes a registration with no node above `L` as stranded), with the highest such registration as `above`, when a matchmaker set is in force and the fresh nodes hold that Phase 1 quorum (else rule 2 gives nothing: rules 3 to 14); else the order of item M2, if any; else the order of item M3, if any; else the order of rule 1b, if any; else hold: [`HoldReason::LeadershipMoves`] |
-//! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
+//! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`], with that set and its members that do not serve it; in the second case [`HoldReason::LeaderBehind`] |
 //! | M2 | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6, and in rules 1 and 2, where only its order counts | Order: [`Order::RunHandover`] of `S` to `S` with the first spare matchmaker outside `S` that answers and whose store is not lost, in place of the lowest such member; else, when a member that does not serve `S` sends a fresh feedback and its store is not lost ([`MatchmakerFeedback::lost`]), [`Order::RunHandover`] of `S` to `S` itself; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
-//! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
+//! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`], with `C` and its members that are not fresh |
 //! | 5 | A column of `C` has no Phase-2 quorum of fresh members | No hold by itself: a lost column is a hold only when Phase 1 is lost too, which is rule 4 (Pierre, 2026-11-26) |
 //! | 6 | `L` made the GC floor `w` effective, a fresh node outside `C` that is not a spare of the caller may retire at `w` and the matchmakers have not checked it at `w`, and rules 7 to 14 give no [`Order::Configure`] | Order: [`Order::Retire`] |
 //! | 7 | No member of `C` has a lost store (a fresh answer that it holds no identity mark: [`View::lost`]), and no member of `C` is both silent for the leader and without fresh feedback | [`Decision::Steady`] |
 //! | 8 | `L` is not settled | Hold: [`HoldReason::Unsettled`] |
-//! | 9 | A configuration other than `C` is still in force | Hold: [`HoldReason::GcNotEffective`] |
+//! | 9 | A configuration other than `C` is still in force | Hold: [`HoldReason::GcNotEffective`], with these configurations and their members that are not fresh |
 //! | 10 | No spare is fresh, outside `C` and not retired; or, for the move of rule 12 that replaces several silent members, fewer such spares than silent members | Hold: [`HoldReason::NoSpare`] |
 //! | 11 | No spare of rule 10 is in the pool of `L` and of each fresh member of `C`, with `L` and each member of `C` that stays in its own pool; or, for the move that replaces several silent members, no choice of such spares, one for each, has each spare in the pool of the others | Hold: [`HoldReason::SpareNotAdmitted`] |
 //! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system, `f` and counts. When rules 10 to 13 keep no such `C'` and several members are silent, `C'` replaces all of them with the first choice of spares that rule 11 admits together | An assertion, never a hold: such a `C'` is always well formed |
@@ -262,12 +262,14 @@
 //! controllers"). This controller never starts such a check on a spare:
 //! rule 6 skips the spares of the caller.
 
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
 use paros_consensus::contract::feedback::{LeaderFeedback, MatchmakerFeedback, NodeFeedback};
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
 
+use super::view::Aged;
 use super::{Decision, HoldReason, Learner, Order, Policy, Spares, View};
 
 /// The fresh leader of the view: the fresh node feedback that leads, with
@@ -690,6 +692,42 @@ fn matchmakers_hold(
     })
 }
 
+/// The hold of rule 3 with no set in force. It names the set of the latest generation that the fresh, active
+/// matchmakers report (of several, the one that misses the fewest), else that any
+/// matchmaker reported, and its members that do not serve it.
+fn matchmakers_missing(view: &View, policy: &Policy) -> HoldReason {
+    let serves = |aged: &Aged<MatchmakerFeedback>| {
+        let feedback = &aged.feedback;
+        aged.age <= policy.max_age && feedback.active && feedback.set.contains(feedback.id)
+    };
+    let missing = |set: &MatchmakerSet| -> Vec<MatchmakerId> {
+        let serves = |id| {
+            let aged = view.matchmakers().get(id);
+            aged.is_some_and(|aged| serves(aged) && aged.feedback.set == *set)
+        };
+        let members = set.members().iter();
+        members.filter(|id| !serves(id)).copied().collect()
+    };
+    let set = view
+        .matchmakers()
+        .values()
+        .max_by_key(|aged| {
+            let set = &aged.feedback.set;
+            (serves(aged), set.generation, Reverse(missing(set).len()))
+        })
+        .map(|aged| aged.feedback.set.clone());
+    HoldReason::Matchmakers {
+        missing: set.as_ref().map_or_default(missing),
+        set,
+    }
+}
+
+/// The members of `config` outside `fresh`, in its order.
+fn missing(config: &AcceptorConfig, fresh: &BTreeSet<NodeId>) -> Vec<NodeId> {
+    let members = config.members().iter().copied();
+    members.filter(|id| !fresh.contains(id)).collect()
+}
+
 /// Item M2: the order that replaces the lowest member of the set in force
 /// that stays stuck (it reports that it does not serve the set, or it is
 /// silent), the handover of the set to itself when no spare matchmaker
@@ -1048,7 +1086,10 @@ fn rules_3_to_14(
     // Rule 3.
     let in_force = set_in_force(view, policy);
     if matchmakers_hold(in_force.as_ref(), leader) {
-        return Decision::Hold(HoldReason::Matchmakers);
+        return Decision::Hold(match in_force {
+            Some((set, _)) => HoldReason::LeaderBehind { set: set.clone() },
+            None => matchmakers_missing(view, policy),
+        });
     }
     let Some((set, _)) = in_force else {
         unreachable!("rule 3 holds when no set is in force");
@@ -1060,7 +1101,10 @@ fn rules_3_to_14(
         "the leader of the view is fresh"
     );
     if !config.has_phase1_quorum(&fresh) {
-        return Decision::Hold(HoldReason::Phase1Lost);
+        return Decision::Hold(HoldReason::Phase1Lost {
+            config: config.clone(),
+            missing: missing(config, &fresh),
+        });
     }
     // Rules 7 to 14, then item M2, then rule 6: a handover or a `Retire`
     // never takes the place of a `Configure`.
@@ -1111,7 +1155,12 @@ fn heal(
     }
     // Rule 9.
     if !leading.prior.is_empty() {
-        return Decision::Hold(HoldReason::GcNotEffective);
+        let silent = leading.prior.iter().flat_map(|prior| missing(prior, fresh));
+        let silent: BTreeSet<NodeId> = silent.collect();
+        return Decision::Hold(HoldReason::GcNotEffective {
+            prior: leading.prior.clone(),
+            missing: silent.into_iter().collect(),
+        });
     }
     // Rules 10 to 13, for each silent member in order, then for all of them
     // at once.

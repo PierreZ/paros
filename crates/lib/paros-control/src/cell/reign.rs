@@ -21,7 +21,7 @@
 //!  ^         ^                   |  no answer
 //!  |         +----- Settle <-----+
 //!  |                             |  refused
-//!  +-- a renewal after it <------+
+//!  +-- an answer after it <------+
 //! ```
 //!
 //! The rules:
@@ -31,9 +31,9 @@
 //! - **R2. A refusal sends the controller back to the election.** Another
 //!   machine wrote its uuid in the control journal. It may have a newer term,
 //!   or it is slow and had an older one. Only the election knows. So the
-//!   controller waits until a renewal lands that the election sent **after**
+//!   controller waits until the election shows the turn with calls that it sent **after**
 //!   the refusal. Then it still has the term, and takes the journal again
-//!   with a new uuid. When no such renewal lands, the term ends.
+//!   with a new uuid. When it does not, the term ends.
 //! - **R3. A call with no answer is settled first.** The write can be in the
 //!   journal. The controller settles it and reads to the end before it looks
 //!   at the state again. A [`Step::Lead`] with no answer goes again with the
@@ -65,7 +65,7 @@ pub struct Rules {
     /// and fold it from its last checkpoint. Nothing else runs on the machine
     /// while it folds the records of one read.
     pub takeover: Duration,
-    /// How long after a refusal the election must send the renewal that ends
+    /// How long after a refusal the election must send the calls that end
     /// the wait. Floor: zero, which is enough. A longer pause leaves another
     /// writer more time.
     pub pause: Duration,
@@ -91,7 +91,7 @@ impl Default for Rules {
 pub struct Turn {
     /// Whether the machine holds its lease.
     pub held: bool,
-    /// When the election sent the last renewal that landed.
+    /// The time from which the lease runs: the election showed the turn after it.
     pub sent: Duration,
 }
 
@@ -235,7 +235,7 @@ impl Reign {
     pub fn ended(&mut self, answer: Answer, now: Duration) {
         self.phase = match (answer, self.phase) {
             (Answer::Refused, _) => Phase::Refused(now),
-            // Nothing ran: the wait for a renewal goes on.
+            // Nothing ran: the wait for the election goes on.
             (_, Phase::Refused(at)) => Phase::Refused(at),
             (Answer::Unknown, Phase::Take(uuid)) => Phase::Take(uuid),
             (Answer::Unknown, _) => Phase::Settle,

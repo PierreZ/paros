@@ -33,6 +33,7 @@ use paros_journal::config::{Address, Role};
 use paros_journal::measured::{NETWORK_PACKETS, STORE_WRITES};
 use paros_journal::numbers::{CALLS_HELD, CALLS_HELD_LIMIT, HOLDING, LEADS, WRITES_WAITING};
 use paros_journal::ports::Network;
+use paros_journal::task::Kind;
 use paros_journal::wire::Packet;
 use paros_metrics::{Definition, MemoryMetrics, Metrics};
 use parosctl::status::MachineState;
@@ -52,12 +53,6 @@ pub(crate) const OF_THE_JOURNALS: &str = "numbers: the truth of the journals";
 
 /// The numbers show a journal that waits for a spare.
 pub(crate) const OF_A_WAIT: &str = "numbers: a journal that waits for a spare";
-
-/// The reason of a controller with no spare node.
-pub(crate) const NO_SPARE: &str = "no_spare";
-
-/// The reason of a controller with no spare matchmaker.
-pub(crate) const NO_SPARE_MATCHMAKER: &str = "no_spare_matchmaker";
 
 /// How many roles a task can have, one of each.
 const ROLES: [Role; 7] = [
@@ -299,9 +294,10 @@ pub(crate) fn false_wait(
                 .map(|one| one.controllers.iter().filter(here).count() as i128);
             waits.sum()
         };
-        let there = [waits(NO_SPARE), waits(NO_SPARE_MATCHMAKER)];
-        let says = |reason| kept.value(HOLDING.definition(), &[reason]).unwrap_or(0);
-        let said = [says(NO_SPARE), says(NO_SPARE_MATCHMAKER)];
+        let reasons = [Kind::NoSpare, Kind::NoSpareMatchmaker];
+        let there = reasons.map(waits);
+        let says = |reason: Kind| kept.value(HOLDING.definition(), &[reason.name()]);
+        let said = reasons.map(|reason| says(reason).unwrap_or(0));
         let all = kept.total(HOLDING.definition());
         if said != there || all != there.iter().sum() {
             return Some(format!(

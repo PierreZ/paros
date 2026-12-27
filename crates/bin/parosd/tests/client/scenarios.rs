@@ -13,6 +13,7 @@ use moonpool_rpc::{AccessClass, BootstrapAddress, ErrorReason, RpcHandle, WellKn
 use moonpool_sim::{
     RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider, Workload,
 };
+use paros_client::election::Config;
 use paros_client::{
     Client, ClientError, Journal, JournalError, JournalId, JournalName, Namespace, NamespaceName,
     NamespacePath, Owner, Patience, RequestId, Seq, TenantName, Universe, Value, WriteLimits,
@@ -22,7 +23,7 @@ use paros_protocol::{
     Beat, BeatRequest, CatalogPlan, CatalogRef, PlanRequest, REGISTER, Status, WHERE_IS, WhereIs,
     WhereRequest,
 };
-use parosctl::status::{JournalFact, gather};
+use parosctl::status::{Duty, FACTS, JournalFact, JournalLine, RoleLine, gather, report};
 use parosd::metrics::{CONTROLLER, MACHINES as MACHINES_SEEN};
 
 use crate::cell::{
@@ -102,9 +103,11 @@ enum Case {
     Heals,
     /// `journal_goes_on_with_no_controller`
     NoController,
-    /// `a_controller_with_no_lease_leaves_its_office`
+    /// `a_controller_with_no_lease_leaves_its_office`,
+    /// `a_controller_that_gets_its_term_again_says_so`
     CutController {
-        /// The cut stays until another machine is the controller.
+        /// The controller is cut until another machine has its place; else only
+        /// its reads of the journal of the election have no answer.
         takeover: bool,
     },
     /// `status_keeps_the_members_when_its_time_ends`
@@ -118,6 +121,12 @@ enum Case {
     },
     /// `a_register_answers_while_its_machine_starts_on_a_slow_disk`
     SlowStart,
+    /// `a_cell_of_six_goes_on_when_two_machines_die_one_after_the_other`
+    TwoDie {
+        /// No record that puts other registers in force reaches the journal, so each
+        /// controller gives its turn up for nothing.
+        keeps_registers: bool,
+    },
 }
 
 /// The one client process of a run.
@@ -162,6 +171,10 @@ impl Workload for Program {
                 }
                 // It is done: it comes before the cell is formed.
                 Case::SlowStart => Ok(()),
+                Case::TwoDie { keeps_registers } => {
+                    machines.lock().keeps_registers = keeps_registers;
+                    two_die(ctx, machines, client).await
+                }
             };
             done?;
             quiet(ctx, machines, client).await
@@ -965,10 +978,11 @@ async fn office(
     }
 }
 
-/// The controller is cut from the other machines until its lease runs out, and nobody
-/// asks it for anything. With `takeover`, the cut stays until another machine has its
-/// place; else the controller gets its term again. Then only one machine says that it
-/// is the controller, and counts the machines.
+/// The controller loses its lease in silence, and nobody asks it for anything. With
+/// `takeover` it is cut from the other machines until another machine has its place.
+/// Else its beats go on and only its reads of the journal of the election have no
+/// answer, so its session stays open and it gets its term again. Then only one machine
+/// says that it is the controller, and counts the machines.
 async fn cut_controller(
     ctx: &SimContext,
     machines: &Machines,
@@ -978,7 +992,11 @@ async fn cut_controller(
     let old = old.expect("a controller made the tenant");
     let others = sockets().map(ip).filter(|other| *other != old);
     let pairs: Vec<_> = others.map(|other| (old.clone(), other)).collect();
-    machines.cut(ctx, pairs.clone(), LONG).await?;
+    if takeover {
+        machines.cut(ctx, pairs.clone(), LONG).await?;
+    } else {
+        machines.lock().blind = Some(old.clone());
+    }
     office(ctx, machines, "no lease", |controllers, counting| {
         !controllers.contains(&old) && !counting.contains(&old)
     })
@@ -997,7 +1015,7 @@ async fn cut_controller(
         return machines.cut(ctx, pairs, Duration::ZERO).await;
     }
     let led = machines.lock().led.clone();
-    machines.cut(ctx, pairs, Duration::ZERO).await?;
+    machines.lock().blind = None;
     office(ctx, machines, "the same term", |controllers, counting| {
         alone(&old, controllers, counting)
     })
@@ -1114,10 +1132,71 @@ async fn beats_a_slow_machine(
     Err(failed("register: a slow machine gives no answer"))
 }
 
+/// Two machines of six stop for good, each one after the cell healed from the loss
+/// before. After each loss, a controller still creates a tenant. The run does not ask that
+/// the journals of the cell heal from the second loss: #2297 (a cell of six with no
+/// controller).
+async fn two_die(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+) -> SimulationResult<()> {
+    let plan = parosd::join::plan(client.calls()).await.map_err(failed)?;
+    let mut left: Vec<_> = plan.machines().keys().copied().collect();
+    let lost = [(); 2].map(|()| left.swap_remove(ctx.random().random_range(0..left.len())));
+    for (nth, machine) in (1..).zip(&lost) {
+        whole(ctx, machines, client).await?;
+        machines.lock().down.insert(ip(plan.machines()[machine]));
+        // A leader that a loss leaves with too few registers still leads for a lease.
+        let sleep = ctx.time().sleep(2 * Config::DEFAULT.timeout);
+        sleep.await.map_err(failed)?;
+        let name = tenant(&format!("after-{nth}"));
+        let created = create_tenant(ctx, client, &name).await;
+        created.map_err(|error| failed(format!("two die: after loss {nth}: {error}")))?;
+    }
+    Ok(())
+}
+
+/// Waits until no machine that is down holds a member in force of a journal of the
+/// cell.
+async fn whole(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+) -> SimulationResult<()> {
+    let end = ctx.time().now() + HEALS;
+    loop {
+        let facts = gather(client, FACTS).await;
+        let moves = |fact: &JournalFact| fact.members.as_ref().is_none_or(|now| now.moving);
+        let is_member =
+            |role: &RoleLine| !role.spare && matches!(role.duty, Duty::Acceptor | Duty::Matchmaker);
+        let down = machines.lock().down.clone();
+        let heals = |line: &JournalLine| {
+            let roles = line.roles.iter().flatten();
+            line.roles.is_none()
+                || roles
+                    .filter(|role| is_member(role))
+                    .any(|role| down.contains(&ip(role.socket)))
+        };
+        let journals = report(&facts).journals;
+        if !moves(&facts.control) && !moves(&facts.election) && !journals.iter().any(heals) {
+            return Ok(());
+        }
+        if ctx.time().now() >= end {
+            return Err(failed(format!("two die: {down:?} are still in force")));
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+}
+
 fn red(case: Case) -> Option<(u64, String)> {
     let machines = Machines::default();
     let program = Program(machines.clone(), case);
-    cell::red(&machines, |simulation| simulation.workload(program))
+    let count = match case {
+        Case::TwoDie { .. } => 6,
+        _ => MACHINES,
+    };
+    cell::red_with(count, &machines, |simulation| simulation.workload(program))
 }
 
 fn holds(case: Case) {
@@ -1252,4 +1331,19 @@ fn a_candidate_that_waits_for_a_slow_new_store_turns_red() {
         candidate_waits: true,
     };
     turns_red(case, "asked for the control journal");
+}
+
+#[test]
+fn a_cell_of_six_goes_on_when_two_machines_die_one_after_the_other() {
+    holds(Case::TwoDie {
+        keeps_registers: false,
+    });
+}
+
+#[test]
+fn an_election_whose_new_registers_never_land_turns_red() {
+    let case = Case::TwoDie {
+        keeps_registers: true,
+    };
+    turns_red(case, "two die: after loss 2");
 }

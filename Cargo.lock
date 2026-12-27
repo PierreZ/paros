@@ -858,10 +858,12 @@ version = "0.3.0"
 dependencies = [
  "async-trait",
  "journal-sim",
+ "moonpool-rpc",
  "moonpool-sim",
  "paros-client",
  "paros-consensus",
  "paros-journal",
+ "paros-protocol",
  "paros-replicated-state-machine",
 ]
 
@@ -2100,6 +2102,7 @@ dependencies = [
  "paros-replicated-state-machine",
  "parosctl",
  "parosd",
+ "serde_json",
 ]
 
 [[package]]

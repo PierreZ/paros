@@ -7,6 +7,8 @@ its own crate so that a change of a rule does not change the consensus core.
 ## Map
 
 - `lib.rs` → `Policy`, `Decision`, `Order`, `HoldReason` and the crate doc (a doc test).
+- `kind.rs` → `Kind` → the kind of a decision with no data: its one stable name, on a metric, in a
+  report and in the JSON of `parosctl`, and whether the controller waits.
 - `view.rs` → `View`, `Aged` → the last feedback of each node, proxy leader and matchmaker, and
   its age in ticks of the holder of the view.
 - `rules.rs` → `evaluate` → the ordered table of rules 1 to 14 and the matchmaker rule (items M1, M1b, M2,
