@@ -414,6 +414,7 @@ node).
 | mark | `paros-journal: controller: hold, no leader` | rule 1: no fresh leader, no order |
 | mark | `paros-journal: controller: hold, the leadership moves` | rule 2: a higher ballot, no order |
 | mark | `paros-journal: controller: hold, the matchmakers` | rule 3: the matchmakers are not a majority, no order |
+| mark | `paros-journal: controller: hold, the leader is behind` | rule 3: a matchmaker holds a newer configuration than the leader, no order |
 | mark | `paros-journal: controller: hold, unsettled` | rule 8: a recovery is open, no order |
 | mark | `paros-journal: controller: hold, gc not effective` | rule 9: an old configuration is in force, no order |
 | mark | `paros-journal: controller: hold, no spare` | rule 10: no spare, no order |

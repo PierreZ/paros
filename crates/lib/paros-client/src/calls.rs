@@ -26,7 +26,7 @@ use paros_protocol::{
     ReportRequest, Status, TaskReport, ToCell, WHERE_IS, WhereIs, WhereReply, WhereRequest,
 };
 
-use crate::load;
+use crate::{decided, load};
 
 /// How long a call is tried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -428,12 +428,17 @@ impl<P: RpcProviders> Calls<P> {
             }
         };
         let tasks = reply.tasks.iter();
+        let decided = tasks.clone().filter_map(|task| {
+            let decided = decided::from_wire(task.decision.as_ref()?)?;
+            Some((task.name.clone(), decided))
+        });
         Some(Report {
             machine: MachineId(reply.machine),
             position: reply.position.map(Seq),
             tasks: tasks
                 .map(|task| (task.name.clone(), health(task)))
                 .collect(),
+            decided: decided.collect(),
             load: load::from_wire(reply.load.as_ref()),
         })
     }

@@ -89,6 +89,7 @@ use paros_protocol::{
 use prost::Message;
 
 use crate::controller::{Machinery, run_cell_controller};
+use crate::decisions::Decisions;
 use crate::disk::Disk;
 use crate::events::{self, Ended};
 use crate::follow::{Asked, follow};
@@ -286,6 +287,7 @@ async fn life<P: RpcProviders, W: Watch>(
     let (driver, rpc) = RpcDriver::listen(providers.clone(), &at, config.clone()).await?;
     let journals = JournalRpc::register(&rpc, &config)?;
     let (tell_ended, ended_tasks) = unbounded();
+    let decisions = Decisions::default();
     let runner = Runner {
         providers: providers.clone(),
         journals: journals.clone(),
@@ -294,6 +296,7 @@ async fn life<P: RpcProviders, W: Watch>(
         store: settings.store.clone(),
         policy: settings.policy,
         watch,
+        decisions: &decisions,
         ended: tell_ended,
     };
     let (jobs, started) = unbounded();
@@ -302,6 +305,7 @@ async fn life<P: RpcProviders, W: Watch>(
     let machine = Machine {
         disk,
         load: &window,
+        decisions: &decisions,
         settings,
         cell: None,
         jobs,
@@ -392,6 +396,8 @@ struct Machine<'a, S: LocalStorageProvider> {
     disk: Disk<S>,
     /// The reader of the counters of the host fills it.
     load: &'a Window,
+    /// The controllers of the journals fill it.
+    decisions: &'a Decisions,
     settings: &'a Settings,
     /// The state of the cell at the last whole read of the control journal.
     cell: Option<Cell>,
@@ -488,7 +494,8 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 }
                 request = catalog.next().fuse() => {
                     let request = request.ok_or_else(gone)?;
-                    self.answer((on.caller_of(&request), request), on.maps, &ask);
+                    let now = providers.time().now();
+                    self.answer((on.caller_of(&request), request), on.maps, &ask, now);
                 }
                 (ticket, known) = learning.select_next_some() => {
                     match known {
@@ -521,12 +528,13 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
     }
 
     /// Answers `request`, or gives it to the reader of the control journal, which
-    /// takes the requests of `ask`.
+    /// takes the requests of `ask`. It is `now`.
     fn answer<'c, T: LocalTimeProvider, M: Metrics>(
         &self,
         (caller, request): Asked<'c, T, M>,
         maps: &Maps,
         ask: &UnboundedSender<Asked<'c, T, M>>,
+        now: Duration,
     ) {
         let newest = maps.newest();
         let served = answer::catalog_of(self.cell_id(), newest.as_deref(), request, caller);
@@ -536,9 +544,11 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         match (self.cell.as_ref(), request) {
             (cell, CatalogRequest::Report(IncomingRequest { reply, .. })) => {
                 let machine = self.disk.manifest().machine();
+                let decided = self.decisions.at(now);
+                let load = self.load.load();
                 caller.gets(
                     reply,
-                    &answer::report(machine, cell, &self.running, &self.load.load()),
+                    &answer::report(machine, cell, &self.running, &decided, &load),
                 );
             }
             (_, CatalogRequest::Map(IncomingRequest { reply, .. })) => {

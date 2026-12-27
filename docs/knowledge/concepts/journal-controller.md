@@ -191,7 +191,8 @@ judges:
 ## 9. In paros
 
 - The crate `paros-controller` (`crates/lib/paros-controller`, layer 1 of `scripts/layers.sh`):
-  `lib.rs` (`Policy`, `Decision`, `Order`, `HoldReason`), `view.rs` (`View`), `rules.rs`
+  `lib.rs` (`Policy`, `Decision`, `Order`, `HoldReason`), `kind.rs` (`Kind`, the name of a
+  decision), `view.rs` (`View`), `rules.rs`
   (`evaluate`, rules 1 to 14), and the example `heal`. It reads only the feedback types, the
   membership and the scalars of `paros-consensus`. The facade re-exports it as
   `paros::controller`.

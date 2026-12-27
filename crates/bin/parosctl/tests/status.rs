@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::ops::RangeInclusive;
+use std::time::Duration;
 
 use paros_client::{
     ClientError, Description, InitError, MachineId, NamespaceName, NamespacePath, Seq, TenantId,
@@ -16,10 +17,11 @@ use paros_consensus::journal::JournalId;
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
 use paros_control::cell::{
-    Booking, Cell, CellId, CellIds, Command, IndexRole, IndexSeat, Load, Plan, Room, Seats, Shape,
-    Task, UniverseId,
+    Booking, Cell, CellId, CellIds, Command, Decided, IndexRole, IndexSeat, Load, Plan, Room,
+    Seats, Shape, Task, UniverseId,
 };
 use paros_journal::config::Role;
+use paros_journal::task::Kind;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 use paros_replicated_state_machine::StateMachine as _;
@@ -113,6 +115,17 @@ fn journal(members: [u8; 4], spare: u8) -> JournalFact {
         silent: false,
         records: Some((0, 3)),
         claimed: Some(false),
+        decided: three.map(|n| (id(n), decided(Kind::Steady, &[]))).into(),
+    }
+}
+
+/// A controller that decides `kind` about the acceptors `nodes` since 90 seconds.
+fn decided(kind: Kind, nodes: &[u64]) -> Decided {
+    Decided {
+        kind,
+        nodes: nodes.iter().copied().map(NodeId).collect(),
+        matchmakers: Vec::new(),
+        lasts: Duration::from_secs(90),
     }
 }
 
@@ -455,6 +468,7 @@ fn users_level() -> Level {
 fn the_status_of_a_journal_gives_the_nodes_of_each_role() {
     let mut facts = well();
     kill(&mut facts, 4);
+    users(&mut facts).decided.remove(&id(4));
     let (users, available) = view(&users_level(), &facts).expect("an answer");
     assert!(available);
     let expected = "\
@@ -480,6 +494,11 @@ Roles:
   Batchers               - 10.0.0.1:4500, 10.0.0.4:4500 (DOWN), 10.0.0.5:4500
   Unbatchers             - 10.0.0.1:4500, 10.0.0.4:4500 (DOWN), 10.0.0.5:4500
   Controllers            - 10.0.0.1:4500, 10.0.0.4:4500 (DOWN), 10.0.0.5:4500
+
+Controller details:
+  10.0.0.1:4500          (has nothing to do)
+  10.0.0.4:4500          (DOWN)
+  10.0.0.5:4500          (has nothing to do)
 ";
     assert_eq!(users.text, expected);
     let roles = users.json["roles"].as_array().expect("the roles");
@@ -488,6 +507,60 @@ Roles:
     });
     assert!(roles.contains(&four), "{roles:?}");
     assert_eq!(users.json["next_position"], 3);
+}
+
+#[test]
+fn the_status_of_a_journal_says_what_its_controllers_wait_for() {
+    // Machine 4 holds a member of `users`, and machine 3 its one spare acceptor. The
+    // controller on machine 5 gave no decision.
+    let mut facts = well();
+    kill(&mut facts, 4);
+    kill(&mut facts, 3);
+    let wait = decided(Kind::NoSpare, &[4]);
+    users(&mut facts).decided = BTreeMap::from([(id(1), wait)]);
+    let (said, _) = view(&users_level(), &facts).expect("an answer");
+    let issue =
+        "\nThe repair waits for a spare to replace the acceptor of 10.0.0.4:4500, for 90 s.\n";
+    assert!(said.text.contains(issue), "{}", said.text);
+    let details = "
+Controller details:
+  10.0.0.1:4500          (waits for a spare to replace the acceptor of 10.0.0.4:4500; for 90 s)
+  10.0.0.4:4500          (DOWN)
+  10.0.0.5:4500          (unknown)
+";
+    assert!(said.text.ends_with(details), "{}", said.text);
+    assert!(said.has_unknown());
+    let expected = json!([
+        {
+            "node": "10.0.0.1:4500", "state": "up", "decision": "no_spare", "waits": true,
+            "acceptors": ["10.0.0.4:4500"], "matchmakers": [], "seconds": 90,
+        },
+        {
+            "node": "10.0.0.4:4500", "state": "down", "decision": null, "waits": null,
+            "acceptors": null, "matchmakers": null, "seconds": null,
+        },
+        {
+            "node": "10.0.0.5:4500", "state": "up", "decision": null, "waits": null,
+            "acceptors": null, "matchmakers": null, "seconds": null,
+        },
+    ]);
+    assert_eq!(said.json["controllers"], expected);
+
+    // Two controllers that wait for the same thing give one line, with the longest time.
+    let longer = Decided {
+        lasts: Duration::from_secs(600),
+        ..decided(Kind::NoSpare, &[4])
+    };
+    users(&mut facts).decided.insert(id(5), longer);
+    let (said, _) = view(&users_level(), &facts).expect("an answer");
+    let lines = said
+        .text
+        .lines()
+        .filter(|line| line.starts_with("The repair"));
+    let lines: Vec<_> = lines.collect();
+    let issue =
+        "The repair waits for a spare to replace the acceptor of 10.0.0.4:4500, for 10 min.";
+    assert_eq!(lines, [issue]);
 }
 
 #[test]
@@ -1726,6 +1799,10 @@ Roles:
   Batchers               - 10.0.0.1:4500, 10.0.0.4:4500, 10.0.0.5:4500
   Unbatchers             - 10.0.0.1:4500, 10.0.0.4:4500, 10.0.0.5:4500
   Controllers            - 10.0.0.1:4500, 10.0.0.5:4500
+
+Controller details:
+  10.0.0.1:4500          (has nothing to do)
+  10.0.0.5:4500          (has nothing to do)
 ";
     assert_eq!(users.text, expected);
     assert_eq!(users.json["issues"], json!([]));

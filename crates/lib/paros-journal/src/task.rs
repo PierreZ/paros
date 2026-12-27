@@ -52,10 +52,10 @@ mod rests;
 mod unbatcher;
 
 pub use batcher::run_batcher;
-pub use controller::run_controller;
+pub use controller::{Observer, run_controller};
 pub use matchmaker::run_matchmaker;
 pub use node::{run_lost_node, run_node};
-pub use paros_controller::Policy;
+pub use paros_controller::{Decision, HoldReason, Kind, Policy};
 pub use proxy_leader::run_proxy_leader;
 pub use replica::run_replica;
 pub use unbatcher::run_unbatcher;

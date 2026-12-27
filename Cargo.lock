@@ -2098,6 +2098,7 @@ dependencies = [
  "paros-replicated-state-machine",
  "parosctl",
  "parosd",
+ "serde_json",
 ]
 
 [[package]]
