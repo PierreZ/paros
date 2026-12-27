@@ -2396,17 +2396,6 @@ async fn tail(ctx: &SimContext, system: &dyn System, gate: &Gate) -> SimulationR
     ended
 }
 
-/// When a settle of the quiet tail must be over: at `end`, or after a time of its
-/// own when the tail read `beside` its writes. The time that those reads of a slow
-/// disk took is not a time to settle.
-fn settle_end(ctx: &SimContext, beside: bool, end: u64) -> u64 {
-    if beside {
-        now_ms(ctx) + millis(QUIET_FOR)
-    } else {
-        end
-    }
-}
-
 /// The work of [`tail`].
 async fn settle_and_read(
     ctx: &SimContext,
@@ -2463,13 +2452,15 @@ async fn settle_and_read(
             },
             Err(error) => Err(error),
         };
-        let beside = system.reads_beside_writes();
-        let settled = match settled {
-            Ok(()) if beside => {
+        // The time that the reads of a slow disk take is not a time to
+        // settle: every later settle has one common end, from here on.
+        let (settled, end) = match settled {
+            Ok(()) if system.reads_beside_writes() => {
                 let journal = connection.client.as_ref();
-                read_beside_writes(ctx, &registry, journal, &calls, writers).await
+                let read = read_beside_writes(ctx, &registry, journal, &calls, writers).await;
+                (read, now_ms(ctx) + millis(QUIET_FOR))
             }
-            settled => settled,
+            settled => (settled, end),
         };
         // The second settle can write too (a spare that is not whole
         // again), so the last reads come after it: they read every
@@ -2483,7 +2474,7 @@ async fn settle_and_read(
                     connection.client.as_ref(),
                     &mut reader,
                     &mut tail,
-                    settle_end(ctx, beside, end),
+                    end,
                 )
                 .await
             }
@@ -2515,7 +2506,7 @@ async fn settle_and_read(
                 connection.client.as_ref(),
                 &mut reader,
                 &mut tail,
-                settle_end(ctx, beside, end),
+                end,
             )
             .await;
             read = reader.read_all().await;

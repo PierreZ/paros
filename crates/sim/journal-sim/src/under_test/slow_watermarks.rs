@@ -6,9 +6,9 @@
 //! A read asks a node again and again until its call ends, and each question
 //! goes to an acceptor that is as slow. So the handle takes a late answer for
 //! as long as its call lasts, and the judge of prompt answers stays green
-//! ([`crate::judge::answered`]). [`Watermarks::Forgotten`] is the planted break: a
-//! handle that forgets its question after the read window, and so drops
-//! the answer. No read then gets a page, and the judge turns red.
+//! ([`crate::judge::answered`]). [`Watermarks::Forgotten`] is the planted break: the
+//! network drops each late answer, as a handle does that forgets its question
+//! after the read window. No read then gets a page, and the judge turns red.
 
 use std::collections::VecDeque;
 use std::io;
@@ -34,7 +34,7 @@ const _: () = assert!(LATE_TICKS as u64 > READ_TTL_TICKS);
 pub enum Watermarks {
     /// It takes the watermark, as the handle of paros-journal does.
     Slow,
-    /// The planted break: it dropped the question, and the answer with it.
+    /// The planted break: the answer finds no question, so it is dropped.
     Forgotten,
 }
 
