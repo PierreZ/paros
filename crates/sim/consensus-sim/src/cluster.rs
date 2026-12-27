@@ -287,6 +287,8 @@ pub mod reach {
     pub const SECOND_CONTROLLER: &str = "cluster: a second controller checked a named node";
     /// What a spare or a node that joined would learn was lost ([`super::Steer::SlowLearners`]).
     pub const SLOW_LEARNER: &str = "cluster: a node that joined lost what it would learn";
+    /// Beats that queued for a slow learner reached it in one batch ([`super::Steer::SlowLearners`]).
+    pub const QUEUED_BEATS: &str = "cluster: queued beats reached a slow learner in one batch";
     /// A deposed leader beat on while the later configuration, whose GC
     /// floor was effective, chose slots ([`super::Steer::OldLeader`]).
     pub const OLD_SIDE: &str = "cluster: an old leader beats on after a later GC floor";
@@ -686,7 +688,7 @@ pub struct Cluster {
     /// ([`Steer::SlowLearners`]): each spare, with no end while no
     /// reconfiguration names it, and then with the ticks that are left.
     slow_learners: BTreeMap<NodeId, Option<u64>>,
-    /// The beats that wait for a slow learner while its disk is slow
+    /// The beats that wait for a slow learner node while its disk is slow
     /// ([`Cluster::queues_a_beat`]): its next message steps them first, in
     /// the same batch.
     queued_beats: BTreeMap<NodeId, Vec<Message>>,
@@ -838,9 +840,6 @@ impl Model for Cluster {
             sometimes!(true, reach::SLOW_LEARNER);
             return;
         }
-        if self.queues_a_beat(&envelope, cx) {
-            return;
-        }
         match (envelope.to, envelope.msg) {
             (Party::Owner(index), Wire::ReconfigureReply(reply)) => {
                 self.owner_reply(index, reply, cx);
@@ -878,7 +877,11 @@ impl Model for Cluster {
                         if let Message::Nack { from, floor, .. } = &msg {
                             self.tracer.taught(id, *from, *floor);
                         }
+                        if self.queues_a_beat(id, &msg, cx) {
+                            return;
+                        }
                         let queued = self.queued_beats.remove(&id).unwrap_or_default();
+                        sometimes!(!queued.is_empty(), reach::QUEUED_BEATS);
                         let node = self.nodes[Self::index(id.0)].live.as_mut();
                         let node = node.expect("a live node");
                         for beat in queued {
@@ -1664,6 +1667,7 @@ impl Cluster {
             cx.record(ClusterEvent::Planted);
         }
         self.leading.remove(&id);
+        self.queued_beats.remove(&id);
         // What the crash left on the disk is what the restart reads.
         let index = self.node(id).disk.hard_state().chosen_index;
         self.ledger.crashed(&format!("node {}", id.0), index);
@@ -3088,26 +3092,21 @@ impl Cluster {
         self.move_to(leader, members, cx);
     }
 
-    /// A message to proxy leader `id`, unless the walk loses it or brings it
-    /// later.
-    /// Step `msg` into replica `id`, after the beats that queued for it
-    /// ([`Cluster::queues_a_beat`]), in one batch.
+    /// A message to replica `id`.
     fn deliver_to_replica(&mut self, id: NodeId, mut msg: Message, cx: &mut Cx<'_, Self>) {
         if tamper(self.flavor.mutant, &mut msg, true) {
             cx.record(ClusterEvent::Planted);
         }
         self.judge_jump_at(&format!("replica {}", id.0), &msg);
-        let queued = self.queued_beats.remove(&id).unwrap_or_default();
         let Some(replica) = self.replica_mut(id).live.as_mut() else {
             return;
         };
-        for beat in queued {
-            replica.step(beat);
-        }
         replica.step(msg);
         self.drain_replica(id, cx);
     }
 
+    /// A message to proxy leader `id`, unless the walk loses it or brings it
+    /// later.
     fn deliver_to_proxy(&mut self, id: ProxyId, msg: Message, cx: &mut Cx<'_, Self>) {
         if self.lost_to_a_proxy(&msg) {
             return;
@@ -3186,20 +3185,16 @@ impl Cluster {
         started
     }
 
-    /// Whether the network loses `envelope`, which would teach a chosen
-    /// slot to a slow learner ([`Steer::SlowLearners`],
-    /// [`Steer::BehindReplicas`], [`Steer::SeatedAgain`]).
-    /// [`Steer::SlowLearners`]: a slow learner has a slow disk too. Before
-    /// the calm, a beat to it waits, at one in two, for its next message, up
-    /// to [`QUEUED_BEATS`] beats; that message steps them first, in one batch,
-    /// as a driver steps the beats that queued behind its disk.
-    fn queues_a_beat(&mut self, envelope: &Envelope, cx: &mut Cx<'_, Self>) -> bool {
-        let (Party::Node(id) | Party::Replica(id)) = envelope.to else {
+    /// [`Steer::SlowLearners`]: a slow learner (a spare node) has a slow
+    /// disk too. Before the calm, a beat that passed the network's checks
+    /// waits, at one in two, for the node's next message, up to
+    /// [`QUEUED_BEATS`] beats; that message steps them first, in one batch,
+    /// as a driver steps the beats that queued behind its disk. A crash of
+    /// the node drops its queue, as the driver's memory.
+    fn queues_a_beat(&mut self, id: NodeId, msg: &Message, cx: &mut Cx<'_, Self>) -> bool {
+        if !matches!(msg, Message::Heartbeat { .. }) {
             return false;
-        };
-        let Wire::Paxos(beat @ Message::Heartbeat { .. }) = &envelope.msg else {
-            return false;
-        };
+        }
         if self.flavor.steer != Steer::SlowLearners
             || self.calmed
             || !self.slow_learners.contains_key(&id)
@@ -3210,10 +3205,13 @@ impl Cluster {
         if queued.len() >= QUEUED_BEATS || !cx.rng().chance(1, 2) {
             return false;
         }
-        queued.push(beat.clone());
+        queued.push(msg.clone());
         true
     }
 
+    /// Whether the network loses `envelope`, which would teach a chosen
+    /// slot to a slow learner ([`Steer::SlowLearners`],
+    /// [`Steer::BehindReplicas`], [`Steer::SeatedAgain`]).
     fn learns_slowly(&self, envelope: &Envelope) -> bool {
         matches!(envelope.to, Party::Node(id) | Party::Replica(id) if self.slow_learners.contains_key(&id))
             && matches!(

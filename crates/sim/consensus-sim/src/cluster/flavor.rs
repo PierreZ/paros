@@ -834,6 +834,7 @@ impl Flavor {
             name: "slow-learners",
             steer: Steer::SlowLearners,
             reach: &[
+                reach::QUEUED_BEATS,
                 reach::RECONFIGURED,
                 reach::GC_ACKED,
                 reach::RETIRED,
