@@ -128,8 +128,14 @@ quorum of durable votes.
 ## 7. Liveness
 
 The rule costs latency, not liveness. A disk that never syncs blocks the node, the same as a
-crash. paros quarantines a journal on a storage fault and re-opens it later
-(`DriverTunables::quarantine_ticks`), and a full disk makes the journal read-only, not dead.
+crash. A failed write stops the task, and its process starts again from what the disk holds.
+
+A full disk refuses each vote, so its node stops at each vote and starts again. One full disk
+costs one copy, and the journal goes on. When fewer nodes than a Phase-2 quorum have room, the
+journal stops: a truncate is a chosen command, so it needs votes too, and the leader first
+proposes again the writes that were in flight. Only room that comes from outside the journal ends
+that state today ([#2292 (full disks and the truncate)](https://github.com/PierreZ/paros/issues/2292)).
+No record is lost.
 
 A slow disk should not cost the leadership. A node of paros-journal is one task: it waits for its
 disk before it sends, so one call that outlasts the election timeout would depose a leader that
