@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use journal_sim::campaign::spread;
 use journal_sim::level::Level;
-use journal_sim::watch::{FAR_LIMIT, Names, Seat, Watch};
+use journal_sim::watch::{Names, Seat, Watch};
 use moonpool_sim::engine::Kind;
 use moonpool_sim::{GroupFaults, SimulationBuilder};
 
@@ -111,6 +111,11 @@ impl Mode {
 fn name(level: Level) -> String {
     format!("{level:?}").to_lowercase()
 }
+
+/// The limit of one seed on the wall clock ([`journal_sim::watch`]). It is
+/// longer than the one of journal-sim: in CI several campaigns share the cores, and a
+/// seed that needs three minutes alone can take a quarter of an hour there.
+pub const FAR_LIMIT: Duration = Duration::from_mins(30);
 
 /// The run of many seeds at one level.
 #[derive(Clone, Copy, Debug)]

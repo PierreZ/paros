@@ -27,8 +27,8 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use moonpool_sim::{SimContext, SimulationResult, StateHandle, Workload};
 
-/// The limit of one seed. The longest ones, in waves or with two cells, take
-/// some minutes.
+/// The limit of one seed of journal-sim. A seed in waves, the longest of all, takes
+/// some minutes at most.
 pub const FAR_LIMIT: Duration = Duration::from_mins(20);
 
 /// The variable that names the file with the lines of the seeds.

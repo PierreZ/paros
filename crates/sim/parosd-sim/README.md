@@ -432,7 +432,7 @@ parosd-sim: seed <seed> starts (waves wipe, 4 machines)
 parosd-sim: seed <seed> ended after 93.1 s
 ```
 
-A seed that runs for more than 20 minutes turns the campaign red at once. The red line names
+A seed that runs for more than 30 minutes turns the campaign red at once. The red line names
 the seed, the command that replays it, and the last thing that each cell recorded. The lines
 also go to the file that `SIM_SEEDS_FILE` names. Each campaign job of CI prints that file,
 also when it was cut. A seed with no end line still ran then.
