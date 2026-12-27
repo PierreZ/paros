@@ -50,7 +50,9 @@ bounds of L21, L25 and L27.
    random values, a small executor, and the machines that run the tasks.
 2. `src/ports.rs`: the four traits that a program implements: the storage,
    the network, the clock and the random values. The library does no I/O
-   and starts no runtime.
+   and starts no runtime. The storage of a node or a replica also reads back an
+   old record (`LearnedStorage`), because only the newest ones stay in memory
+   (`WINDOW_BYTES` in `src/config.rs`).
    `src/measured.rs` wraps a storage or a network and counts what the task
    does with it, for any output of `paros-metrics`. `src/numbers.rs` has what a
    node and a controller know of themselves: the writes, the campaigns, and why a

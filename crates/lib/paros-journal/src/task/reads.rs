@@ -5,6 +5,7 @@
 //! window at most, then answers with the page of its log.
 
 use std::collections::BTreeMap;
+use std::io;
 
 use paros_consensus::Message;
 use paros_consensus::contract::limits::READ_BATCH;
@@ -12,6 +13,7 @@ use paros_consensus::membership::ReaderId;
 use paros_consensus::replica::LogRead;
 
 use crate::config::{Address, Tunables};
+use crate::ports::{LearnedStorage, Records};
 use crate::wire::{ClientAnswer, PageAsk};
 
 /// A read that the learner holds until its replica executed the read's
@@ -118,26 +120,47 @@ impl Reads {
 }
 
 /// The page of a read whose linearizable point the learner reached, from
-/// `read`, its learned log from `ask.from` (`read_log` of the core). It
+/// `read`, its learned log from `ask.from` (`read_log_with` of the core). Old
+/// records come from `storage`. The page
 /// carries at most the write limits, so it fits the frame that a write
 /// fits. A lone record above the byte limit cannot exist: every record came
 /// in a write inside the limits.
-pub(crate) fn page(
+///
+/// # Errors
+///
+/// The storage did not read an old record.
+pub(crate) async fn page(
     tunables: &Tunables,
     ask: PageAsk,
-    read: impl FnOnce(usize, usize) -> LogRead,
-) -> ClientAnswer {
+    storage: &mut impl LearnedStorage,
+    read: impl Fn(&Records, usize, usize) -> LogRead,
+) -> io::Result<ClientAnswer> {
     let max = ask.max.min(tunables.write_records);
-    match read(max, tunables.write_bytes) {
+    let bytes = tunables.write_bytes;
+    let budget = u64::try_from(bytes).unwrap_or(u64::MAX);
+    let mut recalled = Records::new();
+    let found = loop {
+        let found = read(&recalled, max, bytes);
+        let LogRead::OnDisk(slots) = &found else {
+            break found;
+        };
+        probe!(reachable, "paros-journal: a page needs records on disk");
+        let old = storage.recall(slots, budget).await?;
+        // An answer with no record would ask for the same slots for ever.
+        if old.is_empty() {
+            break found;
+        }
+        recalled.extend(old);
+    };
+    Ok(match found {
         LogRead::Page(page) => ClientAnswer::Records {
             from: ask.from,
             records: page.records,
             view: page.state,
         },
         LogRead::Truncated(view) => ClientAnswer::Truncated(view),
-        // The journal keeps every record in memory (`Limits::window_bytes`).
         LogRead::OnDisk(_) | LogRead::NotHeld => ClientAnswer::NotServed,
-    }
+    })
 }
 
 #[cfg(test)]

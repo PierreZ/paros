@@ -3,6 +3,7 @@ use crate::contract::write::WriteOp;
 use crate::journal::ClientId;
 use crate::replica::catch_up::Page;
 use crate::replica::catch_up::serve::{Served, SlotPage, TablePage, serve};
+use std::collections::BTreeSet;
 
 use crate::contract::limits::{CATCHUP_BATCH, TABLE_PAGE};
 
@@ -127,6 +128,13 @@ impl ColocatedNode {
         self.old_pulls.recalls(&self.replica, &self.learned)
     }
 
+    /// The slots below the window learned again whose record no fsync covers
+    /// yet: memory holds these records too.
+    #[must_use]
+    pub fn healed(&self) -> &BTreeSet<Slot> {
+        self.learned.healed()
+    }
+
     /// Take the learned `records` that the driver read for
     /// [`ColocatedNode::recalls`]: the first of the named slots, one at least,
     /// each as its [`WriteOp::Learned`] wrote it. The fold, the truncation or
@@ -139,23 +147,23 @@ impl ColocatedNode {
     /// use paros_consensus::contract::{MemStorage, Storage};
     ///
     /// /// The end of a driver's loop, when `ready()` is empty: whether the node
-    /// /// got records, so that the loop goes on.
-    /// fn give_back(node: &mut ColocatedNode, disk: &MemStorage) -> bool {
+    /// /// got records, so that the loop goes on. `None`: the disk lost a record
+    /// /// since the node started. The process stops, and the next start finds
+    /// /// the damage ([`Storage::learned_faulty`]).
+    /// fn give_back(node: &mut ColocatedNode, disk: &MemStorage) -> Option<bool> {
     ///     let slots = node.recalls();
-    ///     let read = slots.iter().map(|slot| Some((*slot, disk.learned(*slot)?)));
-    ///     // It stops before a damaged record.
-    ///     let records = read.map_while(|record| record).collect();
     ///     if slots.is_empty() {
-    ///         return false;
+    ///         return Some(false);
     ///     }
-    ///     node.recalled(records);
-    ///     true
+    ///     let read = slots.iter().map(|slot| Some((*slot, disk.learned(*slot)?)));
+    ///     node.recalled(read.collect::<Option<_>>()?);
+    ///     Some(true)
     /// }
     /// # use paros_consensus::journal::JournalId;
     /// # use paros_consensus::{Config, Limits, NodeId};
     /// # let disk = MemStorage::new(Config::new(NodeId(1), JournalId::UNSET).with_peers([NodeId(1)]));
     /// # let mut node = ColocatedNode::new(&disk, Limits::DEFAULT);
-    /// assert!(!give_back(&mut node, &disk), "a new node waits for nothing");
+    /// assert_eq!(give_back(&mut node, &disk), Some(false), "a new node waits for nothing");
     /// ```
     ///
     /// # Panics

@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 
+use super::super::learned::LearnedLog;
 use super::super::{LogRead, Replica};
 use crate::contract::write::WriteOp;
 use crate::journal::state::JournalState;
@@ -58,7 +59,13 @@ impl Held {
         records: &BTreeMap<Slot, (Ballot, Command)>,
     ) -> Self {
         Self {
-            replica: Replica::from_boot(chosen_index, floor, sealed, records),
+            replica: Replica::from_boot(
+                chosen_index,
+                floor,
+                sealed,
+                &LearnedLog::of(records, floor),
+                floor,
+            ),
             log: records.clone(),
         }
     }

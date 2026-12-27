@@ -22,9 +22,10 @@
 # (AGENTS.md, the absolute rule: no allow list).
 exclude_re = []
 
-# The judge: cargo-mutants builds the mutated package, then runs the tests of
-# both packages without two sets, because a run above the time limit
-# counts as caught and would hide a survivor:
+# The judge has two passes (`scripts/mutants.sh`). The unit tests of
+# paros-consensus judge every mutant first. A mutant that they miss gets the
+# tests of both packages below. Two sets are left out, because a run above
+# the time limit counts as caught and would hide a survivor:
 # - The coverage gate of consensus-sim (`tests/coverage.rs`): it judges that the
 #   walks reach every probe, not what the core does once there, and it is a
 #   20-minute run.
@@ -51,7 +52,7 @@ profile = "mutants"
 # paros-consensus alone, so the limit that it derives is too short for the
 # walks, and a fixed number gets too short when the tests grow. A run above the
 # limit counts as caught, so a short limit hides every survivor.
-# `scripts/mutants.sh` measures these tests on the code as it is and gives
-# `--timeout` three times that.
+# `scripts/mutants.sh` measures the tests of each pass on the code as it is and
+# gives `--timeout` three times that, and never under two minutes.
 # So run the mutants only with `scripts/mutants.sh`: a bare `cargo mutants`
 # takes the short limit.

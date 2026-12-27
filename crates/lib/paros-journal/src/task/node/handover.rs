@@ -20,7 +20,6 @@
 //!
 //! [`ClientCall::Publish`]: crate::wire::ClientCall::Publish
 
-use paros_consensus::WriteOp;
 use paros_consensus::collector::GcStep;
 use paros_consensus::matchmaker::{FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply};
 use paros_consensus::membership::MatchmakerSet;
@@ -28,12 +27,12 @@ use paros_consensus::node::MatchmakerStep;
 use paros_metrics::Metrics;
 
 use super::Node;
-use crate::ports::{Clock, Network, Storage};
+use crate::ports::{Clock, LearnedStorage, Network};
 use crate::wire::ClientAnswer;
 
 impl<S, N, C, M> Node<'_, S, N, C, M>
 where
-    S: Storage<Write = WriteOp>,
+    S: LearnedStorage,
     N: Network,
     C: Clock,
     M: Metrics + Clone,
