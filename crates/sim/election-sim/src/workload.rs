@@ -263,37 +263,33 @@ impl Workload for ElectionWorkload {
         // engine, before the first fault.
         let Opened {
             handle,
-            mut driver,
+            driver,
             config,
             ..
         } = self.journal.open(ctx, None).await?;
         let pace = Pace::of(ctx, config.tunables.write_bytes).config;
         let millis = |time: Duration| u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
         let registry = Registry::of(ctx.state());
-        // The members start after this.
+        let work = Work::of(ctx);
+        // The members start after this. It is a part of the work: a journal that lost
+        // its only batcher may take no record before the faults stop, and `until_done`
+        // says when they did.
         let starts = async {
             // This break shows only when every register is in force at the start.
-            if self.planted == Some(Break::NoNewSet) {
-                return Ok(());
+            if self.planted != Some(Break::NoNewSet) {
+                small_set(ctx, &handle, &registry).await?;
             }
-            small_set(ctx, &handle, &registry).await
+            registry.start(ctx.time().clone());
+            registry.record(Event::Election {
+                count: ctx.topology().ips_in_group(GROUP).len(),
+                registers: ctx.topology().ips_in_group(register::GROUP).len(),
+                lease: millis(pace.lease),
+                timeout: millis(pace.timeout),
+                checkpoint_every: pace.checkpoint_every,
+            });
+            registry.ask(work.terms);
+            std::future::pending::<SimulationResult<()>>().await
         };
-        moonpool_sim::select! {
-            started = starts => started?,
-            () = &mut driver => return Err(SimulationError::IoError(
-                "the network runtime of the workload stopped".into(),
-            )),
-        }
-        registry.start(ctx.time().clone());
-        registry.record(Event::Election {
-            count: ctx.topology().ips_in_group(GROUP).len(),
-            registers: ctx.topology().ips_in_group(register::GROUP).len(),
-            lease: millis(pace.lease),
-            timeout: millis(pace.timeout),
-            checkpoint_every: pace.checkpoint_every,
-        });
-        let work = Work::of(ctx);
-        registry.ask(work.terms);
         // Attacks for ever let no truncate land.
         let attacks = async {
             let mut under_faults = (0, 0);
@@ -313,6 +309,7 @@ impl Workload for ElectionWorkload {
         };
         let done = moonpool_sim::select! {
             () = attacks => unreachable!("the attacks end no run"),
+            refused = starts => Err(refused.expect_err("the start ends no run")),
             () = driver => Err(SimulationError::IoError(
                 "the network runtime of the workload stopped".into(),
             )),
