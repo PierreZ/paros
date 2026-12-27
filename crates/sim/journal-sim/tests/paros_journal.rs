@@ -27,6 +27,7 @@ use journal_sim::inputs::{CLASSES, OUTSIDE_THE_CONTRACT};
 use journal_sim::level::Level;
 use journal_sim::operation::{Answer, LeaderUuid, Operation, Seq, Writers};
 use journal_sim::system::{Connection, JournalClient, System};
+use journal_sim::under_test::crossed::Crossing;
 use journal_sim::under_test::held::Late;
 use journal_sim::under_test::journals::ParosJournals;
 use journal_sim::under_test::lossy::Loss;
@@ -1106,6 +1107,9 @@ const CERTAIN_SEEDS: usize = 4;
 /// about one run in a million.
 const SECOND_LOSS_SEEDS: usize = 48;
 
+/// The seeds of the controls of a record that crosses two journals.
+const CROSSED_SEEDS: usize = 24;
+
 /// Two journals on the same machines, with every fault: one wipe, one crash
 /// or one failed disk hits both. Each one heals, and the judges of each one
 /// stay green.
@@ -1187,6 +1191,48 @@ fn a_loss_of_a_store_in_the_second_journal_turns_it_red() {
         SECOND_LOSS_SEEDS,
         "judge stores:",
     );
+}
+
+/// Runs a correct journal beside one that gets a record of it by `crossing`.
+/// A tenant then sees the data of another one, so every seed where a record
+/// crossed is red: one that stays green has a record that no judge can tell from
+/// one of the journal itself. In a few seeds (4 of 120 measured) the first journal
+/// sent no write in time, and nothing can cross.
+fn every_crossing_turns_red(crossing: Crossing) {
+    let report = ParosJournals::new([ParosJournal::default(), ParosJournal::crossed(crossing)])
+        .campaign(Level::Calm)
+        .seeds(CROSSED_SEEDS)
+        .run();
+    let crossed = report.recorded("seed with a crossed record");
+    assert_eq!(report.red.len() as u64, crossed, "{:?}", report.red);
+    assert!(
+        crossed * 2 > CROSSED_SEEDS as u64,
+        "a record crossed in only {crossed} seeds"
+    );
+    for red in &report.red {
+        assert!(
+            red.cause.contains("journal 2: judge ") && !red.cause.contains("journal 1: "),
+            "red for another reason, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
+/// The planted break of a read that gives a record of the first journal to a
+/// reader of the second one. It looks for a record that differs only by its
+/// journal (`under_test::crossed`): with a nonce that does not name the
+/// journal, a third of the seeds stayed green when measured.
+#[test]
+fn a_read_that_gives_a_record_of_another_journal_turns_red() {
+    every_crossing_turns_red(Crossing::Read);
+}
+
+/// The planted break of a write that stores a record of the first journal in
+/// the second one.
+#[test]
+fn a_write_that_stores_a_record_of_another_journal_turns_red() {
+    every_crossing_turns_red(Crossing::Write);
 }
 
 /// The planted break of a move that never ends, in the second journal only:

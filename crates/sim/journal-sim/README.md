@@ -15,6 +15,7 @@ rule.
 
 - **chain**: the writers write one hash chain. Every acknowledged block is
   in the chain at its position, with no hole, no swap and no lost block.
+  A read gives only blocks that a write of the same journal sent.
 - **fresh reads**: a read never sees a journal older than what a client
   already learned from an earlier answer, and never sees a leader that
   earlier answers showed was replaced for good.
@@ -151,7 +152,10 @@ or stalled, and when an entry of the list below held on no seed of any
 level. Each level also runs 20 seeds twice under moonpool's determinism
 canary (`nightly canary`): a seed that draws differently the second time
 fails the night. A share of the seeds runs two journals on the same machines
-(`nightly two`), and each journal is judged alone. One more job at rot runs a
+(`nightly two`), and each journal is judged alone. The nonce of a block names
+its journal, so no two journals of a run hold equal bytes: a record of one
+journal (one tenant) that shows in another one is red. The controls are the two
+crossings of `src/under_test/crossed.rs`. One more job at rot runs a
 strike that needs some hundred seeds of its own (`nightly old-base`). It records only what failed: each red seed is named in the
 log, to replay with `Campaign::replay`. Nothing starts a fix by itself.
 

@@ -18,6 +18,9 @@
 //! - a block that a read returns has another digest than the
 //!   [`Event::AppendBlock`] that its writer recorded at the same `N`, or two
 //!   writers recorded two digests at one `N`;
+//! - a read returns a block that no write of this journal sent: a block of
+//!   another journal, which can fit the chain at the end of what the stream
+//!   knows of it;
 //! - an acknowledged block is lost: a read sent after
 //!   [`Event::AppendBlock`] at `N` shows a journal that ends before `N`, or
 //!   the last reads after [`Event::Quiet`] do not return every acknowledged
@@ -55,6 +58,8 @@ pub struct Chain {
     /// The first block that an answer named at each position, and the
     /// event that named it.
     blocks: BTreeMap<u64, (Block, u64)>,
+    /// Every block that a write sent.
+    sent: BTreeSet<Block>,
     /// The digest that a writer recorded after the block at each position,
     /// and the event that recorded it.
     acked: BTreeMap<u64, (Digest, u64)>,
@@ -253,7 +258,19 @@ impl Chain {
             self.read_after_quiet
                 .extend(from.0..from.0.saturating_add(blocks.len() as u64));
         }
-        positions(from.0, blocks).find_map(|(position, block)| self.claim(at, position, block))
+        positions(from.0, blocks).find_map(|(position, block)| {
+            self.claim(at, position, block).or_else(|| {
+                (!self.sent.contains(&block)).then(|| {
+                    red(
+                        at,
+                        format!(
+                            "a read gives {block:?} at {position}, which no write of this \
+                             journal sent"
+                        ),
+                    )
+                })
+            })
+        })
     }
 
     fn view(&mut self, at: u64, op: &Operation, sent: u64, answer: &Answer) -> Option<Verdict> {
@@ -309,6 +326,18 @@ impl Chain {
         }
     }
 
+    /// A client sends `op`.
+    fn called(&mut self, call: CallId, op: &Operation) -> Option<Verdict> {
+        match op {
+            Operation::Truncate { up_to, seen, .. } => {
+                self.open_truncates.insert(call, up_to.0.min(seen.0));
+            }
+            Operation::Write { blocks, .. } => self.sent.extend(blocks),
+            Operation::Read { .. } | Operation::SetLeader { .. } => {}
+        }
+        None
+    }
+
     fn judge(&mut self, event: &Stamped) -> Option<Verdict> {
         self.calls.observe(event);
         let at = event.seq;
@@ -322,14 +351,7 @@ impl Chain {
                 return None;
             }
             Event::Writers(writers) => return self.writers(*writers),
-            Event::Call {
-                call,
-                op: Operation::Truncate { up_to, seen, .. },
-                ..
-            } => {
-                self.open_truncates.insert(*call, up_to.0.min(seen.0));
-                return None;
-            }
+            Event::Call { call, op, .. } => return self.called(*call, op),
             Event::AppendBlock { n, h, .. } => return self.append(at, *n, *h),
             Event::Answer { call, answer, .. } => (*call, answer),
             _ => return None,

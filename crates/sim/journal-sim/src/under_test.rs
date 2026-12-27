@@ -86,6 +86,7 @@ pub mod aimed_loss;
 pub mod aimed_rot;
 mod base_again;
 pub mod column_wipe;
+pub mod crossed;
 pub mod disks;
 pub mod full_disk;
 pub mod held;
@@ -153,6 +154,7 @@ use crate::topology::{Group, MOST_JOURNALS, Shape, Task, TaskId, Topology};
 use crate::workload::{controller_restarts_on, moves_on, wipes_on};
 use crate::writes::WriteLimits;
 use agreement::Agreement;
+use crossed::{Crossed, Crossing};
 use disks::{Disks, MatchmakerDisk, NodeDisk};
 use held::{HeldBack, HeldSlots, Late};
 use lossy::{Loss, Lossy, LostBase};
@@ -456,6 +458,9 @@ pub struct ParosJournal {
     /// The planted break of a writer rule ([`writers`]), if any. Such a
     /// journal has many writers on every seed.
     writer_break: Option<WriterBreak>,
+    /// The planted break of a record that comes from another journal of the
+    /// run ([`crossed`]), if any.
+    crossing: Option<Crossing>,
     /// How the clients of every seed write ([`ParosJournal::of_program`]). `None`:
     /// each seed draws it.
     writers: Option<Writers>,
@@ -663,6 +668,18 @@ impl ParosJournal {
         }
     }
 
+    /// The journal with the planted break `crossing`: a record of another
+    /// journal of the run comes into it. A judge of this journal must turn
+    /// red on it. It needs a run of several journals
+    /// ([`journals::ParosJournals`]).
+    #[must_use]
+    pub fn crossed(crossing: Crossing) -> Self {
+        Self {
+            crossing: Some(crossing),
+            ..Self::default()
+        }
+    }
+
     /// How the clients of the seed write: as many writers on every seed of a
     /// planted break of a writer rule, else drawn once.
     fn writers(self, ctx: &SimContext) -> Writers {
@@ -743,7 +760,7 @@ impl ParosJournal {
             paros_journal::shard::declare_first(&config, paros_journal_moonpool::address::host);
         }
         let network = writers::Writers::new(
-            network,
+            Crossed::new(network, self.crossing, ctx, self.journal),
             self.writer_break,
             number,
             ctx,
@@ -2676,7 +2693,7 @@ struct ParosClient {
 }
 
 type Tickets = std::collections::BTreeMap<CallId, Ticket<WorkloadNetwork, WorkloadClock>>;
-type WorkloadNetwork = writers::Writers<SimNetwork>;
+type WorkloadNetwork = writers::Writers<Crossed<SimNetwork>>;
 type WorkloadClock = MoonpoolClock<SimTimeProvider>;
 
 /// The view of the simulation for a view of the journal.
