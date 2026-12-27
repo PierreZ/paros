@@ -984,6 +984,8 @@ fn a_seed_that_never_ends_turns_red_and_has_a_name() {
     for cell in ["machine", neighbour::NEIGHBOUR] {
         let last = format!("the last of {cell:?} is ");
         assert!(red.contains(&last), "nothing of {cell}: {red}");
+        let nothing = format!("{last}nothing");
+        assert!(!red.contains(&nothing), "no story of {cell}: {red}");
     }
     for line in [start, red] {
         assert!(text.lines().any(|one| one == line), "no {line}: {text}");
