@@ -2067,6 +2067,8 @@ impl ParosJournal {
         let replica = async {
             let mut lost = false;
             loop {
+                // Until the store loads, the replica holds nothing.
+                recorder.replica_holds(0);
                 let (inner, again) = disks
                     .replica(ctx, task.id, index, &config, lost)
                     .await

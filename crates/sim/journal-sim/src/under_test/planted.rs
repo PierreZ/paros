@@ -134,7 +134,7 @@ impl Break {
     }
 }
 
-/// The network of a node or of a journal controller, with the planted
+/// The network of a node, of a replica or of a journal controller, with the planted
 /// break of the seed, if any.
 pub struct Planted<N> {
     /// The network of the task.

@@ -74,8 +74,8 @@
 //!    configuration since the faults stopped, and books it until then. So
 //!    a retirement that waits for the
 //!    matchmakers' check for ever is unsettled.
-//! 8. Each task of the write path (each batcher, each unbatcher and each
-//!    proxy leader, [`Event::WritePath`]) runs: its last event is
+//! 8. Each task of the write path (each batcher, each unbatcher, each
+//!    proxy leader and each replica, [`Event::WritePath`]) runs: its last event is
 //!    [`Event::Serves`], not [`Event::Stops`]. A client sends each write through one batcher and
 //!    gets each reply through one unbatcher, as the clients of
 //!    Compartmentalized Paxos do, and never around them. The handle passes
@@ -196,6 +196,9 @@ pub struct Settle {
     /// The leadership that the journal settled in, and the time of the
     /// first poll that found it settled in it, while it stays so.
     steady: Option<(Lead, u64)>,
+    /// The leadership in which the journal owes each call an answer
+    /// ([`Self::answers_now`]).
+    answers: Option<Lead>,
     /// The replicas of the replica tier ([`Event::Replicas`]).
     replicas: BTreeSet<crate::topology::TaskId>,
     /// The end of what the store of each replica holds
@@ -243,6 +246,7 @@ impl Settle {
         self.quiet = None;
         self.polled = None;
         self.steady = None;
+        self.answers = None;
         self.written = false;
         self.learn_to = None;
         self.chosen_at_quiet = None;
@@ -338,12 +342,14 @@ impl Settle {
         self.polled.map(|polled| polled.saturating_sub(*from))
     }
 
-    /// Is the journal settled in one leadership now: the last poll after
-    /// the faults stopped found it settled, and no report changed that
-    /// leadership since?
+    /// Does the journal owe each call an answer now? It does from the first
+    /// poll after the faults stopped that finds it settled, until a report
+    /// changes the leadership or a poll finds a rule open. Rule 10 only
+    /// starts this time and never ends it: each acknowledged write gives the
+    /// replicas one more slot to learn, and that excuses no other call.
     #[must_use]
-    pub fn settled_now(&self) -> bool {
-        self.steady.is_some()
+    pub fn answers_now(&self) -> bool {
+        self.answers.is_some()
     }
 
     /// Did the journal stay settled in one leadership for
@@ -616,9 +622,14 @@ impl Settle {
     fn poll(&mut self, now: u64) {
         self.polled = Some(now);
         let open = self.unsettled();
-        self.waited_for_a_replica |= open.len() == 1 && self.replicas_behind().is_some();
+        let replicas_alone = open.len() == 1 && self.replicas_behind().is_some();
+        self.waited_for_a_replica |= replicas_alone;
+        if !open.is_empty() && !replicas_alone {
+            self.answers = None;
+        }
         self.steady = if open.is_empty() {
             let lead = self.lead().expect("a settled journal has one leader");
+            self.answers = Some(lead.clone());
             match self.steady.take() {
                 Some((steady, from)) if steady == lead => Some((steady, from)),
                 _ => Some((lead, now)),
@@ -647,13 +658,11 @@ impl Settle {
     /// leadership or of the matchmaker set in force between two polls, even
     /// when the next poll finds the journal settled in the old one.
     fn unsteady_on_change(&mut self) {
-        if self
-            .steady
-            .as_ref()
-            .is_some_and(|(lead, _)| self.lead().as_ref() != Some(lead))
-        {
-            self.steady = None;
-        }
+        let lead = self.lead();
+        self.steady
+            .take_if(|(steady, _)| lead.as_ref() != Some(steady));
+        self.answers
+            .take_if(|answers| lead.as_ref() != Some(answers));
     }
 
     /// The matchmaker set in force: the highest generation that a

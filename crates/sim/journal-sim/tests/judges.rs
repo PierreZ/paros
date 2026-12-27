@@ -4330,6 +4330,25 @@ fn a_write_with_no_answer_is_red_once_every_replica_learned_the_log() {
 }
 
 #[test]
+fn a_replica_behind_the_last_write_excuses_no_other_call() {
+    // The write of `WRITER` waits, and one of `OTHER` is chosen and
+    // acknowledged. A poll comes before replica 31 made that slot durable.
+    let mut h = with_replicas(|h| holds(h, 31, 7));
+    let lost = h.send(WRITER, fifth_write());
+    chooses(&mut h, &[1, 2, 3], 7);
+    let written = Answer::Written {
+        seq: Seq(4),
+        count: 1,
+    };
+    h.call(OTHER, fifth_write(), written);
+    holds(&mut h, 30, 8);
+    h.push(Event::Poll);
+    h.assert_unsettled("replicas [(31, 7)]");
+    let at = h.answer(WRITER, lost, fifth_write(), Answer::Unknown);
+    h.assert_red("answered", at, "got no answer within the call timeout");
+}
+
+#[test]
 fn a_batcher_that_stops_and_does_not_run_again_is_red() {
     let h = quiet(&Journal::new(), &Journal::new(), |h| {
         h.push(Event::WritePath(vec![TaskId(20), TaskId(21)]));
