@@ -29,6 +29,7 @@ pub mod load;
 pub mod machine;
 pub mod metrics;
 pub mod place;
+mod register;
 mod tasks;
 pub mod watch;
 

@@ -11,7 +11,7 @@ use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::{Cell, CellId, CellIds, Creation, NamespacePath, Plan, Task, UniverseId};
 use paros_journal_moonpool::methods::Kind;
 use paros_journal_moonpool::{address, frame_bytes};
-use paros_protocol::{CatalogInterface, CellControllerInterface, WHERE_IS};
+use paros_protocol::{CatalogInterface, CellControllerInterface, REGISTER, WHERE_IS};
 use paros_replicated_state_machine::StateMachine;
 
 fn socket(n: u8) -> SocketAddr {
@@ -89,9 +89,10 @@ fn one_runtime_carries_every_journal_of_the_cell() {
 }
 
 #[test]
-fn the_fixed_endpoint_is_not_one_of_the_journal() {
+fn the_fixed_endpoints_are_not_ones_of_the_journal() {
     let journal: Vec<WellKnownId> = Kind::ALL.into_iter().map(Kind::well_known).collect();
-    assert!(!journal.contains(&WHERE_IS));
+    assert!(![WHERE_IS, REGISTER].iter().any(|one| journal.contains(one)));
+    assert_ne!(WHERE_IS, REGISTER);
     assert_ne!(
         CatalogInterface::INTERFACE,
         CellControllerInterface::INTERFACE

@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! WhereIs         fixed endpoint, on every machine   -> three references
+//! Beat            fixed endpoint, on every machine   the register of the election
 //! Catalog         on every machine                   open, list, list_namespaces, list_tenants,
 //!                                                    plan, report, machines, map
 //! Formation       on every machine                   identify, form
@@ -9,7 +10,9 @@
 //!                                                    register, health
 //! ```
 //!
-//! [`WhereIs`] is the one well-known endpoint. The others are dynamic:
+//! [`WhereIs`] and [`Beat`] are the well-known endpoints. A candidate of the
+//! election sends beats to machines that it knows by their addresses alone, and a
+//! register that started again answers it at once. The others are dynamic:
 //! moonpool-rpc draws a new token for each registration and a new identity
 //! for each start of a process, and a reference carries both. So a
 //! reference dies with what it names:
@@ -44,6 +47,10 @@ const BASE: u32 = 0x7063_0000;
 
 /// The endpoint of [`WhereIs`], the same on every machine.
 pub const WHERE_IS: WellKnownId = WellKnownId::new(BASE);
+
+/// The endpoint of [`Beat`], the same on every machine. The numbers between
+/// this one and [`WHERE_IS`] are the ids of the services.
+pub const REGISTER: WellKnownId = WellKnownId::new(BASE + 4);
 
 /// How a call ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
@@ -104,7 +111,7 @@ pub struct WhereReply {
     pub cell: Option<u64>,
 }
 
-/// The one call at a fixed endpoint.
+/// Where the other calls of a machine are.
 pub struct WhereIs;
 
 impl RpcMethod for WhereIs {
@@ -113,6 +120,77 @@ impl RpcMethod for WhereIs {
     const METHOD: MethodId = MethodId::new(BASE);
     const SCHEMA: SchemaVersion = SchemaVersion::new(1);
     const NAME: &'static str = "cell.where_is";
+}
+
+/// A candidate of the election says to one register that it is alive, and asks
+/// which other ones are.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct BeatRequest {
+    /// The id of the cell that the call is for ([`ToCell`]).
+    #[prost(uint64, tag = "15")]
+    pub cell: u64,
+    /// The session of the candidate and the number of this beat. `None` from a
+    /// candidate that has no session to keep.
+    #[prost(message, optional, tag = "1")]
+    pub beat: Option<SessionBeat>,
+    /// What the candidate read in the journal of the election. `None` when it has
+    /// no whole state.
+    #[prost(message, optional, tag = "2")]
+    pub open: Option<OpenSessions>,
+    /// The id of the journal of the election. A session is a position of that journal,
+    /// so two elections can use one number.
+    #[prost(uint64, tag = "3")]
+    pub election: u64,
+}
+
+/// The highest beat of one session.
+#[derive(Clone, Copy, PartialEq, Eq, prost::Message)]
+pub struct SessionBeat {
+    /// The position of the join of the session.
+    #[prost(uint64, tag = "1")]
+    pub session: u64,
+    /// The number of the beat. It grows with each one.
+    #[prost(uint64, tag = "2")]
+    pub number: u64,
+}
+
+/// The sessions that are open at one position of the journal of the election.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct OpenSessions {
+    /// The position after the last record that the candidate read.
+    #[prost(uint64, tag = "1")]
+    pub position: u64,
+    /// The position of the join of each open session.
+    #[prost(uint64, repeated, tag = "2")]
+    pub sessions: Vec<u64>,
+}
+
+/// The answer to [`BeatRequest`]: what the register holds, with this beat.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct BeatReply {
+    /// `Done`, `OtherCell`, or `NotReady` from a machine that has no plan. Only
+    /// `Done` says that the register took the beat.
+    #[prost(enumeration = "Status", tag = "1")]
+    pub status: i32,
+    /// With `Done`: a number that the register drew when its process started. A
+    /// register that started again holds nothing of before.
+    #[prost(uint64, tag = "2")]
+    pub birth: u64,
+    /// With `Done`: the highest beat of each session, in the order of the
+    /// sessions.
+    #[prost(message, repeated, tag = "3")]
+    pub beats: Vec<SessionBeat>,
+}
+
+/// The call of a register of the election.
+pub struct Beat;
+
+impl RpcMethod for Beat {
+    type Request = BeatRequest;
+    type Reply = BeatReply;
+    const METHOD: MethodId = MethodId::new(BASE + 4);
+    const SCHEMA: SchemaVersion = SchemaVersion::new(1);
+    const NAME: &'static str = "election.beat";
 }
 
 /// Asks to open a journal.
@@ -169,6 +247,7 @@ macro_rules! to_cell {
 }
 
 to_cell!(
+    BeatRequest,
     OpenRequest,
     ListRequest,
     ListNamespacesRequest,

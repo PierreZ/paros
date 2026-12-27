@@ -11,7 +11,7 @@ use crate::judge::settle::Settle;
 /// quiet tail reads its stream?
 #[must_use]
 pub fn stays_settled(registry: &Registry) -> bool {
-    let judge = Settle::of(&registry.since(0));
+    let judge = registry.read(0, Settle::of);
     judge.unsettled().is_empty() && judge.steady()
 }
 

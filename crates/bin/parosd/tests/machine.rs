@@ -36,10 +36,11 @@ use paros_journal::wire::Members;
 use paros_journal_moonpool::JournalRpc;
 use paros_metrics::MemoryMetrics;
 use paros_protocol::{
-    CatalogClient, CellControllerClient, CreateNamespaceRequest, CreateRequest,
-    CreateTenantRequest, FormRequest, FormationClient, HealthRequest, ListNamespacesRequest,
-    ListRequest, ListTenantsRequest, MachinesRequest, OpenRequest, PlanRequest, RegisterRequest,
-    ReportRequest, Status, WHERE_IS, WhereIs, WhereReply, WhereRequest,
+    Beat, BeatReply, BeatRequest, CatalogClient, CellControllerClient, CreateNamespaceRequest,
+    CreateRequest, CreateTenantRequest, FormRequest, FormationClient, HealthRequest,
+    ListNamespacesRequest, ListRequest, ListTenantsRequest, MachinesRequest, OpenRequest,
+    PlanRequest, REGISTER, RegisterRequest, ReportRequest, SessionBeat, Status, WHERE_IS, WhereIs,
+    WhereReply, WhereRequest,
 };
 use parosctl::Cli;
 use parosctl::terminal::Terminal;
@@ -370,6 +371,8 @@ enum Case {
     DamagedManifest,
     /// A machine starts after a stop cut the deletion of a store.
     CutDeletion,
+    /// A register of the election gets beats across the starts of its machine.
+    Register,
     /// The control journal has no majority.
     NoMajority,
     /// Machines and calls name another cell.
@@ -433,6 +436,7 @@ impl Workload for Operator {
                     waits_for(ctx, &self.0, &rpc, &calls, &plan).await
                 }
                 Case::FailedRead => failed_read(ctx, &self.0, &providers, &rpc, &plan).await,
+                Case::Register => register(ctx, &self.0, &rpc, &plan).await,
                 Case::NoMajority => no_majority(ctx, &self.0, &providers, &rpc, &plan).await,
             }
         };
@@ -1325,6 +1329,74 @@ async fn where_is(
     }
 }
 
+/// What the register of `machine` answers to beat `number` of session 7 of
+/// `cell`.
+async fn beat(
+    ctx: &SimContext,
+    rpc: &RpcHandle<SimProviders>,
+    machine: SocketAddr,
+    cell: u64,
+    number: u64,
+) -> SimulationResult<BeatReply> {
+    let at = BootstrapAddress::Resolved(machine);
+    let target = WellKnownRef::<Beat>::new(at, REGISTER, AccessClass::Public);
+    let calls = target.at(machine).bind(rpc);
+    let request = BeatRequest {
+        cell,
+        beat: Some(SessionBeat { session: 7, number }),
+        ..BeatRequest::default()
+    };
+    loop {
+        let asked = calls.try_get_reply_within(&request, Patience::DEFAULT.call);
+        if let Ok(reply) = asked.await {
+            return Ok(reply);
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+}
+
+/// A register keeps the highest beat, and says that it started again. One of a
+/// machine with no plan takes nothing.
+async fn register(
+    ctx: &SimContext,
+    machines: &Machines,
+    rpc: &RpcHandle<SimProviders>,
+    plan: &Plan,
+) -> SimulationResult<()> {
+    let (at, cell) = (socket(3), plan.cell().0);
+    let held = |reply: &BeatReply| {
+        let mut beats = reply.beats.iter();
+        beats.find(|beat| beat.session == 7).map(|beat| beat.number)
+    };
+    for other in [0, cell ^ 1] {
+        let reply = beat(ctx, rpc, at, other, 9).await?;
+        assert_eq!(reply.status(), Status::OtherCell);
+    }
+    let first = beat(ctx, rpc, at, cell, 5).await?;
+    assert_eq!((first.status(), held(&first)), (Status::Done, Some(5)));
+    let late = beat(ctx, rpc, at, cell, 4).await?;
+    assert_eq!((late.birth, held(&late)), (first.birth, Some(5)));
+    machines.start(ctx, at, FIRST).await?;
+    let again = loop {
+        // It reads its plan from the disk first.
+        let reply = beat(ctx, rpc, at, cell, 1).await?;
+        if reply.status() != Status::NotReady {
+            break reply;
+        }
+    };
+    assert_eq!((again.status(), held(&again)), (Status::Done, Some(1)));
+    assert_ne!(again.birth, first.birth);
+    let alone = Life {
+        dir: "alone",
+        others: false,
+        ..FIRST
+    };
+    machines.start(ctx, at, alone).await?;
+    let blank = beat(ctx, rpc, at, cell, 1).await?;
+    assert_eq!((blank.status(), blank.birth), (Status::NotReady, 0));
+    Ok(())
+}
+
 /// Sends the request to `$service.$call()` until the network carries it: a call
 /// for another cell gets [`Status::OtherCell`].
 macro_rules! refused {
@@ -1646,4 +1718,9 @@ fn a_machine_and_a_call_for_another_cell_are_refused() {
 #[test]
 fn a_machine_answers_nothing_from_an_old_state_when_its_read_fails() {
     run(Case::FailedRead);
+}
+
+#[test]
+fn a_register_says_that_it_started_again() {
+    run(Case::Register);
 }
