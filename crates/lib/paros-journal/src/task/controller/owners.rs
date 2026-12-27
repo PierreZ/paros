@@ -973,8 +973,12 @@ fn an_owner_whose_stop_meets_no_member_that_moved_on_tells_the_set_a_new_member_
     assert!(!serves(&world, 2), "2 missed it");
     world.down.extend([0, 1].map(MatchmakerId));
     world.boot(101, 1_000);
-    world.run(101, &first_set(), [1, 2, 3]);
+    // The feedback of 3 says nothing of a run toward another target.
     world.lose = |_, _| false;
+    world.run(101, &first_set(), [1, 2, 4]);
+    world.settle(0);
+    assert!(!serves(&world, 2), "no owner tells a set that it guessed");
+    world.run(101, &first_set(), [1, 2, 3]);
     world.settle(0);
     assert!(serves(&world, 2), "the owner tells 2 the set that 3 serves");
 }

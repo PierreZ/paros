@@ -369,9 +369,10 @@ impl<N: Network> Controller<'_, N> {
 
     /// Tells the chosen set to its members while a stop waits, once a member
     /// of the stopped set refused the stop because it serves that set, or
-    /// once a member that is new in the target reports that it serves it. A
-    /// new member gets no stop, so only its feedback tells: when each member
-    /// of the stopped set that moved on is lost, no refusal ever comes.
+    /// once the feedback of a member of the target says that it serves it. A
+    /// member that is new in the target gets no stop, so only its feedback
+    /// tells: when each member of the stopped set that moved on is lost, no
+    /// refusal ever comes.
     ///
     /// The owner that chose the set can be gone before its `Chosen` reached
     /// the other members. When too few frozen members of the stopped set are
@@ -433,7 +434,7 @@ impl<N: Network> Controller<'_, N> {
                 if by_feedback {
                     probe!(
                         reachable,
-                        "paros-journal: handover: a stop tells the set of a new member"
+                        "paros-journal: handover: a stop tells the set in a feedback"
                     );
                 } else {
                     probe!(
