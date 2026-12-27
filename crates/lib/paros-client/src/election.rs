@@ -43,7 +43,7 @@
 //!
 //! **The registers follow the losses.** The journal holds the set of registers whose
 //! majority counts. When just a majority of the set answers, the leader
-//! writes a smaller one, and it takes a register in again that is back for long. Such a
+//! writes a smaller one of those that answer it once more, and it takes a register in again that is back for long. Such a
 //! record also ends every session, so all who watch a session use one set for it.
 //! The price is a new term.
 //!
