@@ -22,7 +22,7 @@ use crate::program::DONE_UNDER_FAULTS;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 54] = [
+const ALWAYS: [&str; 62] = [
     "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
@@ -30,6 +30,14 @@ const ALWAYS: [&str; 54] = [
     "chain: a write with no answer was not there",
     "chain: range read",
     "chain: truncate",
+    "open: two appends at one time",
+    "open: an append with no answer settled",
+    "open: an append refused by a claim",
+    "open: an append after a release",
+    "open: released by another client",
+    "open: a claim ended by another client",
+    "open: range read",
+    "open: a client left and released nothing",
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -297,7 +305,11 @@ pub fn of(level: Level, machines: usize) -> Vec<&'static str> {
     let [under_faults, after] = with_a_member_down(machines);
     let mut must = [&ALWAYS[..], &[after]].concat();
     if level != Level::Calm {
-        must.extend([under_faults, "chain: write while the faults run"]);
+        must.extend([
+            under_faults,
+            "chain: write while the faults run",
+            "open: append while the faults run",
+        ]);
         must.push(TENANT_UNDER_FAULTS);
         must.push(OF_A_LIFE);
     }

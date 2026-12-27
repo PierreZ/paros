@@ -277,7 +277,8 @@ seven, so every group is a team. Copysets start to matter in a larger cell.
 
 `crates/sim/parosd-sim` draws them at random: it runs five machines (and one
 campaign each with four and with six), forms the
-cell, creates journals in it and writes to every journal under faults. It
+cell, creates journals in it and writes to every journal under faults. Some of its
+clients append beside each other, claim the journal and release it (rule 10). It
 covers the first three of this list, and `every_first_machine_is_replaced`,
 `create_right_after_a_takeover`, `machine_reads_an_old_state`,
 `machine_dies_before_its_manifest`, `machine_loses_its_disk`,

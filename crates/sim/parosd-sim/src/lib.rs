@@ -12,8 +12,10 @@
 //! - [`machine`]: the process of one machine.
 //! - [`program`]: the program that forms the cell and writes to it, and the
 //!   quiet tail.
-//! - `chain`: the clients of a created journal, which write one hash chain,
-//!   and its judge.
+//! - `chain`: the clients of a created journal, which write one hash chain, or
+//!   append beside each other and claim it at times (`chain/open.rs`), and its judge.
+//! - `calls`: the calls of each journal, as its machines see them, and the judges of
+//!   its writers.
 //! - `creator`: the part of the program that asks the controller, and the
 //!   judge of its answers.
 //! - [`reigns`]: what the machines did with the two journals of the cell, and
@@ -34,6 +36,7 @@
 //! - [`rot`]: ruins one store, where the fault engine allows it.
 //! - [`campaign`]: many seeds at one level.
 
+mod calls;
 pub mod campaign;
 mod chain;
 mod creator;
