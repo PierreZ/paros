@@ -33,7 +33,7 @@ paros-client, because a machine finds the controller as a client does.
 - `src/journal.rs` → `open`, for the reader, the controller and the election.
 - `src/tasks.rs` → one future for each task. `src/watch.rs` → `Watch`, the
   place where a simulation sees the ports of each task, the journals of the
-  cell and the steps of the controller.
+  cell, the registers of the election and the steps of the controller.
 - `src/metrics.rs` → the numbers. A label has a fixed set of values: no name of a
   tenant or a journal, no id. A `Caller` goes with its request to the place that
   answers, and its end records the call. What is taken (`hold`) is given back by a

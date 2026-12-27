@@ -26,7 +26,7 @@ fn at(seconds: u64) -> Duration {
     Duration::from_secs(seconds)
 }
 
-/// The term is held, and its last renewal left at `sent`.
+/// The term is held, and its lease runs from `sent`.
 fn held(sent: u64) -> Turn {
     Turn {
         held: true,
@@ -77,7 +77,7 @@ fn a_call_needs_the_term() {
 }
 
 #[test]
-fn a_refusal_waits_for_a_later_renewal() {
+fn a_refusal_waits_for_a_later_lease() {
     // R2, for a refused write and for a refused `lead`.
     let mut reign = serving(RULES);
     for (uuid, refused) in [(1, 2), (2, 4)] {
@@ -88,7 +88,7 @@ fn a_refusal_waits_for_a_later_renewal() {
         for old in [held(0), held(refused), lost(refused + 1)] {
             assert_eq!(reign.next(at(refused + 1), old, next), Step::Wait);
         }
-        // The renewal left after the refusal: the term is still this one. The
+        // The lease runs from after the refusal: the term is still this one. The
         // uuid is a new one.
         let turn = held(refused + 1);
         for bad in [LeaderUuid::UNSET, LeaderUuid(uuid)] {

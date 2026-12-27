@@ -19,14 +19,8 @@ fn fold(commands: impl IntoIterator<Item = Command>) -> (State, Vec<Outcome>) {
 fn join(candidate: u128) -> Command {
     Command::Join {
         candidate: CandidateId(candidate),
+        sent: 5,
         data: vec![7; usize::try_from(candidate).expect("a small number")],
-    }
-}
-
-fn renew(session: u64, number: u64) -> Command {
-    Command::Renew {
-        session: Session(Seq(session)),
-        number,
     }
 }
 
@@ -36,10 +30,21 @@ fn resign(session: u64) -> Command {
     }
 }
 
-fn expire(session: u64, last: u64) -> Command {
+fn expire(session: u64) -> Command {
     Command::Expire {
         session: Session(Seq(session)),
-        last: Seq(last),
+        by: CandidateId(9),
+    }
+}
+
+fn set(places: &[u32]) -> RegisterSet {
+    RegisterSet::new(places.iter().copied()).expect("a set has a place")
+}
+
+fn hand(session: u64, places: &[u32]) -> Command {
+    Command::Hand {
+        session: Session(Seq(session)),
+        set: set(places),
     }
 }
 
@@ -82,30 +87,18 @@ fn a_second_join_of_a_candidate_is_void() {
 }
 
 #[test]
-fn an_expire_ends_a_silent_session_only() {
-    let (state, outcomes) = fold([join(1), join(2), expire(0, 0)]);
-    assert_eq!(outcomes[2], Done);
+fn an_expire_ends_the_session_that_it_names() {
+    let (state, outcomes) = fold([join(1), join(2), expire(0)]);
+    assert_eq!(outcomes, [Done; 3]);
     assert_eq!(leads(&state), Some((2, 2)));
-    // The session wrote after the record that the other candidate saw.
-    let (state, outcomes) = fold([join(1), join(2), renew(0, 1), expire(0, 0)]);
-    assert_eq!(outcomes[3], Void);
-    assert_eq!(leads(&state), Some((0, 1)));
 }
 
 #[test]
 fn a_record_of_an_ended_session_does_nothing() {
-    let late = [renew(0, 9), resign(0), expire(0, 0)];
+    let late = [resign(0), expire(0)];
     let (state, outcomes) = fold([join(1), join(2), resign(0)].into_iter().chain(late));
-    assert_eq!(outcomes[3..], [Void; 3]);
+    assert_eq!(outcomes[3..], [Void; 2]);
     assert_eq!(leads(&state), Some((2, 2)));
-}
-
-#[test]
-fn a_renewal_that_lands_late_does_nothing() {
-    let (state, outcomes) = fold([join(1), renew(0, 2), renew(0, 1), renew(0, 2)]);
-    assert_eq!(outcomes, [Done, Done, Void, Void]);
-    let (_, row) = state.session_of(CandidateId(1)).expect("an open session");
-    assert_eq!((row.last, row.number), (Seq(1), 2));
 }
 
 #[test]
@@ -113,12 +106,36 @@ fn bytes_that_hold_no_state_are_refused() {
     let (state, _) = fold([join(1), join(2)]);
     let bytes = state.checkpoint();
     for end in 1..bytes.len() {
-        // A cut between two sessions is a state of one session.
+        // A cut after the registers is a state with no session, and one between two
+        // sessions a state of one.
         if let Some(cut) = State::restore(&bytes[..end]) {
-            assert_eq!(cut.sessions().count(), 1);
+            assert_eq!(cut.sessions().count(), usize::from(end > 8));
         }
     }
-    assert_eq!(State::restore(&bytes[..8]), None, "a term with no session");
-    let twice = [&bytes[..], &bytes[8..]].concat();
+    assert_eq!(State::restore(&bytes[..16]), None, "a term with no session");
+    let twice = [&bytes[..], &bytes[16..]].concat();
     assert_eq!(State::restore(&twice), None, "sessions out of order");
+}
+
+#[test]
+fn a_new_set_of_registers_ends_every_session() {
+    let (state, outcomes) = fold([join(1), join(2), hand(0, &[1, 2, 4])]);
+    assert_eq!(outcomes, [Done; 3]);
+    assert_eq!(state.sessions().count(), 0);
+    // `fold` also takes this state, with a set and no session, from a checkpoint.
+    assert_eq!(state.registers(), Some(&set(&[1, 2, 4])));
+    let late = [expire(0), expire(1), hand(0, &[0, 1, 2]), join(2), join(1)];
+    let before = [join(1), join(2), hand(0, &[1, 2, 4])];
+    let (state, outcomes) = fold(before.into_iter().chain(late));
+    assert_eq!(outcomes[3..], [Void, Void, Void, Done, Done]);
+    assert_eq!(state.registers(), Some(&set(&[1, 2, 4])));
+    assert_eq!(leads(&state), Some((6, 2)));
+}
+
+#[test]
+fn only_the_leader_names_the_registers() {
+    let (state, outcomes) = fold([join(1), join(2), hand(1, &[0, 1, 2])]);
+    assert_eq!(outcomes, [Done, Done, Void]);
+    assert_eq!(state.registers(), None);
+    assert_eq!(leads(&state), Some((0, 1)));
 }

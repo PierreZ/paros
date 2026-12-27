@@ -23,6 +23,10 @@ pub type Life = u64;
 /// Who leads: the number of the term, and the candidate.
 pub type Turn = (u64, Life);
 
+/// The name that the nemesis writes in its `Expire`: it is no candidate, and
+/// its clock runs fast.
+pub const NEMESIS: u128 = u128::MAX;
+
 /// What one record of the journal asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -33,13 +37,6 @@ pub enum Act {
         /// The life that it carries as its data.
         life: Life,
     },
-    /// The session is alive.
-    Renew {
-        /// The position of the join of the session.
-        session: u64,
-        /// The number of the renewal.
-        number: u64,
-    },
     /// The session ends by its own candidate.
     Resign {
         /// The position of the join of the session.
@@ -49,9 +46,15 @@ pub enum Act {
     Expire {
         /// The position of the join of the session.
         session: u64,
-        /// The position of the last record of the session that the writer
-        /// saw.
-        last: u64,
+        /// The random name of the writer, or [`NEMESIS`].
+        by: u128,
+    },
+    /// The leader puts new registers in force, and every session ends.
+    Hand {
+        /// The position of the join of the session of the leader.
+        session: u64,
+        /// The registers, one bit for each place.
+        set: u64,
     },
     /// A checkpoint starts, at position `covers` or later.
     Begin {
@@ -76,7 +79,9 @@ pub enum Event {
     Election {
         /// How many members run.
         count: usize,
-        /// How long a leader leads after its last renewal.
+        /// How many registers there are.
+        registers: usize,
+        /// How long a leader leads after its last beat that counted.
         lease: u64,
         /// How long a session is silent before it is ended.
         timeout: u64,
@@ -112,14 +117,6 @@ pub enum Event {
         /// The position after the last record that the candidate folded.
         position: u64,
     },
-    /// The nemesis, and no candidate, wrote an `Expire` with these fields: its
-    /// clock runs fast.
-    Forged {
-        /// The position of the join of the session.
-        session: u64,
-        /// The position of the last record of the session.
-        last: u64,
-    },
     /// The member asked who leads, and got an answer.
     Leader {
         /// The time.
@@ -133,15 +130,30 @@ pub enum Event {
         /// The position after the last record that the member folded.
         position: u64,
     },
-    /// The candidate of the member sent a renewal of its session.
-    Renews {
+    /// The candidate of the member sent a beat of its session to a register.
+    Beats {
         /// The time.
         at: u64,
         /// The member.
         member: MemberId,
+        /// The position of the join of the session.
+        session: u64,
+        /// The register.
+        register: usize,
         /// When a read of the member last got an answer: a read of its
         /// candidate or of its observer, to the end of the journal or not.
         read: Option<u64>,
+    },
+    /// The candidate got the answer of a register to a beat.
+    Answered {
+        /// The time.
+        at: u64,
+        /// The position of the join of the session.
+        session: u64,
+        /// The register.
+        register: usize,
+        /// When the beat was sent.
+        sent: u64,
     },
     /// The digest of the state of a member at a position.
     State {
@@ -160,6 +172,13 @@ pub enum Event {
         first: u64,
         /// Its next position.
         next: u64,
+    },
+    /// A register answers nothing from here on.
+    RegisterAway {
+        /// The register.
+        register: usize,
+        /// It never comes back.
+        is_gone: bool,
     },
     /// The process of the member started.
     Boot(MemberId),
@@ -197,6 +216,10 @@ struct Stream {
     /// The last first and next position of the journal that a read showed.
     journal: (u64, u64),
     next_life: Life,
+    /// The network runtimes that call the registers.
+    callers: u64,
+    /// The registers that answer nothing, and until when: `None` for good.
+    away: BTreeMap<usize, Option<u64>>,
     /// The highest term that an answer named.
     term: u64,
     /// How often a candidate won the turn.
@@ -364,6 +387,31 @@ impl Registry {
         let mut stream = self.lock();
         stream.next_life += 1;
         stream.next_life
+    }
+
+    /// Is `register` away now? One that is not gone for good comes back when the
+    /// attacks stop.
+    #[must_use]
+    pub fn is_away(&self, register: usize) -> bool {
+        let now = self.now();
+        let stream = self.lock();
+        let until = stream.away.get(&register);
+        until.is_some_and(|until| until.is_none_or(|until| now < until && !stream.calm))
+    }
+
+    /// Takes `register` away until a time, or for good.
+    pub fn takes(&self, register: usize, until: Option<u64>) {
+        self.lock().away.insert(register, until);
+        let is_gone = until.is_none();
+        self.record(Event::RegisterAway { register, is_gone });
+    }
+
+    /// A number for a network runtime that no other one of the run has.
+    #[must_use]
+    pub fn new_caller(&self) -> u64 {
+        let mut stream = self.lock();
+        stream.callers += 1;
+        stream.callers
     }
 
     /// Every event so far.
