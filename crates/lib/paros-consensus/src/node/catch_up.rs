@@ -1,4 +1,4 @@
-use super::{BTreeMap, Ballot, ColocatedNode, Command, Message, NodeId, Slot};
+use super::{BTreeMap, Ballot, ColocatedNode, Command, Message, NodeId, NodeRole, Slot};
 use crate::contract::write::WriteOp;
 use crate::journal::ClientId;
 use crate::replica::catch_up::Page;
@@ -248,6 +248,29 @@ impl ColocatedNode {
         );
     }
 
+    /// Whether this node, a leader, answered a push of the trim point `point`
+    /// with a request for the page that the push cannot bring
+    /// ([`CatchUp::push_falls_short`]). A leader never pulls for a beat, so a
+    /// push is its only retry when its request for the later pages, or the
+    /// answer, was lost.
+    ///
+    /// [`CatchUp::push_falls_short`]: crate::replica::catch_up::CatchUp::push_falls_short
+    fn asks_past_push(&mut self, from: NodeId, point: Slot, page: &TablePage) -> bool {
+        let rows = page.state.clients.len();
+        if self.role != NodeRole::Leader
+            || !(self.catch_up).push_falls_short(point, page.start, rows)
+        {
+            return false;
+        }
+        probe!(
+            reachable,
+            "catch-up: a push of taken pages asks for the page after them"
+        );
+        let request = self.catch_up_request(self.catch_up_need());
+        self.send(from, request);
+        true
+    }
+
     /// Jump below a peer's trim point (#186): the peer trimmed the prefix
     /// this node asked for, so everything below `point` is chosen and gone
     /// cluster-wide. Drop what this node still holds below it, move the
@@ -293,6 +316,9 @@ impl ColocatedNode {
                 let request = self.catch_up_request(need);
                 self.send(from, request);
             }
+            return;
+        }
+        if self.asks_past_push(from, point, &page) {
             return;
         }
         let state = match self.catch_up.take_page(

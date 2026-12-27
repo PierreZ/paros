@@ -635,6 +635,86 @@ fn a_node_leaves_a_trim_point_whose_only_peer_is_lost() {
     }
 }
 
+/// A leader that is behind never pulls: a peer that is ahead of its beat pushes
+/// from the first page of the client table. A table of more pages than one
+/// answer holds still crosses when the request for the rest is lost: the next
+/// push makes the leader ask again, once in one batch.
+#[test]
+fn a_push_asks_again_for_the_pages_that_it_cannot_bring() {
+    use crate::contract::limits::TABLE_ANSWER;
+    use crate::journal::state::{Executed, JournalState, Outcome};
+    use crate::journal::{ClientId, RequestId};
+    use crate::replica::catch_up::serve::pages_of_table;
+    let answer = TABLE_ANSWER as u64;
+    let mut table = JournalState::default();
+    for c in 1..=answer + 2 {
+        table.clients.insert(
+            ClientId(c),
+            Executed {
+                id: RequestId(c),
+                outcome: Outcome::Accepted {
+                    seq: Seq(c),
+                    count: 1,
+                },
+            },
+        );
+    }
+    let served = |from: Option<ClientId>| {
+        pages_of_table(table.clone(), from, 1)
+            .into_iter()
+            .map(|page| Message::TrimmedTo {
+                from: NodeId(0),
+                point: Slot(9),
+                state: page.state,
+                start: page.start,
+                next: page.next,
+            })
+    };
+    let asked = |n: &mut ColocatedNode| -> Vec<Option<ClientId>> {
+        let sent = drain(n).into_iter();
+        sent.filter_map(|(to, message)| match message {
+            Message::CatchUpRequest { table_from, .. } => {
+                assert_eq!(to, NodeId(0), "it asks the peer that pushes");
+                Some(table_from)
+            }
+            _ => None,
+        })
+        .collect()
+    };
+    let after = Some(ClientId(answer + 1));
+    let mut nodes = cluster::<3>();
+    make_leader(&mut nodes, 1);
+    let [_, mut n, mut follower] = nodes;
+    let _ = follower.catch_up_request(Slot(0));
+    let _ = (drain(&mut n), drain(&mut follower));
+
+    // The campaign asked every peer. A push that comes inside the answer
+    // brings the pages that are missing, and the end asks for the rest.
+    served(None).take(3).for_each(|page| n.step(page));
+    served(None).take(1).for_each(|page| n.step(page));
+    assert_eq!(asked(&mut n), [], "the push brings the next page");
+    served(None).skip(3).for_each(|page| n.step(page));
+    assert_eq!(asked(&mut n), [after], "the answer ended");
+
+    // That request is lost. Each batch with a push asks one time again.
+    for _ in 0..2 {
+        served(None)
+            .chain(served(None))
+            .for_each(|page| n.step(page));
+        assert_eq!(asked(&mut n), [after], "a push is the retry");
+        assert_eq!(n.hard_state().chosen_index, None);
+    }
+    served(after).for_each(|page| n.step(page));
+    assert_eq!(n.hard_state().chosen_index, Some(Slot(8)));
+    assert_eq!(n.replica().journal().clients, table.clients);
+
+    // A follower pulls at the next beat, so a copy of a page asks nothing.
+    served(None).for_each(|page| follower.step(page));
+    assert_eq!(asked(&mut follower), [after]);
+    served(None).for_each(|page| follower.step(page));
+    assert_eq!(asked(&mut follower), []);
+}
+
 /// A trim point whose page holds more than `TABLE_PAGE` rows comes from no
 /// correct peer: the node ignores it whole.
 #[test]

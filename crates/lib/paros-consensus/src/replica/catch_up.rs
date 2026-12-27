@@ -282,6 +282,23 @@ impl CatchUp {
         self.table.as_ref().and_then(|pages| pages.next)
     }
 
+    /// Whether a page of `rows` rows of the trim point `point`, which starts at
+    /// `start`, begins a push that ends before the page that this learner waits
+    /// for. A push always starts at the first page, so it cannot bring that page
+    /// however often it comes: the learner asks for it. Not twice in one batch.
+    pub(crate) fn push_falls_short(
+        &self,
+        point: Slot,
+        start: Option<ClientId>,
+        rows: usize,
+    ) -> bool {
+        !self.asked_in_batch
+            && start.is_none()
+            && self.table.as_ref().is_some_and(|pages| {
+                pages.point == point && pages.next.is_some() && pages.taken >= answer_pages(rows)
+            })
+    }
+
     /// A page of the client table of the trim point `point`: `state` holds
     /// the rows from `start` on, and `next` is the first client of the next
     /// page.
