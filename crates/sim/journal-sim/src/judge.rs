@@ -243,7 +243,12 @@ pub(crate) struct Leaders {
     /// Each call that named a value as `new`, with `new` not its `old`: its
     /// `new`, its `old` and how many of its sends may have applied.
     sends: BTreeMap<CallId, (Lead, Lead, usize)>,
-    /// For each value: how many leads it may have had, from [`Self::sends`].
+    /// For each value: the calls of [`Self::sends`] that name it as `old`.
+    ends: BTreeMap<Lead, BTreeSet<CallId>>,
+    /// The most sends that one call ever had.
+    most_sends: usize,
+    /// For each value: how many leads it may have had, from [`Self::sends`]
+    /// ([`Self::grow`]).
     leads: BTreeMap<Lead, usize>,
     /// For each pair (`new`, `old`): the calls answered `Leader`, and
     /// whether a view proved that one of the calls applied.
@@ -270,8 +275,7 @@ impl Leaders {
                 ..
             } if new != old => {
                 self.olds.entry(*new).or_default().insert(*old);
-                self.sends.entry(*call).or_insert((*new, *old, 0)).2 += 1;
-                self.count_leads();
+                self.send(*call, *new, *old);
             }
             Event::Answer { call, answer, .. } => {
                 if let Some((Operation::SetLeader { new, old }, _)) = calls.get(*call)
@@ -286,11 +290,7 @@ impl Leaders {
                         }
                         Answer::Unknown => self.named.extend(*new),
                         Answer::LeaderRefused(_) => {
-                            // This send started no lead.
-                            if let Some((_, _, sends)) = self.sends.get_mut(call) {
-                                *sends = sends.saturating_sub(1);
-                            }
-                            self.count_leads();
+                            self.refuse(*call);
                         }
                         _ => {}
                     }
@@ -310,25 +310,69 @@ impl Leaders {
         }
     }
 
-    /// How many leads each value may have had: the least solution of "the
-    /// leads of `new` are the sum, over the calls that name it, of the
-    /// lesser of the sends of the call and the leads of its `old`", and one
-    /// more for `None`, which leads a fresh journal. The real leads, built
-    /// up in the order of the stream, never pass it.
-    fn count_leads(&mut self) {
-        let mut leads: BTreeMap<Lead, usize> = BTreeMap::new();
-        loop {
-            let mut next = BTreeMap::from([(None, 1)]);
-            for (new, old, sends) in self.sends.values() {
-                let of_old = leads.get(old).copied().unwrap_or(0);
-                *next.entry(*new).or_default() += (*sends).min(of_old);
-            }
-            if next == leads {
-                break;
-            }
-            leads = next;
+    /// How many leads `lead` may have had.
+    fn leads_of(&self, lead: Lead) -> usize {
+        // Nobody leads a fresh journal, so `None` had one lead at the start.
+        let at_start = usize::from(lead.is_none());
+        self.leads.get(&lead).copied().unwrap_or(at_start)
+    }
+
+    /// One more send of `call`, which may start one more lead of `new`.
+    fn send(&mut self, call: CallId, new: Lead, old: Lead) {
+        let (_, _, sends) = self.sends.entry(call).or_insert((new, old, 0));
+        *sends += 1;
+        let sends = *sends;
+        self.most_sends = self.most_sends.max(sends);
+        self.ends.entry(old).or_default().insert(call);
+        if sends <= self.leads_of(old) {
+            self.grow(new, 1);
         }
-        self.leads = leads;
+    }
+
+    /// A send of `call` was refused, so it started no lead.
+    fn refuse(&mut self, call: CallId) {
+        let Some((_, old, sends)) = self.sends.get_mut(&call) else {
+            return;
+        };
+        let (old, before) = (*old, *sends);
+        *sends = before.saturating_sub(1);
+        // A send above the leads of `old` counted for none.
+        if (1..=self.leads_of(old)).contains(&before) {
+            // Two values that led in turn count for each other, so fewer
+            // leads are counted again from the start.
+            self.leads = BTreeMap::from([(None, 0)]);
+            self.grow(None, 1);
+        }
+    }
+
+    /// `lead` may have had `more` leads than [`Self::leads`] says, and so may
+    /// each value that a call put in its place.
+    ///
+    /// The leads are the least solution of "the leads of `new` are the sum,
+    /// over the calls that name it, of the lesser of the sends of the call
+    /// and the leads of its `old`", and one more for `None`, which leads a
+    /// fresh journal. The real leads, built up in the order of the stream,
+    /// never pass it. A new send only makes the solution larger, so the count
+    /// goes on from the last one, and looks only at what changed: a journal
+    /// can see thousands of calls, each with a value of its own.
+    fn grow(&mut self, lead: Lead, more: usize) {
+        let mut grown = vec![(lead, more)];
+        while let Some((lead, more)) = grown.pop() {
+            let before = self.leads_of(lead);
+            let after = before + more;
+            self.leads.insert(lead, after);
+            if before >= self.most_sends {
+                continue;
+            }
+            for call in self.ends.get(&lead).into_iter().flatten() {
+                if let Some((new, _, sends)) = self.sends.get(call) {
+                    let started = after.min(*sends) - before.min(*sends);
+                    if started > 0 {
+                        grown.push((*new, started));
+                    }
+                }
+            }
+        }
     }
 
     /// Notes, at the event `at`, every lead of `old` that the stream now
@@ -357,5 +401,101 @@ impl Leaders {
     /// view, name it?
     pub(crate) fn named(&self, leader: LeaderUuid) -> bool {
         self.named.contains(&leader)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The definition of the leads in [`Leaders::grow`], read as it stands:
+    /// apply it to every call again and again, until nothing changes.
+    fn least_solution(leaders: &Leaders) -> BTreeMap<Lead, usize> {
+        let mut leads: BTreeMap<Lead, usize> = BTreeMap::new();
+        loop {
+            let mut next = BTreeMap::from([(None, 1)]);
+            for (new, old, sends) in leaders.sends.values() {
+                let of_old = leads.get(old).copied().unwrap_or(0);
+                *next.entry(*new).or_default() += (*sends).min(of_old);
+            }
+            if next == leads {
+                return leads;
+            }
+            leads = next;
+        }
+    }
+
+    /// The numbers of a small generator (`SplitMix64`), so that a failure
+    /// comes again.
+    fn numbers(seed: u64) -> impl FnMut(u64) -> u64 {
+        let mut state = seed;
+        move |below| {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let z = (state ^ (state >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            (z ^ (z >> 31)) % below
+        }
+    }
+
+    #[test]
+    fn the_leads_are_the_least_solution_after_each_send_and_each_refusal() {
+        let mut circles = 0;
+        for seed in 0..400 {
+            let mut below = numbers(seed);
+            let values = 2 + below(5);
+            let value = |below: &mut dyn FnMut(u64) -> u64| {
+                below(values)
+                    .checked_sub(1)
+                    .map(|uuid| LeaderUuid(uuid.into()))
+            };
+            let mut leaders = Leaders::default();
+            let mut calls: Vec<(CallId, Lead, Lead)> = Vec::new();
+            for id in 0..60 {
+                let again = !calls.is_empty() && below(3) == 0;
+                if again && below(2) == 0 {
+                    let at = usize::try_from(below(calls.len() as u64)).expect("small");
+                    leaders.refuse(calls[at].0);
+                } else if again {
+                    let at = usize::try_from(below(calls.len() as u64)).expect("small");
+                    let (call, new, old) = calls[at];
+                    leaders.send(call, new, old);
+                } else {
+                    let (new, old) = (value(&mut below), value(&mut below));
+                    if new == old {
+                        continue;
+                    }
+                    let call = CallId(id);
+                    calls.push((call, new, old));
+                    leaders.send(call, new, old);
+                }
+                let least = least_solution(&leaders);
+                for lead in std::iter::once(None)
+                    .chain((0..values).map(|uuid| Some(LeaderUuid(uuid.into()))))
+                {
+                    let expected = least.get(&lead).copied().unwrap_or(0);
+                    assert_eq!(
+                        leaders.leads_of(lead),
+                        expected,
+                        "seed {seed}, call {id}: {lead:?}"
+                    );
+                    circles += usize::from(expected > 3);
+                }
+            }
+        }
+        assert!(circles > 100, "too few values led again: {circles}");
+    }
+
+    /// A journal whose leader changes thousands of times, with a refused call
+    /// beside each change: the judges read it at the end of a seed.
+    #[test]
+    fn a_long_chain_of_leaders_is_counted_in_time() {
+        let mut leaders = Leaders::default();
+        let uuid = |at: u64| at.checked_sub(1).map(|at| LeaderUuid(at.into()));
+        for at in 0..2_000 {
+            leaders.send(CallId(2 * at), uuid(at + 1), uuid(at));
+            leaders.send(CallId(2 * at + 1), uuid(at + 1), uuid(at));
+            leaders.refuse(CallId(2 * at + 1));
+        }
+        assert!((0..=2_000).all(|at| leaders.leads_of(uuid(at)) == 1));
     }
 }

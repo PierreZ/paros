@@ -16,6 +16,9 @@
 //! [`Campaign::replay`], and a campaign never runs it again. The CI of a
 //! pull request runs the pull request merged with `main`: a red seed of it
 //! replays on that merge.
+//!
+//! The campaign also names each seed when it starts and when it ends, and a
+//! seed that never ends turns it red ([`crate::watch`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -25,6 +28,7 @@ use moonpool_sim::{SimulationBuilder, Workload};
 
 use crate::level::Level;
 use crate::system::System;
+use crate::watch::{FAR_LIMIT, Seat, Watch};
 use crate::workload::{JournalWorkload, RUN_FOR, Tally, waves};
 
 /// The run of many seeds of one system at one level.
@@ -40,6 +44,8 @@ pub struct Campaign {
     in_waves: bool,
     /// The workload is one of [`Campaign::workload`].
     custom: bool,
+    /// The limit of one seed on the wall clock ([`Campaign::far_limit`]).
+    far_limit: Duration,
 }
 
 /// What makes the workload of a seed: the system, the level, and the tally
@@ -63,6 +69,7 @@ impl Campaign {
             }),
             in_waves: false,
             custom: false,
+            far_limit: FAR_LIMIT,
         }
     }
 
@@ -113,6 +120,15 @@ impl Campaign {
         self
     }
 
+    /// Ends the program, with the red line of the seed, when a seed runs for
+    /// longer than `limit` ([`crate::watch`]). [`FAR_LIMIT`] by default. Only
+    /// the control of the watch needs another one.
+    #[must_use]
+    pub fn far_limit(mut self, limit: Duration) -> Self {
+        self.far_limit = limit;
+        self
+    }
+
     /// Runs `seeds` seeds. The runner draws them.
     #[must_use]
     pub fn seeds(mut self, seeds: usize) -> Self {
@@ -150,12 +166,12 @@ impl Campaign {
     #[must_use]
     pub fn run(self) -> Report {
         let tally = Tally::default();
-        let runs: Vec<Part> = match self.replay {
-            Some(_) => vec![self.run_part(1, 0, tally.clone())],
-            None => spread(self.seeds, |seeds, base| {
-                self.run_part(seeds, base, tally.clone())
-            }),
-        };
+        let watch = Watch::new(self.level, self.far_limit);
+        let run_part = |seeds, base| self.run_part(seeds, base, tally.clone(), &watch.seat());
+        let runs: Vec<Part> = watch.over(|| match self.replay {
+            Some(_) => vec![run_part(1, 0)],
+            None => spread(self.seeds, run_part),
+        });
         let mut report = Report {
             system: self.system.name(),
             level: self.level,
@@ -177,15 +193,18 @@ impl Campaign {
 
     /// Runs `seeds` seeds drawn from `base` in one simulation (the replayed
     /// seed alone when [`Campaign::replay`] names one), counting the answers
-    /// in `tally`.
-    fn run_part(&self, seeds: usize, base: u64, tally: Tally) -> Part {
+    /// in `tally`. The watch sees each seed at `seat`.
+    fn run_part(&self, seeds: usize, base: u64, tally: Tally, seat: &Seat) -> Part {
         let system = Arc::clone(&self.system);
         let level = self.level;
         let workload = Arc::clone(&self.workload);
         let builder = self.system.processes(SimulationBuilder::new());
         let builder = level
             .apply(self.system.as_ref(), builder)
-            .workload_factory(move || workload(Arc::clone(&system), level, tally.clone()))
+            .workload_factory({
+                let seat = seat.clone();
+                move || seat.starts(workload(Arc::clone(&system), level, tally.clone()))
+            })
             .swarm_operations();
         let builder = if self.in_waves {
             builder
@@ -206,6 +225,7 @@ impl Campaign {
             None => builder.base_seed(base).set_iterations(seeds),
         };
         let report = builder.run().expect("the simulation is configured");
+        seat.ends();
         let red = report
             .seeds_failing
             .iter()

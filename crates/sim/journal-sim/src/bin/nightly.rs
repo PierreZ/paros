@@ -22,6 +22,8 @@
 //! - `nightly old-base <level> <seeds> <hits>`: as `run`, for the strike that
 //!   needs some hundred seeds of its own ([`Aim::OldBase`]).
 //!   `nightly replay-old-base <level> <seed>` replays one.
+//! - `nightly replay-waves <level> <seed>`: replays a seed of a campaign in
+//!   waves ([`Campaign::waves`]).
 //! - `nightly judge <hits>...`: reads the hits of every run of the night,
 //!   and fails when an entry of the must-reach list held on no seed of any
 //!   run ([`must_reach::unreached`]).
@@ -57,6 +59,9 @@ fn main() -> ExitCode {
         ["replay-old-base", level, seed] => {
             replay(level, seed, |level| Campaign::new(old_base(), level))
         }
+        ["replay-waves", level, seed] => replay(level, seed, |level| {
+            Campaign::new(ParosJournal::default(), level).waves()
+        }),
         ["replay-two", level, seed] => {
             replay(level, seed, |level| ParosJournals::two().campaign(level))
         }
@@ -67,7 +72,8 @@ fn main() -> ExitCode {
                  | nightly two <level> <seeds> | nightly replay-two <level> <seed> \
                  | nightly replay-learners <level> <seed> \
                  | nightly old-base <level> <seeds> <hits> \
-                 | nightly replay-old-base <level> <seed>"
+                 | nightly replay-old-base <level> <seed> \
+                 | nightly replay-waves <level> <seed>"
             );
             ExitCode::FAILURE
         }
