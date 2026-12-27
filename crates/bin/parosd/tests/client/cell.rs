@@ -28,7 +28,7 @@ use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
 use paros_control::cell::{Cell, Command, Description, MachineId, Step, Task, View};
 use paros_journal::ports::{Network, Storage};
 use paros_journal_moonpool::storage::NodeImage;
-use paros_metrics::NoMetrics;
+use paros_metrics::{Definition, MemoryMetrics};
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 use paros_replicated_state_machine::{StateMachine, record::Record};
 use parosctl::terminal::Terminal;
@@ -96,6 +96,8 @@ pub struct Faults {
     pub candidate_waits: bool,
     /// The machine of each step that asked for the control journal, in order.
     pub led: Vec<String>,
+    /// The numbers of each machine.
+    metrics: BTreeMap<String, Arc<MemoryMetrics>>,
 }
 
 /// What a record of the control journal creates.
@@ -116,6 +118,20 @@ impl Machines {
     /// Whether a cut that a test asked for is still in force.
     pub fn is_cut(&self) -> bool {
         !self.lock().cuts.is_empty()
+    }
+
+    /// The machines that say more than zero for `metric`.
+    pub fn say(&self, metric: &Definition) -> Vec<String> {
+        let faults = self.lock();
+        let machines = faults.metrics.iter();
+        let machines = machines.filter(|(_, numbers)| numbers.total(metric) != 0);
+        machines.map(|(me, _)| me.clone()).collect()
+    }
+
+    /// The numbers of the machine `me`.
+    fn numbers_of(&self, me: &str) -> Arc<MemoryMetrics> {
+        let mut faults = self.lock();
+        Arc::clone(faults.metrics.entry(me.to_owned()).or_default())
     }
 
     /// Waits until `holds`.
@@ -210,6 +226,7 @@ impl Process for Machine {
             time: ctx.time().clone(),
             machines: &self.0,
             me,
+            metrics: self.0.numbers_of(me),
         };
         let lives = async {
             loop {
@@ -236,6 +253,7 @@ struct Watched<'a> {
     time: SimTimeProvider,
     machines: &'a Machines,
     me: &'a str,
+    metrics: Arc<MemoryMetrics>,
 }
 
 impl<'a> Watch for Watched<'a> {
@@ -259,10 +277,10 @@ impl<'a> Watch for Watched<'a> {
 
     type Journal<J: Journal> = Watching<'a, J>;
 
-    type Metrics = NoMetrics;
+    type Metrics = MemoryMetrics;
 
-    fn metrics(&self) -> &NoMetrics {
-        &NoMetrics
+    fn metrics(&self) -> &MemoryMetrics {
+        &self.metrics
     }
 
     fn opened(&self, _: MachineId, _: Found) {}
