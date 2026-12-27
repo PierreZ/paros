@@ -32,6 +32,7 @@ use journal_sim::under_test::held::Late;
 use journal_sim::under_test::journals::ParosJournals;
 use journal_sim::under_test::lossy::Loss;
 use journal_sim::under_test::planted::Break;
+use journal_sim::under_test::slow_watermarks::Watermarks;
 use journal_sim::under_test::writers::WriterBreak;
 use journal_sim::under_test::{Aim, ParosJournal};
 use journal_sim::workload::JournalWorkload;
@@ -595,6 +596,67 @@ fn a_store_that_gives_old_records_back_with_other_bytes_turns_red() {
         assert!(
             red.cause.contains("judge chain:"),
             "red without the judge of the chain, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
+/// The seeds of a journal on hard disks: each one takes about half a minute of
+/// one core.
+const HARD_DISK_SEEDS: usize = 12;
+
+/// Disks of 100 operations each second, and no old record in memory: readers
+/// read the journal while a program writes one block after the other
+/// (#2311 (reads on slow disks)).
+#[test]
+fn readers_beside_a_writer_get_their_pages_from_hard_disks() {
+    let report = Campaign::new(ParosJournal::default().on_hard_disks(), Level::Top)
+        .seeds(HARD_DISK_SEEDS)
+        .run();
+    assert!(report.is_green(), "{}\n{report:#?}", report.red_lines());
+    let mark = "journal-sim: a reader reads the journal while a program writes";
+    assert!(report.reached(mark), "no seed reached {mark:?}");
+}
+
+/// The planted break of a store that reads each old record with a disk call of
+/// its own: a page takes longer than its reader waits.
+#[test]
+fn a_page_read_one_record_at_a_time_turns_red() {
+    let red = red_until(
+        ParosJournal::losing(Loss::OneByOne).on_hard_disks(),
+        Level::Top,
+        (LOSS_SEEDS, 4),
+        "judge answered: ",
+    );
+    let unanswered = |red: &RedSeed| red.cause.contains("judge answered: ");
+    assert!(
+        red.iter().any(unanswered),
+        "every read got its page: {red:#?}"
+    );
+}
+
+/// Every acceptor answers a reader after the read window: the reads still end in
+/// their call.
+#[test]
+fn watermarks_that_come_after_the_read_window_serve_the_reads() {
+    let journal = ParosJournal::with_watermarks(Watermarks::Slow);
+    let report = Campaign::new(journal, Level::Calm).seeds(BATCH).run();
+    assert!(report.is_green(), "{}\n{report:#?}", report.red_lines());
+}
+
+/// The planted break of a handle that forgets its question after the read
+/// window: no read of the quiet tail gets a page, so every seed is red.
+#[test]
+fn a_handle_that_forgets_a_late_watermark_turns_red() {
+    let seeds = 2;
+    let journal = ParosJournal::with_watermarks(Watermarks::Forgotten);
+    let red = Campaign::new(journal, Level::Calm).seeds(seeds).run().red;
+    assert_eq!(red.len(), seeds, "a read got its page: {red:#?}");
+    for red in &red {
+        assert!(
+            red.cause.contains("judge answered: "),
+            "red without the judge of prompt answers, seed {}: {}",
             red.seed,
             red.cause
         );

@@ -5,7 +5,7 @@
 # A path that needs several rare faults in one seed shows up once in
 # thousands of seeds: the 20 to 150 seeds of each campaign in the
 # `journal-sim` jobs of campaigns.yml see it only by luck. The runner draws new
-# seeds each night. Five jobs run each level, and one more runs rot (`part`); a run spreads its seeds
+# seeds each night. Five jobs run each level, one more runs rot and one more top (`part`); a run spreads its seeds
 # over the four cores of the runner (`Campaign::run`). A job fails on a red or
 # stalled seed: its log line names the level and the seed, to replay with
 # `Campaign::replay`. The last job fails on an entry of the must-reach list of
@@ -25,6 +25,8 @@
 # `replicated-state-machine-sim` (100 seeds with one writer, 100 with many) and
 # the candidates of `election-sim` (100 seeds). The part `old-base` exists at rot
 # only: 600 seeds of journal-sim with one aimed strike (`under_test/base_again.rs`).
+# The part `hard-disks` exists at top only: 60 seeds of journal-sim on disks of 100
+# operations each second, about half a minute of one core for each.
 #
 # A run that is cut gives no verdict. The runs have 40 minutes of the 55 of a
 # job; the setup and the upload have the rest. At messages, the slowest level,
@@ -89,6 +91,8 @@ jobs:
         include:
           - level: rot
             part: old-base
+          - level: top
+            part: hard-disks
     name: level (${{ matrix.level }}, ${{ matrix.part }})
     steps:
       - uses: actions/checkout@v7
@@ -171,6 +175,10 @@ jobs:
             # seed in sixty gets there, so half of the seeds of a level.
             record -old-base target/campaigns/nightly old-base "$LEVEL" "$((SEEDS / 2))" "target/nightly/$LEVEL-old-base.hits"
             ;;
+          hard-disks)
+            # A program writes and three readers read old records on slow disks.
+            record -hard-disks target/campaigns/nightly hard-disks "$LEVEL" "$((SEEDS / 20))" "target/nightly/$LEVEL-hard-disks.hits"
+            ;;
           *)
             echo "no runs for the part $PART"
             status=1
@@ -231,6 +239,10 @@ jobs:
           done
           if [ ! -f target/nightly/rot-old-base.hits.done ]; then
             echo "MISSING hits of the old base: the run did not finish"
+            status=1
+          fi
+          if [ ! -f target/nightly/top-hard-disks.hits.done ]; then
+            echo "MISSING hits of the hard disks: the run did not finish"
             status=1
           fi
           target/campaigns/nightly judge --sum target/nightly/journal.sum target/nightly/*.hits || status=1

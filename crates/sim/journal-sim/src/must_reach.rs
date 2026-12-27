@@ -500,6 +500,10 @@ pub const MUST_REACH: &[Must] = &[
         "a reader asks for records that left the memory of its learner",
     ),
     mark(
+        "journal-sim: a reader reads the journal while a program writes",
+        "the quiet tail reads old records from hard disks beside steady small writes",
+    ),
+    mark(
         "window: a fold waits for an old record",
         "a client writes again at an old position, and the verdict needs the record that is there",
     ),

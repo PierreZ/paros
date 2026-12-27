@@ -397,6 +397,41 @@ fn a_round_with_no_quorum_asks_the_replica_for_a_newer_basis() {
     assert_eq!(reader.basis().map(|b| b.since), Some(ballot(2)));
 }
 
+/// An acceptor on a slow disk answers after `READ_TTL_TICKS`. A reader whose
+/// window is longer takes the answer, and asked for a newer basis meanwhile.
+#[test]
+fn a_reader_with_a_longer_window_takes_a_late_answer() {
+    let late = READ_TTL_TICKS + 5;
+    for (window, taken) in [(READ_TTL_TICKS, false), (3 * READ_TTL_TICKS, true)] {
+        let mut reader = Reader::new(ME, 1).with_window(window);
+        reader.learn_basis(ReadBasis::new(majority(), ballot(1), None));
+        let _ = reader.read(1, REPLICA, None);
+        for _ in 0..late {
+            reader.tick();
+        }
+        assert_eq!(
+            reads(&reader.take_messages()),
+            [(REPLICA, vec![], ReadAt::Basis)]
+        );
+        reader.step(ack(1, 0, Some(Slot(7)), Some(ballot(1))));
+        reader.step(ack(2, 0, Some(Slot(6)), Some(ballot(1))));
+        let at = ReadAt::Linearizable {
+            index: Some(Slot(7)),
+            since: ballot(1),
+        };
+        let expected: &[_] = if taken {
+            &[(REPLICA, vec![1], at)]
+        } else {
+            &[]
+        };
+        assert_eq!(reads(&reader.take_messages()), expected);
+        for _ in late..=window {
+            reader.tick();
+        }
+        assert!(reader.rounds().is_empty(), "no round outlives its window");
+    }
+}
+
 /// A reader batch never passes the bound of one `Read`.
 #[test]
 #[should_panic(expected = "a read batch fits one Read")]

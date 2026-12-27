@@ -405,6 +405,15 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
         .collect()
     }
 
+    /// The rounds that no quorum answered for `period` ticks at `now`, and for
+    /// each `period` ticks after that: each one once. `now` is past the tick
+    /// that opened each round.
+    pub(crate) fn overdue(&self, now: u64, period: u64) -> Vec<u64> {
+        let age = |read: &QuorumRead<Id>| now.saturating_sub(read.created_tick);
+        let overdue = |read: &&QuorumRead<Id>| age(read) % period == 0;
+        self.reads.iter().filter(overdue).map(|r| r.ctx).collect()
+    }
+
     /// Whether a round is open at the token `ctx`.
     #[must_use]
     pub(crate) fn is_open(&self, ctx: u64) -> bool {

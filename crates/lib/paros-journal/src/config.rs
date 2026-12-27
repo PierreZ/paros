@@ -50,6 +50,7 @@ pub use address_book::{AddressBook, address_of, endpoint_of};
 pub use places::{Place, Places};
 
 use paros_consensus::Config;
+use paros_consensus::contract::limits::READ_TTL_TICKS;
 use paros_consensus::journal::{ClientAddress, JournalId, Op, Request};
 use paros_consensus::matchmaker::MatchmakerConfig;
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, QuorumSystem, ShapeError};
@@ -434,6 +435,13 @@ impl Tunables {
 }
 
 impl Tunables {
+    /// The ticks that a handle keeps a read open: as long as its call lasts, and
+    /// no less than the read window of a node.
+    pub(crate) fn reader_window(&self) -> u64 {
+        let ticks = self.call_timeout.as_nanos().div_ceil(self.tick.as_nanos());
+        u64::try_from(ticks).unwrap_or(u64::MAX).max(READ_TTL_TICKS)
+    }
+
     /// The node ticks with no ask for feedback after which a node tells
     /// each controller where it is
     /// ([`Feedback::Announce`](crate::wire::Feedback::Announce)): two beats

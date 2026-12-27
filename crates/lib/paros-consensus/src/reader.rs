@@ -53,8 +53,13 @@
 //! least the highest index its client saw, and an **eventual** read for
 //! nothing (§3.6). Neither asks an acceptor.
 //!
-//! A read that does not complete expires after `READ_TTL_TICKS` of the
-//! reader's ticks, silently: the driver owns the client's timeout.
+//! A read that does not complete expires after the window of the reader,
+//! silently: the driver owns the client's timeout. The window is
+//! `READ_TTL_TICKS` of the reader's ticks, or longer when the calls of the driver
+//! last longer ([`Reader::with_window`]): an acceptor on a slow disk answers late,
+//! and its answer is as good as an early one, because it named its watermark
+//! after the read began. A round with no quorum of answers asks the replica for
+//! its basis after `READ_TTL_TICKS`, whatever the window is.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -103,6 +108,8 @@ pub struct Reader {
     me: ReaderId,
     /// A lane flushes once it holds this many reads. At least 1.
     flush_reads: usize,
+    /// The ticks after which a read expires. At least `READ_TTL_TICKS`.
+    window: u64,
     /// The basis the reader reads on.
     basis: Option<ReadBasis<NodeId>>,
     /// The acceptors whose rows a read goes past: the ones that named a ballot
@@ -147,6 +154,7 @@ impl Reader {
         Self {
             me,
             flush_reads,
+            window: READ_TTL_TICKS,
             basis: None,
             avoided: Avoided::default(),
             answered: BTreeMap::new(),
@@ -161,6 +169,19 @@ impl Reader {
             outbox: Vec::new(),
             counters: ReaderCounters::default(),
         }
+    }
+
+    /// The reader, with a window of `ticks` ticks: how long a call of the driver
+    /// waits for its read.
+    ///
+    /// # Panics
+    ///
+    /// If `ticks` is below `READ_TTL_TICKS`.
+    #[must_use]
+    pub fn with_window(mut self, ticks: u64) -> Self {
+        assert!(ticks >= READ_TTL_TICKS, "a read lasts one window at least");
+        self.window = ticks;
+        self
     }
 
     /// The reader's name.
@@ -342,19 +363,22 @@ impl Reader {
         self.note_silent(now);
         let before = self.queued.len();
         self.queued
-            .retain(|q| now.saturating_sub(q.created_tick) <= READ_TTL_TICKS);
+            .retain(|q| now.saturating_sub(q.created_tick) <= self.window);
         let mut expired = (before - self.queued.len()) as u64;
         self.born
-            .retain(|_, (_, created_tick)| now.saturating_sub(*created_tick) <= READ_TTL_TICKS);
+            .retain(|_, (_, created_tick)| now.saturating_sub(*created_tick) <= self.window);
+        // No quorum of the basis answered in time. Its members may be gone for
+        // good, and then no answer ever names a newer configuration: the
+        // replica is asked for one. The basis stays meanwhile, since a won
+        // basis is always safe to read on.
+        for round in self.tally.overdue(now, READ_TTL_TICKS + 1) {
+            let lane = self.rounds.get(&round).expect("a round has reads").lane;
+            self.ask_basis(lane.0);
+        }
         // A round expires with its oldest read; a younger read in it queues
         // again on its own window.
-        for round in self.tally.expire(now, READ_TTL_TICKS) {
+        for round in self.tally.expire(now, self.window) {
             let Round { lane, ctxs } = self.rounds.remove(&round).expect("a tally round has reads");
-            // No quorum of the basis answered in time. Its members may be
-            // gone for good, and then no answer ever names a newer
-            // configuration: the replica is asked for one. The basis stays
-            // meanwhile, since a won basis is always safe to read on.
-            self.ask_basis(lane.0);
             for ctx in ctxs {
                 if let Some(&(_, created_tick)) = self.born.get(&ctx) {
                     self.queued.push(Queued {

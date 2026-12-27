@@ -12,6 +12,10 @@
 //! back with other bytes. The judge of the chain must turn red, because a
 //! reader gets them.
 //!
+//! [`Loss::OneByOne`] gives every record back whole, one disk call after the
+//! other. On a hard disk a page of old records then comes after its reader is
+//! gone, and the quiet tail must turn red, because a read gets no answer.
+//!
 //! Two more breaks lose no write: they change what the scrub of a node says. The
 //! judge of the reports of a whole store ([`super::whole`]) must turn red,
 //! by one rule for each break:
@@ -49,6 +53,9 @@ pub enum Loss {
     Votes,
     /// The floor of an acceptor.
     AcceptorFloor,
+    /// No write and no byte, but the time of a recall: each old learned record
+    /// is read with a disk call of its own.
+    OneByOne,
     /// The trimmed state of a node, with the floor of its replica. The
     /// store keeps the write when it is the repair of damage that a boot
     /// read: the base of the node, or a learned record below the floor.
@@ -392,6 +399,13 @@ impl<S: LearnedStorage<Image: Damaged>> LearnedStorage for Lossy<S> {
     }
 
     async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        if self.loss == Some(Loss::OneByOne) {
+            let mut records = Records::new();
+            for slot in slots {
+                records.extend(self.inner.recall(&[*slot], max_bytes).await?);
+            }
+            return Ok(records);
+        }
         let lost = |slot: &Slot| Some((*slot, self.lost.get(slot)?.clone()));
         let lost: Records = slots.iter().map_while(lost).collect();
         if !lost.is_empty() {
