@@ -82,8 +82,9 @@ const PATIENCE_DOUBLINGS: u32 = 6;
 /// the handover (a round trip and the durable writes of the matchmakers)
 /// would give up every try for ever. The doubling makes the patience pass
 /// any step time that the cap allows, so the handover ends once the faults
-/// stop. Once no handover runs and the matchmakers report a newer set, the
-/// patience is `stall` again.
+/// stop. The patience is `stall` again once the matchmakers report a newer
+/// set, at a beat with no handover or at the give-up itself
+/// ([`Controller::renew_patience`]).
 pub(super) fn patience_after_give_up(patience: u64, stall: u64) -> u64 {
     let cap = stall.saturating_mul(1 << PATIENCE_DOUBLINGS);
     patience.saturating_mul(2).min(cap).max(stall)
@@ -449,19 +450,7 @@ impl<N: Network> Controller<'_, N> {
     pub(super) async fn beat_handover(&mut self, random: &impl Random) {
         if !self.handover.is_busy() {
             self.republish(random).await;
-            // The patience raised by give-ups belongs to one set: once the
-            // matchmakers report a newer set, it starts again.
-            let latest = self
-                .view
-                .matchmakers()
-                .values()
-                .map(|aged| aged.feedback.set.generation)
-                .max();
-            if latest != self.patience_generation {
-                self.patience_generation = latest;
-                self.patience = self.config.tunables.handover_stall_ticks;
-                self.lost_rounds = 0;
-            }
+            self.renew_patience();
             return;
         }
         self.handover.tick();
@@ -472,8 +461,15 @@ impl<N: Network> Controller<'_, N> {
             );
             let _ = self.handover.abandon();
             self.answering = None;
-            self.patience =
-                patience_after_give_up(self.patience, self.config.tunables.handover_stall_ticks);
+            // The rules can order the next handover at this same beat, so no
+            // idle beat comes between the two: the patience starts again
+            // here when this handover brought a newer set.
+            if !self.renew_patience() {
+                self.patience = patience_after_give_up(
+                    self.patience,
+                    self.config.tunables.handover_stall_ticks,
+                );
+            }
             return;
         }
         if std::mem::take(&mut self.lost_round) {
@@ -490,6 +486,29 @@ impl<N: Network> Controller<'_, N> {
         self.handover.resend();
         self.tell_served_set().await;
         self.flush_handover().await;
+    }
+
+    /// Starts the patience again once the matchmakers report a newer set:
+    /// the patience that give-ups raised belongs to one set. Whether it did.
+    ///
+    /// A handover whose set was chosen can wait for a member that is gone
+    /// for good, and is given up. That tells nothing of the time that a step
+    /// takes, so it must not make the next handover, which replaces the
+    /// member, wait longer.
+    fn renew_patience(&mut self) -> bool {
+        let latest = self
+            .view
+            .matchmakers()
+            .values()
+            .map(|aged| aged.feedback.set.generation)
+            .max();
+        if latest <= self.patience_generation {
+            return false;
+        }
+        self.patience_generation = latest;
+        self.patience = self.config.tunables.handover_stall_ticks;
+        self.lost_rounds = 0;
+        true
     }
 
     /// Tells again each member of the chosen set that this controller met
