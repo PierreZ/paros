@@ -185,8 +185,9 @@ fn next(pulse: &Pulse) -> Option<Vec<u32>> {
 }
 
 fn next_since(pulse: &Pulse, leads_from: Duration) -> Option<Vec<u32>> {
-    let set = pulse.next_set(leads_from);
-    set.map(|set| set.places().collect())
+    let set = pulse.better_set(leads_from)?;
+    let places = set.into_iter().map(u32::try_from);
+    Some(places.map(|place| place.expect("a small number")).collect())
 }
 
 #[test]
@@ -232,6 +233,74 @@ fn a_leader_takes_a_register_in_that_is_back_for_long() {
         pulse.answers(ms(end * 1_250), 3, &shown(end * 1_250, 1, &[]));
         assert_eq!(next(&pulse), set);
     }
+}
+
+/// The leader found a better set and asks it at `ASKED`: 1 and 4 of six are gone.
+fn asks() -> Pulse {
+    let mut pulse = calls(6, &[0, 1, 2, 3, 4, 5], 9, &[1, 4]);
+    assert_eq!(ask(&mut pulse, ASKED), None, "no answer came since it asks");
+    pulse
+}
+
+const ASKED: u64 = 9 * 1_250;
+
+fn ask(pulse: &mut Pulse, now: u64) -> Option<Vec<u32>> {
+    let set = pulse.next_set(ms(now), Duration::ZERO);
+    set.map(|set| set.places().collect())
+}
+
+/// Each register of `registers` answers a call of `sent`.
+fn answer(pulse: &mut Pulse, registers: &[usize], sent: u64) {
+    for &register in registers {
+        pulse.answers(ms(sent), register, &shown(sent, 1, &[]));
+    }
+}
+
+#[test]
+fn a_new_set_waits_for_a_call_with_no_answer_yet() {
+    let mut pulse = asks();
+    answer(&mut pulse, &[0, 2, 5], ASKED);
+    // The register 3 can be lost just now. Its last answer is to an older call.
+    answer(&mut pulse, &[3], ASKED - 1);
+    assert_eq!(ask(&mut pulse, ASKED + 10), None);
+    answer(&mut pulse, &[3], ASKED + 1);
+    assert_eq!(ask(&mut pulse, ASKED + 20), Some(vec![0, 2, 3, 5]));
+}
+
+#[test]
+fn a_register_that_does_not_answer_goes_in_no_new_set() {
+    let mut pulse = asks();
+    answer(&mut pulse, &[2, 3, 5], ASKED);
+    pulse.misses(0, ms(ASKED));
+    assert_eq!(ask(&mut pulse, ASKED + 10), Some(vec![2, 3, 5]));
+}
+
+/// The ones that stopped just now are too many, so the ones that seem gone can run.
+#[test]
+fn a_leader_asks_again_when_too_few_answer() {
+    let mut pulse = asks();
+    answer(&mut pulse, &[3, 5], ASKED);
+    for register in [0, 2] {
+        pulse.misses(register, ms(ASKED));
+    }
+    assert_eq!(ask(&mut pulse, ASKED + 10), None);
+    // The answers of before count no more.
+    answer(&mut pulse, &[0, 2], ASKED + 20);
+    assert_eq!(ask(&mut pulse, ASKED + 30), None);
+    answer(&mut pulse, &[3, 5], ASKED + 20);
+    assert_eq!(ask(&mut pulse, ASKED + 40), Some(vec![0, 2, 3, 5]));
+}
+
+/// A larger set leaves no register out for one lost call.
+#[test]
+fn a_larger_set_waits_for_every_answer() {
+    let mut pulse = calls(4, &[0, 1, 2], 2 * u64::from(BACK) + 1, &[]);
+    assert_eq!(ask(&mut pulse, ASKED), None);
+    answer(&mut pulse, &[0, 1, 3], ASKED);
+    pulse.misses(2, ms(ASKED));
+    assert_eq!(ask(&mut pulse, ASKED + 10), None);
+    answer(&mut pulse, &[0, 1, 2, 3], ASKED + 10);
+    assert_eq!(ask(&mut pulse, ASKED + 20), Some(vec![0, 1, 2, 3]));
 }
 
 /// A candidate that heard a register for long, and then gets the turn, waits as long

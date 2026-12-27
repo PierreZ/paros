@@ -411,14 +411,17 @@ library in its own machine, and the journal of the election is the only server.
   candidate ends it.
 - **The registers follow the losses.** The journal says which registers are in force:
   every one, until a record `Hand` names a set. When just a majority of the set
-  answers, the leader puts the ones that answer in force, three at least. When a lost one is back and the leader heard
-  it for four timeouts of its own term, it takes it in again. So a new leader takes back
+  answers, the leader puts the ones that answer in force, three at least. A register
+  counts as lost only after one timeout, so some of the others can have stopped just now.
+  So the leader asks each of them again first, and leaves out the ones that do not answer.
+  With fewer than three left it writes nothing and asks again. When a lost one is back and the leader heard
+  it for four timeouts of its own term, it takes it in again, when every register of the larger set answers. So a new leader takes back
   at once no machine that only it reaches, and one broken link costs few changes of controller. `Hand` also ends every open session, so
   each session has one set for its whole life, and nobody judges one session with two
   sets. The leader ends its own lease before it sends the record. The price is one
   change of controller for each new set. So a cell of six keeps a majority of its registers when it
   loses three machines one after the other, when the leader wrote the smaller set before the
-  next loss: about one timeout after each. The journals of the cell can still stop at the third
+  next loss: about one timeout after each, and the time to ask the others, a call or two. The journals of the cell can still stop at the third
   loss: #2297 (a cell of six with no controller).
 - **The term is no lock.** What the controller changes needs a fence: the
   winner takes the control journal with `SetLeader`, and the control journal
@@ -448,6 +451,8 @@ library in its own machine, and the journal of the election is the only server.
   one time, also while machines out of the set run. Example: six machines, two of them lost
   and back for less than four timeouts, then two of the four in force lost. The cell has no new
   controller until one of the set is back. Its journals still take writes.
+  The two losses can also come after the two answered the last question of the leader, and
+  before its record lands.
 - When a machine lost its disk after it took the plan, `cell init` asks the two
   journals of the cell whether they go on without it. The plan alone cannot
   tell: a journal can have moved to its spares since. It says "ready" when each one answers a read,

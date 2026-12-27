@@ -123,6 +123,9 @@ pub(super) struct Pulse {
     /// The sessions of the others.
     others: Vec<Session>,
     own: Option<Own>,
+    /// The better registers that the leader asks before it puts them in force, and since
+    /// when.
+    asked: Option<(BTreeSet<usize>, Duration)>,
 }
 
 impl Pulse {
@@ -136,6 +139,7 @@ impl Pulse {
             set: (0..registers).collect(),
             others: Vec::new(),
             own: None,
+            asked: None,
         }
     }
 
@@ -167,6 +171,7 @@ impl Pulse {
             seen.looks.retain(|one, _| self.others.contains(one));
         }
         if self.own.as_ref().map(|own| own.session) != mine {
+            self.asked = None;
             self.own = own.map(|(session, joined)| Own {
                 session,
                 joined,
@@ -229,14 +234,58 @@ impl Pulse {
         seen.missed = Some(Calls::and(seen.missed, sent));
     }
 
-    /// The registers that the leader puts in force, or `None` while the ones in force
-    /// are good.
+    /// The registers that the leader puts in force `now`, or `None` while the ones in
+    /// force are good, or while it still asks.
+    ///
+    /// A register counts as lost only after the timeout, so the
+    /// [better set](Self::better_set) can name some that just stopped, in place of others
+    /// that run and that only this leader does not reach. With no majority of them left, no
+    /// leader could write another set. So the leader asks each one again: it counts when
+    /// it answers a call sent after the better set was found. The new set is the ones that
+    /// answer. With too few of them, or when one of a larger set does not answer, the
+    /// leader asks again.
+    pub(super) fn next_set(&mut self, now: Duration, leads_from: Duration) -> Option<RegisterSet> {
+        let better = self.better_set(leads_from);
+        let asked = self
+            .asked
+            .take()
+            .filter(|(set, _)| Some(set) == better.as_ref());
+        let better = better?;
+        let since = asked.map_or(now, |(_, since)| since);
+        let mut answer = BTreeSet::new();
+        for &place in &better {
+            let seen = &self.seen[place];
+            let after = |calls: Option<Calls>| calls.is_some_and(|calls| calls.last >= since);
+            if after(seen.missed) {
+                continue;
+            }
+            // An old call says nothing.
+            if seen.missed.is_some() || !after(seen.answered) {
+                self.asked = Some((better, since));
+                return None;
+            }
+            answer.insert(place);
+        }
+        let is_larger = !better.is_subset(&self.set);
+        if answer.len() < LEAST || (is_larger && answer != better) {
+            self.asked = Some((better, now));
+            return None;
+        }
+        RegisterSet::new(
+            answer
+                .into_iter()
+                .filter_map(|place| u32::try_from(place).ok()),
+        )
+    }
+
+    /// The registers that are better than the ones in force, or `None` while those are
+    /// good.
     ///
     /// A register is **gone** when it answered no call for the timeout. The leader
     /// takes the gone ones out when just a majority is left: one more loss would stop
     /// the election. It takes in each other register that was never gone for
     /// [`BACK`] timeouts since `leads_from`, the start of its term, all in one new set.
-    pub(super) fn next_set(&self, leads_from: Duration) -> Option<RegisterSet> {
+    fn better_set(&self, leads_from: Duration) -> Option<BTreeSet<usize>> {
         let lasts = |calls: Option<Calls>, long| calls.is_some_and(|calls| calls.long() >= long);
         let is_gone = |place: &usize| {
             let seen = self.seen.get(*place);
@@ -265,13 +314,7 @@ impl Pulse {
         let next = &stay | &back;
         let is_due =
             !back.is_empty() || (stay.len() < self.set.len() && stay.len() <= self.majority());
-        if !is_due || next.len() < LEAST {
-            return None;
-        }
-        RegisterSet::new(
-            next.into_iter()
-                .filter_map(|place| u32::try_from(place).ok()),
-        )
+        (is_due && next.len() >= LEAST).then_some(next)
     }
 
     /// From when the beats of the own session count.

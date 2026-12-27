@@ -17,7 +17,7 @@ use journal_sim::event::{CallId, Registry as JournalRegistry};
 use journal_sim::judge as below_judge;
 use journal_sim::operation::{Block, Digest, LeaderUuid, Operation, Seq};
 use journal_sim::system::{Connection, JournalClient, System};
-use journal_sim::under_test::{Opened, ParosJournal};
+use journal_sim::under_test::{JournalHandle, Opened, ParosJournal};
 use journal_sim::workload::{
     OneWrite, Tail, Tally, record_drawn, settle,
     work::{self, ATTACKS_FOR, until_done},
@@ -25,9 +25,13 @@ use journal_sim::workload::{
 use moonpool_sim::{
     RandomProvider, SimContext, SimulationError, SimulationResult, TimeProvider, Workload, in_chaos,
 };
+use paros_client::election::command::{CandidateId, Command, RegisterSet, Session};
+use paros_consensus::journal::Seq as JournalSeq;
+use paros_journal::handle::CallError;
+use paros_replicated_state_machine::record::Record;
 
 use crate::candidate::{self, GROUP, Pace, call_timeout};
-use crate::event::{Event, Registry};
+use crate::event::{Event, OLD_LEADER, Registry};
 use crate::judge::{self, Run};
 use crate::planted::Break;
 use crate::register;
@@ -36,6 +40,12 @@ use crate::{CUT_UNDER_FAULTS, DONE_UNDER_FAULTS, WON_UNDER_FAULTS};
 
 /// The time between two looks at the event stream in the quiet tail.
 const POLL: Duration = Duration::from_millis(500);
+
+/// The odds that a run starts with a small set of registers in force.
+const SMALL: f64 = 0.4;
+
+/// The size of that set: the least one that a leader writes.
+const SMALL_SIZE: usize = 3;
 
 /// The work of a run, drawn once for each seed.
 #[derive(Clone, Copy, Debug)]
@@ -156,6 +166,56 @@ impl ElectionWorkload {
     }
 }
 
+/// At times, a leader from before the run put a small set of registers in force, and the
+/// others are back. The leaders of the run take them in.
+///
+/// It ends when the journal took both records: one that lands late would end the session of
+/// a member.
+///
+/// # Errors
+///
+/// The journal refuses a record: it is empty, and each seed can write one of
+/// [`candidate::RECORD_FLOOR`] bytes.
+async fn small_set(
+    ctx: &SimContext,
+    journal: &JournalHandle,
+    registry: &Registry,
+) -> SimulationResult<()> {
+    let random = ctx.random();
+    let count = ctx.topology().ips_in_group(register::GROUP).len();
+    if count <= SMALL_SIZE || !random.random_bool(SMALL) {
+        return Ok(());
+    }
+    let mut places: Vec<u32> = (0..).take(count).collect();
+    while places.len() > SMALL_SIZE {
+        places.remove(random.random_range(0..places.len()));
+    }
+    let set = RegisterSet::new(places).expect("a set of three");
+    registry.starts_small();
+    let join = Command::Join {
+        candidate: CandidateId(OLD_LEADER),
+        sent: 0,
+        data: registry.new_life().to_le_bytes().to_vec(),
+    };
+    // The journal is empty, so the join is its first record.
+    let session = Session(JournalSeq(0));
+    let refused = |error: CallError| {
+        SimulationError::InvalidState(format!("the journal refused the small set: {error:?}"))
+    };
+    for command in [join, Command::Hand { session, set }] {
+        let record = Record::Command(command.encode()).encode();
+        let ticket = journal.append_ticket(vec![record]).map_err(refused)?;
+        loop {
+            match ticket.wait().await {
+                Ok(_) => break,
+                Err(CallError::Unknown) => {}
+                Err(error) => return Err(refused(error)),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The time of the world, in milliseconds: a workload has no other clock.
 fn now_ms(ctx: &SimContext) -> u64 {
     u64::try_from(ctx.time().now().as_millis()).unwrap_or(u64::MAX)
@@ -201,10 +261,29 @@ impl Workload for ElectionWorkload {
         record_drawn(ctx, &self.journal);
         // The first handle of a run declares the journal to the fault
         // engine, before the first fault.
-        let Opened { driver, config, .. } = self.journal.open(ctx, None).await?;
+        let Opened {
+            handle,
+            mut driver,
+            config,
+            ..
+        } = self.journal.open(ctx, None).await?;
         let pace = Pace::of(ctx, config.tunables.write_bytes).config;
         let millis = |time: Duration| u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
         let registry = Registry::of(ctx.state());
+        // The members start after this.
+        let starts = async {
+            // This break shows only when every register is in force at the start.
+            if self.planted == Some(Break::NoNewSet) {
+                return Ok(());
+            }
+            small_set(ctx, &handle, &registry).await
+        };
+        moonpool_sim::select! {
+            started = starts => started?,
+            () = &mut driver => return Err(SimulationError::IoError(
+                "the network runtime of the workload stopped".into(),
+            )),
+        }
         registry.start(ctx.time().clone());
         registry.record(Event::Election {
             count: ctx.topology().ips_in_group(GROUP).len(),

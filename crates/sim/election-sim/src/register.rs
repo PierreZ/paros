@@ -81,6 +81,9 @@ impl RegisterProcess {
             return there.count() >= 2;
         }
         // A record that nobody read yet can hold a new set.
+        if registry.hides_a_set() {
+            return false;
+        }
         let Ok(truth) = Truth::of(&registry.records()) else {
             return false;
         };
