@@ -885,6 +885,7 @@ impl ColocatedNode {
         let marks = self.durable_marks();
         let ticks = self.tick_count;
         self.tick_count += 1;
+        self.replica.tick_held_points();
         if self.role == NodeRole::Leader {
             // A leader beats on every tick ([`HEARTBEAT_TICKS`] is the
             // cadence the audit's oracle assumes, not a tunable). The beat
