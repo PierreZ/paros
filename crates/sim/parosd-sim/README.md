@@ -22,11 +22,17 @@ requests again, also after their answer, and leaves some calls just before their
 answer. Each machine reads the control journal
 and runs its tasks.
 
-One to three clients then write one hash chain on each journal, through
+On about three journals of five, one to three clients then write one hash chain, through
 `paros_client::Journal` (`src/chain.rs`). They take the place of the writer from
 each other, read ranges, truncate below the last block, and leave in the middle
 of a write. About half of them have no patience: after one call with
 no answer they open the journal again and make the call one time more.
+
+On about two journals of five, the clients write no chain (`src/chain/open.rs`). Two
+or three of them append beside each other, because everyone writes a journal that
+nobody claimed. Some stop to wait in the middle of an append, and then ask for its
+outcome. On most of these journals a client also claims the journal and writes alone.
+It releases the journal, or it leaves and does not, and another client releases it.
 
 `src/line.rs` brings more faults. The call of a controller that takes the
 control journal gets no answer, comes late, and lands just before the call of
@@ -186,6 +192,18 @@ state.
   journal of the cell alone, `src/journals.rs`): a node forgets a vote, a store
   does not read back what it wrote, or two nodes hold two values, two
   configurations or two sets of matchmakers where the protocol allows one.
+- **Fence**, **views** and **one lead** (`src/calls.rs`, on each journal of the cell,
+  from the calls that its machines get and answer): a journal takes a write or a
+  truncate of anyone while one program claimed it, or of a writer after its release.
+  Or a refusal does not agree with the view that it carries. Or a writer whose lead
+  ended leads again: each claim has a new uuid. Only a claim that got no answer and
+  that its client made again can win once for each of its requests, with a
+  release between.
+- **Writers** (`src/calls.rs`, on each created journal): a write or an append lands two
+  times or in pieces, lands after its refusal, or lands before a write that was
+  acknowledged before it was sent. The clients judge their side too: each
+  answer names the position where the records are, and a refused append is never
+  there.
 - **Wall** (`src/wall.rs`): a machine opens or lists a journal for a namespace that
   does not have it. Every journal of a run has the same name: the two are in two
   tenants, or in two namespaces of one tenant that has a third one with no journal. A
@@ -203,7 +221,7 @@ state.
   journal of the other cell after the faults stop.
 - **Ledger**: a journal gives a record more times than it was sent, gives one
   that nobody sent, or loses an acknowledged one.
-- **Chain**: a block of a created journal does not carry its position, or does
+- **Chain**: a block of a created journal whose clients write a chain does not carry its position, or does
   not link to the block before it. Or a write that ended with "another program
   took the journal" is there, or a client lost its place and no other client
   tried to take it. Or a write with no answer changes its end after a client took
@@ -357,7 +375,10 @@ stay green. `ForgetsARecord` is a journal whose nodes answer a read without its 
 record. `InitChangesThePlan` is a second `cell init` that gives another plan.
 `ChainKeepsItsEnd` is a client that takes the place
 again and links to the last block that it wrote. `ChainTrustsSilence` is one that
-takes a write with no answer for one that landed. `RegistersUnasked` writes the
+takes a write with no answer for one that landed. `AppendsAgain` is one that
+appends the records again after no answer, and `ClaimsWithOneId` one that claims a
+journal with the same uuid each time. `ForgetsTheClaim` is a node that changes the
+refusal of an append or of a write, as if nobody had claimed the journal. `RegistersUnasked` writes the
 registration of an id that no machine has. `StopsWithNoFault` is a
 machine that stops as if its disk had failed. `NeverSeats` loses
 each record that gives the seats of a lost machine. `NeverBooks` loses each record

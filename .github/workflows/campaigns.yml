@@ -21,6 +21,9 @@ env:
   CARGO_TERM_COLOR: always
   # The campaigns of faults in waves: the job `journal-sim-waves` runs them.
   WAVES: package(journal-sim) & binary(paros_journal) & test(/^(the_journal_settles_between_waves_of_faults|a_move_that_never_ends_turns_red_in_a_quiet_gap)$/)
+  # Each campaign of journal-sim adds a line here when a seed starts and ends
+  # (`journal_sim::watch`).
+  JOURNAL_SIM_SEEDS_FILE: /tmp/journal-sim-seeds.log
 
 jobs:
   # The test binaries, built once and kept as one nextest archive. Each shard
@@ -79,6 +82,11 @@ jobs:
         env:
           FILTER: ${{ inputs.filter }}
         run: nix develop --command cargo nextest run --profile ci --archive-file campaigns.tar.zst -E "($FILTER) & ($WAVES)"
+      # A step that is cut shows no output of its tests. A seed with no end line
+      # still ran then.
+      - name: Show the seeds that ran
+        if: always()
+        run: cat "$JOURNAL_SIM_SEEDS_FILE" || echo "no campaign of journal-sim started"
 
   journal-sim:
     needs: build
@@ -100,3 +108,8 @@ jobs:
         env:
           FILTER: ${{ inputs.filter }}
         run: nix develop --command cargo nextest run --profile ci --archive-file campaigns.tar.zst -E "($FILTER) & !($WAVES)" --partition slice:${{ matrix.shard }}/10
+      # A step that is cut shows no output of its tests. A seed with no end line
+      # still ran then.
+      - name: Show the seeds that ran
+        if: always()
+        run: cat "$JOURNAL_SIM_SEEDS_FILE" || echo "no campaign of journal-sim started"

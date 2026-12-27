@@ -25,13 +25,14 @@ use paros_journal_moonpool::storage::{self, NodeImage};
 use paros_replicated_state_machine::journal::Journal;
 use parosd::{CellJournal, Found, Watch};
 
-use crate::journals::{Voted, forgets};
+use crate::calls::Calls;
+use crate::journals::{Voted, forgets, forgets_the_claim};
 use crate::line::Line;
 use crate::load;
 use crate::neighbour;
 use crate::numbers::{Counted, Numbers, OF_A_LIFE};
 use crate::planted::Break;
-use crate::record::{LATE_REGISTER, Record, Run};
+use crate::record::{LATE_REGISTER, Record, Run, now_ms};
 use crate::seats::INHERITS;
 use crate::shape::diskless;
 
@@ -364,6 +365,10 @@ impl Watch for Watched {
                 .filter(|_| matches!(task.role, Role::Controller(_))),
             forgets: self.planted == Some(Break::ForgetsARecord)
                 && self.record.created(task.journal).is_some(),
+            forgets_the_claim: self.planted == Some(Break::ForgetsTheClaim)
+                && !matches!(task.role, Role::Unbatcher(_))
+                && self.record.created(task.journal).is_some(),
+            calls: self.record.calls(task.journal),
             _run: run,
         }))
     }
@@ -380,6 +385,10 @@ pub struct Running<N> {
     planted: Option<Break>,
     /// The task is one of a created journal under [`Break::ForgetsARecord`].
     forgets: bool,
+    /// The same under [`Break::ForgetsTheClaim`]. The unbatcher passes on what a node
+    /// said.
+    forgets_the_claim: bool,
+    calls: Calls,
     _run: Run,
 }
 
@@ -388,6 +397,12 @@ impl<N: Network> Running<N> {
         if self.forgets && self.record.is_quiet() && forgets(&mut packet) {
             self.record.count("planted break");
         }
+        if self.forgets_the_claim {
+            for _ in 0..forgets_the_claim(&mut packet, self.ctx.random()) {
+                self.record.count("planted break");
+            }
+        }
+        self.calls.says(&packet, now_ms(&self.ctx));
         let stays = self.planted == Some(Break::MatchmakersStay);
         if stays && self.record.holds_one() && matches!(packet, Packet::ToMatchmaker { .. }) {
             self.record.count("planted break");
@@ -419,6 +434,7 @@ impl<N: Network> Running<N> {
 
     async fn receive(&self) -> io::Result<Packet> {
         let packet = self.inner.receive().await?;
+        self.calls.hears(&packet, now_ms(&self.ctx));
         let asks = |packet: &Packet| {
             let call = ClientCall::Retire;
             matches!(packet, Packet::Call { call: asked, .. } if *asked == call)

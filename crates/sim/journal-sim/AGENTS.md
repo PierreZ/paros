@@ -21,6 +21,7 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
 | the fault levels, the topology of a seed | `src/level.rs`, `src/topology.rs` |
 | the runner and its recorder | `src/runner.rs` |
 | the campaigns, the must-reach list, the nightly run | `src/campaign.rs`, `src/must_reach.rs`, `src/bin/nightly.rs` |
+| the name of each seed while it runs, and the red line of one that never ends | `src/watch.rs` |
 | several journals on the same machines | `src/under_test/journals.rs` |
 | the system under test: `paros-journal`, its disks, its nemeses, its planted breaks | `src/under_test.rs`, `src/under_test/` |
 
