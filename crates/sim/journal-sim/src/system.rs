@@ -132,6 +132,14 @@ pub trait System: Send + Sync + 'static {
         None
     }
 
+    /// The replicas of the replica tier that the topology of the seed drew.
+    /// The judge of the quiet tail asks each of them to learn the log before
+    /// it calls the journal settled. A system with no such tier gives none.
+    fn replicas(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
+        let _ = ctx;
+        None
+    }
+
     /// How the clients write the journal of this seed. A system with one
     /// writer gives [`Writers::One`].
     fn writers(&self, ctx: &SimContext) -> Writers {

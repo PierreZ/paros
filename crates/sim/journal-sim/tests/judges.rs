@@ -4238,6 +4238,116 @@ fn fifth_write() -> Operation {
     }
 }
 
+/// A run with the replicas 30 and 31, where slot 6 is chosen before the faults
+/// stop and `after` comes once they stopped, before the last write.
+fn with_replicas(after: impl FnOnce(&mut History)) -> History {
+    let (mut h, _) = start();
+    h.push(Event::Replicas(vec![TaskId(30), TaskId(31)]));
+    Journal::new().report(&mut h);
+    chooses(&mut h, &[1, 2, 3], 6);
+    holds(&mut h, 30, 7);
+    holds(&mut h, 31, 2);
+    h.push(Event::Pace { window_ms: 1 });
+    h.push(Event::Quiet);
+    Journal::new().report(&mut h);
+    after(&mut h);
+    polls(&mut h);
+    h
+}
+
+/// The store of replica `task` holds each slot below `end`.
+fn holds(h: &mut History, task: u16, end: u64) {
+    let replica = TaskId(task);
+    h.push(Event::ReplicaHolds { replica, end });
+}
+
+/// What the judge of the quiet tail still finds open in `h`.
+fn open(h: &History) -> Vec<String> {
+    Settle::of(&h.events).unsettled()
+}
+
+#[test]
+fn a_replica_that_does_not_learn_the_log_is_unsettled() {
+    let rule = |end: u64| {
+        vec![format!(
+            "replicas [(31, {end})] (task, first slot that it lacks) did not learn the log up to \
+             slot 6"
+        )]
+    };
+    let h = with_replicas(|_| {});
+    assert_eq!(open(&h), rule(2));
+    assert!(Settle::of(&h.events).waited_for_a_replica());
+    // Slot 6 itself is not learned yet.
+    assert_eq!(open(&with_replicas(|h| holds(h, 31, 6))), rule(6));
+    // A new store in place of a lost one holds nothing.
+    let lost = with_replicas(|h| {
+        holds(h, 31, 7);
+        holds(h, 31, 0);
+    });
+    assert_eq!(open(&lost), rule(0));
+}
+
+#[test]
+fn a_replica_that_learns_the_log_settles() {
+    let h = with_replicas(|h| holds(h, 31, 7));
+    assert_eq!(open(&h), Vec::<String>::new());
+    assert!(!Settle::of(&h.events).waited_for_a_replica());
+    // The replicas owe the slots that a store of a node holds, not one that a
+    // later write of the clients takes meanwhile.
+    let h = with_replicas(|h| {
+        holds(h, 31, 7);
+        chooses(h, &[1, 2, 3], 9);
+    });
+    assert_eq!(open(&h), Vec::<String>::new());
+}
+
+#[test]
+fn a_replica_owes_the_last_write_of_the_tail() {
+    let mut h = with_replicas(|h| holds(h, 31, 7));
+    chooses(&mut h, &[1, 2, 3], 7);
+    let written = Answer::Written {
+        seq: Seq(4),
+        count: 1,
+    };
+    h.call(WRITER, fifth_write(), written);
+    holds(&mut h, 30, 8);
+    h.push(Event::Poll);
+    h.assert_unsettled("replicas [(31, 7)]");
+    holds(&mut h, 31, 8);
+    polls(&mut h);
+    assert_eq!(h.verdict("settle"), Verdict::Green);
+}
+
+#[test]
+fn a_write_with_no_answer_is_red_once_every_replica_learned_the_log() {
+    // A replica answers only for the slots that it applied.
+    let mut h = with_replicas(|_| {});
+    h.call(WRITER, fifth_write(), Answer::Unknown);
+    assert_eq!(h.verdict("answered"), Verdict::Green);
+    let mut h = with_replicas(|h| holds(h, 31, 7));
+    let at = h.call(WRITER, fifth_write(), Answer::Unknown);
+    h.assert_red("answered", at, "got no answer within the call timeout");
+}
+
+#[test]
+fn a_replica_behind_the_last_write_excuses_no_other_call() {
+    // The write of `WRITER` waits, and one of `OTHER` is chosen and
+    // acknowledged. A poll comes before replica 31 made that slot durable.
+    let mut h = with_replicas(|h| holds(h, 31, 7));
+    let lost = h.send(WRITER, fifth_write());
+    chooses(&mut h, &[1, 2, 3], 7);
+    let written = Answer::Written {
+        seq: Seq(4),
+        count: 1,
+    };
+    h.call(OTHER, fifth_write(), written);
+    holds(&mut h, 30, 8);
+    h.push(Event::Poll);
+    h.assert_unsettled("replicas [(31, 7)]");
+    let at = h.answer(WRITER, lost, fifth_write(), Answer::Unknown);
+    h.assert_red("answered", at, "got no answer within the call timeout");
+}
+
 #[test]
 fn a_batcher_that_stops_and_does_not_run_again_is_red() {
     let h = quiet(&Journal::new(), &Journal::new(), |h| {

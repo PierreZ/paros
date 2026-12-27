@@ -88,7 +88,9 @@ rule.
   matchmaker of the set in force serves it; each batcher, unbatcher, proxy
   leader and replica runs again; one more write is acknowledged; and each
   member learns the log up to the highest chosen index that a store held at
-  that answer. The journal must stay
+  that answer. Each replica of the replica tier learns the log too: a replica
+  answers a client only for a slot that it applied, so a tier that still copies
+  its state answers nobody, although the leader chooses each write. The journal must stay
   settled, with one leader, ballot and configuration, for four windows of
   beats as the polls of the quiet tail see it: a journal that keeps
   electing leaders is not a stable state, and neither is one whose
@@ -110,7 +112,7 @@ rule.
 - **answered**: once the quiet tail finds the journal settled in one
   leadership, every write and every read sent while it stays in that
   leadership is answered within the call timeout of its handle. One that
-  ends `Unknown` then is red (#1844 (batcher walks through dead nodes),
+  ends `Unknown` then is red, also while a replica learns a later write (#1844 (batcher walks through dead nodes),
   #2043 (a read asks spares before members)).
   One walk makes every acceptor answer the readers after the read window
   (`under_test/slow_watermarks.rs`), and its control, a handle that forgets the
@@ -328,6 +330,7 @@ node).
 | mark | `reply: the replica of a slot answers its clients` | the replica `slot % replicas` answers the clients of the slot (Compartmentalized Paxos §3.3) |
 | mark | `reply: a replica answers a copy in a slot of another one` | every replica answers a copy of a request that ran, also in a slot that another replica answers (#1990 (every replica answers a copy)) |
 | mark | `journal-sim: a replica with a lost store learned again` | a replica whose store a wipe or damage took starts empty under its index and learns the log from the nodes |
+| mark | `journal-sim: the journal waits for a replica alone` | after the faults stop, every rule of the settle judge holds but the one of the replicas: one still learns the log |
 | mark | `batcher: a held batch goes to a new leader` | a batch that a node gave back goes to the next leader |
 | mark | `journal-sim: a write is acknowledged across a move` | a client hears a write acknowledged after a move that ended while it waited |
 | mark | `journal-sim: a read is answered across a move` | a read dropped by a move is answered after it (the core drops a read whose configuration moved) |
