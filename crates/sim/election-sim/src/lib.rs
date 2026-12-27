@@ -41,9 +41,12 @@ const CUT_UNDER_FAULTS: &str = "truncate landed while the faults run";
 /// The members did all the work of the run before the faults stopped.
 const DONE_UNDER_FAULTS: &str = "all of the work done while the faults run";
 
+/// The journal held a small set of registers from before the run.
+const SMALL_SET: &str = "small set of registers from before";
+
 /// What the members and the journal must do on some seed of a campaign, at
 /// every level.
-const MOVES: [&str; 39] = [
+const MOVES: [&str; 40] = [
     WON_UNDER_FAULTS,
     CUT_UNDER_FAULTS,
     DONE_UNDER_FAULTS,
@@ -80,6 +83,7 @@ const MOVES: [&str; 39] = [
     "register gone for good",
     "registers taken out",
     "registers taken in",
+    SMALL_SET,
     "write of the nemesis",
     // The checkpoints.
     "checkpoint at its place",

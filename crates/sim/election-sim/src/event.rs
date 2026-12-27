@@ -27,6 +27,10 @@ pub type Turn = (u64, Life);
 /// its clock runs fast.
 pub const NEMESIS: u128 = u128::MAX;
 
+/// The name of a leader from before the run: it put a small set of registers in force
+/// ([`crate::workload`]).
+pub const OLD_LEADER: u128 = u128::MAX - 1;
+
 /// What one record of the journal asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
