@@ -9,16 +9,20 @@ use journal_sim::level::Level;
 /// The seeds of each level.
 const SEEDS: usize = 30;
 
-/// The seeds of a planted break.
+/// The seeds that a planted break runs at once.
+const PLANTED_ROUND: usize = 4;
+
+/// The most seeds of a planted break.
 const PLANTED_SEEDS: usize = 12;
 
 /// The seeds of a planted break that strikes every seed: each one runs its
 /// quiet tail to the last second.
-const SLOW_SEEDS: usize = 3;
+const SLOW_SEEDS: usize = 4;
 
-/// The seeds of a journal that nobody truncates, against the rule `work`: one
-/// seed of four asks for no truncate.
-const WORK_SEEDS: usize = 8;
+/// The most seeds of a break that its judge sees in some seeds only: a run must
+/// meet the fault that shows it, or ask for the work that does. More than one seed in five turns red, so all of
+/// them miss less than once in a million runs.
+const RARE_SEEDS: usize = 64;
 
 /// Runs [`SEEDS`] seeds at `level`: every seed is green, and the members did
 /// each move on some seed.
@@ -34,24 +38,33 @@ fn green_at(level: Level) {
 }
 
 /// The judge `judge` turns red on some seed with the break `planted`, with
-/// no fault of the journal.
+/// no fault of the journal. The first round with such a seed is the last one.
 fn red_with(planted: Break, judge: &str) {
-    let seeds = match planted {
-        Break::NoTruncate if judge == "work" => WORK_SEEDS,
-        Break::TruncateIntoRun
-        | Break::Mute
-        | Break::NoExpiry
-        | Break::NoNewSet
-        | Break::NoneComesBack
-        | Break::NoEnd
-        | Break::NoTruncate => SLOW_SEEDS,
+    let most = match (planted, judge) {
+        (Break::NoneComesBack | Break::OneRegister, _)
+        | (Break::LongLease, "alone")
+        | (Break::NoTruncate, "work") => RARE_SEEDS,
+        (
+            Break::TruncateIntoRun
+            | Break::Mute
+            | Break::NoNewSet
+            | Break::NoEnd
+            | Break::NoTruncate,
+            _,
+        ) => SLOW_SEEDS,
         _ => PLANTED_SEEDS,
     };
-    let report = campaign(Level::Calm, Some(planted)).seeds(seeds).run();
-    assert!(
-        report.turned_red(judge),
-        "the judge {judge} stayed green with {planted:?}: {report:#?}"
-    );
+    let mut answers = Vec::new();
+    for _ in 0..most / PLANTED_ROUND {
+        let report = campaign(Level::Calm, Some(planted))
+            .seeds(PLANTED_ROUND)
+            .run();
+        if report.turned_red(judge) {
+            return;
+        }
+        answers.push(format!("{report:#?}"));
+    }
+    panic!("the judge {judge} stayed green with {planted:?}: {answers:#?}");
 }
 
 #[test]
