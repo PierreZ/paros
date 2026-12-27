@@ -6,7 +6,7 @@
 //! cut at its limit, and nobody can replay what it ran. A [`Watch`] prints a
 //! line when a seed starts and when it ends, with the time it took. Past one
 //! far limit it prints the red line of the seed, with the last thing that its
-//! journals recorded, and ends the program: a thread that never gives back
+//! run recorded, and ends the program: a thread that never gives back
 //! control cannot be stopped in another way.
 //!
 //! A test runner that is stopped shows nothing of a test that still runs. So
@@ -15,6 +15,9 @@
 //!
 //! The limit is on the wall clock and no simulation reads it, so it changes
 //! no seed. It is no budget for a slow seed: a seed near it is a finding.
+//!
+//! The campaigns of this crate and of parosd-sim use it. [`Names`] says how
+//! the lines name a campaign.
 
 use std::io::Write as _;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -24,15 +27,12 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use moonpool_sim::{SimContext, SimulationResult, StateHandle, Workload};
 
-use crate::event::Registry;
-use crate::level::Level;
-
-/// The limit of one seed. A seed in waves, the longest of all, takes some
-/// minutes at most.
+/// The limit of one seed of journal-sim. A seed in waves, the longest of all, takes
+/// some minutes at most.
 pub const FAR_LIMIT: Duration = Duration::from_mins(20);
 
 /// The variable that names the file with the lines of the seeds.
-pub const SEEDS_FILE: &str = "JOURNAL_SIM_SEEDS_FILE";
+pub const SEEDS_FILE: &str = "SIM_SEEDS_FILE";
 
 /// Prints `line`, and adds it to the file of [`SEEDS_FILE`].
 fn say(line: &str) {
@@ -53,19 +53,34 @@ fn keep(line: &str) -> std::io::Result<()> {
     file.write_all(format!("{line}\n").as_bytes())
 }
 
+/// How the lines of a campaign name it.
+#[derive(Clone)]
+pub struct Names {
+    /// The simulation, which starts each line.
+    pub simulation: &'static str,
+    /// The level, and what else a red line says before the seed.
+    pub level: String,
+    /// The whole campaign, in the line of the start.
+    pub campaign: String,
+    /// The command that replays a seed, with `<seed>` in its place, for a campaign
+    /// that has one.
+    pub replay: Option<String>,
+    /// The last thing that a run recorded. The thread of the watch asks while
+    /// the run goes on, so it must wait for no lock of the run.
+    pub last: fn(&StateHandle) -> String,
+}
+
 /// The seeds that a campaign runs now.
-pub(crate) struct Watch {
-    level: String,
-    in_waves: bool,
+pub struct Watch {
+    names: Names,
     limit: Duration,
     seats: Mutex<Vec<Seat>>,
 }
 
 /// The place of one thread of a campaign: the seed that it runs now.
 #[derive(Clone)]
-pub(crate) struct Seat {
-    /// The level, and `in waves` for a campaign in waves.
-    campaign: String,
+pub struct Seat {
+    names: Names,
     running: Arc<Mutex<Option<Running>>>,
 }
 
@@ -77,20 +92,25 @@ struct Running {
 }
 
 impl Watch {
-    pub(crate) fn new(level: Level, in_waves: bool, limit: Duration) -> Self {
+    /// A watch over the campaign that `names` names, with `limit` for each seed.
+    #[must_use]
+    pub fn new(names: Names, limit: Duration) -> Self {
         Self {
-            in_waves,
-            level: format!("{level:?}").to_lowercase(),
+            names,
             limit,
             seats: Mutex::default(),
         }
     }
 
     /// A seat for one more thread.
-    pub(crate) fn seat(&self) -> Seat {
-        let waves = if self.in_waves { " in waves" } else { "" };
+    ///
+    /// # Panics
+    ///
+    /// When a thread of the campaign panicked before.
+    #[must_use]
+    pub fn seat(&self) -> Seat {
         let seat = Seat {
-            campaign: format!("{}{waves}", self.level),
+            names: self.names.clone(),
             running: Arc::default(),
         };
         self.seats
@@ -102,7 +122,11 @@ impl Watch {
 
     /// Runs `campaign`, and ends the program when one of its seeds goes past
     /// the limit.
-    pub(crate) fn over<T>(&self, campaign: impl FnOnce() -> T) -> T {
+    ///
+    /// # Panics
+    ///
+    /// When `campaign` panics.
+    pub fn over<T>(&self, campaign: impl FnOnce() -> T) -> T {
         std::thread::scope(|scope| {
             // The end of the campaign, or its panic, drops the sender.
             let (_running, ended) = channel();
@@ -136,19 +160,23 @@ impl Watch {
             let running = seat
                 .as_ref()
                 .filter(|run| run.since.elapsed() > self.limit)?;
-            let last = running.state.as_ref().map_or_else(
-                || "its workload never started".to_owned(),
-                Registry::last_of_all,
-            );
-            // Other campaigns have a command each, which the watch cannot know.
-            let waves = if self.in_waves {
-                " (nightly replay-waves)"
-            } else {
-                ""
-            };
+            let last = running
+                .state
+                .as_ref()
+                .map_or_else(|| "its workload never started".to_owned(), self.names.last);
+            let Names {
+                simulation, level, ..
+            } = &self.names;
+            let replay = self.names.replay.as_ref();
+            let replay = replay.map_or_else(String::new, |command| {
+                format!(
+                    " ({})",
+                    command.replace("<seed>", &running.seed.to_string())
+                )
+            });
             Some(format!(
-                "journal-sim red seed: {} {}: it did not end in {:?}{waves}: {last}",
-                self.level, running.seed, self.limit,
+                "{simulation} red seed: {level} {}: it did not end in {:?}{replay}: {last}",
+                running.seed, self.limit,
             ))
         })
     }
@@ -162,13 +190,20 @@ impl Seat {
     }
 
     /// The thread starts the seed that moonpool set, after the end of the one
-    /// before it. `workload` is the workload of the seed.
-    pub(crate) fn starts(&self, workload: Box<dyn Workload>) -> Box<dyn Workload> {
+    /// before it. `workload` is the workload of the seed. In a seed with more
+    /// than one workload, only the first one goes through here.
+    ///
+    /// # Panics
+    ///
+    /// When the file of [`SEEDS_FILE`] takes no line, or a thread panicked with
+    /// the seat.
+    #[must_use]
+    pub fn starts(&self, workload: Box<dyn Workload>) -> Box<dyn Workload> {
         self.ends();
         let seed = moonpool_sim::current_sim_seed();
         say(&format!(
-            "journal-sim: seed {seed} starts ({})",
-            self.campaign
+            "{}: seed {seed} starts ({})",
+            self.names.simulation, self.names.campaign
         ));
         *self.lock() = Some(Running {
             seed,
@@ -182,10 +217,17 @@ impl Seat {
     }
 
     /// The seed of the thread, if it runs one, ended.
-    pub(crate) fn ends(&self) {
+    ///
+    /// # Panics
+    ///
+    /// As [`Seat::starts`].
+    pub fn ends(&self) {
         if let Some(Running { seed, since, .. }) = self.lock().take() {
             let took = since.elapsed().as_secs_f64();
-            say(&format!("journal-sim: seed {seed} ended after {took:.1} s"));
+            say(&format!(
+                "{}: seed {seed} ended after {took:.1} s",
+                self.names.simulation
+            ));
         }
     }
 }
