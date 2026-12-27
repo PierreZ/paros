@@ -52,12 +52,12 @@ use crate::creator::{Asks, journals};
 use crate::ledger::Ledger;
 use crate::load::Lives;
 use crate::machine::Pace;
-use crate::neighbour;
+use crate::neighbour::{self, NEIGHBOUR};
 use crate::numbers::Numbers;
 use crate::program::waves;
 use crate::reigns::Reigns;
 use crate::whole::{Longest, keep_longest};
-use crate::{seats, shape, socket};
+use crate::{GROUP, seats, shape, socket};
 
 const KEY: &str = "parosd-sim record";
 
@@ -446,6 +446,28 @@ impl Record {
         if !inner.reds.contains(&why) {
             inner.reds.push(why);
         }
+    }
+
+    /// The last line of the story of each cell of a run, for a run that never
+    /// ends. Another thread asks, so it waits for no lock of the run.
+    pub(crate) fn last_of_all(state: &StateHandle) -> String {
+        let last = |group| {
+            let record = Self::known(state, group)?;
+            let last = match record.inner.try_lock() {
+                Ok(inner) => inner
+                    .story
+                    .last()
+                    .map_or("nothing", |line| line.trim_start())
+                    .to_owned(),
+                Err(_) => "a record that the run holds".to_owned(),
+            };
+            Some(format!("the last of {group:?} is {last}"))
+        };
+        let lines: Vec<_> = [GROUP, NEIGHBOUR].into_iter().filter_map(last).collect();
+        if lines.is_empty() {
+            return "it recorded nothing".to_owned();
+        }
+        lines.join("; ")
     }
 
     /// Every broken rule so far.

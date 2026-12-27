@@ -59,7 +59,8 @@ recorders and the judges of journal-sim, and the truth of election-sim.
 - `src/ledger.rs` → what the program wrote, and its judge.
 - `src/must_reach.rs` → what the runs must reach, for each test and for a night.
 - `src/planted.rs` → the breaks that a judge must turn red.
-- `src/campaign.rs` + `src/bin/cell.rs` → many seeds at one level.
+- `src/campaign.rs` + `src/bin/cell.rs` → many seeds at one level. `journal_sim::watch`
+  names each seed while it runs, and ends a campaign with a seed that never ends.
 - `tests/campaigns.rs` → each level and each control. The `journal-sim` job of
   CI runs them, in the `campaigns` profile.
 
