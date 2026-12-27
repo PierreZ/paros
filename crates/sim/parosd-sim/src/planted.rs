@@ -22,6 +22,7 @@
 //! [`Break::HidesAWait`], [`Break::KeepsALead`] and [`Break::RecordingDraws`] are in
 //! `numbers.rs`, and [`Break::LoadOfTwoWindows`] and [`Break::LoadSaysZero`] in
 //! `load.rs`.
+//! [`Break::LeadsWithNoBeat`] changes the calls of the registers ([`crate::beats`]).
 //! The other ones change the calls of the control journal ([`crate::line`]). The
 //! machine itself runs
 //! unchanged.
@@ -91,6 +92,8 @@ pub enum Break {
     /// A machine that began to take the control journal goes on after its lease
     /// ran out.
     LeadsLate,
+    /// The beats of a machine reach no register, and it takes them for counted.
+    LeadsWithNoBeat,
     /// A controller that is refused keeps its turn, and never takes the
     /// control journal again.
     StopsOnRefusal,
@@ -131,6 +134,11 @@ pub enum Break {
     /// `parosctl status` says that a journal which one program claimed is open
     /// to everyone, and the other way round.
     StatusMistakesTheWriter,
+    /// `status journal` says that no controller waits, or that it waits for another
+    /// member.
+    StatusMistakesTheWait,
+    /// `status journal` says that each controller decided just now.
+    StatusForgetsTheTime,
     /// `parosctl status` says a wrong id: of its cell, or of the cell of a machine that
     /// is in another one.
     StatusMistakesTheCell,
@@ -297,6 +305,7 @@ impl Break {
             | Self::RetiresNodes
             | Self::LeadsWithoutTerm
             | Self::LeadsLate
+            | Self::LeadsWithNoBeat
             | Self::StopsOnRefusal
             | Self::NewIdOnRepeat
             | Self::NeverSilent
@@ -312,6 +321,8 @@ impl Break {
             | Self::StatusKeepsRecords
             | Self::StatusMiscountsRecords
             | Self::StatusMistakesTheWriter
+            | Self::StatusMistakesTheWait
+            | Self::StatusForgetsTheTime
             | Self::StatusMistakesTheCell
             | Self::StatusForgetsAnotherCell
             | Self::StatusMixesNamespaces

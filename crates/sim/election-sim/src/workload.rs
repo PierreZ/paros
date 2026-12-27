@@ -30,6 +30,7 @@ use crate::candidate::{self, GROUP, Pace, call_timeout};
 use crate::event::{Event, Registry};
 use crate::judge::{self, Run};
 use crate::planted::Break;
+use crate::register;
 use crate::truth::Truth;
 use crate::{CUT_UNDER_FAULTS, DONE_UNDER_FAULTS, WON_UNDER_FAULTS};
 
@@ -48,7 +49,7 @@ struct Work {
 impl Work {
     fn of(ctx: &SimContext) -> Self {
         let random = ctx.random();
-        // One truncate at most: with slow heartbeats, the records up to the next
+        // One truncate at most: the records up to the next
         // checkpoint take about 30 s, and the quiet tail waits for two more.
         Self {
             terms: random.random_range(1..5u64),
@@ -148,7 +149,7 @@ impl ElectionWorkload {
             }
         };
         moonpool_sim::select! {
-            () = candidate::run(ctx, opened, self.planted, count) => {},
+            ended = candidate::run(ctx, opened, self.planted, count) => ended?,
             () = ends => {},
         }
         Ok(())
@@ -207,6 +208,7 @@ impl Workload for ElectionWorkload {
         registry.start(ctx.time().clone());
         registry.record(Event::Election {
             count: ctx.topology().ips_in_group(GROUP).len(),
+            registers: ctx.topology().ips_in_group(register::GROUP).len(),
             lease: millis(pace.lease),
             timeout: millis(pace.timeout),
             checkpoint_every: pace.checkpoint_every,
@@ -272,6 +274,14 @@ impl Workload for ElectionWorkload {
                         "leader resigned"
                     } else {
                         "resigned while it waited"
+                    };
+                    self.tally.count(kind, 1);
+                }
+                Event::RegisterAway { is_gone, .. } => {
+                    let kind = if *is_gone {
+                        "register gone for good"
+                    } else {
+                        "register away"
                     };
                     self.tally.count(kind, 1);
                 }

@@ -625,6 +625,30 @@ pub struct TaskReport {
     /// answers so for the nodes of its earlier life.
     #[prost(bool, tag = "2")]
     pub lost: bool,
+    /// The last decision of a controller of a journal. Another task has none,
+    /// and neither does a controller that did not decide yet. Only [`ReportReply`]
+    /// has it: in a [`HealthReply`] its age would be an old one.
+    #[prost(message, optional, tag = "3")]
+    pub decision: Option<DecisionReport>,
+}
+
+/// What a controller of a journal does now, or what it waits for.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct DecisionReport {
+    /// The name of the kind of the decision, such as `no_spare`. A reader that
+    /// does not know the name treats the decision as unknown.
+    #[prost(string, tag = "1")]
+    pub kind: String,
+    /// The ids of the nodes of the journal that the decision names.
+    #[prost(uint64, repeated, tag = "2")]
+    pub nodes: Vec<u64>,
+    /// The ids of the matchmakers of the journal that the decision names.
+    #[prost(uint64, repeated, tag = "3")]
+    pub matchmakers: Vec<u64>,
+    /// How long the controller has decided this, about one of these members, in
+    /// milliseconds.
+    #[prost(uint64, tag = "4")]
+    pub lasts_ms: u64,
 }
 
 /// The answer to [`ReportRequest`].

@@ -22,13 +22,15 @@ it stands on paros-journal-moonpool (layer 6).
   providers. parosctl and paros-bench use it.
 - `src/calls.rs` → `Calls`, `Patience`, `CallError`. It keeps no reference
   between two calls.
+- `src/decided.rs` → what a controller of a journal decided, to the messages and back.
 - `src/load.rs` → the load of a machine, to the messages and back.
 - `src/election.rs` → `Election`, `Term`, `Lease`, `Config`: the election of one
   leader on a journal with many writers. It is the only module that does not
   go through a cell. `election/state.rs` (the fold and its rules),
   `election/command.rs` (the bytes), `election/register.rs` (what a machine keeps in
-  memory of the beats) and `election/clock.rs` (who is silent, how
-  long a lease holds) are pure: the caller gives the time.
+  memory of the beats) and `election/pulse.rs` (who is silent, how long a beat counts, which
+  registers come next) are pure: the caller gives the time. `election/registers.rs` is
+  the call of a register, and `election/beats.rs` runs the calls.
   `crates/sim/election-sim` judges it, so a change of a rule changes
   the second copy of the rules there too.
 - `examples/client.rs` → a program that uses a cell. The machines are

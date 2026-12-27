@@ -2,15 +2,18 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use moonpool_rpc::{AccessClass, Endpoint, EndpointToken, Incarnation};
+use paros_client::decided::to_wire;
 use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
-    Cell, CellId, CellIds, Created, Creation, Description, Done, JournalName, Load, MachineId,
-    Manifest, NamespacePath, Plan, Refusal, Report, RequestId, Task, TenantId, TenantName,
-    UniverseId, View, WriteLimits,
+    Cell, CellId, CellIds, Created, Creation, Decided, Description, Done, JournalName, Load,
+    MachineId, Manifest, NamespacePath, Plan, Refusal, Report, RequestId, Task, TenantId,
+    TenantName, UniverseId, View, WriteLimits,
 };
+use paros_journal::task::Kind;
 use paros_protocol::{
     CatalogRef, CellControllerRef, CreateRequest, FormationRef, Health, ListNamespacesRequest,
     ListRequest, ListTenantsRequest, OpenRequest, RegisterRequest, Status,
@@ -377,21 +380,32 @@ fn a_report_names_each_task_and_the_position_of_the_cell() {
     let other = task(other.expect("two tasks"));
     let tasks = BTreeMap::from([(one, TaskHealth::Runs), (other, TaskHealth::Lost)]);
 
+    let steady = Decided {
+        kind: Kind::Steady,
+        nodes: Vec::new(),
+        matchmakers: Vec::new(),
+        lasts: Duration::from_secs(3),
+    };
+    let decided = BTreeMap::from([(one, steady.clone())]);
     let load = Load {
         disk_busy: Some(5),
         ..Load::default()
     };
-    let report = answer::report(MachineId(7), None, &tasks, &load);
+    let report = answer::report(MachineId(7), None, &tasks, &decided, &load);
     assert_eq!((report.machine, report.position), (7, None));
     assert_eq!(paros_client::load::from_wire(report.load.as_ref()), load);
-    let mut told = vec![(one.name(), false), (other.name(), true)];
-    told.sort();
-    let named = report.tasks.into_iter().map(|task| (task.name, task.lost));
+    let mut told = vec![
+        (one.name(), false, Some(to_wire(&steady))),
+        (other.name(), true, None),
+    ];
+    told.sort_by(|one, other| one.0.cmp(&other.0));
+    let named = report.tasks.into_iter();
+    let named = named.map(|task| (task.name, task.lost, task.decision));
     assert_eq!(named.collect::<Vec<_>>(), told);
 
     let read = cell.position();
     found(&mut cell, "acme", 2);
-    let report = answer::report(MachineId(7), Some(&cell), &tasks, &load);
+    let report = answer::report(MachineId(7), Some(&cell), &tasks, &decided, &load);
     assert_eq!(report.position, Some(cell.position().0));
     assert_ne!(cell.position(), read);
 }
@@ -428,6 +442,7 @@ fn the_health_of_each_machine_comes_from_a_whole_round() {
         machine: id,
         position: Some(Seq(id.0)),
         tasks: BTreeMap::from([("node-1".to_owned(), TaskHealth::Lost)]),
+        decided: BTreeMap::new(),
         load: Load {
             process_cpu: Some(u32::from(id.0 == 2)),
             ..Load::default()

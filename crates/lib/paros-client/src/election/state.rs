@@ -12,18 +12,20 @@
 //!    of the `Join` when nobody waited, or else of the `Resign` or the
 //!    `Expire` that ended the session before. So a term has one holder, and
 //!    terms only grow.
-//! 4. **An `Expire` names the last record that its writer saw.** A session
-//!    that wrote after it stays open.
-//! 5. **Renewals are numbered.** A renewal below the last one of the session
-//!    does nothing: it is an old write that landed late, and says nothing
-//!    about the session now.
+//!
+//! 4. **A session has one set of registers.** The leader alone puts a new set in
+//!    force, with a `Hand`, and that record ends every open session. So all who watch
+//!    a session take their majority from the set of its `Join`.
+//!
+//! No record says that a session is alive: the registers do
+//! ([`super::register`]).
 
 use std::collections::BTreeMap;
 
 use paros_consensus::journal::Seq;
 use paros_replicated_state_machine::StateMachine;
 
-use super::command::{CandidateId, Command, Input, Session};
+use super::command::{CandidateId, Command, Input, RegisterSet, Session};
 
 /// The number of a turn: the position in the journal where the turn moved
 /// to its holder.
@@ -37,10 +39,8 @@ pub struct Row {
     pub candidate: CandidateId,
     /// What the candidate says about itself.
     pub data: Vec<u8>,
-    /// The position of the last record that kept it alive.
-    pub last: Seq,
-    /// The number of its last renewal, 0 before the first one.
-    pub number: u64,
+    /// When the candidate sent its join, in microseconds on its own clock.
+    pub sent: u64,
 }
 
 /// Who has the turn.
@@ -70,9 +70,17 @@ pub struct State {
     sessions: BTreeMap<Session, Row>,
     /// The term of the oldest session, or `None` when none is open.
     term: Option<TermNumber>,
+    /// The registers in force, or `None` for every one: no `Hand` named a set.
+    registers: Option<RegisterSet>,
 }
 
 impl State {
+    /// The registers in force, or `None` for every one.
+    #[must_use]
+    pub fn registers(&self) -> Option<&RegisterSet> {
+        self.registers.as_ref()
+    }
+
     /// Every open session, the oldest first.
     pub fn sessions(&self) -> impl Iterator<Item = (Session, &Row)> {
         self.sessions.iter().map(|(session, row)| (*session, row))
@@ -122,7 +130,11 @@ impl StateMachine for State {
 
     fn apply(&mut self, at: Seq, command: Command) -> Outcome {
         match command {
-            Command::Join { candidate, data } => {
+            Command::Join {
+                candidate,
+                sent,
+                data,
+            } => {
                 if self.session_of(candidate).is_some() {
                     return Outcome::Void;
                 }
@@ -130,40 +142,37 @@ impl StateMachine for State {
                 let row = Row {
                     candidate,
                     data,
-                    last: at,
-                    number: 0,
+                    sent,
                 };
                 self.sessions.insert(Session(at), row);
                 Outcome::Done
             }
-            Command::Renew { session, number } => match self.sessions.get_mut(&session) {
-                Some(row) if number > row.number => {
-                    row.last = at;
-                    row.number = number;
-                    Outcome::Done
+            Command::Resign { session } | Command::Expire { session, .. } => self.end(at, session),
+            Command::Hand { session, set } => {
+                if self.sessions.keys().next() != Some(&session) {
+                    return Outcome::Void;
                 }
-                _ => Outcome::Void,
-            },
-            Command::Resign { session } => self.end(at, session),
-            Command::Expire { session, last } => {
-                match self.sessions.get(&session) {
-                    // A record that names a position above the one it saw
-                    // is of no correct candidate, and ends nothing.
-                    Some(row) if row.last == last => self.end(at, session),
-                    _ => Outcome::Void,
-                }
+                self.sessions.clear();
+                self.term = None;
+                self.registers = Some(set);
+                Outcome::Done
             }
         }
     }
 
     fn checkpoint(&self) -> Vec<u8> {
         let mut out = Vec::new();
+        // The set stays in force with no open session, so it comes first.
+        match &self.registers {
+            Some(set) => set.encode(&mut out),
+            None => out.extend_from_slice(&0_u64.to_le_bytes()),
+        }
         let Some(term) = self.term else {
             return out;
         };
         out.extend_from_slice(&term.0.0.to_le_bytes());
         for (session, row) in &self.sessions {
-            for field in [session.0.0, row.last.0, row.number] {
+            for field in [session.0.0, row.sent] {
                 out.extend_from_slice(&field.to_le_bytes());
             }
             out.extend_from_slice(&row.candidate.0.to_le_bytes());
@@ -174,23 +183,25 @@ impl StateMachine for State {
     }
 
     fn restore(bytes: &[u8]) -> Option<Self> {
-        let mut input = Input(bytes);
         let mut state = Self::default();
+        let mut input = Input(bytes);
+        if input.u64()? > 0 {
+            input = Input(bytes);
+            state.registers = Some(RegisterSet::decode(&mut input)?);
+        }
         if input.end().is_some() {
             return Some(state);
         }
         state.term = Some(TermNumber(Seq(input.u64()?)));
         while input.end().is_none() {
             let session = Session(Seq(input.u64()?));
-            let last = Seq(input.u64()?);
-            let number = input.u64()?;
+            let sent = input.u64()?;
             let candidate = CandidateId(input.u128()?);
             let len = input.u64()?;
             let row = Row {
                 candidate,
                 data: input.bytes(len)?.to_vec(),
-                last,
-                number,
+                sent,
             };
             // A state has one session for each candidate, in order.
             let in_order = state.sessions.keys().next_back() < Some(&session);

@@ -14,8 +14,12 @@
 //! knows nothing: it creates no journal before [`View::ready`].
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
+use paros_consensus::NodeId;
 use paros_consensus::journal::Seq;
+use paros_consensus::membership::MatchmakerId;
+use paros_journal::task::Kind;
 
 use super::id::MachineId;
 use super::load::Load;
@@ -46,6 +50,21 @@ pub enum TaskHealth {
     Lost,
 }
 
+/// The last decision of one controller of a journal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decided {
+    /// What it is.
+    pub kind: Kind,
+    /// The nodes that it names
+    /// ([`Decision::nodes`](paros_journal::task::Decision::nodes)).
+    pub nodes: Vec<NodeId>,
+    /// The matchmakers that it names.
+    pub matchmakers: Vec<MatchmakerId>,
+    /// How long the controller has decided this, about one of these members. A
+    /// controller that starts again counts from zero.
+    pub lasts: Duration,
+}
+
 /// What a machine says about itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
@@ -56,6 +75,9 @@ pub struct Report {
     pub position: Option<Seq>,
     /// Its tasks, by [`Task::name`](super::Task::name).
     pub tasks: BTreeMap<String, TaskHealth>,
+    /// The last decision of each of its tasks that controls a journal, by the
+    /// name of the task. One that did not decide yet is not there.
+    pub decided: BTreeMap<String, Decided>,
     /// How busy it is.
     pub load: Load,
 }

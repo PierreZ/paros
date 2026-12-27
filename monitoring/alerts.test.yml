@@ -164,6 +164,8 @@ tests:
       - {series: 'paros_journal_holding{instance="2", reason="phase1_lost"}', values: "0x4 1x60"}
       - {series: 'paros_journal_holding{instance="3", reason="matchmakers"}', values: "0x4 1x60"}
       - {series: 'paros_journal_holding{instance="4", reason="no_leader"}', values: "0x4 1x60"}
+      - {series: 'paros_journal_holding{instance="4", reason="leader_behind"}', values: "0x4 1x60"}
+      - {series: 'paros_journal_holding{instance="3", reason="new_configuration_lost"}', values: "0x4 1x60"}
       - {series: 'paros_journal_holding{instance="2", reason="unsettled"}', values: "1x60"}
     promql_expr_test:
       - expr: count by (reason) (ALERTS{alertname="ParosJournalTooFewNodes", alertstate="firing"})
@@ -172,6 +174,8 @@ tests:
           - {labels: '{reason="phase1_lost"}', value: 1}
           - {labels: '{reason="matchmakers"}', value: 1}
           - {labels: '{reason="no_leader"}', value: 1}
+          - {labels: '{reason="leader_behind"}', value: 1}
+          - {labels: '{reason="new_configuration_lost"}', value: 1}
       - expr: count(ALERTS{alertname="ParosJournalTooFewNodes", alertstate="firing"})
         eval_time: 5m
         exp_samples: []

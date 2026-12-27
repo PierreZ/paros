@@ -8,12 +8,13 @@
 //!
 //! A level belongs to its task: a task that ends, also in the middle of a
 //! wait, gives back what it holds. No label names a journal, so a sum says how
-//! many journals of a machine wait, and not which ones.
+//! many journals of a machine wait, and not which ones: a controller tells its
+//! caller each decision for that ([`Observer`](crate::task::Observer)).
 
 use std::time::Duration;
 
 use paros_consensus::journal::{Command, Op};
-use paros_controller::HoldReason;
+use paros_controller::Kind;
 /// For a task that records nothing.
 pub use paros_metrics::NoMetrics;
 use paros_metrics::{Counter, Definition, Held, Metrics, Unit, UpDown};
@@ -117,36 +118,6 @@ const CHOSEN: &str = "chosen";
 const DROPPED: &str = "dropped";
 const READ: &str = "read";
 const REMEMBERED: &str = "remembered";
-
-/// The label of each [`HoldReason`].
-const REASONS: [&str; 10] = [
-    "no_leader",
-    "leadership_moves",
-    "matchmakers",
-    "phase1_lost",
-    "unsettled",
-    "gc_not_effective",
-    "no_spare",
-    "spare_not_admitted",
-    "new_configuration_lost",
-    "no_spare_matchmaker",
-];
-
-fn reason(hold: &HoldReason) -> &'static str {
-    let index = match hold {
-        HoldReason::NoLeader => 0,
-        HoldReason::LeadershipMoves => 1,
-        HoldReason::Matchmakers => 2,
-        HoldReason::Phase1Lost => 3,
-        HoldReason::Unsettled => 4,
-        HoldReason::GcNotEffective => 5,
-        HoldReason::NoSpare { .. } => 6,
-        HoldReason::SpareNotAdmitted { .. } => 7,
-        HoldReason::NewConfigurationLost { .. } => 8,
-        HoldReason::NoSpareMatchmaker { .. } => 9,
-    };
-    REASONS[index]
-}
 
 /// The part of one task in a level. Its drop gives the part back.
 struct Part<M: Metrics, const N: usize> {
@@ -264,8 +235,8 @@ pub(crate) struct Holding<M: Metrics> {
 
 impl<M: Metrics + Clone> Holding<M> {
     pub(crate) fn new(metrics: M) -> Self {
-        for reason in REASONS {
-            HOLDING.change(&metrics, [reason], 0);
+        for kind in Kind::ALL.iter().filter(|kind| kind.waits()) {
+            HOLDING.change(&metrics, [kind.name()], 0);
         }
         Self {
             metrics,
@@ -273,9 +244,9 @@ impl<M: Metrics + Clone> Holding<M> {
         }
     }
 
-    /// The controller waits for `hold`, or for nothing.
-    pub(crate) fn set(&mut self, hold: Option<&HoldReason>) {
-        let now = hold.map(reason);
+    /// The controller decided `kind`: it waits, or not.
+    pub(crate) fn set(&mut self, kind: Kind) {
+        let now = kind.waits().then(|| kind.name());
         if self.reason.as_ref().map(|(reason, _)| *reason) != now {
             self.reason =
                 now.map(|reason| (reason, HOLDING.hold(self.metrics.clone(), [reason], 1)));

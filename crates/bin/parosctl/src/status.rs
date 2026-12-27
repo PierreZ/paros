@@ -37,6 +37,7 @@ pub mod gather;
 mod layout;
 mod load;
 mod views;
+mod waits;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -45,7 +46,7 @@ use paros_client::{
     CellId, Description, JournalName, MachineId, NamespacePath, TenantName, UniverseId,
 };
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
-use paros_control::cell::{IndexRole, Load, Task};
+use paros_control::cell::{Decided, IndexRole, Load, Task};
 use paros_journal::config::Role;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
@@ -172,6 +173,9 @@ pub struct JournalFact {
     pub records: Option<(u64, u64)>,
     /// Whether one program claimed it, or `None` when no node said so.
     pub claimed: Option<bool>,
+    /// What each of its controllers decided last, by the machine. One that did not
+    /// say it is not there. Only `status` of one journal asks for it.
+    pub decided: BTreeMap<MachineId, Decided>,
 }
 
 /// The state of a machine.

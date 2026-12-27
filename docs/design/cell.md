@@ -328,46 +328,66 @@ The module `election` of `paros-client` elects one leader. Each candidate is a
 library in its own machine, and the journal of the election is the only server.
 
 - **Sessions.** A candidate opens a session with a `Join`, and the position of
-  that record is the name of the session. It renews its session, and each
-  renewal has a number. The oldest open session has the turn.
+  that record is the name of the session. The oldest open session has the turn.
 - **Terms.** The number of a term is the position of the record that gave the
   turn to its session. So a term has one holder, and terms only grow.
-- **The end of a session.** The candidate resigns, or another candidate saw no
-  record of the session for `Config::timeout` and writes an `Expire`. The
-  `Expire` names the last record that its writer saw, so it does nothing to a
-  session that wrote after it. No clock is compared between two machines.
-- **The lease.** A leader leads for `Config::lease` after it sent the last
-  renewal that landed, by its own clock. The lease is shorter than the timeout,
-  so a leader that is cut stops before the others replace it, while the two
+- **Registers.** "I am alive" is a message, never a record: a slow disk delays none.
+  Each machine that carries the journal of the election has a register
+  in memory, as a coordinator of FoundationDB has. It holds the highest beat number of
+  each session, and a random number of its own start. A candidate sends a beat with a new
+  number to all registers. The beat counts when a majority of the registers in
+  force answered it. A register says who is alive, and never who leads.
+- **The end of a session.** The candidate resigns, or another candidate writes an
+  `Expire`. It does so only after a majority of the registers in force each showed it
+  no newer beat of that session for one common window of `Config::timeout`. A
+  register that restarted, or that does not answer, shows nothing: its window starts
+  again. So a restart of every register ends no live leader, and a dead one is ended one
+  timeout later. A new leader needs the journal, so two wrong registers can cost a
+  term and never give two holders to one. No clock is compared between two machines.
+- **The lease.** A leader leads for `Config::lease` by its own clock, from the earlier
+  of two times: it sent the last beat that counted, and it began the last read that
+  showed its turn. So a leader that is cut from the registers or from the journal
+  stops. The lease is shorter than the timeout,
+  so it stops before the others replace it, while the two
   clocks run at about the same speed.
-  By default a lease is 14 s and the timeout is 17 s. A renewal is two calls to
-  the journal: the write, and the read that shows what it did. The lease holds
-  two renewals and the pauses and reads between them, when one write lands but
-  its answer is lost (3 s) and each other call takes up to three quarters of
-  that (`Config::lease_for`). What it does not cover is L39 in
+  By default a lease is 14 s and the timeout is 17 s. The lease outlives one lost
+  answer (3 s) when each other call takes up to three quarters of that
+  (`Config::lease_for`). What it does not cover is L39 in
   `docs/design/known-limits.md`. The price: when the machine of the controller
-  dies, the cell usually has a new one after 16 to 18 s.
+  dies, the cell usually has a new one after 18 to 20 s.
   Writes to the journals go on in that time. A controller that stops in order
   resigns, and the next one does not wait.
   A candidate that waited can have little of its lease left when its turn
-  comes: then it renews once before it leads.
-- **A candidate that cannot read.** Its writes can still land, and they alone
+  comes: then it waits for one more beat before it leads.
+- **A lapse is final.** A session with no beat that counted for one lease is over for its own
+  candidate, which gives it up and joins again. A late answer brings nothing back.
+- **A candidate that cannot read.** Its beats can still count, and they alone
   would keep its turn for ever. But only a read to the end of the journal gives
-  it a term. So a candidate stops its renewals when no read reached that end
+  it a term. So a candidate stops its beats when no read reached that end
   for one lease, also when it leads. Its session goes silent, and another
   candidate ends it.
+- **The registers follow the losses.** The journal says which registers are in force:
+  every one, until a record `Hand` names a set. When just a majority of the set
+  answers, the leader puts the ones that answer in force, three at least. When a lost one is back and the leader heard
+  it for four timeouts of its own term, it takes it in again. So a new leader takes back
+  at once no machine that only it reaches, and one broken link costs few changes of controller. `Hand` also ends every open session, so
+  each session has one set for its whole life, and nobody judges one session with two
+  sets. The leader ends its own lease before it sends the record. The price is one
+  change of controller for each new set. So a cell of six keeps a majority of its registers when it
+  loses three machines one after the other, when the leader wrote the smaller set before the
+  next loss: about one timeout after each. The journals of the cell can still stop at the third
+  loss: #2297 (a cell of six with no controller).
 - **The term is no lock.** What the controller changes needs a fence: the
   winner takes the control journal with `SetLeader`, and the control journal
   then refuses the writer before it.
 - **A write with no answer** goes again only as a new command. A command of a
-  session that ended does nothing, and neither does an old renewal.
+  session that ended does nothing.
   A join carries no session. One that lands after its candidate left opens a
-  session that nobody renews, and it can hold the turn for one timeout.
-- **The length of the journal.** Every candidate writes, and only the leader
-  writes a checkpoint and truncates. A candidate that waits renews at half of
-  the lease, which is less often than the leader with the default times, so a
-  cell at rest writes less. The records that the others write before a
-  checkpoint or inside it stay in the journal.
+  session that gets no beat, and it can hold the turn for one timeout.
+- **The length of the journal.** Only a join, an end of a session, a new set of registers and a
+  checkpoint are records, so the journal of a cell at rest does not grow. The leader
+  writes a checkpoint each 256 records, and truncates. The records that the others
+  write before a checkpoint or inside it stay in the journal.
 
 `crates/sim/election-sim` judges these rules under the faults of
 `journal-sim`. No model checked them:
@@ -377,10 +397,14 @@ library in its own machine, and the journal of the election is the only server.
 
 - After the controller dies, `create` says "not ready" until the election ends
   the silent session and the next controller read the control journal:
-  usually 16 to 18 seconds with the default times. A client asks for longer than that.
+  usually 18 to 20 seconds with the default times. A client asks for longer than that.
 - The placement knows only what its caller says about the machines that
   answer. A machine that dies right after that can be a member of the new
   journal, and the spares then heal it.
+- A set of three or four registers in force stops the election when two of them are gone at
+  one time, also while machines out of the set run. Example: six machines, two of them lost
+  and back for less than four timeouts, then two of the four in force lost. The cell has no new
+  controller until one of the set is back. Its journals still take writes.
 - When a machine lost its disk after it took the plan, `cell init` asks the two
   journals of the cell whether they go on without it. The plan alone cannot
   tell: a journal can have moved to its spares since. It says "ready" when each one answers a read,

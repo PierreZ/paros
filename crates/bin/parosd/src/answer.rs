@@ -17,12 +17,12 @@ use std::net::SocketAddr;
 
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::IncomingRequest;
-use paros_client::load;
+use paros_client::{decided, load};
 use paros_consensus::journal::Seq;
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
-    self, Cell, CellId, Done, JournalName, Load, MachineId, Manifest, NamespaceName, NamespacePath,
-    Owner, Refusal, RequestId, Task, TenantName, View,
+    self, Cell, CellId, Decided, Done, JournalName, Load, MachineId, Manifest, NamespaceName,
+    NamespacePath, Owner, Refusal, RequestId, Task, TenantName, View,
 };
 use paros_control::universe::Map;
 use paros_metrics::Metrics;
@@ -191,18 +191,19 @@ pub fn map(newest: Option<&Map>) -> MapReply {
     })
 }
 
-/// The answer to `report` of `machine`, with its `tasks` and its `load`.
+/// The answer to `report` of `machine`, with its `tasks`, what the controllers of
+/// journals among them `decided`, and its `load`.
 #[must_use]
 pub fn report(
     machine: MachineId,
     cell: Option<&Cell>,
     tasks: &BTreeMap<Task, TaskHealth>,
+    decided: &BTreeMap<Task, Decided>,
     load: &Load,
 ) -> ReportReply {
-    let tasks = tasks.iter().map(|(task, health)| TaskReport {
-        name: task.name(),
-        lost: *health == TaskHealth::Lost,
-    });
+    let tasks = tasks
+        .iter()
+        .map(|(task, health)| of_task(task.name(), *health, decided.get(task)));
     let mut tasks: Vec<TaskReport> = tasks.collect();
     tasks.sort_by(|one, other| one.name.cmp(&other.name));
     ReportReply {
@@ -211,6 +212,15 @@ pub fn report(
         tasks,
         status: Status::Done.into(),
         load: Some(load::to_wire(load)),
+    }
+}
+
+/// The report of the task `name`.
+fn of_task(name: String, health: TaskHealth, decided: Option<&Decided>) -> TaskReport {
+    TaskReport {
+        name,
+        lost: health == TaskHealth::Lost,
+        decision: decided.map(decided::to_wire),
     }
 }
 
@@ -229,18 +239,18 @@ pub fn health(seen: Option<(&View, &BTreeMap<MachineId, SocketAddr>)>) -> Health
             cell::Health::Silent => Health::Silent,
         };
         let last = seen.last();
-        let tasks = last.into_iter().flat_map(|report| &report.tasks);
+        let of_report = |report: &cell::Report| -> Vec<TaskReport> {
+            let tasks = report.tasks.iter();
+            tasks
+                .map(|(name, health)| of_task(name.clone(), *health, None))
+                .collect()
+        };
         Some(MachineHealth {
             machine: id.0,
             socket: socket.to_string(),
             health: health.into(),
             position: last.and_then(|report| report.position).map(|at| at.0),
-            tasks: tasks
-                .map(|(name, health)| TaskReport {
-                    name: name.clone(),
-                    lost: *health == TaskHealth::Lost,
-                })
-                .collect(),
+            tasks: last.map_or_default(of_report),
             load: last.map(|report| load::to_wire(&report.load)),
         })
     };

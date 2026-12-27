@@ -21,6 +21,7 @@
 //! - [`reigns`]: what the machines did with the two journals of the cell, and
 //!   the judge of the controller.
 //! - [`line`]: stands between a machine and these two journals.
+//! - [`beats`]: stands between a machine and the registers of the election.
 //! - `journals`: the judges of journal-sim on each journal of the cell.
 //! - [`neighbour`]: a second cell in the same run, and the judge that no machine serves
 //!   a call for another cell.
@@ -36,6 +37,7 @@
 //! - [`rot`]: ruins one store, where the fault engine allows it.
 //! - [`campaign`]: many seeds at one level.
 
+pub mod beats;
 mod calls;
 pub mod campaign;
 mod chain;

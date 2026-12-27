@@ -41,6 +41,8 @@ fn red_with(planted: Break, judge: &str) {
         Break::TruncateIntoRun
         | Break::Mute
         | Break::NoExpiry
+        | Break::NoNewSet
+        | Break::NoneComesBack
         | Break::NoEnd
         | Break::NoTruncate => SLOW_SEEDS,
         _ => PLANTED_SEEDS,
@@ -128,7 +130,7 @@ fn a_truncate_into_a_checkpoint_turns_the_contract_red() {
 }
 
 #[test]
-fn a_leader_whose_renewals_are_lost_turns_stays_red() {
+fn a_leader_whose_beats_are_lost_turns_stays_red() {
     red_with(Break::Mute, "stays");
 }
 
@@ -138,12 +140,32 @@ fn a_dead_leader_that_nobody_ends_turns_stays_red() {
 }
 
 #[test]
+fn registers_that_follow_no_loss_turn_stays_red() {
+    red_with(Break::NoNewSet, "stays");
+}
+
+#[test]
+fn a_register_that_never_comes_back_turns_whole_red() {
+    red_with(Break::NoneComesBack, "whole");
+}
+
+#[test]
 fn a_member_with_a_short_timeout_turns_patient_red() {
     red_with(Break::Hasty, "patient");
 }
 
 #[test]
-fn a_blind_member_that_renews_turns_reads_red() {
+fn a_member_that_trusts_one_register_turns_patient_red() {
+    red_with(Break::OneRegister, "patient");
+}
+
+#[test]
+fn a_lease_longer_than_the_timeout_turns_alone_red() {
+    red_with(Break::LongLease, "alone");
+}
+
+#[test]
+fn a_blind_member_that_sends_beats_turns_reads_red() {
     red_with(Break::BlindAndSure, "reads");
 }
 
