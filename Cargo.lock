@@ -2071,6 +2071,7 @@ dependencies = [
  "parosctl",
  "prost",
  "rlimit",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",

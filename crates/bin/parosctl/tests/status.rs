@@ -9,7 +9,8 @@ use std::net::SocketAddr;
 use std::ops::RangeInclusive;
 
 use paros_client::{
-    ClientError, Description, InitError, MachineId, Seq, TenantId, TenantName, WriteLimits,
+    ClientError, Description, InitError, MachineId, NamespaceName, NamespacePath, Seq, TenantId,
+    TenantName, WriteLimits,
 };
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
@@ -24,7 +25,7 @@ use paros_protocol::Health;
 use paros_replicated_state_machine::StateMachine as _;
 use parosctl::status::{
     Asked, Controller, ControllerFact, Facts, Healing, JournalFact, JournalLine, JournalState,
-    MachineFact, MachineState, Report, cell, report, view,
+    MachineFact, MachineState, NamespaceFact, Report, cell, report, view,
 };
 use parosctl::{CellReach, CommandError, JournalPath, Level};
 use serde_json::{Value as Json, json};
@@ -179,6 +180,7 @@ fn well() -> Facts {
             (tenant("acme"), Some(acme)),
             (tenant("bank"), Some(bank)),
         ])),
+        namespace: NamespaceFact::Unknown,
     }
 }
 
@@ -1372,6 +1374,74 @@ Journal details:
     assert_eq!(error.code(), "unknown");
 }
 
+/// A namespace shows its own journals, and not the ones of another namespace of the
+/// tenant whose name starts with the same letters.
+#[test]
+fn one_namespace() {
+    let mut facts = well();
+    let tenants = facts.tenants.as_mut().expect("the tenants");
+    let acme = tenants.get_mut(&tenant("acme")).expect("acme");
+    let more = (path("acme/default2/orders"), journal([1, 2, 3, 5], 4));
+    acme.as_mut().expect("its journals").extend([more]);
+    facts.namespace = NamespaceFact::There { pinned: false };
+    let of = |tenant: &str, namespace: &str| Level::Namespace {
+        namespace: NamespacePath {
+            tenant: self::tenant(tenant),
+            namespace: NamespaceName::new(namespace).expect("a name"),
+        },
+    };
+    let (answer, available) = view(&of("acme", "default"), &facts).expect("an answer");
+    assert!(available);
+    let expected = "\
+The namespace acme/default is available.
+
+Namespace:
+  Journal health         - Healthy
+  Journals               - 2
+  Records                - 6
+  Fault tolerance        - 1 node
+
+Journal details:
+  acme/default/orders    (healthy; 3 records; fault tolerance 1 node)
+  acme/default/users     (healthy; 3 records; fault tolerance 1 node)
+";
+    assert_eq!(answer.text, expected);
+    assert_eq!(answer.json["namespace"], "acme/default");
+    assert_eq!(answer.json["pinned"], false);
+
+    facts.namespace = NamespaceFact::There { pinned: true };
+    let own = of("paros", "cell-00000000000000ce");
+    let (own, _) = view(&own, &facts).expect("an answer");
+    let note = "  Note                   - used by paros, stays in its cell\n";
+    assert!(own.text.contains(note), "{}", own.text);
+    assert_eq!(own.json["pinned"], true);
+    assert_eq!(own.json["journals"].as_array().map(Vec::len), Some(2));
+
+    // With no control journal, no node lists the namespaces. The cell still knows its own.
+    facts.namespace = NamespaceFact::Unknown;
+    let level = of("paros", "cell-00000000000000ce");
+    let (unlisted, _) = view(&level, &facts).expect("an answer");
+    assert_eq!((unlisted.text, unlisted.json), (own.text, own.json));
+    let other = view(&of("paros", "cell-00000000000000cf"), &facts).err();
+    assert_eq!(other.expect("no answer").code(), "unknown");
+
+    for (fact, code) in [
+        (NamespaceFact::Missing, "namespace_not_found"),
+        (NamespaceFact::NoTenant, "tenant_not_found"),
+        (NamespaceFact::Unknown, "unknown"),
+    ] {
+        facts.namespace = fact;
+        let error = view(&of("acme", "bills"), &facts).err().expect("no answer");
+        assert_eq!(error.code(), code);
+    }
+    // It is there, and nobody gave its journals: they are not zero.
+    facts.namespace = NamespaceFact::There { pinned: false };
+    let tenants = facts.tenants.as_mut().expect("the tenants");
+    tenants.insert(tenant("acme"), None);
+    let error = view(&of("acme", "default"), &facts).err();
+    assert_eq!(error.expect("no answer").code(), "unknown");
+}
+
 /// A node that is down, and whose address another cell has: a new start of it cannot
 /// bring it back, and no level asks for one.
 #[test]
@@ -1477,6 +1547,7 @@ fn dead(asked: RangeInclusive<u8>) -> Facts {
         control: JournalFact::default(),
         election: JournalFact::default(),
         tenants: None,
+        namespace: NamespaceFact::Unknown,
     }
 }
 

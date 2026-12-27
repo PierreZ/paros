@@ -340,7 +340,8 @@ an index (`StatusForgetsRoles`), shows the spares of a machine that lost its dis
 (`StatusMiscountsRecords`), mistakes who writes a journal
 (`StatusMistakesTheWriter`), says a wrong id of its cell or of the one of another
 machine (`StatusMistakesTheCell`), says that a machine of another cell is silent
-(`StatusForgetsAnotherCell`), and has no time limit (`StatusHasNoLimit`).
+(`StatusForgetsAnotherCell`), shows for a namespace the journals of its whole tenant
+(`StatusMixesNamespaces`), and has no time limit (`StatusHasNoLimit`).
 `OpensByNameAlone` is a machine that opens a journal by its
 name, whatever the namespace. `ForgetsTheNamespace` is a state that gives the journal of
 `default` for the one of another namespace: the harness changes the question. `ServesAnyCell` is a machine that serves a call for another cell:
