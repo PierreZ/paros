@@ -11,7 +11,7 @@ use paros_consensus::{Ballot, Config, NodeId, Slot, Storage as CoreStorage, Valu
 use paros_journal::ports::{LearnedStorage, Records, Scrub, Scrubbed, Storage};
 
 use super::recent::Recent;
-use super::{NodeImage, NodeRecord, NodeStore, ballot_id, id_ballot, learned_key};
+use super::{NodeImage, NodeRecord, NodeStore, PART_BYTES, ballot_id, id_ballot, learned_key};
 use crate::storage::{MERGE_BUDGET, SCRUB_BUDGET, SCRUB_EVERY, StoreKind, journal_id};
 
 mod full_disk;
@@ -480,6 +480,32 @@ fn a_load_in_parts_misses_no_record() {
                 let whole = whole.get_or_insert_with(|| recent.clone());
                 assert_eq!(recent, *whole, "limit {limit}, part {part}");
             }
+        }
+    });
+}
+
+/// A load reads the votes in parts: votes that take more bytes than one part
+/// all come back.
+#[test]
+fn a_load_reads_more_votes_than_one_part_holds() {
+    const VOTES: u64 = 30;
+    const BYTES: usize = 100_000;
+    let dir = Dir::new("node-votes-parts");
+    assert!(VOTES * BYTES as u64 > 2 * PART_BYTES);
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let mut reference = MemStorage::new(config());
+        for slot in 0..VOTES {
+            let vote = accept(slot, ballot(1, 1), write(slot, &[7; BYTES]));
+            let batch = [vote];
+            store.persist(&batch).await.expect("persist");
+            reference.apply(&batch);
+        }
+        let image = store.load().await.expect("load").expect("a mark");
+        assert_eq!(image.last_slot(), Some(Slot(VOTES - 1)));
+        for slot in (0..VOTES).map(Slot) {
+            assert_eq!(image.accepted(slot), reference.accepted(slot), "{slot:?}");
         }
     });
 }

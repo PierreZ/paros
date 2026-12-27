@@ -1109,8 +1109,9 @@ impl<P: LocalStorageProvider> LearnedStorage for NodeStore<P> {
             let record = match journal.read(learned_key(*slot)).await {
                 Ok(entry) => record_of(&entry)?,
                 Err(error) => {
-                    // No later scrub reports the record again. The next load
-                    // does, and the core learns the slot from a peer.
+                    // No later scrub reports a damaged record again. The next
+                    // load does, and the core learns the slot from a peer. With
+                    // both copies of the record lost, the store is lost.
                     self.open = None;
                     let what = "an old learned record of a node does not read";
                     return Err(match error {

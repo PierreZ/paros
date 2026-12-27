@@ -293,10 +293,14 @@ impl Disks {
 
     /// Records that the record rot damaged every location of one record of
     /// node `task`. The node has not read the damage yet: it refuses on it
-    /// at its next load, or before when it needs the record, and loses its state ([`Disks::damage`]). Until then
-    /// the node still runs and answers, but its disk is gone for good, so
-    /// [`Disks::gone`] counts it: an operator that books it would move the
+    /// at its next load, or before when it needs the record, and loses its
+    /// state ([`Disks::damage`]). Until then
+    /// the node still runs and answers, but [`Disks::gone`] counts it: an
+    /// operator that books it would move the
     /// journal onto a copy that the fault engine already counts as lost.
+    /// A node that runs on can also write the record again, or drop it below
+    /// a floor, and keep its store. It stays counted here: the operator then
+    /// books one node less than it could, and no judge accepts more.
     pub fn ruin(&self, task: TaskId) {
         self.stores
             .ruined

@@ -116,9 +116,10 @@ fn strike(ctx: &FaultContext, journal: JournalRef) -> SimulationResult<()> {
         let after = ctx.durable_bytes(ip, path).ok();
         ruined &= before.is_some() && before != after;
     }
-    // Every location of the record changed: the node refuses once
-    // it reads the record. The disk is gone from now on, not only once the node reads
-    // it, so that no move books the node in between ([`Disks::ruin`]).
+    // Every location of the record changed: the node refuses once it reads
+    // the record, if it does not write it again or drop it before. The disk
+    // counts as gone from now on, so that no move books the node in between
+    // ([`Disks::ruin`]).
     if ruined {
         Disks::of(ctx.state(), journal).ruin(*task);
     }

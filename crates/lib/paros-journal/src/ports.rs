@@ -189,7 +189,8 @@ pub trait LearnedStorage: Storage<Write = WriteOp> {
     ///
     /// The kinds of the errors are those of [`Storage::load`]. A damaged record
     /// is an error too, and no refusal: the task stops, and the next load finds
-    /// the damage, so the core learns the slot again from a peer.
+    /// the damage, so the core learns the slot again from a peer. A record that
+    /// lost every copy of its identity too is a refusal, as in a load.
     async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records>;
 }
 

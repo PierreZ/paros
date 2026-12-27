@@ -351,6 +351,8 @@ pub(super) async fn commit<P: LocalStorageProvider>(
 ///   matchmaker refuses, as one damaged entry loses its store. A merge
 ///   reports a known damaged entry at each call until the node writes it
 ///   again, and that is no news.
+/// - A live entry and its hint record are both damaged: a refusal on evidence
+///   of damage ([`damaged`]), as the next open would give.
 /// - The merge failed after a write: the journal is poisoned.
 pub(super) async fn merge<P: LocalStorageProvider>(
     journal: &mut Journal<P>,
