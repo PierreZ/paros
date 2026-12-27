@@ -416,7 +416,8 @@ target/campaigns/cell older-manifest reboot 8
 
 `tests/campaigns.rs` runs each level and each control on new seeds.
 `src/must_reach.rs` lists the rare cases that they wait for. The nightly run
-is red when none of its seeds reached one of them (`cell judge`).
+is red when none of its seeds reached one of them (`cell judge`). It also shows the ones
+that the fewest seeds reached (`crates/sim/journal-sim/README.md`, "The nightly run").
 
 ## Limits
 

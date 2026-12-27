@@ -160,8 +160,18 @@ level. Each level also runs 20 seeds twice under moonpool's determinism
 canary (`nightly canary`): a seed that draws differently the second time
 fails the night. A share of the seeds runs two journals on the same machines
 (`nightly two`), and each journal is judged alone. One more job at rot runs a
-strike that needs some hundred seeds of its own (`nightly old-base`). It records only what failed: each red seed is named in the
-log, to replay with `Campaign::replay`. Nothing starts a fix by itself.
+strike that needs some hundred seeds of its own (`nightly old-base`). Each red seed is
+named in the log, to replay with `Campaign::replay`. Nothing starts a fix by itself.
+
+An entry of a must-reach list that three seeds of a night reached is green, and a night
+with other seeds can miss it. So the last job also counts the seeds that reached each
+entry of the lists of journal-sim, of `parosd-sim`, of `replicated-state-machine-sim` and
+of `election-sim` (`src/night.rs`). It shows the 20 entries of each list that the fewest
+seeds reached, beside the five nights before, in its log and in the summary of the run.
+Such an entry gets a steer of the workload or of the faults. The artifact
+`reach-history` keeps the counts of every entry for the last 90 nights, one line of JSON
+for each list of each night. The table judges nothing: only an entry that no seed reached
+is red.
 
 To run it locally:
 
@@ -170,7 +180,8 @@ cargo build --profile campaigns -p journal-sim --bin nightly
 target/campaigns/nightly run calm 100 calm.hits
 target/campaigns/nightly canary calm 20
 target/campaigns/nightly two calm 50
-target/campaigns/nightly judge *.hits
+target/campaigns/nightly judge --sum journal.sum *.hits
+target/campaigns/nightly history nights.jsonl today journal=journal.sum
 ```
 
 A seed of a campaign in waves replays with `nightly replay-waves <level> <seed>`.

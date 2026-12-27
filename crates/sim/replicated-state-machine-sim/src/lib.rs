@@ -130,20 +130,28 @@ fn restart(level: Level) -> &'static str {
     }
 }
 
-/// The moves that no seed of the campaign `report` did, on a journal in the
-/// writer mode `writers`: a judge that reads no such move proves nothing
-/// about it.
+/// The moves that some seed of a campaign must do at `level`, on a journal in the
+/// writer mode `writers`.
 #[must_use]
-pub fn unreached(report: &Report, writers: Writers) -> Vec<&'static str> {
+pub fn must_reach(level: Level, writers: Writers) -> Vec<&'static str> {
     let (moves, faulty): (&[_], &[_]) = match writers {
         Writers::One => (&ONE_MOVES, &ONE_FAULTY_MOVES),
         Writers::Many => (&MANY_MOVES, &MANY_FAULTY_MOVES),
     };
     let mut must = [&MOVES, moves].concat();
-    if report.level >= Level::Reboot {
+    if level >= Level::Reboot {
         must.extend(FAULTY_MOVES.iter().chain(faulty));
-        must.push(restart(report.level));
+        must.push(restart(level));
     }
+    must
+}
+
+/// The moves that no seed of the campaign `report` did, on a journal in the
+/// writer mode `writers`: a judge that reads no such move proves nothing
+/// about it.
+#[must_use]
+pub fn unreached(report: &Report, writers: Writers) -> Vec<&'static str> {
+    let mut must = must_reach(report.level, writers);
     must.retain(|kind| report.answered(kind) == 0);
     must
 }

@@ -3,7 +3,7 @@
 //! The runner draws the seeds. A red seed is a finding: replay it with
 //! [`Campaign::replay`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -11,7 +11,7 @@ use std::time::Duration;
 use journal_sim::campaign::spread;
 use journal_sim::level::Level;
 use moonpool_sim::engine::Kind;
-use moonpool_sim::{GroupFaults, SimulationBuilder};
+use moonpool_sim::{GroupFaults, SimulationBuilder, current_sim_seed};
 
 use crate::departure::Departure;
 use crate::load::DiskSizes;
@@ -38,6 +38,8 @@ pub(crate) struct Tally(Arc<Mutex<All>>);
 #[derive(Clone, Default)]
 struct All {
     counts: Counts,
+    /// The seeds that did each thing of `counts`. Two cells of one run have one seed.
+    seeds: BTreeMap<&'static str, BTreeSet<u64>>,
     longest: Longest,
     /// The one of the last seed.
     story: Vec<String>,
@@ -49,6 +51,12 @@ impl Tally {
         let mut all = self.lock();
         for (what, count) in record.counts() {
             *all.counts.entry(what).or_default() += count;
+            if count > 0 {
+                all.seeds
+                    .entry(what)
+                    .or_default()
+                    .insert(current_sim_seed());
+            }
         }
         for (what, time) in record.longest() {
             keep_longest(&mut all.longest, what, time);
@@ -110,6 +118,8 @@ pub struct Report {
     pub red: Vec<(u64, String)>,
     /// How often each thing happened, over all the seeds.
     pub counts: Counts,
+    /// How many seeds did each thing of `counts` at least once.
+    pub seeds_of: Counts,
     /// The longest time of each step of the quiet tail, over all the seeds.
     pub longest: BTreeMap<&'static str, Duration>,
     /// What happened in the replayed seed, in order.
@@ -245,6 +255,7 @@ impl Campaign {
             seeds: 0,
             red: Vec::new(),
             counts: Counts::new(),
+            seeds_of: Counts::new(),
             longest: Longest::new(),
             story: Vec::new(),
             seals: Vec::new(),
@@ -256,6 +267,10 @@ impl Campaign {
         let all = tally.lock().clone();
         report.longest = all.longest;
         report.counts = all.counts;
+        let seeds = all.seeds.iter();
+        report.seeds_of = seeds
+            .map(|(what, seeds)| (*what, seeds.len() as u64))
+            .collect();
         report.seals = all.seals;
         if self.replay.is_some() {
             report.story = all.story;
@@ -434,7 +449,8 @@ impl Report {
         let red = self.red.len();
         let _ = writeln!(text, "{level}: {} seeds, {red} red", self.seeds);
         for (what, count) in &self.counts {
-            let _ = writeln!(text, "  {count:>6} {what}");
+            let seeds = self.seeds_of.get(what).copied().unwrap_or_default();
+            let _ = writeln!(text, "{}", must_reach::line(what, *count, seeds));
         }
         for (what, time) in &self.longest {
             let _ = writeln!(text, "  longest {:>5.1} s: {what}", time.as_secs_f64());
