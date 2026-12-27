@@ -111,7 +111,7 @@ impl Calls {
         let mut judges: Vec<Box<dyn Judge>> = vec![
             Box::new(Fence::default()),
             Box::new(Views::default()),
-            Box::new(OneLead::new(&requests)),
+            Box::new(OneLead::new(&events, &requests)),
         ];
         if is_created {
             judges.push(Box::new(Writers::default()));
@@ -298,8 +298,8 @@ fn answer(outcome: &Outcome) -> Option<Answer> {
 pub(crate) struct OneLead {
     /// The request of each call that has one.
     requests: BTreeMap<CallId, Key>,
-    /// Each request that a machine got.
-    asked: BTreeSet<Key>,
+    /// Each request of the whole log, with the writer that it claims for.
+    asked: BTreeMap<Key, Option<LeaderUuid>>,
     /// Each call, and where it was sent the first time.
     sent: BTreeMap<CallId, (Operation, u64)>,
     writers: BTreeMap<LeaderUuid, Lead>,
@@ -322,7 +322,12 @@ struct Lead {
 impl Lead {
     /// Can a request of its one claim make it lead again, after an end that a call
     /// sent at `sent` found?
-    fn can_repeat(&self, sent: u64, asked: &BTreeSet<Key>) -> bool {
+    fn can_repeat(
+        &self,
+        writer: LeaderUuid,
+        sent: u64,
+        asked: &BTreeMap<Key, Option<LeaderUuid>>,
+    ) -> bool {
         let (Some((first, _)), Some((last, _))) =
             (self.claims.first_key_value(), self.claims.last_key_value())
         else {
@@ -331,18 +336,30 @@ impl Lead {
         let is_one_claim = first.0 == last.0
             && asked
                 .range(*first..=*last)
-                .all(|key| self.claims.contains_key(key));
+                .all(|(_, claimed)| *claimed == Some(writer));
         let is_answered = |at: &Option<u64>| at.is_some_and(|at| at < sent);
         is_one_claim && self.leads < self.claims.len() && !is_answered(&self.claims[last])
     }
 }
 
 impl OneLead {
-    /// The judge of a log whose requests are the calls of `requests`.
-    fn new(requests: &BTreeMap<Key, CallId>) -> Self {
+    /// The judge of the log `events`, whose requests are the calls of `requests`.
+    fn new(events: &[Stamped], requests: &BTreeMap<Key, CallId>) -> Self {
+        let claims = events.iter().filter_map(|event| match &event.event {
+            Event::Call {
+                call,
+                op: Operation::SetLeader { new: Some(new), .. },
+                ..
+            } => Some((*call, *new)),
+            _ => None,
+        });
+        let claims: BTreeMap<CallId, LeaderUuid> = claims.collect();
+        let asked = requests
+            .iter()
+            .map(|(key, call)| (*key, claims.get(call).copied()));
         Self {
             requests: requests.iter().map(|(key, call)| (*call, *key)).collect(),
-            asked: requests.keys().copied().collect(),
+            asked: asked.collect(),
             ..Self::default()
         }
     }
@@ -376,7 +393,7 @@ impl OneLead {
                 (lead.led, lead.leads) = (Some(at), 1);
             }
             if let Some((from, by)) = lead.ended.filter(|(_, by)| *by < sent && !is_page) {
-                if !lead.can_repeat(from, &self.asked) {
+                if !lead.can_repeat(writer, from, &self.asked) {
                     return Some(format!(
                         "{} {} shows the writer {:#x} in force, whose lead ended before \
                          (event {by})",
@@ -467,7 +484,7 @@ mod tests {
                 Says(call, answer) => events.answers(0, CallId(call), answer),
             }
         }
-        let judges: Vec<Box<dyn Judge>> = vec![Box::new(OneLead::new(&requests))];
+        let judges: Vec<Box<dyn Judge>> = vec![Box::new(OneLead::new(&events.all, &requests))];
         journal_sim::judge::judge(judges, &events.all).remove(0).1
     }
 
@@ -612,5 +629,45 @@ mod tests {
             Says(1, Answer::Leader(view(Some(ME)))),
         ];
         assert!(judged_with(steps, &[4]).is_red());
+    }
+
+    /// A call `id` of another client that finds `leader` in force.
+    fn finds(id: u64, leader: Option<LeaderUuid>) -> [Step; 2] {
+        let refused = Answer::LeaderRefused(view(leader));
+        [Asks(id, lead(Some(OTHER), Some(OTHER))), Says(id, refused)]
+    }
+
+    #[test]
+    fn a_claim_with_no_answer_leads_once_for_each_request() {
+        // No answer of the claim comes, and other clients see each lead and each end.
+        let mut steps = vec![Asks(1, lead(Some(ME), None)), Asks(3, lead(Some(ME), None))];
+        for (id, leader) in [(10, Some(ME)), (11, None), (12, Some(ME)), (13, None)] {
+            steps.extend(finds(id, leader));
+        }
+        // The request 2 comes after the end of the request 3, and never runs.
+        let mut late = steps;
+        late.push(Asks(2, lead(Some(ME), None)));
+        let others = [10, 11, 12, 13, 14];
+        assert_eq!(judged_with(late, &others), Verdict::Green);
+
+        // Two requests, and three leads.
+        let mut steps = vec![Asks(1, lead(Some(ME), None)), Asks(2, lead(Some(ME), None))];
+        for (id, leader) in [(10, Some(ME)), (11, None), (12, Some(ME)), (13, None)] {
+            steps.extend(finds(id, leader));
+        }
+        steps.extend(finds(14, Some(ME)));
+        assert!(judged_with(steps, &others).is_red());
+    }
+
+    #[test]
+    fn a_release_answered_after_the_repeat_is_green() {
+        let mut steps = vec![Asks(1, lead(Some(ME), None))];
+        steps.extend(finds(10, Some(ME)));
+        steps.push(Asks(11, lead(None, Some(ME))));
+        steps.push(Asks(2, lead(Some(ME), None)));
+        steps.push(Says(2, Answer::Leader(view(Some(ME)))));
+        steps.push(Says(11, Answer::Leader(view(None))));
+        steps.extend(finds(12, Some(ME)));
+        assert_eq!(judged_with(steps, &[10, 11, 12]), Verdict::Green);
     }
 }

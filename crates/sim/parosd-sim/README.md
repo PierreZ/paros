@@ -197,7 +197,8 @@ state.
   truncate of anyone while one program claimed it, or of a writer after its release.
   Or a refusal does not agree with the view that it carries. Or a writer whose lead
   ended leads again: each claim has a new uuid. Only a claim that got no answer and
-  that its client made again can win two times, with a release between.
+  that its client made again can win once for each of its requests, with a
+  release between.
 - **Writers** (`src/calls.rs`, on each created journal): a write or an append lands two
   times or in pieces, lands after its refusal, or lands before a write that was
   acknowledged before it was sent. The clients judge their side too: each
@@ -376,8 +377,8 @@ record. `InitChangesThePlan` is a second `cell init` that gives another plan.
 again and links to the last block that it wrote. `ChainTrustsSilence` is one that
 takes a write with no answer for one that landed. `AppendsAgain` is one that
 appends the records again after no answer, and `ClaimsWithOneId` one that claims a
-journal with the same uuid each time. `ForgetsTheClaim` is a node that answers an
-append, or the refusal of a write, as if nobody had claimed the journal. `RegistersUnasked` writes the
+journal with the same uuid each time. `ForgetsTheClaim` is a node that changes the
+refusal of an append or of a write, as if nobody had claimed the journal. `RegistersUnasked` writes the
 registration of an id that no machine has. `StopsWithNoFault` is a
 machine that stops as if its disk had failed. `NeverSeats` loses
 each record that gives the seats of a lost machine. `NeverBooks` loses each record
