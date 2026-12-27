@@ -37,6 +37,7 @@ use paros_replicated_state_machine::record::Record;
 
 use crate::event::{Act, Event, Life, MemberId, Registry};
 use crate::planted::Break;
+use crate::truth::Truth;
 
 mod beats;
 
@@ -255,6 +256,11 @@ impl<J: Journal, R: Registers> Line<J, R> {
         match self.planted {
             Some(Break::NoExpiry) => matches!(act, Some(Act::Expire { .. })),
             Some(Break::NoNewSet) => matches!(act, Some(Act::Hand { .. })),
+            Some(Break::NoneComesBack) => {
+                let before = Truth::of(&self.registry.records()).ok();
+                let before = before.and_then(|truth| truth.set).unwrap_or(u64::MAX);
+                matches!(act, Some(Act::Hand { set, .. }) if set & !before != 0)
+            }
             _ => false,
         }
     }

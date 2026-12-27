@@ -9,7 +9,7 @@
 //!
 //! - [`event`]: the event stream of a run, in memory outside the processes.
 //! - [`truth`]: the rules of the election, written a second time.
-//! - [`judge`]: the ten judges, pure functions of the stream.
+//! - [`judge`]: the eleven judges, pure functions of the stream.
 //! - [`candidate`]: the program of one member: a candidate and an observer.
 //! - [`register`]: the registers, each in a process of its own.
 //! - [`line`]: the line between a member, its handle and the registers: lost

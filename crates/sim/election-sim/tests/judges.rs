@@ -397,6 +397,28 @@ fn a_dead_leader_turns_stays_red() {
 }
 
 #[test]
+fn a_register_that_stays_out_of_force_turns_whole_red() {
+    // The leader takes register 2 out, and then life 2 joins again and leads.
+    let mut records = records();
+    records[3] = Act::Hand {
+        session: 0,
+        set: 0b011,
+    };
+    records[4] = join(2);
+    let mut events = good();
+    red(&events, &records, "whole", "register 2 answers");
+    // One that went for good can stay out.
+    events.insert(
+        1,
+        Event::RegisterAway {
+            register: 2,
+            is_gone: true,
+        },
+    );
+    assert_eq!(judged(&events, &records), Vec::<String>::new());
+}
+
+#[test]
 fn a_journal_that_does_not_get_shorter_turns_short_red() {
     let cut = |event: &Event| matches!(event, Event::Journal { first: 16, .. });
     red(&without(cut), &records(), "short", "let records go");

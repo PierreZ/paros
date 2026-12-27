@@ -62,6 +62,7 @@ by hand, and `tests/campaigns.rs` turns each one red with a planted break.
 | contract | no call ends in a way that its contract excludes, and two reads show the same record at a position | a truncate goes one record into the checkpoint |
 | work | the members end the work that the seed asks, 120 s after the faults stopped at the latest | no truncate lands |
 | stays | after the faults stop, one live candidate leads, keeps its term for two timeouts, and every member and a new candidate name it | no beat reaches a register; nobody ends a dead leader; no new set of registers lands |
+| whole | after the faults stop, each register that did not go for good is in force | no record that takes a register in lands |
 | short | after the faults stop, the journal lets records go twice and ends short, and a new candidate starts from a checkpoint; a run has no more checkpoints than its records ask for | no truncate lands; no checkpoint ends |
 
 The judges of votes and of the client table of `journal-sim` run on the

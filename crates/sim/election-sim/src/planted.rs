@@ -45,6 +45,9 @@ pub enum Break {
     /// No new set of registers reaches the journal, and the registers go for good
     /// all the same. The judge `stays` turns red: no majority is left.
     NoNewSet,
+    /// No set of registers with one more reaches the journal. The judge `whole` turns
+    /// red: a register that is back stays out of force.
+    NoneComesBack,
     /// No truncate reaches the journal. The judges `short` and `work` turn red.
     NoTruncate,
 }

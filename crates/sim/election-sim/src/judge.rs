@@ -18,6 +18,7 @@
 //! - **reads**: a candidate sends beats of its session only while the journal answers
 //!   its reads: no later than one lease after the last answer.
 //! - **contract**: no call ends in a way that its contract excludes.
+//! - **whole**: after the faults stop, each register that is there is in force.
 //! - **stays**: after the faults stop, one live candidate leads, believes it,
 //!   and keeps its term; every live member and a new candidate name it, and
 //!   nobody else believes that it leads.
@@ -48,7 +49,7 @@ pub struct Run<'a> {
 type Judge = fn(Run<'_>) -> Result<(), String>;
 
 /// Every judge, with its name.
-pub const ALL: [(&str, Judge); 10] = [
+pub const ALL: [(&str, Judge); 11] = [
     ("agreement", agreement),
     ("truth", truth),
     ("terms", terms),
@@ -57,6 +58,7 @@ pub const ALL: [(&str, Judge); 10] = [
     ("patient", patient),
     ("reads", reads),
     ("contract", contract),
+    ("whole", whole),
     ("stays", stays),
     ("short", |run| {
         short(run).and_then(|()| few_checkpoints(run))
@@ -470,14 +472,44 @@ fn stays(run: Run<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// May the quiet tail end now? One leader stayed, the journal got shorter,
-/// and no record is missing below one that a read showed. A member reads
+/// The registers that went for good need not be in force. Each other one answers
+/// after the faults stop, so the leader takes it in.
+fn whole(run: Run<'_>) -> Result<(), String> {
+    let registers = run.events.iter().find_map(|event| match event {
+        Event::Election { registers, .. } => Some(*registers),
+        _ => None,
+    });
+    let gone: BTreeSet<usize> = run
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::RegisterAway {
+                register,
+                is_gone: true,
+            } => Some(*register),
+            _ => None,
+        })
+        .collect();
+    let Some(set) = Truth::of(run.records)?.set else {
+        return Ok(());
+    };
+    let is_out = |place: &usize| set >> place & 1 == 0 && !gone.contains(place);
+    match (0..registers.ok_or("the run names no election")?).find(is_out) {
+        Some(place) => Err(format!(
+            "register {place} answers after the faults stopped, and it is not in force"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// May the quiet tail end now? One leader stayed, the registers that are there are in
+/// force, the journal got shorter, and no record is missing below one that a read showed. A member reads
 /// several pages at once, so a later record can show first: the read of the
 /// others is still under way. A record that is lost keeps the tail open to its
 /// last second, and the judges are red then.
 #[must_use]
 pub fn may_end(run: Run<'_>) -> bool {
-    stays(run).is_ok() && short(run).is_ok() && Truth::of(run.records).is_ok()
+    stays(run).is_ok() && whole(run).is_ok() && short(run).is_ok() && Truth::of(run.records).is_ok()
 }
 
 /// How often the journal lets records go in the quiet tail.

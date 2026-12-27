@@ -42,6 +42,7 @@ fn red_with(planted: Break, judge: &str) {
         | Break::Mute
         | Break::NoExpiry
         | Break::NoNewSet
+        | Break::NoneComesBack
         | Break::NoEnd
         | Break::NoTruncate => SLOW_SEEDS,
         _ => PLANTED_SEEDS,
@@ -141,6 +142,11 @@ fn a_dead_leader_that_nobody_ends_turns_stays_red() {
 #[test]
 fn registers_that_follow_no_loss_turn_stays_red() {
     red_with(Break::NoNewSet, "stays");
+}
+
+#[test]
+fn a_register_that_never_comes_back_turns_whole_red() {
+    red_with(Break::NoneComesBack, "whole");
 }
 
 #[test]
