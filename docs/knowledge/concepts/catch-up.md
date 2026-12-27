@@ -94,7 +94,7 @@ leadership (the `on_heartbeat` comment).
 - **A client table larger than one page.** The journal state carries the client table, which
   grows with the clients that ever sent a request. A `TrimmedTo` carries at most
   `Limits::table_page` rows of it, from the cursor `start` up to the first client of the next
-  page, `next`. One request brings up to `TABLE_ANSWER` (32) pages, `TABLE_PAGE` (4,096) rows in
+  page, `next`. One request brings up to `Limits::table_answer` (32) pages, `TABLE_PAGE` (4,096) rows in
   all: small pages do not cost one round trip each. The requester gathers the pages of one point
   (`CatchUp::take_page`). When an answer ends (`Page::Ended`), it asks the peer that sent the
   last page for the next ones (`CatchUpRequest::table_from`). It takes a page from any peer,

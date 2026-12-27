@@ -86,8 +86,7 @@ impl ColocatedNode {
             &self.learned,
             from_slot,
             table_from,
-            self.limits.page_bytes,
-            self.limits.table_page,
+            &self.limits,
         ) {
             Some(Served::Trimmed { point, pages }) => {
                 for TablePage { state, start, next } in pages {
@@ -262,9 +261,11 @@ impl ColocatedNode {
     fn gather_table(&mut self, from: NodeId, point: Slot, page: TablePage) -> Option<JournalState> {
         let rows = page.state.clients.len();
         let retry = self.role == NodeRole::Leader
-            && self.catch_up.push_falls_short(point, page.start, rows);
-        let patience = self.limits.table_patience;
-        let took = (self.catch_up).take_page(point, page.state, page.start, page.next, patience);
+            && self
+                .catch_up
+                .push_falls_short(point, page.start, rows, &self.limits);
+        let took =
+            (self.catch_up).take_page(point, page.state, page.start, page.next, &self.limits);
         if matches!(took, Page::More(_) | Page::Ended(_)) {
             probe!(
                 reachable,

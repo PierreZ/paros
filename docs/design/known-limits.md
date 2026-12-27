@@ -291,7 +291,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   table grows with the handles that ever ran. It lives in the sealed state of each node store,
   which each truncation writes whole, and a `TrimmedTo` carries it in pages of at most
   `Limits::table_page` rows (#1874 (bound the client table)), so no frame bounds the whole table.
-  One request brings up to `TABLE_ANSWER` small pages, `TABLE_PAGE` rows in all.
+  One request brings up to `Limits::table_answer` (32) small pages, `TABLE_PAGE` rows in all.
   The learner holds the pages it gathered in memory until it jumps, and a gather ends only if
   the peer's floor stays at one point for its round trips: a journal that truncates more often
   than that keeps a node below the floor of a table larger than one page (4,096 rows by

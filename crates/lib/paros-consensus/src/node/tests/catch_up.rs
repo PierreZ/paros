@@ -576,7 +576,7 @@ fn a_node_leaves_a_trim_point_whose_only_peer_is_lost() {
     use crate::replica::catch_up::serve::pages_of_table;
     let table = state_of(5);
     let trimmed = |from: u64, point: u64, start: Option<ClientId>| {
-        let page = pages_of_table(table.clone(), start, 2).swap_remove(0);
+        let page = pages_of_table(table.clone(), start, 2, 1).swap_remove(0);
         Message::TrimmedTo {
             from: NodeId(from),
             point: Slot(point),
@@ -651,15 +651,20 @@ fn table_answer(
 ) -> impl Iterator<Item = Message> {
     use crate::journal::ClientId;
     use crate::replica::catch_up::serve::pages_of_table;
-    pages_of_table(state_of(clients), start.map(ClientId), rows)
-        .into_iter()
-        .map(move |page| Message::TrimmedTo {
-            from: NodeId(from),
-            point: Slot(point),
-            state: page.state,
-            start: page.start,
-            next: page.next,
-        })
+    pages_of_table(
+        state_of(clients),
+        start.map(ClientId),
+        rows,
+        Limits::DEFAULT.table_answer,
+    )
+    .into_iter()
+    .map(move |page| Message::TrimmedTo {
+        from: NodeId(from),
+        point: Slot(point),
+        state: page.state,
+        start: page.start,
+        next: page.next,
+    })
 }
 
 /// Node 1 of three, which won its campaign and holds nothing chosen, and

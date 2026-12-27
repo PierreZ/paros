@@ -493,7 +493,7 @@ pub enum Message {
         start: Option<ClientId>,
         /// The first client of the next page, `None` on the last page. One
         /// request brings several small pages
-        /// ([`TABLE_ANSWER`](crate::contract::limits::TABLE_ANSWER)): the
+        /// ([`Limits::table_answer`](crate::contract::limits::Limits::table_answer)): the
         /// requester asks for the next ones after the last of them
         /// ([`Message::CatchUpRequest::table_from`]), and jumps only once it holds every page of one point.
         next: Option<ClientId>,

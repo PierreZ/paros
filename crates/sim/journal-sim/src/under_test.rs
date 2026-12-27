@@ -236,7 +236,9 @@ const LIMITS: &str = "journal-sim core limits";
 /// small pages of the recovery, the promises, the apply walk and the client
 /// table of a trim point, one to eight entries, so that each walks its
 /// continuation: a recovery over many batches, a `Promise` over many
-/// pages, an apply walk that yields and a trim point over many pages. The
+/// pages, an apply walk that yields and a trim point over many pages. An
+/// answer then holds as many pages of that table as a page holds rows, so
+/// that a push does not bring a whole table. The
 /// registry page is drawn alone, one, two or the default, so that a
 /// matchmaker answer, a stop answer and a bootstrap come in many pages,
 /// and a leader feedback leaves out its older prior configurations.
@@ -274,6 +276,7 @@ fn core_limits(ctx: &SimContext) -> Limits {
         limits.promise_page = random.random_range(1..9usize);
         limits.apply_page = random.random_range(1..9usize);
         limits.table_page = random.random_range(1..9usize);
+        limits.table_answer = limits.table_page;
     }
     ctx.state().publish(LIMITS, limits);
     limits
