@@ -189,7 +189,8 @@ crossings of `src/under_test/crossed.rs`. One more job at rot runs a
 strike that needs some hundred seeds of its own (`nightly old-base`), and one more
 at top runs a journal on hard disks (`nightly hard-disks`). The last extra job runs a
 twelfth of the seeds of each level on the stores that parosd ships
-(`nightly shipped-stores`). Each red seed is
+(`nightly shipped-stores`), and some seeds of the cell on them (`cell shipped-stores` of
+parosd-sim). Each red seed is
 named in the log, to replay with `Campaign::replay`. Nothing starts a fix by itself.
 
 An entry of a must-reach list that three seeds of a night reached is green, and a night

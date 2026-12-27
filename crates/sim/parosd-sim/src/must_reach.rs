@@ -13,6 +13,7 @@ use moonpool_sim::SeedReach;
 use crate::MACHINES;
 use crate::creator::TENANT_UNDER_FAULTS;
 use crate::guest;
+use crate::large_files::LARGE_FILE;
 use crate::line::{BEFORE_IT_SERVES, IN_A_ROW, WHILE_IT_SERVES};
 use crate::load::{IDLE, NO_WINDOW, OF_A_WINDOW, OF_THE_CPU, OF_THE_SPACE};
 use crate::neighbour;
@@ -362,6 +363,7 @@ pub fn seeds_of(reports: &[(String, String)]) -> Result<SeedReach, String> {
     let levels = WANTED.iter().flat_map(|one| of(one.level, one.machines));
     let runs = levels.chain(waves(Level::Top)).chain(REPLACES);
     let must = runs.chain(neighbour::MUST).chain(NIGHT);
+    let must = must.chain([LARGE_FILE]);
     let sites = must.map(|what| (what.to_owned(), night.of(what)));
     Ok(SeedReach {
         seeds: night.seeds,
@@ -422,7 +424,7 @@ mod tests {
     fn a_night_that_misses_one_count_names_it() {
         let levels = WANTED.iter().flat_map(|one| of(one.level, one.machines));
         let all = levels.chain(WAVES).chain(NIGHT);
-        let all: Vec<_> = all.chain(neighbour::MUST).collect();
+        let all: Vec<_> = all.chain(neighbour::MUST).chain([LARGE_FILE]).collect();
         let missed = "whole cell restarted with no first machine";
         let rest = REPLACES.into_iter().filter(|one| *one != missed);
         let mut night = vec![report(all.into_iter()), report(rest)];

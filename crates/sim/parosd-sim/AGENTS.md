@@ -51,6 +51,8 @@ recorders and the judges of journal-sim, and the truth of election-sim.
 - `src/neighbour.rs` → a second whole cell in one run, with its own program and
   its own `Record`, and the judge "cell": no machine and no call crosses from one to
   the other.
+- `src/large_files.rs` → the runs on stores with the file sizes that parosd ships, and
+  the count that shows them.
 - `src/one_universe.rs` → the two cells in one universe, and the judge "place": a machine
   says "not here", and a client finds the cell of a namespace.
 - `src/numbers.rs` → `Numbers`, the metrics output of one life of a machine and what
