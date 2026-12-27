@@ -80,7 +80,7 @@
 //! ([`Writers::Many`], drawn by the system under test), a write names the
 //! unset uuid and no position, and its blocks link to nothing: the journal
 //! gives the write its position, and the nonce of each block names its
-//! writer and its write ([`judge::writers`]). A client also claims the
+//! journal, its writer and its write ([`judge::writers`]). A client also claims the
 //! journal at times (a `SetLeader` from no leader to a fresh uuid): it then
 //! writes and truncates alone, under its uuid and at the position it names,
 //! until a client releases the journal (a `SetLeader` to no leader). The
@@ -905,14 +905,16 @@ impl Client<'_> {
     }
 
     /// `count` blocks of the chain from position `at`, linked to `h`, each
-    /// with `pad` bytes of padding and a nonce that no other block has.
+    /// with `pad` bytes of padding and a nonce that no other block of the run
+    /// has, in this journal or another one.
     fn blocks(&mut self, at: u64, mut h: Digest, count: u64, pad: u32) -> Vec<Block> {
+        let journal = self.registry.journal();
         let blocks = (0..count)
             .map(|n| {
                 let block = Block {
                     n: at.saturating_add(n + 1),
                     prev: h,
-                    nonce: u64::from(self.id.0) << 32 | (self.written + n),
+                    nonce: Block::nonce_of(journal, self.id, self.written + n),
                     pad,
                 };
                 h = block.digest();

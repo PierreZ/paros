@@ -86,6 +86,7 @@ pub mod aimed_loss;
 pub mod aimed_rot;
 mod base_again;
 pub mod column_wipe;
+pub mod crossed;
 pub mod disks;
 pub mod full_disk;
 pub mod held;
@@ -141,7 +142,7 @@ use paros_journal::task::{
 use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
 
-use crate::event::{CallId, JournalRef, Registry, journal_key, of_journal};
+use crate::event::{CallId, Event, JournalRef, Registry, journal_key, of_journal};
 use crate::judge::settle::SILENT_WINDOWS;
 use crate::level::Level;
 use crate::operation::{
@@ -154,6 +155,7 @@ use crate::topology::{Group, MOST_JOURNALS, Shape, Task, TaskId, Topology};
 use crate::workload::{controller_restarts_on, helpers_lost_on, moves_on, wipes_on};
 use crate::writes::WriteLimits;
 use agreement::Agreement;
+use crossed::{Crossed, Crossing, Strike};
 use disks::{Disks, MatchmakerDisk, NodeDisk};
 use held::{HeldBack, HeldSlots, Late};
 use helpers::{Booked, Program};
@@ -479,6 +481,9 @@ pub struct ParosJournal {
     /// The planted break of a writer rule ([`writers`]), if any. Such a
     /// journal has many writers on every seed.
     writer_break: Option<WriterBreak>,
+    /// The planted break of a record that comes from another journal of the
+    /// run ([`crossed`]), if any.
+    crossing: Option<Crossing>,
     /// How the clients of every seed write ([`ParosJournal::of_program`]). `None`:
     /// each seed draws it.
     writers: Option<Writers>,
@@ -776,6 +781,18 @@ impl ParosJournal {
         }
     }
 
+    /// The journal with the planted break `crossing`: a record of another
+    /// journal of the run comes into it. A judge of this journal must turn
+    /// red on it. It needs a run of several journals
+    /// ([`journals::ParosJournals`]).
+    #[must_use]
+    pub fn crossed(crossing: Crossing) -> Self {
+        Self {
+            crossing: Some(crossing),
+            ..Self::default()
+        }
+    }
+
     /// How the clients of the seed write: as many writers on every seed of a
     /// planted break of a writer rule, else drawn once.
     fn writers(self, ctx: &SimContext) -> Writers {
@@ -856,7 +873,7 @@ impl ParosJournal {
             paros_journal::shard::declare_first(&config, paros_journal_moonpool::address::host);
         }
         let network = writers::Writers::new(
-            network,
+            Crossed::new(network, self.crossing, ctx, self.journal),
             self.writer_break,
             number,
             ctx,
@@ -2769,6 +2786,8 @@ impl System for ParosJournal {
             hosts,
             undeclared: Undeclared::of(ctx.state(), self.journal),
             tickets: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            strike: Strike::of(ctx.state(), self.journal),
+            registry: Registry::of(ctx.state(), self.journal),
             waits,
         };
         Ok(Connection {
@@ -2816,13 +2835,17 @@ struct ParosClient {
     /// journal runs it once. A ticket stays until its write has an outcome
     /// or the workload gives the write up ([`JournalClient::forget`]).
     tickets: std::sync::Mutex<Tickets>,
+    /// The planted break of a record of another journal, and where the client
+    /// records that a reader got one.
+    strike: Strike,
+    registry: Registry,
     /// How many times a write waited on its ticket again
     /// ([`Event::Copy`](crate::event::Event::Copy)).
     waits: Arc<AtomicU64>,
 }
 
 type Tickets = std::collections::BTreeMap<CallId, Ticket<WorkloadNetwork, WorkloadClock>>;
-type WorkloadNetwork = writers::Writers<SimNetwork>;
+type WorkloadNetwork = writers::Writers<Crossed<SimNetwork>>;
 type WorkloadClock = MoonpoolClock<SimTimeProvider>;
 
 /// The view of the simulation for a view of the journal.
@@ -2892,18 +2915,26 @@ impl ParosClient {
             Operation::Read { from, max } => {
                 let max = usize::try_from(*max).unwrap_or(usize::MAX);
                 match handle.read(CoreSeq(from.0), max).await {
-                    Ok(page) => Answer::Records {
-                        from: Seq(page.from.0),
-                        blocks: page
+                    Ok(page) => {
+                        let blocks: Vec<Block> = page
                             .records
                             .iter()
                             .map(|record| {
                                 Block::from_bytes(record)
                                     .expect("the journal returns the bytes of a block")
                             })
-                            .collect(),
-                        view: view(page.view),
-                    },
+                            .collect();
+                        if self.strike.reaches(&blocks) {
+                            let now = self.time.now().as_millis();
+                            let now = u64::try_from(now).unwrap_or(u64::MAX);
+                            self.registry.record(now, Event::Crossed);
+                        }
+                        Answer::Records {
+                            from: Seq(page.from.0),
+                            blocks,
+                            view: view(page.view),
+                        }
+                    }
                     Err(error) => refusal(error),
                 }
             }

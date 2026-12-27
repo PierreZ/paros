@@ -67,6 +67,17 @@ impl History {
         call
     }
 
+    /// `WRITER` sends `blocks` under `L1`, and no answer ever comes: the judge
+    /// learns their places only from the reads.
+    fn send_unanswered(&mut self, blocks: &[Block]) {
+        let write = Operation::Write {
+            leader: L1,
+            seq: Seq(0),
+            blocks: blocks.to_vec(),
+        };
+        self.send(WRITER, write);
+    }
+
     /// Answers `call` (that sent `op`) with `answer`.
     fn answer(&mut self, client: ClientId, call: CallId, op: Operation, answer: Answer) -> u64 {
         let acked = match (op, &answer) {
@@ -414,6 +425,7 @@ fn a_hole_breaks_the_chain() {
         },
         Answer::Leader(view(L1, 0, 0)),
     );
+    h.send_unanswered(&[b1, b3]);
     // The writes are never answered: the judge knows the blocks only from
     // the read, and the block at 1 carries N = 3.
     let at = tail(&mut h, 0, vec![b1, b3], view(L1, 2, 0));
@@ -551,6 +563,7 @@ fn a_swap_inside_the_chain_breaks_the_chain() {
         },
         Answer::Leader(view(L1, 0, 0)),
     );
+    h.send_unanswered(&[b1, b2, b3, b4]);
     let at = tail(&mut h, 0, vec![b1, b2, b4, b3], view(L1, 4, 0));
     h.assert_red("chain", at, "carries N");
 }
@@ -573,6 +586,7 @@ fn a_block_that_the_next_block_does_not_link_to_breaks_the_chain() {
         },
         Answer::Leader(view(L1, 0, 0)),
     );
+    h.send_unanswered(&[b1, other, b3]);
     // The block at 2 is known first; then a read names at 1 a block that
     // links to the chain before it, but block 3 does not link to it.
     h.call(
@@ -1685,6 +1699,7 @@ fn a_block_of_another_chain_breaks_the_chain() {
         },
         Answer::Leader(view(L1, 0, 0)),
     );
+    h.send_unanswered(&[b1, stranger]);
     let at = tail(&mut h, 0, vec![b1, stranger], view(L1, 2, 0));
     h.assert_red("chain", at, "a hole, a swap");
 }
@@ -3823,6 +3838,52 @@ fn a_correct_history_of_many_writers_is_green() {
     h.assert_green();
 }
 
+/// The blocks that one client writes first in two journals differ only by the
+/// journal that their nonce names. A read of one journal that gives the block
+/// of the other is red, with one writer or many, also when nobody knows how the
+/// write at that position ended.
+#[test]
+fn a_block_of_another_journal_is_red() {
+    let first = |journal| Block {
+        n: 1,
+        prev: Digest::EMPTY,
+        nonce: Block::nonce_of(JournalRef(journal), WRITER, 0),
+        pad: 0,
+    };
+    for (judge, writers, leader) in [
+        ("chain", Writers::One, L1),
+        ("writers", Writers::Many, LeaderUuid(0)),
+    ] {
+        for shown in [1, 2] {
+            let mut h = History::default();
+            h.push(Event::Writers(writers));
+            let write = Operation::Write {
+                leader,
+                seq: Seq(0),
+                blocks: vec![first(1)],
+            };
+            h.call(WRITER, write, Answer::Unknown);
+            let at = h.call(
+                OTHER,
+                Operation::Read {
+                    from: Seq(0),
+                    max: 1,
+                },
+                Answer::Records {
+                    from: Seq(0),
+                    blocks: vec![first(shown)],
+                    view: many_view(1, 0),
+                },
+            );
+            if shown == 1 {
+                assert_eq!(h.verdict(judge), Verdict::Green);
+            } else {
+                h.assert_red(judge, at, "which no write of this journal sent");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_write_of_many_writers_that_lands_twice_is_red() {
     let (mut h, [a1, a2, b1]) = many_start();
@@ -3847,7 +3908,7 @@ fn a_block_that_no_writer_sent_is_red() {
         vec![a1, a2, b1, many_block(7, 0)],
         many_view(4, 0),
     );
-    h.assert_red("writers", at, "which no write sent");
+    h.assert_red("writers", at, "which no write of this journal sent");
 }
 
 #[test]

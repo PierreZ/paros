@@ -17,6 +17,8 @@
 //!
 //! The clients of a seed use a journal in one of two ways ([`Writers`]).
 
+use crate::event::{ClientId, JournalRef};
+
 /// How the clients of a seed write its journal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Writers {
@@ -65,7 +67,10 @@ impl Digest {
 /// that folds the blocks finds every hole, every swap, every block of
 /// another chain and every block written twice: an `N` that is not its
 /// position plus one, or a link that does not match. The nonce is unique
-/// in a run and names the client that wrote the block.
+/// in a run, over all of its journals: it names the journal, the client that
+/// wrote the block and the place of the block among those of the client
+/// ([`Block::nonce_of`]). So no two journals of a run hold equal bytes, and a
+/// block of one journal shows inside another one.
 ///
 /// A system under test sees opaque bytes ([`Block::to_bytes`]): the 24
 /// bytes of the block, then [`Block::pad`] bytes of padding that the nonce
@@ -87,6 +92,40 @@ pub struct Block {
 impl Block {
     /// The size of a block in a record, without its padding.
     pub const SIZE: usize = 24;
+
+    /// The bits of a nonce that count the blocks of one client. The client
+    /// takes the 32 bits above them, and the journal the last 8.
+    const COUNT_BITS: u32 = 24;
+
+    /// The bits of a nonce below the number of the journal.
+    const JOURNAL_SHIFT: u32 = Self::COUNT_BITS + u32::BITS;
+
+    /// The nonce of block `count` of `client` in `journal`: no other block of
+    /// the run has it.
+    ///
+    /// # Panics
+    ///
+    /// When the number of the journal or the count does not fit its bits: two
+    /// blocks could then be equal.
+    #[must_use]
+    pub fn nonce_of(journal: JournalRef, client: ClientId, count: u64) -> u64 {
+        assert!(
+            journal.0 >> (u64::BITS - Self::JOURNAL_SHIFT) == 0 && count >> Self::COUNT_BITS == 0,
+            "block {count} of {client:?} in {journal:?} fits no nonce"
+        );
+        journal.0 << Self::JOURNAL_SHIFT | u64::from(client.0) << Self::COUNT_BITS | count
+    }
+
+    /// Is `other` this block, but for the journal that the nonce names? Only
+    /// that number tells the two apart.
+    #[must_use]
+    pub fn differs_only_by_journal(self, other: Self) -> bool {
+        let without = |block: Self| Self {
+            nonce: block.nonce & ((1 << Self::JOURNAL_SHIFT) - 1),
+            ..block
+        };
+        without(self) == without(other)
+    }
 
     /// The size of the record of this block: the block and its padding.
     #[must_use]
@@ -415,5 +454,34 @@ impl ChangeAnswer {
             ChangeAnswer::Waits(_) => "retire waits: no floor",
             ChangeAnswer::Unknown => "change unknown",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The same block of the same client in two journals: only the number of
+    /// the journal differs, and the bytes differ.
+    #[test]
+    fn the_blocks_of_two_journals_are_never_equal() {
+        for client in [ClientId(0), ClientId(u32::MAX)] {
+            let block = |journal, count| Block {
+                n: 1,
+                prev: Digest::EMPTY,
+                nonce: Block::nonce_of(JournalRef(journal), client, count),
+                pad: 8,
+            };
+            let (one, two) = (block(1, 0), block(2, 0));
+            assert_ne!(one.to_bytes(), two.to_bytes());
+            assert!(one.differs_only_by_journal(two));
+            assert!(!one.differs_only_by_journal(block(2, 1)));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "fits no nonce")]
+    fn a_count_that_reaches_the_bits_of_the_client_is_refused() {
+        let _ = Block::nonce_of(JournalRef(1), ClientId(0), 1 << Block::COUNT_BITS);
     }
 }

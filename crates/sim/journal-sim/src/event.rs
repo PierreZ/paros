@@ -222,6 +222,9 @@ pub enum Event {
         /// The answer.
         answer: Answer,
     },
+    /// A reader gets a record of another journal for the first time: a planted
+    /// break ([`crate::under_test::crossed`]).
+    Crossed,
     /// A write was acknowledged, and the chain that the client folded holds
     /// `n` blocks with the digest `h` after its block `n` (at position
     /// `n - 1`). The client records one for each block of the write.
@@ -645,6 +648,7 @@ impl Event {
             Event::ToHelper { .. } => Some("packet to a helper that moved"),
             Event::Copy { .. } => Some("copy to a batcher"),
             Event::Replied { .. } => Some("reply on the wire"),
+            Event::Crossed => Some("seed with a crossed record"),
             Event::Call { .. }
             | Event::Answer { .. }
             | Event::AppendBlock { .. }
@@ -700,6 +704,8 @@ pub enum Ask {
 /// outside the simulated processes. A clone shares the same stream.
 #[derive(Clone, Debug, Default)]
 pub struct Registry {
+    /// The journal whose events it holds.
+    journal: JournalRef,
     events: Arc<Mutex<Vec<Stamped>>>,
     /// The faults stopped: the registry holds [`Event::Quiet`], or an
     /// [`Event::Gap`] with no [`Event::Resume`] after it.
@@ -764,8 +770,17 @@ impl Registry {
             .lock()
             .expect("the registries lock: a prior task panicked")
             .entry(journal)
-            .or_default()
+            .or_insert_with(|| Self {
+                journal,
+                ..Self::default()
+            })
             .clone()
+    }
+
+    /// The journal whose events it holds.
+    #[must_use]
+    pub fn journal(&self) -> JournalRef {
+        self.journal
     }
 
     /// The registry of each journal that this iteration asked for (one
