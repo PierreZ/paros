@@ -82,10 +82,9 @@ impl ColocatedNode {
         }
         let me = self.config.id;
         match serve(
-            &self.replica,
+            &mut self.replica,
             &self.learned,
-            from_slot,
-            table_from,
+            (to, from_slot, table_from),
             &self.limits,
         ) {
             Some(Served::Trimmed { point, pages }) => {

@@ -63,7 +63,8 @@ use crate::contract::write::WriteOp;
 use crate::journal::state::{Executed, JournalState, JournalView, Outcome};
 use crate::journal::{ClientId, Command, Entry, Request, Seq};
 use crate::membership::UnbatcherId;
-use crate::types::{Ballot, Slot, Value};
+use crate::replica::catch_up::held_points::HeldPoints;
+use crate::types::{Ballot, NodeId, Slot, Value};
 
 use crate::contract::limits::APPLY_BATCH;
 
@@ -339,6 +340,8 @@ pub struct Replica {
     /// The journal state after every slot below `floor` — sealed durably
     /// with each truncation, carried by a trim-point jump.
     base: JournalState,
+    /// The trim points at or below the floor that learners gather.
+    held_points: HeldPoints,
     /// The first slot the fold has not applied: at or below the first
     /// unchosen slot, and below it only at a hole (a slot of the prefix whose
     /// value this node does not hold).
@@ -437,6 +440,7 @@ impl Replica {
             advance_pending: false,
             floor,
             base: sealed.clone(),
+            held_points: HeldPoints::default(),
             folded: floor,
             state: sealed,
             history: BTreeMap::new(),
@@ -775,6 +779,32 @@ impl Replica {
             "the base lies behind the head"
         );
         self.base.clone()
+    }
+
+    /// The trim point that this replica answers `learner` with, for a request
+    /// from `from_slot` below the floor, and the journal state there: the
+    /// point that the learner gathers already, or the floor.
+    pub(crate) fn trim_point_for(&self, learner: NodeId, from_slot: Slot) -> (Slot, JournalState) {
+        assert!(
+            from_slot < self.floor,
+            "a trim point answers a request below the floor"
+        );
+        match self.held_points.below_floor(learner, from_slot) {
+            Some((point, state)) => (point, state.clone()),
+            None => (self.floor, self.journal_base()),
+        }
+    }
+
+    /// Hold the trim point `point` for `learner`, which gathers it in several
+    /// answers.
+    pub(crate) fn hold_point(&mut self, learner: NodeId, point: Slot) {
+        self.held_points.hold(learner, point);
+    }
+
+    /// One tick of the deployment: a learner that asks no more loses the trim
+    /// point that this replica holds for it.
+    pub(crate) fn tick_held_points(&mut self) {
+        self.held_points.tick();
     }
 
     /// The first slot the fold has not applied.
@@ -1771,7 +1801,10 @@ impl Replica {
         // and the transport proves the bytes. A broken state is a detected
         // corruption of a peer's fold.
         base.assert_invariants();
-        self.base = base;
+        let old = std::mem::replace(&mut self.base, base);
+        if first > self.floor {
+            self.held_points.floor_moves(self.floor, old);
+        }
         self.floor = first;
         self.window = self.window.max(first);
         if self.window == first {

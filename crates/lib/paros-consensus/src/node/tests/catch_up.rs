@@ -1719,3 +1719,75 @@ fn an_answer_that_moves_nothing_still_goes_on() {
         "the end of an older answer asks nothing, though it moves the prefix"
     );
 }
+
+/// Node 0 learns the first request of client `slot` at `slot`, and cuts its
+/// log after it.
+fn write_and_truncate(server: &mut ColocatedNode, slot: u64) {
+    use crate::journal::{ClientAddress, ClientId, Op, Request, RequestId};
+    let request = Request {
+        client: ClientId(slot + 1),
+        id: RequestId(1),
+        reply_to: ClientAddress::default(),
+        op: Op::Write(entry(1, slot, 1)),
+    };
+    server.step(Message::Commit {
+        from: Party::Node(NodeId(2)),
+        ballot: ballot(1, 2),
+        slot: Slot(slot),
+        command: Command::single(request),
+    });
+    server.compact(Slot(slot));
+    let _ = drain(server);
+    assert_eq!(server.learned().floor(), Slot(slot + 1), "the floor moves");
+}
+
+/// Clients truncate the journal in each round trip of a learner that is below
+/// the floor. The client table takes eight round trips. The server answers it
+/// at the point of the first one, so the learner jumps there, and then goes on
+/// to a later point. A server that answers at its floor makes the learner start
+/// again in each round trip, for ever.
+#[test]
+fn a_client_table_crosses_while_each_round_trip_moves_the_floor() {
+    use crate::journal::ClientId;
+    let limits = Limits {
+        table_page: 1,
+        table_answer: 1,
+        ..Limits::DEFAULT
+    };
+    let mut server = limited_node(0, &[0, 1, 2], limits);
+    let mut learner = limited_node(1, &[0, 1, 2], limits);
+    (0..8).for_each(|slot| write_and_truncate(&mut server, slot));
+    let mut end = 7;
+    let mut points = Vec::new();
+    while points.len() < 2 {
+        assert!(end < 40, "the learner never jumps: {points:?}");
+        // A beat asks when no answer did.
+        let mut asked = drain(&mut learner);
+        if asked.is_empty() {
+            let need = learner.catch_up_need();
+            let request = learner.catch_up_request(need);
+            asked.push((NodeId(0), request));
+        }
+        for (_, request) in asked {
+            server.step(request);
+        }
+        let answer = drain(&mut server);
+        end += 1;
+        write_and_truncate(&mut server, end);
+        let floor = learner.learned().floor();
+        for (_, page) in answer {
+            learner.step(page);
+        }
+        if learner.learned().floor() > floor {
+            let point = learner.learned().floor();
+            let rows = learner.replica().journal().clients.into_keys();
+            assert!(
+                rows.eq((1..=point.0).map(ClientId)),
+                "the table at {point:?}"
+            );
+            points.push(point);
+        }
+    }
+    assert_eq!(points[0], Slot(8), "the point of the first answer");
+    assert!(points[1] > points[0], "the learner goes on");
+}

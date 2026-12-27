@@ -11,7 +11,7 @@ use crate::contract::limits::{
 use crate::journal::state::JournalState;
 use crate::journal::{ClientId, Command};
 use crate::replica::learned::LearnedLog;
-use crate::replica::window::old_slots;
+use crate::replica::window::{Pull, old_slots};
 use crate::replica::{ChosenLog, Replica};
 use crate::types::{Ballot, Slot, Weigh};
 
@@ -44,7 +44,8 @@ pub(crate) enum Served {
     /// The slot is below the learner's floor: everything below `point` is
     /// chosen and folded to `state`.
     Trimmed {
-        /// The learner's floor.
+        /// The learner's floor, or a point below it that the one who asks
+        /// gathers already ([`HeldPoints`](super::held_points::HeldPoints)).
         point: Slot,
         /// The pages of the client table that answer this request, in cursor
         /// order from the client that it asked from. Each goes in its own
@@ -67,7 +68,8 @@ pub(crate) struct SlotPage {
 }
 
 /// The answer of a learner with `replica` over `log` to a request from
-/// `from_slot`: its trim point when the slot is below its floor, with the
+/// `from_slot`: its trim point when the slot is below its floor
+/// ([`Replica::trim_point_for`] the learner `to`), with the
 /// pages of its client table from `table_from` that answer one request
 /// ([`pages_of_table`]), of at most `Limits::table_page` rows each, else the
 /// pages of its chosen prefix from the slot ([`pages_of_slots`]). `None`
@@ -78,10 +80,9 @@ pub(crate) struct SlotPage {
 /// If a slot the replica knows chosen has no learned record: the
 /// deployment writes the record before `Replica::learn`.
 pub(crate) fn serve(
-    replica: &Replica,
+    replica: &mut Replica,
     log: &LearnedLog,
-    from_slot: Slot,
-    table_from: Option<ClientId>,
+    (to, from_slot, table_from): Pull,
     limits: &Limits,
 ) -> Option<Served> {
     let ci = replica.chosen_index()?;
@@ -89,17 +90,21 @@ pub(crate) fn serve(
     // replay them: the requester jumps to the trim point (#186) and takes
     // the journal state the log folded to below it (#204). No bytes and no
     // ballot: the requester's promise does not move (#180).
-    let point = log.floor();
-    if from_slot < point {
-        return Some(Served::Trimmed {
-            point,
-            pages: pages_of_table(
-                replica.journal_base(),
-                table_from,
-                limits.table_page,
-                limits.table_answer,
-            ),
-        });
+    let floor = log.floor();
+    if from_slot < floor {
+        let (point, state) = replica.trim_point_for(to, from_slot);
+        probe!(
+            sometimes,
+            point < floor,
+            "catch-up: a server holds a trim point below its floor"
+        );
+        let pages = pages_of_table(state, table_from, limits.table_page, limits.table_answer);
+        // One answer that brings the whole table needs no second one.
+        let whole = table_from.is_none() && pages.last().is_some_and(|page| page.next.is_none());
+        if !whole {
+            replica.hold_point(to, point);
+        }
+        return Some(Served::Trimmed { point, pages });
     }
     if from_slot > ci {
         return None;

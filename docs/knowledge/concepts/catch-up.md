@@ -34,6 +34,7 @@ matter.
 | Requester | `pull_beats`, `pull_index`: how long it has pulled at one chosen index | no |
 | Requester | `CatchUp::heard` (the highest chosen index a beat told of) and `CatchUp::newest` (the highest slot it asked from) | no |
 | Server | its chosen map, its floor (`first_slot`), the journal state below its floor (`journal_base`) | the records and the floor are durable |
+| Server | `HeldPoints`: the trim point that each learner gathers, and the journal state at each one below the floor | no |
 
 ## 4. Normal flow
 
@@ -107,6 +108,13 @@ leadership (the `on_heartbeat` comment).
   asks for the first page (#1874 (bound the client table)). The only peer at the held point can
   be lost for good: after `Limits::table_patience` answers (32) of lower points with no page of
   the held point, the learner drops the held pages and gathers the point that its peers serve.
+- **A floor that moves while a table crosses.** Each truncation moves the floor of the server. A
+  server that always answered at its floor would make the learner start again from the first page
+  each time, for ever when the clients truncate faster than the table crosses. So a server holds
+  the trim point that it answered a learner with (`HeldPoints`), and the journal state there, until
+  the learner needs a slot at or past that point. The learner jumps to it, then asks for the next
+  one, which is nearer to the floor. A learner that asks nothing for `HOLD_TICKS` (200) ticks loses
+  its point.
 - **A stalled pull.** If the pulls at one chosen index outlast one election timeout (at least
   `PULL_FALLBACK_BEATS` = 3 beats), the follower broadcasts the request to the whole pool, and any
   holder serves it (#641, commit `c1df74f`).
@@ -153,6 +161,8 @@ Phase-1 answers stay what they were (`"a trim-point jump never moves the promise
   fallback (#641). The beats of that leader do not end the chain with the peer that answers.
 - A leader behind its followers catches up through the push.
 - With no leader, the election timer's broadcast is the repair.
+- A learner below the floor jumps after the round trips of one client table, however often the
+  floor moves (`a_client_table_crosses_while_each_round_trip_moves_the_floor`).
 
 ## 8. Costs
 
@@ -162,6 +172,8 @@ Phase-1 answers stay what they were (`"a trim-point jump never moves the promise
   slow catch-up also makes a move slow (#2189).
 - A trim-point jump costs one message and no bytes: the journal state is a small fold (paros
   runs no application, #186), not a snapshot of user data.
+- While a learner gathers a client table of several answers, its server can keep one more journal
+  state in memory: at most one for each such learner.
 - At most one request for the next slots is in flight between two beats: only the end of the newest
   answer asks again, and a beat pulls only when no answer comes, at most once in one batch. That pull
 heals a lost request.
@@ -181,6 +193,7 @@ heals a lost request.
 | A replica of the tier as a server | `paros-consensus/src/replica/catch_up/serve.rs`: `serve` (a `ReplicaNode` answers the request from its learned records), `pages_of_slots` (the pages of one answer) |
 | The stall below the acceptor floor | `paros-consensus/src/node/recover.rs`: `tick_recover` |
 | The pages of the client table of a trim point | `paros-consensus/src/replica/catch_up/serve.rs`: `pages_of_table` (the server); `paros-consensus/src/replica/catch_up.rs`: `CatchUp::take_page` (the learner) |
+| The trim point that a server holds for a learner | `paros-consensus/src/replica/catch_up/held_points.rs`: `HeldPoints` |
 | The messages | `Message::CatchUpRequest`, `CatchUpResponse`, `TrimmedTo` |
 
 The rule is stated in the doc comments of `serve_catchup`, `on_trimmed_to` and `pull_gap`,
