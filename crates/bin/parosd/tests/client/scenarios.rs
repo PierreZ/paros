@@ -123,7 +123,8 @@ enum Case {
     SlowStart,
     /// `a_cell_of_six_goes_on_when_two_machines_die_one_after_the_other`
     TwoDie {
-        /// The election keeps the registers of the lost machines in force.
+        /// No record that puts other registers in force reaches the journal, so each
+        /// controller gives its turn up for nothing.
         keeps_registers: bool,
     },
 }
@@ -1132,7 +1133,9 @@ async fn beats_a_slow_machine(
 }
 
 /// Two machines of six stop for good, each one after the cell healed from the loss
-/// before. After each loss, a controller still creates a tenant.
+/// before. After each loss, a controller still creates a tenant. The run does not ask that
+/// the journals of the cell heal from the second loss: #2297 (a cell of six with no
+/// controller).
 async fn two_die(
     ctx: &SimContext,
     machines: &Machines,
@@ -1338,7 +1341,7 @@ fn a_cell_of_six_goes_on_when_two_machines_die_one_after_the_other() {
 }
 
 #[test]
-fn an_election_that_keeps_the_lost_registers_turns_red() {
+fn an_election_whose_new_registers_never_land_turns_red() {
     let case = Case::TwoDie {
         keeps_registers: true,
     };

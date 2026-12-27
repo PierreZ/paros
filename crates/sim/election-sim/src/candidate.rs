@@ -73,7 +73,7 @@ const STOPS: f64 = 0.3;
 /// The odds that a cut from the registers takes one of them.
 const CUT_FROM_ONE: f64 = 0.6;
 
-/// The odds that an observer writes a record that does nothing before a question.
+/// The odds that an observer writes a record that does nothing after an answer.
 const GROWS: f64 = 0.4;
 
 /// A record of a session that is not there: it does nothing.
@@ -670,14 +670,17 @@ impl<'a> Program<'a> {
             if self.draws(self.pace.nemesis) {
                 self.nemesis(&election).await;
             }
-            // An election where nothing happens writes nothing, and the rules of the
-            // checkpoints need records.
-            if self.ctx.random().random_bool(GROWS) {
-                self.write(VOID.encode()).await;
-            }
             let since = self.registry.len();
             match election.leader().await {
-                Ok(leader) => self.learned(&election, leader.as_ref(), since, life),
+                Ok(leader) => {
+                    self.learned(&election, leader.as_ref(), since, life);
+                    // An election where nothing happens writes nothing, and the rules
+                    // of the checkpoints need records. A program writes after a read
+                    // that got its answer, as an election does.
+                    if self.ctx.random().random_bool(GROWS) {
+                        self.write(VOID.encode()).await;
+                    }
+                }
                 Err(Error::NoAnswer) => self.count("question with no answer"),
                 Err(error) => {
                     self.broken("a question", &error).await;

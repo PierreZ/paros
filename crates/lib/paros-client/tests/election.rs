@@ -909,6 +909,31 @@ fn a_candidate_that_cannot_read_joins_once() {
     });
 }
 
+/// The writes land and no read answers. Each more resignation would be one more
+/// record of a journal that is already slow.
+#[test]
+fn a_candidate_that_cannot_read_resigns_once() {
+    run(|journal| {
+        Box::pin(async move {
+            let resigns = |command: &Command| matches!(command, Command::Resign { .. });
+            let mut a = journal.election("a");
+            a.lead().await.expect("nobody else leads");
+            let time = journal.ctx.time();
+            journal.set(Mode::Reads(0));
+            let led = time.timeout(4 * config().lease, a.lead()).await;
+            assert!(led.is_err(), "nothing shows the turn");
+            assert_eq!(journal.commands(resigns), 1);
+            let left = time.timeout(4 * config().lease, a.resign()).await;
+            assert!(left.is_err(), "nothing shows the end of the session");
+            assert_eq!(journal.commands(resigns), 1);
+            journal.set(Mode::Well);
+            a.resign().await.expect("the journal answers");
+            assert_eq!(journal.commands(resigns), 1);
+            assert_eq!(journal.leader().await, None);
+        })
+    });
+}
+
 /// Its beats would keep the turn that it cannot use.
 #[test]
 fn a_candidate_that_cannot_read_stops_its_beats() {
@@ -1124,7 +1149,7 @@ fn a_new_leader_waits_before_it_takes_a_register_in() {
             let (mut a, mut b) = (journal.election("a"), journal.election("b"));
             let time = journal.ctx.time();
             let mut term = a.lead().await.expect("a majority answers");
-            assert_eq!(term.lost().await, Ok(Lost::Ended));
+            assert_eq!(term.lost().await, Ok(Lost::Silent));
             let mut term = a.lead().await.expect("the new set answers");
             journal.lock().gone.clear();
             let long = 3 * config().timeout;
@@ -1165,6 +1190,40 @@ fn a_new_set_with_no_answer_leaves_no_leader_behind() {
             journal.set(Mode::Well);
             let next = a.lead().await.expect("the journal answers").number();
             assert!(next.0 > Seq(0) && !lease.held());
+        })
+    });
+}
+
+/// A leader that gives up its turn for other registers hears it at once, also when the
+/// journal is slow to take the record. Else its program works on with no lease.
+#[test]
+fn a_leader_that_changes_the_registers_stops_with_its_lease() {
+    run(|journal| {
+        Box::pin(async move {
+            {
+                let mut inner = journal.lock();
+                inner.registers = (1..=4).map(Register::new).collect();
+                inner.calls = vec![0; 4];
+            }
+            let mut a = journal.election("a");
+            let mut term = a.lead().await.expect("nobody else leads");
+            let lease = term.lease();
+            journal.lock().gone.insert(1);
+            journal.set(Mode::Slow(config().lease / 8));
+            let ends = async {
+                while lease.held() {
+                    journal.sleep(Duration::from_millis(1)).await;
+                }
+                journal.ctx.time().now()
+            };
+            let (lost, ended) = join(term.lost(), ends).await;
+            assert_eq!(lost, Ok(Lost::Silent));
+            assert!(journal.since(ended) <= Duration::from_millis(1));
+            let next = a.lead().await.expect("the new set answers").number();
+            assert!(next.0 > Seq(0));
+            let registers = a.state().expect("a state").registers();
+            let places = registers.map(|set| set.places().collect::<Vec<_>>());
+            assert_eq!(places, Some(vec![0, 2, 3]));
         })
     });
 }

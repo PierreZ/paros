@@ -87,7 +87,7 @@ use paros_replicated_state_machine::journal::{CallError, Journal};
 use paros_replicated_state_machine::{Applied, Error as MemberError, Member, Tunables, WriterMode};
 
 use beats::Beats;
-use command::{CandidateId, Command, Session};
+use command::{CandidateId, Command, RegisterSet, Session};
 pub use registers::{Registers, RpcRegisters};
 use state::Outcome;
 pub use state::{Leader, State, TermNumber};
@@ -232,6 +232,8 @@ pub enum Lost {
     /// For one [`Config::lease`] no beat counted, or no read showed the turn. When
     /// only the reads failed, the session can still be open: then
     /// [`Election::lead`] can win the same term again.
+    /// Or the leader gave its turn up to put other registers in force, which the next
+    /// call of [`Election::lead`] does.
     Silent,
 }
 
@@ -356,6 +358,11 @@ pub struct Election<P: LocalProviders, J, R> {
     behind: bool,
     /// The session that the candidate gives up: it gets no beat any more.
     leaving: Option<Session>,
+    /// The last session whose end this candidate wrote.
+    left: Option<Session>,
+    /// The registers that go in force with the record that ends the session it
+    /// leaves, once: with no answer, the candidate resigns.
+    handing: Option<(Session, RegisterSet)>,
     /// Who hears of each new leader, and the last one that it heard of.
     told: Option<Told>,
 }
@@ -401,6 +408,8 @@ impl<P: LocalProviders, J: Journal, R: Registers> Election<P, J, R> {
             joining: false,
             behind: false,
             leaving: None,
+            left: None,
+            handing: None,
             told: None,
         }
     }
@@ -497,8 +506,9 @@ impl<P: LocalProviders, J: Journal, R: Registers> Election<P, J, R> {
     ///
     /// [`Error::Journal`] or [`Error::Shutdown`].
     pub async fn resign(&mut self) -> Result<(), Error> {
-        // A read shows the session that a join with no answer opened.
-        let mut looked = !self.joining;
+        // A read shows the session that a join with no answer opened, and the end
+        // of the one that it left.
+        let mut looked = !self.joining && !self.is_leaving();
         loop {
             // The lease ends before the resignation is on its way.
             if let Some(own) = &self.own {
@@ -517,9 +527,10 @@ impl<P: LocalProviders, J: Journal, R: Registers> Election<P, J, R> {
                 return Ok(());
             };
             // The answer can show one more session: an older join landed.
+            self.left = Some(session);
             if self.propose(&Command::Resign { session }).await?.is_none() {
                 self.pause().await?;
-                self.read().await?;
+                looked = self.read().await?.is_some();
             }
         }
     }
@@ -544,8 +555,7 @@ impl<P: LocalProviders, J: Journal, R: Registers> Election<P, J, R> {
         let read = self.read().await?.is_some();
         self.stay().await?;
         // A candidate that cannot read does not know who is silent.
-        if read {
-            self.hand_on().await?;
+        if read && !self.hand_on() {
             self.end_a_silent_one().await?;
             self.shorten().await?;
         }
@@ -589,7 +599,16 @@ impl<P: LocalProviders, J: Journal, R: Registers> Election<P, J, R> {
             self.leaving = Some(own.session);
         }
         if let Some(session) = self.leaving {
-            self.propose(&Command::Resign { session }).await?;
+            if self.is_leaving() {
+                return Ok(());
+            }
+            self.left = Some(session);
+            let handed = self.handing.take().filter(|(of, _)| *of == session);
+            let command = match handed {
+                Some((session, set)) => Command::Hand { session, set },
+                None => Command::Resign { session },
+            };
+            self.propose(&command).await?;
             return Ok(());
         }
         // A fold that restarted from the floor does not know the session of
@@ -607,24 +626,32 @@ impl<P: LocalProviders, J: Journal, R: Registers> Election<P, J, R> {
         self.propose(&join).await.map(|_| ())
     }
 
-    /// Puts other registers in force when the ones of now are not good. The leader
-    /// gives up its turn with the same record, and every candidate joins again.
-    async fn hand_on(&mut self) -> Result<(), Error> {
+    /// Can the end of the session that it leaves be in the part of the journal that
+    /// this candidate did not read? One more record would only make a slow journal
+    /// slower.
+    fn is_leaving(&self) -> bool {
+        self.behind && self.left.is_some() && self.left == self.leaving
+    }
+
+    /// Gives up the turn when the registers of now are not good: the next round puts
+    /// others in force with the record that ends the session ([`Self::stay`]), and every
+    /// candidate joins again. Whether it did.
+    ///
+    /// The lease ends before the record is on its way, which can land at any later
+    /// time. The record waits for the next round, so [`Term::lost`] ends with the
+    /// lease, and not after a call of a slow journal.
+    fn hand_on(&mut self) -> bool {
         let Some((_, lease)) = self.turn().filter(|(_, lease)| lease.held()) else {
-            return Ok(());
+            return false;
         };
-        if let Some(own) = &self.own
-            && let Some(set) = self.beats.next_set()
-        {
-            let session = own.session;
-            // The lease ends before the record is on its way, which can land at any
-            // later time. With no answer, the candidate resigns.
-            lease.end_session();
-            self.leaving = Some(session);
-            self.beats.give_up();
-            self.propose(&Command::Hand { session, set }).await?;
-        }
-        Ok(())
+        let (Some(own), Some(set)) = (&self.own, self.beats.next_set()) else {
+            return false;
+        };
+        lease.end_session();
+        self.leaving = Some(own.session);
+        self.handing = Some((own.session, set));
+        self.beats.give_up();
+        true
     }
 
     /// Ends the first session that was silent for the timeout.
@@ -793,7 +820,10 @@ impl<P: LocalProviders, J: Journal, R: Registers> Term<'_, P, J, R> {
             let ended = {
                 let mut round = pin!(async {
                     self.election.round().await?;
-                    self.election.pause().await
+                    if self.lease.held() {
+                        self.election.pause().await?;
+                    }
+                    Ok(())
                 });
                 // A read inside the round moves the end of the lease. So
                 // a checkpoint on a slow journal comes to its end.
