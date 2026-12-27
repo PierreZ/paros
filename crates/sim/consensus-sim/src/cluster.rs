@@ -287,6 +287,8 @@ pub mod reach {
     pub const SECOND_CONTROLLER: &str = "cluster: a second controller checked a named node";
     /// What a spare or a node that joined would learn was lost ([`super::Steer::SlowLearners`]).
     pub const SLOW_LEARNER: &str = "cluster: a node that joined lost what it would learn";
+    /// Beats that queued for a slow learner reached it in one batch ([`super::Steer::SlowLearners`]).
+    pub const QUEUED_BEATS: &str = "cluster: queued beats reached a slow learner in one batch";
     /// A deposed leader beat on while the later configuration, whose GC
     /// floor was effective, chose slots ([`super::Steer::OldLeader`]).
     pub const OLD_SIDE: &str = "cluster: an old leader beats on after a later GC floor";
@@ -427,6 +429,9 @@ impl ProxyAnswers {
         }
     }
 }
+
+/// The most beats that wait for a slow learner ([`Cluster::queues_a_beat`]).
+const QUEUED_BEATS: usize = 8;
 
 /// A party drains at most this many batches in a row.
 const DRAIN_LIMIT: usize = 64;
@@ -683,6 +688,10 @@ pub struct Cluster {
     /// ([`Steer::SlowLearners`]): each spare, with no end while no
     /// reconfiguration names it, and then with the ticks that are left.
     slow_learners: BTreeMap<NodeId, Option<u64>>,
+    /// The beats that wait for a slow learner node while its disk is slow
+    /// ([`Cluster::queues_a_beat`]): its next message steps them first, in
+    /// the same batch.
+    queued_beats: BTreeMap<NodeId, Vec<Message>>,
     /// The deposed leader and the members that hear no later ballot
     /// ([`Steer::OldLeader`]).
     old_side: Option<old_leader::OldSide>,
@@ -868,8 +877,17 @@ impl Model for Cluster {
                         if let Message::Nack { from, floor, .. } = &msg {
                             self.tracer.taught(id, *from, *floor);
                         }
+                        if self.queues_a_beat(id, &msg, cx) {
+                            return;
+                        }
+                        let queued = self.queued_beats.remove(&id).unwrap_or_default();
+                        sometimes!(!queued.is_empty(), reach::QUEUED_BEATS);
                         let node = self.nodes[Self::index(id.0)].live.as_mut();
                         let node = node.expect("a live node");
+                        for beat in queued {
+                            self.tracer.counts(node, &beat);
+                            node.step(beat);
+                        }
                         self.tracer.counts(node, &msg);
                         node.step(msg);
                     }
@@ -897,17 +915,7 @@ impl Model for Cluster {
                 self.drain_node(id, cx);
             }
             (Party::Proxy(id), Wire::Paxos(msg)) => self.deliver_to_proxy(id, msg, cx),
-            (Party::Replica(id), Wire::Paxos(mut msg)) => {
-                if tamper(self.flavor.mutant, &mut msg, true) {
-                    cx.record(ClusterEvent::Planted);
-                }
-                self.judge_jump_at(&format!("replica {}", id.0), &msg);
-                let Some(replica) = self.replica_mut(id).live.as_mut() else {
-                    return;
-                };
-                replica.step(msg);
-                self.drain_replica(id, cx);
-            }
+            (Party::Replica(id), Wire::Paxos(msg)) => self.deliver_to_replica(id, msg, cx),
             (Party::Matchmaker(id), Wire::Match(request)) => self.match_request(id, request, cx),
             (Party::Matchmaker(id), Wire::Gc(request)) => self.gc_request(id, &request, cx),
             (Party::Matchmaker(id), Wire::Reconfigure(request)) => {
@@ -1363,6 +1371,7 @@ impl Cluster {
             checking: None,
             held_back: None,
             slow_learners,
+            queued_beats: BTreeMap::new(),
             old_side: None,
             settled_clocks: false,
             held_for_check: None,
@@ -1663,6 +1672,7 @@ impl Cluster {
             cx.record(ClusterEvent::Planted);
         }
         self.leading.remove(&id);
+        self.queued_beats.remove(&id);
         // What the crash left on the disk is what the restart reads.
         let index = self.node(id).disk.hard_state().chosen_index;
         self.ledger.crashed(&format!("node {}", id.0), index);
@@ -3088,6 +3098,19 @@ impl Cluster {
         self.move_to(leader, members, cx);
     }
 
+    /// A message to replica `id`.
+    fn deliver_to_replica(&mut self, id: NodeId, mut msg: Message, cx: &mut Cx<'_, Self>) {
+        if tamper(self.flavor.mutant, &mut msg, true) {
+            cx.record(ClusterEvent::Planted);
+        }
+        self.judge_jump_at(&format!("replica {}", id.0), &msg);
+        let Some(replica) = self.replica_mut(id).live.as_mut() else {
+            return;
+        };
+        replica.step(msg);
+        self.drain_replica(id, cx);
+    }
+
     /// A message to proxy leader `id`, unless the walk loses it or brings it
     /// later.
     fn deliver_to_proxy(&mut self, id: ProxyId, msg: Message, cx: &mut Cx<'_, Self>) {
@@ -3166,6 +3189,30 @@ impl Cluster {
         };
         self.drain_node(leader, cx);
         started
+    }
+
+    /// [`Steer::SlowLearners`]: a slow learner (a spare node) has a slow
+    /// disk too. Before the calm, a beat that passed the network's checks
+    /// waits, at one in two, for the node's next message, up to
+    /// [`QUEUED_BEATS`] beats; that message steps them first, in one batch,
+    /// as a driver steps the beats that queued behind its disk. A crash of
+    /// the node drops its queue, as the driver's memory.
+    fn queues_a_beat(&mut self, id: NodeId, msg: &Message, cx: &mut Cx<'_, Self>) -> bool {
+        if !matches!(msg, Message::Heartbeat { .. }) {
+            return false;
+        }
+        if self.flavor.steer != Steer::SlowLearners
+            || self.calmed
+            || !self.slow_learners.contains_key(&id)
+        {
+            return false;
+        }
+        let queued = self.queued_beats.entry(id).or_default();
+        if queued.len() >= QUEUED_BEATS || !cx.rng().chance(1, 2) {
+            return false;
+        }
+        queued.push(msg.clone());
+        true
     }
 
     /// Whether the network loses `envelope`, which would teach a chosen

@@ -1363,6 +1363,7 @@ impl ReplicaNode {
     }
 
     fn clear_pending(&mut self) {
+        self.catch_up.end_batch();
         if MustSync::for_batch(&self.pending_writes) == MustSync::Sync {
             self.log.note_synced();
         }

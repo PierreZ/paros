@@ -140,7 +140,8 @@ pub enum Steer {
     /// some time after a reconfiguration named it, or until the operator
     /// retires a node (`Cluster::slow_learners`). The nodes that join vote
     /// and hear the floor point of the old learners, and hold none of the
-    /// slots below it.
+    /// slots below it. A slow learner's beats also queue, as behind a slow
+    /// disk, and reach it several in one batch (`Cluster::queues_a_beat`).
     SlowLearners,
     /// Steered toward a deposed leader that beats on while a later
     /// configuration collects the old one and chooses slots
@@ -833,6 +834,7 @@ impl Flavor {
             name: "slow-learners",
             steer: Steer::SlowLearners,
             reach: &[
+                reach::QUEUED_BEATS,
                 reach::RECONFIGURED,
                 reach::GC_ACKED,
                 reach::RETIRED,
