@@ -9,7 +9,8 @@ use journal_sim::level::Level;
 /// The seeds of each level.
 const SEEDS: usize = 30;
 
-/// The seeds of a planted break.
+/// The seeds of a planted break. Some breaks strike only a part of the seeds: for
+/// [`Break::NoneComesBack`], a register must leave the set and be back.
 const PLANTED_SEEDS: usize = 12;
 
 /// The seeds of a planted break that strikes every seed: each one runs its
@@ -42,7 +43,6 @@ fn red_with(planted: Break, judge: &str) {
         | Break::Mute
         | Break::NoExpiry
         | Break::NoNewSet
-        | Break::NoneComesBack
         | Break::NoEnd
         | Break::NoTruncate => SLOW_SEEDS,
         _ => PLANTED_SEEDS,
