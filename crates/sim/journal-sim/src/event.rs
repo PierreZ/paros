@@ -458,7 +458,12 @@ pub enum Event {
     /// (a run in waves). The workload waits in the gap until the journal
     /// settles; the judge of the quiet tail starts again at
     /// [`Event::Resume`] and judges only the last tail.
-    Gap,
+    Gap {
+        /// The longest time that a learned record waits in memory for the disk
+        /// ([`System::learned_late`](crate::system::System::learned_late)), in
+        /// milliseconds.
+        learned_late_ms: u64,
+    },
     /// The next window of faults started after a quiet gap.
     Resume,
     /// The write limits of the journal in this run, and the size of every
@@ -673,7 +678,7 @@ impl Event {
             | Event::AppendBlock { .. }
             | Event::Decommissioned { .. }
             | Event::Quiet
-            | Event::Gap
+            | Event::Gap { .. }
             | Event::Resume
             | Event::Limits(_)
             | Event::Pool(_)
@@ -871,7 +876,7 @@ impl Registry {
     ///
     /// The faults stop twice: a registry holds [`Event::Quiet`] once.
     pub fn record(&self, time_ms: u64, event: Event) {
-        if matches!(event, Event::Quiet | Event::Gap | Event::Resume) {
+        if matches!(event, Event::Quiet | Event::Gap { .. } | Event::Resume) {
             self.quiet.store(event != Event::Resume, Ordering::Relaxed);
             self.phase.fetch_add(1, Ordering::Relaxed);
         }

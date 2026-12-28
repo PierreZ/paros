@@ -2781,6 +2781,14 @@ impl System for ParosJournal {
         tunables.tick * u32::try_from(tunables.election_ticks.1).expect("a few beats")
     }
 
+    /// Learned records go to the disk with the next report, or at the first
+    /// beat after [`Tunables::learned_wait`](paros_journal::config::Tunables::learned_wait).
+    fn learned_late(&self, ctx: &SimContext) -> Duration {
+        let tunables = paros_journal::config::Tunables::DEFAULT;
+        let beats = u32::try_from(core_limits(ctx).report_beats).expect("a few beats");
+        (tunables.tick * beats).min(tunables.learned_wait + tunables.tick)
+    }
+
     fn pool(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
         let topology = Topology::drawn(ctx.state())?;
         Some(

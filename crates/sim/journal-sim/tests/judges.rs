@@ -394,7 +394,7 @@ fn the_faults_of_a_run_stop_once() {
     one.record(2, Event::Poll);
     let two = Registry::of(&state, JournalRef(2));
     let three = Registry::of(&state, JournalRef(3));
-    three.record(2, Event::Gap);
+    three.record(2, Event::Gap { learned_late_ms: 0 });
     Registry::faults_stopped(&state, 2);
     let events = |registry: &Registry| {
         let stamped = registry.since(0);
@@ -408,7 +408,7 @@ fn the_faults_of_a_run_stop_once() {
     );
     assert_eq!(
         events(&three),
-        [Event::Gap, Event::Quiet],
+        [Event::Gap { learned_late_ms: 0 }, Event::Quiet],
         "a quiet gap is not the end"
     );
 }
@@ -2539,7 +2539,7 @@ fn waves(tail: impl FnOnce(&mut History, &Journal, Block)) -> History {
     let (mut h, [_, _, b3]) = start();
     journal.report(&mut h);
     h.push(Event::Pace { window_ms: 1 });
-    h.push(Event::Gap);
+    h.push(Event::Gap { learned_late_ms: 0 });
     journal.report(&mut h);
     polls(&mut h);
     let b4 = fourth(b3);
@@ -4316,6 +4316,80 @@ fn a_replica_owes_the_last_write_of_the_tail() {
     holds(&mut h, 31, 8);
     polls(&mut h);
     assert_eq!(h.verdict("settle"), Verdict::Green);
+}
+
+/// In a quiet gap a write is acknowledged before the disk of replica 31 and of
+/// member 3 holds it. They may be late by the time that the gap names, and no
+/// longer. The quiet tail gives no time.
+#[test]
+fn a_disk_is_late_in_a_gap_for_a_bounded_time() {
+    let written = |pause: Event| {
+        let (mut h, _) = start();
+        h.push(Event::Replicas(vec![TaskId(30), TaskId(31)]));
+        Journal::new().report(&mut h);
+        chooses(&mut h, &[1, 2, 3], 6);
+        holds(&mut h, 30, 7);
+        holds(&mut h, 31, 7);
+        h.push(Event::Pace { window_ms: 1 });
+        h.push(pause);
+        Journal::new().report(&mut h);
+        chooses(&mut h, &[1, 2], 7);
+        holds(&mut h, 30, 8);
+        let answer = Answer::Written {
+            seq: Seq(4),
+            count: 1,
+        };
+        let at = h.call(WRITER, fifth_write(), answer);
+        (h, at)
+    };
+    let late = |slot| {
+        vec![
+            format!(
+                "members [(3, Some(6))] (node, chosen index) did not learn the log up to slot \
+                 {slot}, chosen when the last write was acknowledged"
+            ),
+            format!(
+                "replicas [(31, 7)] (task, first slot that it lacks) did not learn the log up to \
+                 slot {slot}"
+            ),
+        ]
+    };
+    let gap = Event::Gap {
+        learned_late_ms: 100,
+    };
+    let (mut h, at) = written(gap.clone());
+    h.push_at(at + 99, Event::Poll);
+    assert_eq!(open(&h), Vec::<String>::new());
+    h.push_at(at + 100, Event::Poll);
+    assert_eq!(open(&h), late(7));
+    // A younger write does not give the older one more time.
+    let (mut h, at) = written(gap.clone());
+    chooses(&mut h, &[1, 2], 8);
+    holds(&mut h, 30, 9);
+    let answer = Answer::Written {
+        seq: Seq(5),
+        count: 1,
+    };
+    h.call(OTHER, fifth_write(), answer);
+    h.push_at(at + 100, Event::Poll);
+    assert_eq!(open(&h), late(7));
+    // Once the disks hold the write, the gap settles.
+    let (mut h, at) = written(gap.clone());
+    chooses(&mut h, &[3], 7);
+    holds(&mut h, 31, 8);
+    h.push_at(at + 100, Event::Poll);
+    assert_eq!(open(&h), Vec::<String>::new());
+    // The quiet tail gives no time.
+    let (mut h, _) = written(Event::Quiet);
+    h.push(Event::Poll);
+    assert_eq!(open(&h), late(7));
+    // Nor does it after a gap that gave some.
+    let (mut h, _) = written(gap);
+    h.push(Event::Resume);
+    h.push(Event::Quiet);
+    Journal::new().report(&mut h);
+    h.push(Event::Poll);
+    assert_eq!(open(&h), vec![late(7).remove(1)]);
 }
 
 #[test]

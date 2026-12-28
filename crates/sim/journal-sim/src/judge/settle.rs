@@ -13,7 +13,7 @@
 //! report since the faults stopped. A run in waves has a quiet gap between
 //! two windows of faults: the judge reads [`Event::Gap`] as
 //! [`Event::Quiet`], and [`Event::Resume`] clears what it learned in the
-//! gap (the polls, the steady windows, the write, the learn target), so
+//! gap (the polls, the steady windows, the writes), so
 //! nothing of a gap counts in the last tail. The workload judges each gap
 //! with [`crate::workload::settle`]. A node is **live** when its disk was
 //! not wiped, its store did not refuse on damage, and it did not retire: a
@@ -102,10 +102,18 @@
 //!    fewer than the configuration says, and the next fault then costs more
 //!    than it should.
 //!
+//!    In a quiet gap the clients still write, and a learned record needs no
+//!    sync: a task keeps it in memory for a bounded time
+//!    ([`Event::Gap`] says how long). So a poll in a gap asks for the index of
+//!    the last write that was acknowledged at least that time ago, and a disk
+//!    that is later than that is unsettled. The quiet tail gives no such time:
+//!    its writes stop, and then the disk holds all of them. The stream does not
+//!    show what a task holds in memory only.
+//!
 //! 10. Each replica of the replica tier ([`Event::Replicas`]) learned the log:
 //!     its store holds each slot up to the highest chosen index that a store of
 //!     a node held when the faults stopped, and then up to the one of rule 9
-//!     ([`Event::ReplicaHolds`]). A replica answers a client only for a slot
+//!     ([`Event::ReplicaHolds`]), with the same time in a gap. A replica answers a client only for a slot
 //!     that it applied, and it applies them in order. So a tier that still
 //!     copies its state gives no answer, although the leader chooses each write.
 //!
@@ -130,7 +138,7 @@
 //! [`Settle::unsettled`] is empty, and with no report no node leads. A
 //! campaign of the journal also checks that its seeds report.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{Calls, Judge, Verdict, red};
 
@@ -214,9 +222,15 @@ pub struct Settle {
     choosing: BTreeMap<AcceptorId, u64>,
     /// The highest chosen index that the store of a node ever held.
     highest: Option<u64>,
-    /// [`Self::highest`] when the last write first sent after the faults
-    /// stopped was acknowledged: each member must reach it.
-    learn_to: Option<u64>,
+    /// The time of the last event read.
+    now: u64,
+    /// How late the disk of a learner may be now, in milliseconds: zero
+    /// outside a quiet gap ([`Event::Gap`]).
+    learned_late_ms: u64,
+    /// For each write first sent after the faults stopped, the time when it was
+    /// acknowledged and [`Self::highest`] then, from the one of
+    /// [`Self::learn_to`] on.
+    acknowledged: VecDeque<(u64, u64)>,
 }
 
 /// A settled leadership: the leader, its ballot, and the configuration
@@ -240,6 +254,25 @@ impl Settle {
         settle
     }
 
+    /// The faults stopped at the last event read. The disk of a learner may be
+    /// `learned_late_ms` late until they start again.
+    fn pause(&mut self, learned_late_ms: u64) {
+        self.quiet = Some(self.last);
+        self.learned_late_ms = learned_late_ms;
+        self.chosen_at_quiet = self.highest;
+    }
+
+    /// A write first sent after the faults stopped is acknowledged now.
+    fn acknowledges(&mut self) {
+        let due = self.learn_to();
+        if let Some(slot) = self.highest {
+            self.acknowledged.push_back((self.now, slot));
+        }
+        while due.is_some_and(|due| self.acknowledged.front().is_some_and(|(_, at)| *at < due)) {
+            self.acknowledged.pop_front();
+        }
+    }
+
     /// The faults start again after a quiet gap ([`Event::Resume`]): the
     /// next gap or the quiet tail is judged from its own start.
     fn resume(&mut self) {
@@ -248,8 +281,19 @@ impl Settle {
         self.steady = None;
         self.answers = None;
         self.written = false;
-        self.learn_to = None;
+        self.learned_late_ms = 0;
+        self.acknowledged.clear();
         self.chosen_at_quiet = None;
+    }
+
+    /// The slot that each learner must hold on its disk now, but for
+    /// [`Self::chosen_at_quiet`]: the highest chosen index when the last write
+    /// was acknowledged, of those that are not younger than
+    /// [`Self::learned_late_ms`].
+    fn learn_to(&self) -> Option<u64> {
+        let due = |(at, _): &&(u64, u64)| at.saturating_add(self.learned_late_ms) <= self.now;
+        let last = self.acknowledged.iter().take_while(due).last();
+        last.map(|(_, slot)| *slot)
     }
 
     /// Is `node` live: not wiped, not retired?
@@ -552,7 +596,7 @@ impl Settle {
 
     /// Rule 9: each member that is not wiped learned the log.
     fn judge_learned(&self, members: &[AcceptorId], why: &mut Vec<String>) {
-        let Some(learn_to) = self.learn_to else {
+        let Some(learn_to) = self.learn_to() else {
             return;
         };
         let behind: Vec<(u64, Option<u64>)> = members
@@ -583,7 +627,7 @@ impl Settle {
     /// The slot that each replica must learn, and each replica that did not,
     /// with the first slot that it lacks; `None` when every replica did.
     fn replicas_behind(&self) -> Option<(u64, Vec<(u16, u64)>)> {
-        let learn_to = self.chosen_at_quiet.max(self.learn_to)?;
+        let learn_to = self.chosen_at_quiet.max(self.learn_to())?;
         let behind: Vec<(u16, u64)> = self
             .replicas
             .iter()
@@ -793,12 +837,11 @@ impl Judge for Settle {
 
     fn observe(&mut self, event: &Stamped) -> Verdict {
         self.last = event.seq;
+        self.now = event.time_ms;
         self.calls.observe(event);
         match &event.event {
-            Event::Quiet | Event::Gap => {
-                self.quiet = Some(event.seq);
-                self.chosen_at_quiet = self.highest;
-            }
+            Event::Quiet => self.pause(0),
+            Event::Gap { learned_late_ms } => self.pause(*learned_late_ms),
             Event::Resume => self.resume(),
             // A window of no time is no window: a journal is never steady
             // over it.
@@ -886,7 +929,7 @@ impl Judge for Settle {
                     && self.fresh(sent)
                 {
                     self.written = true;
-                    self.learn_to = self.highest;
+                    self.acknowledges();
                 }
             }
             _ => {}
