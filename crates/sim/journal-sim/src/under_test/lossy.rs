@@ -10,7 +10,8 @@
 //!
 //! [`Loss::OldBytes`] loses no write either: it gives an old learned record
 //! back with other bytes. The judge of the chain must turn red, because a
-//! reader gets them.
+//! reader gets them. A peer that holds the slot can get them first: the core
+//! then stops it, and that is a catch too.
 //!
 //! [`Loss::OneByOne`] gives every record back whole, one disk call after the
 //! other. On a hard disk a page of old records then comes after its reader is
