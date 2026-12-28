@@ -637,6 +637,11 @@ pub struct TaskReport {
     /// has it: in a [`HealthReply`] its age would be an old one.
     #[prost(message, optional, tag = "3")]
     pub decision: Option<DecisionReport>,
+    /// The first slot of the log that a replica does not hold on its disk. Another
+    /// task has none, and neither does a replica that did not say it since it
+    /// started. Only [`ReportReply`] has it.
+    #[prost(uint64, optional, tag = "4")]
+    pub holds: Option<u64>,
 }
 
 /// What a controller of a journal does now, or what it waits for.

@@ -399,7 +399,7 @@ pub(crate) mod tests {
                 generation: 3,
                 address: Address::from("another machine"),
             };
-            assert!(config.move_helper(role, place));
+            assert!(config.move_task(role, place));
             let network = Brings::default();
             network.inbox.borrow_mut().push_back(Packet::AskFeedback {
                 reply_to: Address::from("controller"),
@@ -442,7 +442,7 @@ pub(crate) mod tests {
             .with_endpoints([(NodeId(1), endpoint_of(&Address::from("node-1")))].into());
         feedback.reconfigured = feedback.registered.replace((Ballot::default(), old));
         learn_members(&mut book, &Feedback::Matchmaker(feedback));
-        assert_eq!(book.get(NodeId(9)), Some(&Address::from("node-9")));
+        assert_eq!(book.get(NodeId(9)), Some(Address::from("node-9")));
     }
 
     /// A task that knows only lost matchmakers learns the set in force and

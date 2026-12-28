@@ -1,12 +1,15 @@
-//! Where a task that keeps nothing on disk goes when its machine is silent for
-//! long (#2286 (replace dead roles)).
+//! Where the tasks of a machine that is silent for long go (#2286 (replace dead
+//! roles)): all but its nodes and its matchmakers, which vote, and which the journal
+//! replaces with its spares.
 //!
 //! A batcher, an unbatcher, a proxy leader and a controller of a journal keep
-//! nothing on disk, so another machine can run them at once. The machine can come
-//! back later: it reads the record ([`Command::Replace`]) and stops them.
+//! nothing on disk, so another machine can run them at once. A replica starts there
+//! with an empty store, and learns the log again. The machine can come
+//! back later: it reads the record ([`Command::Replace`]) and stops them. It keeps
+//! the store of a replica until the new one holds as much ([`Start::Former`]).
 //!
-//! - **Two witnesses for a helper.** A controller of the journal finds the task
-//!   silent ([`Decided::silent`](super::Decided::silent)), and the controller of the
+//! - **Two witnesses for a helper and for a replica.** A controller of the journal
+//!   finds the task silent ([`Decided::silent`](super::Decided::silent)), and the controller of the
 //!   cell finds the machine silent. A slow machine, or a cut between two machines
 //!   alone, moves nothing.
 //! - **The controller of the cell alone for a controller of a journal.** No other
@@ -17,6 +20,12 @@
 //! - The new machine answers, and has no task of the same role in the journal. A
 //!   machine that carries the journal goes first, then the one with the fewest
 //!   tasks. When there is no such machine, the task waits.
+//!
+//! A replica waits for longer than a helper
+//! ([`Tunables::replica_silence`](paros_journal::config::Tunables::replica_silence)):
+//! the new one copies the whole log.
+//!
+//! [`Start::Former`]: super::Start::Former
 //!
 //! `Free::take` is the one place that chooses a machine for a task here.
 
@@ -103,8 +112,8 @@ impl Cell {
         self.bookings().find_map(of)
     }
 
-    /// The tasks of `booking` that leave the machine `gone`: the helpers that a
-    /// controller of the journal finds silent, and its controller, under a new id,
+    /// The tasks of `booking` that leave the machine `gone`: the ones with an index
+    /// that a controller of the journal finds silent, and its controller, under a new id,
     /// when it `is_long` silent.
     fn tasks_to_move(
         &self,
@@ -113,18 +122,18 @@ impl Cell {
         is_long: bool,
         view: &View,
     ) -> Vec<Role> {
-        let helpers = booking.holders().filter(|(seat, on, generation)| {
-            *on == gone && seat.role.keeps_nothing() && is_silent(booking, view, *seat, *generation)
+        let silent = booking.holders().filter(|(seat, on, generation)| {
+            *on == gone && is_silent(booking, view, *seat, *generation)
         });
         let runs_one = booking.controllers.values().any(|on| *on == gone);
         let controller = (is_long && runs_one).then_some(Role::Controller(NodeId(self.next_id)));
-        let helpers = helpers.map(|(seat, ..)| seat.task());
-        helpers.chain(controller).collect()
+        let silent = silent.map(|(seat, ..)| seat.task());
+        silent.chain(controller).collect()
     }
 }
 
 /// Whether a controller of the journal of `booking`, on a machine that answers now,
-/// finds the helper `seat` silent at the place of `generation`.
+/// finds the task `seat` silent at the place of `generation`.
 fn is_silent(booking: &Booking, view: &View, seat: IndexSeat, generation: u64) -> bool {
     booking.controllers.iter().any(|(id, on)| {
         let task = Task {

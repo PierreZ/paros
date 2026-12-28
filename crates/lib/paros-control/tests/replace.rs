@@ -42,24 +42,23 @@ fn cell(machines: u64) -> Cell {
     Cell::formed(&plan(machines))
 }
 
-/// The helpers and the controllers of `booking`, by role: the machines that have
-/// them now.
+/// The tasks of `booking` with no vote, by role: the machines that have them now.
 fn movable(booking: &Booking) -> BTreeMap<&'static str, Vec<MachineId>> {
     let mut of: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    let has_store = ["node", "matchmaker", "replica"];
+    let votes = ["node", "matchmaker"];
     let tasks = booking.tasks();
-    for (role, on) in tasks.filter(|(role, _)| !has_store.contains(&role.name())) {
+    for (role, on) in tasks.filter(|(role, _)| !votes.contains(&role.name())) {
         of.entry(role.name()).or_default().push(on);
     }
     of
 }
 
 /// The machines of a cell as its controller sees them. The machines `gone` do not
-/// answer, and each controller of a journal elsewhere finds their helpers silent.
+/// answer, and each controller of a journal elsewhere finds their tasks silent.
 struct Sees {
     view: View,
     gone: BTreeSet<MachineId>,
-    /// Whether the controllers of the journals call the helpers silent.
+    /// Whether the controllers of the journals call the tasks silent.
     witness: bool,
 }
 
@@ -98,6 +97,7 @@ impl Sees {
             machine,
             position: None,
             tasks: BTreeMap::from([(String::new(), TaskHealth::Runs)]),
+            holds: BTreeMap::new(),
             decided,
             load: Load::default(),
         }
@@ -171,7 +171,7 @@ fn each_task_of_machines_that_die_one_after_the_other_moves() {
 }
 
 #[test]
-fn a_helper_needs_two_witnesses_and_a_controller_more_rounds() {
+fn a_task_with_an_index_needs_two_witnesses_and_a_controller_more_rounds() {
     let cell = cell(6);
     let gone = *cell.control().controllers.values().next().expect("one");
     let kinds = |command: Option<Command>| match command {
@@ -299,14 +299,6 @@ fn the_fold_judges_each_record() {
     };
     let count = Refusal::BadBooking(Fault::WrongCount);
     refused(&cell, with(&BTreeMap::new(), None, gone), count);
-    let replica = cell
-        .control()
-        .holders()
-        .find(|(seat, ..)| seat.role == IndexRole::Replica);
-    let (replica, holder, _) = replica.expect("a replica");
-    let of_replica = BTreeMap::from([(replica, on)]);
-    refused(&cell, with(&of_replica, None, holder), count);
-
     let unknown = MachineId(77);
     refused(
         &cell,
@@ -366,21 +358,27 @@ fn the_fold_judges_each_record() {
     refused(&cell, good, Refusal::Replaced);
 }
 
+/// The manifest of `machine`, in a cell of six, which formatted each store of its
+/// tasks.
+fn started(machine: MachineId) -> Manifest {
+    let new = Entry::New {
+        machine,
+        socket: socket(machine.0),
+    };
+    let mut manifest = Manifest::replay([new, Entry::Plan(plan(6))]).expect("a machine");
+    for (task, work) in work(&manifest, None) {
+        manifest.formatted(task.role, work.journal);
+    }
+    manifest
+}
+
 /// The machine comes back, with its disk or with a new one: nothing that another
 /// machine has now is its own again.
 #[test]
 fn a_machine_that_comes_back_does_not_run_what_moved() {
     let mut cell = cell(6);
     let gone = *cell.control().controllers.values().next().expect("one");
-    let new = Entry::New {
-        machine: gone,
-        socket: socket(gone.0),
-    };
-    let manifest = Manifest::replay([new, Entry::Plan(plan(6))]).expect("a machine");
-    let mut manifest = manifest;
-    for (task, work) in work(&manifest, None) {
-        manifest.formatted(task.role, work.journal);
-    }
+    let mut manifest = started(gone);
     let of_control = |cell: &Cell, manifest: &Manifest| -> BTreeMap<&str, Start> {
         let work = work(manifest, Some(cell)).into_iter();
         let work = work.filter(|(task, _)| task.journal == CONTROL);
@@ -393,9 +391,9 @@ fn a_machine_that_comes_back_does_not_run_what_moved() {
     assert_eq!(sees.replace_all(&mut cell), 2);
 
     let has = of_control(&cell, &manifest);
-    let has_store = |(role, _): &(&&str, &Start)| ["node", "matchmaker", "replica"].contains(*role);
-    assert!(has.iter().all(|one| has_store(&one)));
-    let kept: BTreeMap<_, _> = had.iter().filter(has_store).collect();
+    let votes = |(role, _): &(&&str, &Start)| ["node", "matchmaker"].contains(*role);
+    assert!(has.iter().all(|one| votes(&one)));
+    let kept: BTreeMap<_, _> = had.iter().filter(votes).collect();
     assert_eq!(has.iter().collect::<BTreeMap<_, _>>(), kept);
     // The description of the cell is news, and a restart then stops nothing more.
     let news = manifest.news(&cell);
@@ -419,13 +417,65 @@ fn a_machine_that_comes_back_does_not_run_what_moved() {
     let alone = work(&manifest, None).into_keys();
     assert!(alone.eq(work(&manifest, Some(&cell)).into_keys()));
 
-    // With a new disk, it misses only what has a store.
+    // With a new disk, it misses only what votes.
     let join = cell.join(MachineId(60), socket(gone.0)).expect("a new id");
     assert!(cell.apply(Seq(0), join.expect("a record")).is_ok());
     for missing in cell.missing() {
         assert!(!missing.controller);
-        let replica = |seat: &IndexSeat| seat.role == IndexRole::Replica;
-        assert!(missing.places.iter().all(replica));
+        assert!(missing.places.is_empty());
+    }
+}
+
+/// The machine of a replica comes back with its disk. It runs the replica from its
+/// store until it deletes that store, and a replica that comes back after that
+/// starts with a new one.
+#[test]
+fn a_former_store_stays_until_the_machine_deletes_it() {
+    let mut cell = cell(6);
+    let replicas = cell.control().holders();
+    let mut replicas = replicas.filter(|(seat, ..)| seat.role == IndexRole::Replica);
+    let (_, gone, _) = replicas.next().expect("a replica");
+    drop(replicas);
+    let mut manifest = started(gone);
+    let mut sees = Sees::new(&cell, &[gone.0]);
+    sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+    sees.replace_all(&mut cell);
+    let cell = &cell;
+    let now = |manifest: &Manifest, cell: &Cell| work(manifest, Some(cell));
+    let formers = now(&manifest, cell).into_iter();
+    let formers = formers.filter(|(_, work)| work.start == Start::Former);
+    let formers: Vec<_> = formers.collect();
+    assert_ne!(formers.len(), 0, "the machine had a replica");
+    for (task, former) in formers {
+        let Role::Replica(index) = task.role else {
+            panic!("a {} has no former store", task.role.name());
+        };
+        // It runs at its own address, and knows the new place.
+        let config = former.journal.replica_config(index, manifest.machine());
+        let config = config.expect("it had the replica");
+        let mine = config.address(task.role).expect("its address").clone();
+        assert!(mine.0.starts_with(&manifest.socket().to_string()));
+        let place = config.place(task.role).expect("a place");
+        assert!(place.generation == 2 && place.address != mine);
+
+        // The place comes back while the store is there: the replica goes on.
+        let mut back = cell.clone();
+        let (seat, holder, _) = (former.journal.booking().holders())
+            .find(|(seat, ..)| seat.task() == task.role)
+            .expect("the machine that has it");
+        let command = Command::Replace {
+            tenant: task.tenant,
+            journal: task.journal,
+            gone: holder,
+            places: BTreeMap::from([(seat, manifest.machine())]),
+            controller: None,
+        };
+        assert_eq!(back.apply(Seq(5), command), Ok(Done::Moved));
+        assert_eq!(now(&manifest, &back)[&task].start, Start::Again);
+
+        assert!(manifest.left(&task) && !manifest.left(&task));
+        assert!(!now(&manifest, cell).contains_key(&task));
+        assert_eq!(now(&manifest, &back)[&task].start, Start::First);
     }
 }
 

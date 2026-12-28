@@ -395,11 +395,13 @@ fn a_machine_that_formats_a_replica_again_turns_red() {
     turns_red(Level::Reboot, Break::ReplicaFormatsAgain, &[rule]);
 }
 
-/// With one replica left of two, the move off the dead machine never ends:
-/// `status` says so, with the state `Healing::Moving`.
 #[test]
-fn a_journal_with_two_replicas_turns_red_when_it_loses_one() {
-    turns_red(Level::Calm, Break::TwoReplicas, &["status:", "Moving,"]);
+fn a_journal_with_a_replica_that_learns_nothing_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::TwoReplicas,
+        &["did not settle:", "did not learn the log"],
+    );
 }
 
 #[test]
@@ -538,6 +540,17 @@ fn a_machine_that_keeps_the_tasks_that_moved_turns_red() {
         Level::Calm,
         Break::KeepsMovedTasks,
         &["whole again:", "runs on, and another machine has its place"],
+    );
+}
+
+/// The machine of a replica that moved comes back, and the new replica did not copy the
+/// log yet.
+#[test]
+fn a_machine_that_deletes_a_former_store_at_once_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::DeletesFormerStores,
+        &["former store:", "and no other one holds as much"],
     );
 }
 

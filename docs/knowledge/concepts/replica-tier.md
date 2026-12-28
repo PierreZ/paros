@@ -104,6 +104,10 @@ sequenceDiagram
   `Replica::from_boot` rebuilds the prefix and the sealed state, as on a node. On `run_replica` the format
   marker and the boot checks apply (#147); a machine-hosted replica that lost its store boots
   empty and learns again (commit `5833bb3`).
+- **A move to another machine.** The replica of a machine that is gone starts empty at a new
+  place, under the same index. A former replica that comes back answers nobody. It gives the new
+  one what it alone holds, and its store goes when the new one holds as much (D15 of
+  [`paper-departures.md`](../../design/paper-departures.md)).
 - **A configuration change.** A read opened over a superseded configuration is abandoned when a
   beat names a newer one.
 
@@ -135,7 +139,7 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
 | The replica's state machine | `paros-consensus/src/replica_node.rs`: `ReplicaNode`, `step` (a `Read` is held until the prefix covers it), `tick`, `read_log`, `ready` |
 | The prefix and the fold (shared with nodes) | `paros-consensus/src/replica.rs`: `Replica`, `Replica::from_boot` |
 | The journal's tier | `paros-journal/src/config.rs`: `JournalConfig::replicas`, `with_replicas`, `replica_config`, `replica_node_id`; `paros-journal/src/task/replica.rs`: `run_replica`; the example `replicas` (D15 of [`paper-departures.md`](../../design/paper-departures.md)); the shard of the tier, all its replicas but `f`: `paros-journal/src/shard.rs`, `replicas`; a replica that lost its store counts there again only once it holds what it reported: `lose_replica` |
-| The tier under faults | journal-sim: the group `replicas`, zero, two or three replicas on each seed (`crates/sim/journal-sim/src/under_test.rs`, `under_test/replica.rs`). parosd-sim: three replicas for each journal of a cell, with the control `TwoReplicas` (`crates/sim/parosd-sim/src/planted.rs`) |
+| The tier under faults | journal-sim: the group `replicas`, zero, two or three replicas on each seed, which get a new place when they are silent (`crates/sim/journal-sim/src/under_test.rs`, `under_test/replica.rs`). parosd-sim: three replicas for each journal of a cell, which move off a machine that is gone, with the controls `TwoReplicas` and `DeletesFormerStores` (`crates/sim/parosd-sim/src/planted.rs`) |
 | The TLA+ model | [`specs/tla/compartments/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/compartments/) (#1190 (rework 6.10)): the walk in slot order (`walk_skip`), the refold at boot (`boot_keep`), the leaderless read of a replica that never votes (`read_local`, `read_replicas`) |
 | Acceptors that only vote (#1791 (acceptors only vote), parts 1 and 2: the learned log of a node, the reports and the floor point) | `paros-consensus/src/replica/learned.rs`: `LearnedLog`; `node/watermark.rs`, `replica/report.rs`; the model [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/): replicas report a chosen watermark, the acceptor floor follows the watermark of `f + 1` replicas, a replica heals from peer replicas |
 

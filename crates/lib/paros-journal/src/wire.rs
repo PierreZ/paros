@@ -50,7 +50,7 @@ use paros_consensus::matchmaker::{FromMatchmaker, ToMatchmaker};
 use paros_consensus::membership::{
     AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, ProxyId,
 };
-use paros_consensus::{Ballot, Message, NodeId, Value};
+use paros_consensus::{Ballot, Message, NodeId, Slot, Value};
 
 use crate::config::{Address, Place, Role};
 
@@ -184,6 +184,27 @@ pub enum Packet {
         /// (#2286 (replace dead roles)). The last field: a reader that does
         /// not know it decodes the message all the same.
         at: Place,
+    },
+    /// The replica at a former place of an index of the tier tells the one that
+    /// has the place now what its store holds (#2286 (replace dead roles)). The
+    /// new one answers with [`Packet::ReplicaHolds`], and when it misses a slot
+    /// it pulls from the sender (`ReplicaNode::hear_former`).
+    FormerHolds {
+        /// Where the sender runs.
+        reply_to: Address,
+        /// The generation of the place that the packet goes to: a replica at
+        /// another place does not answer.
+        generation: u64,
+        /// The store of the sender holds the log below this slot.
+        holds: Slot,
+    },
+    /// The replica that has a place answers a [`Packet::FormerHolds`]: the
+    /// former store has no use once this one holds as much.
+    ReplicaHolds {
+        /// The generation of its place.
+        generation: u64,
+        /// Its store durably holds the log below this slot.
+        holds: Slot,
     },
 }
 

@@ -19,13 +19,13 @@ use std::collections::BTreeMap;
 use paros_consensus::NodeId;
 use paros_consensus::membership::{AcceptorConfig, Endpoint, MatchmakerId, MatchmakerSet};
 
-use super::{Address, JournalConfig};
+use super::{Address, JournalConfig, Places, Role};
 
 /// Where each known node and matchmaker is: those of a [`JournalConfig`],
 /// and every one learned since. It only grows: a task never changes its
 /// address, and the first address known for a task stays. It also knows
-/// where each replica of the tier is ([`JournalConfig::replicas`]), a list
-/// that never changes, and where each controller was when the task started
+/// where each replica of the tier is now, as its [`JournalConfig`] does
+/// ([`JournalConfig::place`]), and where each controller was when the task started
 /// ([`JournalConfig::controllers`]). A controller that moves to another machine
 /// gets a new id, and this book does not learn it (L36 of
 /// `docs/design/known-limits.md`).
@@ -33,7 +33,10 @@ use super::{Address, JournalConfig};
 pub struct AddressBook {
     nodes: BTreeMap<NodeId, Address>,
     matchmakers: BTreeMap<MatchmakerId, Address>,
+    /// The first address of each replica.
     replicas: Vec<Address>,
+    /// Where the replicas moved, shared with the configuration.
+    places: Places,
     controllers: Vec<Address>,
 }
 
@@ -45,6 +48,7 @@ impl AddressBook {
             nodes: config.nodes.clone(),
             matchmakers: config.matchmakers.clone(),
             replicas: config.replicas.clone(),
+            places: config.places.clone(),
             controllers: config.controllers.values().cloned().collect(),
         }
     }
@@ -99,22 +103,22 @@ impl AddressBook {
     }
 
     /// The address of `node`, if the book knows it: a node, or a replica
-    /// by its id ([`replica_node_id`](super::replica_node_id)).
+    /// by its id ([`replica_node_id`](super::replica_node_id)), at the place
+    /// that it has now.
     #[must_use]
-    pub fn get(&self, node: NodeId) -> Option<&Address> {
-        match super::replica_index(node) {
-            Some(index) => self.replicas.get(index),
-            None => self.nodes.get(&node),
-        }
+    pub fn get(&self, node: NodeId) -> Option<Address> {
+        let Some(index) = super::replica_index(node) else {
+            return self.nodes.get(&node).cloned();
+        };
+        let first = self.replicas.get(index)?;
+        let moved = self.places.get(Role::Replica(index));
+        Some(moved.map_or_else(|| first.clone(), |place| place.address))
     }
 
-    /// The id and the address of each replica of the tier, in index order:
-    /// the learners that the pool does not name.
-    pub fn replicas(&self) -> impl Iterator<Item = (NodeId, &Address)> {
-        self.replicas
-            .iter()
-            .enumerate()
-            .map(|(index, address)| (super::replica_node_id(index), address))
+    /// The id of each replica of the tier, in index order: the learners that
+    /// the pool does not name.
+    pub fn replicas(&self) -> impl Iterator<Item = NodeId> + use<> {
+        (0..self.replicas.len()).map(super::replica_node_id)
     }
 
     /// Whether the book knows `node`.
@@ -157,7 +161,7 @@ impl AddressBook {
         let endpoints = config
             .members()
             .iter()
-            .map(|node| Some((*node, endpoint_of(self.get(*node)?))))
+            .map(|node| Some((*node, endpoint_of(&self.get(*node)?))))
             .collect::<Option<BTreeMap<NodeId, Endpoint>>>()?;
         Some(config.with_endpoints(endpoints))
     }

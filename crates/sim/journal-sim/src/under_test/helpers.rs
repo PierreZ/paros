@@ -1,5 +1,6 @@
-//! The helpers that another machine replaces: the batchers, the unbatchers
-//! and the proxy leaders of the journal (#2286 (replace dead roles)).
+//! The helpers and the replicas that another machine replaces: the batchers, the
+//! unbatchers, the proxy leaders and the replicas of the journal (#2286 (replace dead
+//! roles)).
 //!
 //! A helper keeps no data, so a cell replaces one whose machine is gone. The
 //! journal controller finds it silent; the cell books a new place under the
@@ -19,14 +20,18 @@
 //!   ([`super::incarnation`]), as the later nodes of a machine do;
 //! - **the news** ([`Program`]): each program (a task with its runtime, or a
 //!   client) reads the bookings at drawn times, and tells its tasks with
-//!   `JournalConfig::move_helper`. No task restarts for it. An old task stops
+//!   `JournalConfig::move_task`. No task restarts for it. An old task stops
 //!   when its own program reads the booking.
+//!
+//! A replica moves in the same way, when it is silent for the window of the seed, and
+//! no replica is lost for good here. Its new place is a store of its own on the same
+//! process. The old one runs until the new one holds as much.
 //!
 //! The judge of the places ([`crate::judge::places`]) reads each packet that a
 //! program sends to an old place. The judge of the quiet tail asks each helper
 //! to run, so a helper that nobody replaces is red there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -40,7 +45,9 @@ use paros_journal::ports::Network;
 use paros_journal::task::Silent;
 use paros_journal::wire::Packet;
 
-use super::{BATCHER, INCARNATIONS, PROXY_LEADER, incarnation, stateless_index, task_address};
+use super::{
+    BATCHER, INCARNATIONS, PROXY_LEADER, REPLICA, incarnation, stateless_index, task_address,
+};
 use crate::event::{Event, HelperRef, JournalRef, Registry, of_journal};
 use crate::topology::{Task, Topology};
 
@@ -69,6 +76,9 @@ struct Ledger {
     ran: BTreeMap<Role, u64>,
     /// The generations that are lost for good.
     lost: BTreeMap<Role, u64>,
+    /// The generations of the replicas whose store is gone: the new one held as much,
+    /// or a fault took it.
+    left: BTreeSet<(Role, u64)>,
     /// How many programs ran.
     programs: u64,
 }
@@ -106,10 +116,7 @@ impl Booked {
         now: u64,
     ) {
         for (role, generation) in silent {
-            let Some(task) = helper_task(topology, *role) else {
-                // A replica: it holds data, and it keeps its machine.
-                continue;
-            };
+            let task = task_of(topology, *role).expect("a task of the topology");
             let booked = self.generation(*role);
             let mut ledger = self.lock();
             if *generation != booked || ledger.ran.get(role) != Some(&booked) {
@@ -119,14 +126,27 @@ impl Booked {
             let places = ledger.places.entry(*role).or_insert_with(first);
             places.push(place(task, booked + 1));
             drop(ledger);
-            let helper = helper_ref(*role).expect("a helper");
             let generation = booked + 1;
-            registry.record(now, Event::HelperMoved { helper, generation });
+            if let Some(helper) = helper_ref(*role) {
+                registry.record(now, Event::HelperMoved { helper, generation });
+            } else {
+                assert_sometimes!(true, "journal-sim: a replica gets a new place");
+            }
         }
     }
 
+    /// The store of the replica `role` at its place of `generation` is gone.
+    pub(super) fn leaves(&self, role: Role, generation: u64) {
+        self.lock().left.insert((role, generation));
+    }
+
+    /// Is the store of the replica `role` at its place of `generation` gone?
+    pub(super) fn has_left(&self, role: Role, generation: u64) -> bool {
+        self.lock().left.contains(&(role, generation))
+    }
+
     /// The task of `role` runs at its place of `generation`.
-    fn runs(&self, role: Role, generation: u64) {
+    pub(super) fn runs(&self, role: Role, generation: u64) {
         let mut ledger = self.lock();
         let ran = ledger.ran.entry(role).or_default();
         *ran = generation.max(*ran);
@@ -170,10 +190,13 @@ impl Booked {
     }
 }
 
-/// The task of the topology whose process runs helper `role`.
-fn helper_task(topology: &Topology, role: Role) -> Option<&Task> {
+/// The task of the topology whose process runs helper or replica `role`.
+fn task_of(topology: &Topology, role: Role) -> Option<&Task> {
     let mut tasks = topology.tasks.iter();
-    tasks.find(|task| helper_role(topology, task) == Some(role))
+    tasks.find(|task| match role {
+        Role::Replica(index) => task.role == REPLICA && stateless_index(topology, task) == index,
+        _ => helper_role(topology, task) == Some(role),
+    })
 }
 
 /// The helper that `task` runs, or `None` when it runs another role.
@@ -260,7 +283,8 @@ fn is_answer(packet: &Packet) -> bool {
         | Packet::NotLeader { .. }
         | Packet::FromMatchmaker(_)
         | Packet::Answer { .. }
-        | Packet::Reply(_) => true,
+        | Packet::Reply(_)
+        | Packet::ReplicaHolds { .. } => true,
         Packet::Peer { .. }
         | Packet::ToMatchmaker { .. }
         | Packet::Read { .. }
@@ -269,7 +293,8 @@ fn is_answer(packet: &Packet) -> bool {
         | Packet::Submit { .. }
         | Packet::Propose { .. }
         | Packet::Results(_)
-        | Packet::FromProxy { .. } => false,
+        | Packet::FromProxy { .. }
+        | Packet::FormerHolds { .. } => false,
     }
 }
 
@@ -367,7 +392,7 @@ impl Program {
             for (role, place) in self.booked.newest() {
                 let generation = place.generation;
                 // The message of a proxy leader can have told the tasks first.
-                let _news = self.config.move_helper(role, place);
+                let _news = self.config.move_task(role, place);
                 self.tells(role, generation);
             }
         }

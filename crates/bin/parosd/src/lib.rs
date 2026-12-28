@@ -18,6 +18,7 @@
 
 pub mod answer;
 pub mod controller;
+mod copied;
 mod copies;
 mod decisions;
 mod disk;

@@ -491,10 +491,7 @@ where
         self.count_campaign();
         if let Packet::FromProxy { from, at, .. } = &packet {
             let index = usize::try_from(from.0).unwrap_or(usize::MAX);
-            if self
-                .config
-                .move_helper(Role::ProxyLeader(index), at.clone())
-            {
+            if self.config.move_task(Role::ProxyLeader(index), at.clone()) {
                 probe!(
                     reachable,
                     "paros-journal: a proxy leader tells a node its new place"
@@ -589,7 +586,9 @@ where
             | Packet::Submit { .. }
             | Packet::NotLeader { .. }
             | Packet::Results(_)
-            | Packet::Reply(_) => {}
+            | Packet::Reply(_)
+            | Packet::FormerHolds { .. }
+            | Packet::ReplicaHolds { .. } => {}
         }
         Ok(Flow::Go)
     }
@@ -1033,14 +1032,14 @@ where
     /// 6 sends its call straight to the node.
     fn declare_retiring(&self) {
         if let Some(address) = self.book.get(self.id) {
-            shard::retiring(self.config, (self.network.host(address), self.id));
+            shard::retiring(self.config, (self.network.host(&address), self.id));
         }
     }
 
     /// The address of the node that this node believes leads, if it knows
     /// both.
     fn leader_address(&self) -> Option<Address> {
-        self.book.get(self.core.leader()?).cloned()
+        self.book.get(self.core.leader()?)
     }
 
     /// Learns where the members of `config` are, and admits each node that
@@ -1115,7 +1114,7 @@ where
             .core
             .pool()
             .iter()
-            .filter_map(|node| self.book.get(*node).map(|at| (*node, at.clone())))
+            .filter_map(|node| self.book.get(*node).map(|at| (*node, at)))
             .collect();
         Ok(Members {
             since: self.core.acceptors_since(),
@@ -1331,7 +1330,7 @@ where
         if self.core.leader().is_none() {
             let every = self.config.tunables.announce_ticks();
             let guides = announce_to(&self.book.guides(), &self.guided, now, every);
-            if let Some(me) = self.book.get(self.id).cloned()
+            if let Some(me) = self.book.get(self.id)
                 && !guides.is_empty()
             {
                 for address in &guides {
@@ -1358,7 +1357,7 @@ where
             // leader, and a controller moves the journal onto a spare only
             // once the leader and each member have it in their pool. A
             // spare learns the members from the configuration in force.
-            let me = self.book.get(self.id).cloned();
+            let me = self.book.get(self.id);
             let known: Vec<Address> = self
                 .book
                 .nodes()
@@ -1379,7 +1378,6 @@ where
         let at = self
             .book
             .get(self.id)
-            .cloned()
             .expect("a node knows its own address: run_node refuses an id outside the journal");
         if !controllers.is_empty() {
             probe!(
@@ -1631,7 +1629,7 @@ where
                 let packet = Packet::NotLeader {
                     from: self.id,
                     hint,
-                    at: hint.and_then(|hint| self.book.get(hint).cloned()),
+                    at: hint.and_then(|hint| self.book.get(hint)),
                     requests,
                 };
                 let _ = self.network.send(&reply_to, packet).await;
@@ -1681,9 +1679,9 @@ where
             // The learners are the nodes of the pool and the replicas of the
             // tier, which no pool names.
             let replicas = (*audience == Audience::Learners).then(|| self.book.replicas());
-            let replicas = replicas.into_iter().flatten().map(|(replica, _)| replica);
+            let replicas = replicas.into_iter().flatten();
             let nodes = audience.resolve(pool, self.id).into_iter().chain(replicas);
-            nodes.filter_map(|to| self.book.get(to).cloned()).collect()
+            nodes.filter_map(|to| self.book.get(to)).collect()
         };
         let packet = |to: Address| {
             let message = message.clone();
@@ -1868,7 +1866,7 @@ where
             self.declare();
             // 2. Send.
             self.send(&pool, messages).await;
-            let me = self.book.get(self.id).cloned();
+            let me = self.book.get(self.id);
             for (to, request) in to_matchmakers {
                 if matches!(request, ToMatchmaker::Gc(_)) && self.holds_gc() {
                     continue;

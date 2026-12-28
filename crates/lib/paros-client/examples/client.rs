@@ -336,7 +336,7 @@ async fn run_tasks(
         let formatted = NodeStore::format(disk.clone(), "replica", id, files.clone(), first);
         formatted.await.map_err(failed)?;
         let store = NodeStore::new(disk.clone(), "replica", id, files.clone());
-        others.push(run_replica(journal, index, store, to(&at)?, clock.clone()).boxed());
+        others.push(run_replica(journal, index, store, to(&at)?, clock.clone(), |_| {}).boxed());
     }
     for (index, at) in here(&journal.proxy_leaders) {
         others.push(run_proxy_leader(journal, index, to(&at)?).boxed());

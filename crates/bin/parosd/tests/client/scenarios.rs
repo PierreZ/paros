@@ -125,8 +125,8 @@ enum Case {
     },
     /// `a_register_answers_while_its_machine_starts_on_a_slow_disk`
     SlowStart,
-    /// `a_cell_of_six_goes_on_when_two_machines_die_one_after_the_other`
-    TwoDie {
+    /// `a_cell_of_six_goes_on_when_three_machines_die_one_after_the_other`
+    ThreeDie {
         /// No record that puts other registers in force reaches the journal, so each
         /// controller gives its turn up for nothing.
         keeps_registers: bool,
@@ -182,9 +182,9 @@ impl Workload for Program {
                 }
                 // It is done: it comes before the cell is formed.
                 Case::SlowStart => Ok(()),
-                Case::TwoDie { keeps_registers } => {
+                Case::ThreeDie { keeps_registers } => {
                     machines.lock().keeps_registers = keeps_registers;
-                    two_die(ctx, machines, client).await
+                    three_die(ctx, machines, client).await
                 }
                 Case::BatchersMove {
                     keeps_places,
@@ -1207,20 +1207,19 @@ async fn beats_a_slow_machine(
     Err(failed("register: a slow machine gives no answer"))
 }
 
-/// Two machines of six stop for good, each one after the cell healed from the loss
-/// before. After each loss, a controller still creates a tenant. The run does not ask that
-/// the journals of the cell heal from the second loss: #2297 (a cell of six with no
-/// controller).
-async fn two_die(
+/// Three machines of six stop for good, any three, each one after the cell healed from
+/// the loss before. After each loss, a controller still creates a tenant.
+async fn three_die(
     ctx: &SimContext,
     machines: &Machines,
     client: &Client<SimProviders>,
 ) -> SimulationResult<()> {
     let plan = parosd::join::plan(client.calls()).await.map_err(failed)?;
     let mut left: Vec<_> = plan.machines().keys().copied().collect();
-    let lost = [(); 2].map(|()| left.swap_remove(ctx.random().random_range(0..left.len())));
+    let lost = [(); 3].map(|()| left.swap_remove(ctx.random().random_range(0..left.len())));
     for (nth, machine) in (1..).zip(&lost) {
-        whole(ctx, machines, client).await?;
+        let after = |error| failed(format!("three die: after loss {}: {error}", nth - 1));
+        whole(ctx, machines, client).await.map_err(after)?;
         machines.lock().down.insert(ip(plan.machines()[machine]));
         // A leader that a loss leaves with too few registers still leads for a lease.
         let sleep = ctx.time().sleep(2 * Config::DEFAULT.timeout);
@@ -1233,7 +1232,7 @@ async fn two_die(
         }
         let name = tenant(&format!("after-{nth}"));
         let created = create_tenant(ctx, client, &name).await;
-        created.map_err(|error| failed(format!("two die: after loss {nth}: {error}")))?;
+        created.map_err(|error| failed(format!("three die: after loss {nth}: {error}")))?;
     }
     Ok(())
 }
@@ -1345,7 +1344,7 @@ async fn batchers_move(
 }
 
 /// Waits until no machine that is down holds a member in force of a journal of the
-/// cell.
+/// cell, or has the place of another task of it.
 async fn whole(
     ctx: &SimContext,
     machines: &Machines,
@@ -1355,8 +1354,7 @@ async fn whole(
     loop {
         let facts = gather(client, FACTS).await;
         let moves = |fact: &JournalFact| fact.members.as_ref().is_none_or(|now| now.moving);
-        let is_member =
-            |role: &RoleLine| !role.spare && matches!(role.duty, Duty::Acceptor | Duty::Matchmaker);
+        let is_member = |role: &RoleLine| !role.spare && role.duty != Duty::Controller;
         let down = machines.lock().down.clone();
         let heals = |line: &JournalLine| {
             let roles = line.roles.iter().flatten();
@@ -1380,7 +1378,7 @@ fn red(case: Case) -> Option<(u64, String)> {
     let machines = Machines::default();
     let program = Program(machines.clone(), case);
     let count = match case {
-        Case::TwoDie { .. } => 6,
+        Case::ThreeDie { .. } => 6,
         _ => MACHINES,
     };
     cell::red_with(count, &machines, |simulation| simulation.workload(program))
@@ -1521,18 +1519,18 @@ fn a_candidate_that_waits_for_a_slow_new_store_turns_red() {
 }
 
 #[test]
-fn a_cell_of_six_goes_on_when_two_machines_die_one_after_the_other() {
-    holds(Case::TwoDie {
+fn a_cell_of_six_goes_on_when_three_machines_die_one_after_the_other() {
+    holds(Case::ThreeDie {
         keeps_registers: false,
     });
 }
 
 #[test]
 fn an_election_whose_new_registers_never_land_turns_red() {
-    let case = Case::TwoDie {
+    let case = Case::ThreeDie {
         keeps_registers: true,
     };
-    turns_red(case, "two die: after loss 2");
+    turns_red(case, "three die: after loss");
 }
 
 #[test]

@@ -158,10 +158,9 @@ fn a_replacement_takes_the_seats_of_the_lost_machine() {
         assert_eq!(before.matchmakers.members, after.matchmakers.members);
         let old: BTreeSet<_> = before.tasks().collect();
         let new: BTreeSet<_> = after.tasks().collect();
-        // A helper keeps nothing on disk: only the machine that has it now is there.
-        let helper = |role| IndexSeat::of(role).is_some_and(|seat| seat.role.keeps_nothing());
+        // Of a task with an index, only the machine that has it now is there.
         let mut left = old.difference(&new);
-        assert!(left.all(|(role, on)| helper(*role) && *on == MachineId(5)));
+        assert!(left.all(|(role, on)| IndexSeat::of(*role).is_some() && *on == MachineId(5)));
         assert!(new.difference(&old).all(|(_, on)| *on == MachineId(50)));
         let [nodes, matchmakers, controllers] = live(&cell, after);
         assert_eq!(

@@ -59,7 +59,7 @@ rule.
 - **silent batchers**: a handle sends no copy of a request to a batcher that
   just left one with no reply for a re-send period, while another batcher
   left no copy of the last periods with no reply (departure D20).
-- **places**: a batcher, an unbatcher or a proxy leader that answers no
+- **places**: a batcher, an unbatcher, a proxy leader or a replica that answers no
   controller for a whole window gets a new place, as a cell gives it another
   machine (`src/under_test/helpers.rs`). A task that knows the new place sends
   no work and no ask to an old one (an answer goes to the task that asked), and each move goes up by one generation (#2286
@@ -315,6 +315,10 @@ node).
 | mark | `paros-journal: an unbatcher scatters the results of a slot` | an unbatcher sends each result of a slot to its client (§4.2) |
 | mark | `paros-journal: a client sends a request again` | a client with no reply sends the same request again, to another batcher or node |
 | mark | `paros-journal: a client passes over a silent batcher` | a client sends no copy to a batcher that left one with no reply, while another one is not silent |
+| mark | `journal-sim: a replica gets a new place` | a replica that is silent gets a place with an empty store (#2286 (replace dead roles)) |
+| mark | `paros-journal: a replica that moved holds the whole copy` | the store at the new place takes the place of the old one in the tier (`shard::replicas`) |
+| mark | `paros-journal: a former replica ends, the new one holds it all` | the store of an old place goes only when the new one holds as much |
+| mark | `catch-up: a replica pulls from the former store of its place` | a new replica pulls the slots that it misses from the store of its old place |
 | mark | `paros-journal: controller: finds a helper or a replica silent` | a controller names a batcher, an unbatcher, a proxy leader or a replica that answered none of its asks for a whole window (#2286 (replace dead roles)) |
 | mark | `paros-journal: a proxy leader tells a node its new place` | an acceptor whose list is old answers a proxy leader at the place that its message names |
 | count | `batcher moved` | a batcher that is silent gets a place on another machine |

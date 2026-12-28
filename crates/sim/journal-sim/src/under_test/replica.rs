@@ -40,7 +40,7 @@ impl<N: Network> Network for Borrowed<'_, N> {
 /// The store of a replica. When it is a new store in place of a lost one
 /// (`again`), the first batch that holds a learned slot marks that the
 /// replica learned again from the nodes.
-pub struct Relearned<S> {
+pub struct Relearned<'a, S> {
     /// The store.
     pub inner: S,
     /// Is the store new, in place of a store that a wipe or damage took?
@@ -49,16 +49,20 @@ pub struct Relearned<S> {
     pub held: HeldSlots,
     /// Records what the store holds, for the judge of the quiet tail.
     pub recorder: Recorder,
+    /// Whether the replica runs at its newest place: the judge reads that store.
+    pub newest: &'a (dyn Fn() -> bool + Sync),
 }
 
-impl<S> Relearned<S> {
+impl<S> Relearned<'_, S> {
     /// Records what the store holds.
     fn holds(&self) {
-        self.recorder.replica_holds(self.held.end());
+        if (self.newest)() {
+            self.recorder.replica_holds(self.held.end());
+        }
     }
 }
 
-impl<S> Storage for Relearned<S>
+impl<S> Storage for Relearned<'_, S>
 where
     S: LearnedStorage<Image = Option<NodeImage>>,
 {
@@ -100,7 +104,7 @@ where
     }
 }
 
-impl<S> LearnedStorage for Relearned<S>
+impl<S> LearnedStorage for Relearned<'_, S>
 where
     S: LearnedStorage<Image = Option<NodeImage>>,
 {

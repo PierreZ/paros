@@ -89,7 +89,7 @@ use crate::newer;
 use crate::numbers::{self, OF_A_CELL, OF_A_WAIT, OF_THE_JOURNALS};
 use crate::one_universe::Traveller;
 use crate::planted::Break;
-use crate::record::{LATE_REGISTER, Record};
+use crate::record::{self, LATE_REGISTER, NEW_STOPS, ONE_REPLICA, Record, TWO_REPLICAS};
 use crate::shape::{self, diskless};
 use crate::status::{self, InForce, Looker, Positions, Seen};
 use crate::wall::{self, Stranger};
@@ -193,8 +193,14 @@ const CHECKPOINT: u64 = 6;
 /// good.
 const DEAD_FOR: Duration = Duration::from_secs(20);
 
+/// The replicas of a journal, each on a machine of its own.
+const REPLICAS: usize = 3;
+
 /// The time between two looks of the quiet tail.
 const POLL: Duration = Duration::from_millis(500);
+
+/// The time between two looks that must see a change before the machines act on it.
+const AT_ONCE: Duration = Duration::from_millis(5);
 
 /// The count of a cell that did all of its work before the faults stopped.
 pub const DONE_UNDER_FAULTS: &str = "all of the work done while the faults run";
@@ -271,6 +277,12 @@ fn silent(cell: &Cell, truth: &BTreeMap<u64, Health>) -> BTreeSet<MachineId> {
     ids.filter(|id| truth.get(&id.0) != Some(&Health::Answers))
         .copied()
         .collect()
+}
+
+/// The machines of the replicas of `booking`.
+fn replicas(booking: &Booking) -> BTreeSet<MachineId> {
+    let replicas = shape::now(booking).filter(|(role, _)| matches!(role, Role::Replica(_)));
+    replicas.map(|(_, on)| on).collect()
 }
 
 /// Whether each role of `booking` that keeps nothing on disk has a task on a
@@ -1060,7 +1072,7 @@ impl Runtime {
             let (matchmakers, spare_matchmakers) = split(matchmakers, &set);
             let (nodes, spare_nodes) = split(nodes, &now);
             let lost = |tasks: &mut dyn Iterator<Item = (Role, MachineId)>| {
-                let lost = tasks.filter(|(role, _)| self.record.is_lost(booking, *role));
+                let lost = tasks.filter(|(role, on)| self.record.is_lost(booking, *role, *on));
                 lost.map(|(_, on)| on).collect()
             };
             let all = booking.nodes.all();
@@ -1069,7 +1081,7 @@ impl Runtime {
             let lost_matchmakers = lost(&mut all.map(|(id, on)| (Role::Matchmaker(id), on)));
             let index = booking.places.iter().map(|(seat, on)| {
                 let on = *on.last().expect("a machine");
-                (seat.role, on, self.record.is_lost(booking, seat.task()))
+                (seat.role, on, self.record.is_lost(booking, seat.task(), on))
             });
             InForce {
                 name,
@@ -1108,7 +1120,7 @@ impl Runtime {
             let booking = one.entry.booking;
             let answers = |on: &MachineId| states.get(on) == Some(&MachineState::Answers);
             let mut tasks = booking.tasks().filter(|(_, on)| answers(on));
-            tasks.any(|(role, _)| self.record.is_lost(&booking, role))
+            tasks.any(|(role, on)| self.record.is_lost(&booking, role, on))
         })
     }
 
@@ -1655,6 +1667,13 @@ impl Runtime {
         let two = Box::pin(self.two_stop_at_one_time());
         self.step(Part::Journals, "two machines stop at one time", two)
             .await?;
+        let moved = Box::pin(self.replicas_move());
+        self.step(
+            Part::Journals,
+            "replicas move and their machines come back",
+            moved,
+        )
+        .await?;
         let cell = self.cell();
         let health = self.true_health(&cell);
         self.step(Part::Health, "the health check says the truth", health)
@@ -2387,8 +2406,9 @@ impl Runtime {
                     journal,
                     role,
                 };
-                if !self.record.has_store(task) {
-                    self.record.lose_with_disk(task, &self.ctx);
+                let ip = socket.ip().to_string();
+                if !self.record.has_store(task, &ip) {
+                    self.record.lose_with_disk(task, &ip, &self.ctx);
                 }
             }
         }
@@ -2480,8 +2500,8 @@ impl Runtime {
         loop {
             // Tasks move while this waits.
             let cell = &self.cell();
-            // In this control no task gets a new place, and the write of a journal that
-            // lost both proxy leaders must turn red.
+            // In this control no task gets a new place, and a journal that lost both
+            // proxy leaders must turn red.
             let homeless = match self.planted {
                 Some(Break::TwoProxyLeaders) => Vec::new(),
                 _ => self.record.homeless(cell),
@@ -2988,7 +3008,7 @@ impl Runtime {
             let in_force = set
                 .iter()
                 .any(|one| one.0 == u64::from(matchmaker_task(*id).0));
-            let lost = self.record.is_lost(booking, Role::Matchmaker(*id));
+            let lost = self.record.is_lost(booking, Role::Matchmaker(*id), *on);
             in_force && !gone.contains(on) && !lost
         });
         2 * left.count() > set.len()
@@ -3072,6 +3092,139 @@ impl Runtime {
         self.whole_again(self.far()).await
     }
 
+    /// On half of the seeds, the machines of two replicas of one journal stop at one
+    /// time, or the machine of one when the cell is too small. They stay away until the
+    /// cell gave each of these replicas to another machine, and come back with their
+    /// disks. On half of these seeds they come back at once, and the machines of the new
+    /// replicas, or one of them, stop then for a time, so that few of them copied the log.
+    async fn replicas_move(&self) -> SimulationResult<()> {
+        let always = self.planted == Some(Break::DeletesFormerStores);
+        if !always && !self.ctx.random().random_bool(0.5) {
+            return Ok(());
+        }
+        let cell = self.cell();
+        let Some((journal, on)) = self.replicas_to_move(&cell) else {
+            return Ok(());
+        };
+        let mut of = cell.bookings().filter(|one| one.journal == journal);
+        let before = replicas(of.next().expect("a journal of the cell"));
+        let ips = on.iter();
+        let ips = ips.map(|on| cell.machines()[on].socket.ip().to_string());
+        let ips: Vec<String> = ips.collect();
+        for ip in &ips {
+            self.record.hold(ip);
+        }
+        let end = self.far();
+        let moved = loop {
+            let cell = self.cell();
+            let mut booking = cell.bookings().filter(|one| one.journal == journal);
+            let now = replicas(booking.next().expect("a journal of the cell"));
+            if now.is_disjoint(&on) {
+                break now;
+            }
+            if self.over(end) {
+                let why = format!(
+                    "liveness: journal {:x} keeps its replicas on machines that are down",
+                    journal.0
+                );
+                return Err(failed(why));
+            }
+            self.ctx.time().sleep(AT_ONCE).await.map_err(failed)?;
+        };
+        let cell = self.cell();
+        let new: BTreeSet<MachineId> = moved.difference(&before).copied().collect();
+        // Both, or one of them when the journals need the other one.
+        let one = new.iter().map(|on| BTreeSet::from([*on]));
+        let new = std::iter::once(new.clone())
+            .chain(one)
+            .find(|new| self.can_stop(&cell, new));
+        let at_once = always || self.ctx.random().random_bool(0.5);
+        if !at_once {
+            self.whole_again(self.far()).await?;
+        } else if let Some(new) = new {
+            let new = new.iter();
+            let new = new.map(|on| cell.machines()[on].socket.ip().to_string());
+            let new: Vec<String> = new.collect();
+            for ip in &new {
+                self.record.hold(ip);
+            }
+            for ip in &ips {
+                self.record.give_back(ip);
+            }
+            // Shorter or longer than the silence after which the replicas move again.
+            let away = Duration::from_secs(self.ctx.random().random_range(5..90));
+            self.ctx.time().sleep(away).await.map_err(failed)?;
+            for ip in &new {
+                self.record.give_back(ip);
+            }
+            self.record.count(NEW_STOPS);
+        }
+        for ip in &ips {
+            self.record.give_back(ip);
+        }
+        self.record.count(match on.len() {
+            1 => ONE_REPLICA,
+            _ => TWO_REPLICAS,
+        });
+        let bookings: Vec<Booking> = self.cell().bookings().cloned().collect();
+        let none = (BTreeSet::new(), BTreeSet::new());
+        self.each_journal(&self.cell(), &bookings, &none.0, &none.1)
+            .await?;
+        self.whole_again(self.far()).await
+    }
+
+    /// Whether the machines of `on` can stop at one time: every journal of `cell` goes on
+    /// without them, maybe with one replica, three machines are left for its
+    /// replicas, and the election keeps most of its registers in force.
+    fn can_stop(&self, cell: &Cell, on: &BTreeSet<MachineId>) -> bool {
+        let is_away = |on: &MachineId| self.is_on_the_departed(cell, *on);
+        let in_service = cell.machines().iter().filter(|(_, one)| one.in_service);
+        let up = in_service.filter(|(on, _)| !is_away(on)).count();
+        let departed: BTreeSet<_> = cell.machines().keys().copied().filter(is_away).collect();
+        let gone: BTreeSet<MachineId> = departed.union(on).copied().collect();
+        let goes_on = |booking: &Booking| {
+            self.quorums_go_on_without(cell, booking, &gone)
+                && self.record.replicas_without(booking, &gone) > 0
+                && self.keeps_set_without(cell, booking, &gone)
+        };
+        let registers = cell.describe(cell.election()).team();
+        let is_left = |at: &SocketAddr| !gone.iter().any(|on| cell.machines()[on].socket == *at);
+        let left: Vec<bool> = registers.iter().map(is_left).collect();
+        up >= on.len() + REPLICAS
+            && cell.bookings().all(goes_on)
+            && self.record.reigns().keeps_registers(&left)
+    }
+
+    /// A journal of `cell`, and two machines of its replicas that can stop at one time,
+    /// or one when no two can ([`Self::can_stop`]).
+    fn replicas_to_move(&self, cell: &Cell) -> Option<(JournalId, BTreeSet<MachineId>)> {
+        let sets = |size: usize| -> Vec<_> {
+            let of = |booking: &Booking| {
+                let on: Vec<MachineId> = replicas(booking).into_iter().collect();
+                let sets: Vec<BTreeSet<MachineId>> = match size {
+                    1 => on.iter().map(|on| BTreeSet::from([*on])).collect(),
+                    // All but one of the three.
+                    _ => (on.iter())
+                        .map(|stays| on.iter().copied().filter(|on| on != stays).collect())
+                        .collect(),
+                };
+                let journal = booking.journal;
+                sets.into_iter().map(move |on| (journal, on))
+            };
+            let sets = cell.bookings().flat_map(of);
+            sets.filter(|(_, on)| on.len() == size && self.can_stop(cell, on))
+                .collect()
+        };
+        let mut can = sets(2);
+        if can.is_empty() {
+            can = sets(1);
+        }
+        if can.is_empty() {
+            return None;
+        }
+        Some(can.swap_remove(self.ctx.random().random_range(0..can.len())))
+    }
+
     /// Stops one machine that every journal can heal without, or, short of a
     /// spare node, go on without. It stops one on half of the calls while no
     /// machine was replaced, and always when one was, or when some journals heal
@@ -3128,7 +3281,7 @@ impl Runtime {
         if held {
             let among = if mixed.is_empty() { &can_stop } else { &mixed };
             let mut id = among[self.ctx.random().random_range(0..among.len())];
-            if self.planted == Some(Break::TwoReplicas) || self.ctx.random().random_bool(0.5) {
+            if self.ctx.random().random_bool(0.5) {
                 id = self.fewest_left(bookings, truth, &can_stop);
             }
             truth.insert(id, Health::Silent);
@@ -3188,10 +3341,22 @@ impl Runtime {
     }
 
     /// Whether the journal of `booking` goes on while the machines of `gone` are
-    /// down: the nodes in force that are left are its quorums, the matchmakers
-    /// that are left fill its set, a majority of the replicas is left, and each role
-    /// with no disk has a task left.
+    /// down: its quorums do, the matchmakers that are left fill its set, and a majority
+    /// of the replicas is left.
     fn goes_on_without(&self, cell: &Cell, booking: &Booking, gone: &BTreeSet<MachineId>) -> bool {
+        self.quorums_go_on_without(cell, booking, gone)
+            && self.record.keeps_matchmakers_without(booking, gone)
+            && self.record.keeps_replicas_without(booking, gone)
+    }
+
+    /// Whether the nodes in force that are left without the machines of `gone` are
+    /// quorums of the journal of `booking`, and each role with no disk has a task left.
+    fn quorums_go_on_without(
+        &self,
+        cell: &Cell,
+        booking: &Booking,
+        gone: &BTreeSet<MachineId>,
+    ) -> bool {
         let settle = self.settle(cell, booking);
         let in_force: BTreeSet<u64> = settle.members().iter().map(|id| id.0).collect();
         let down = (booking.nodes.all())
@@ -3199,8 +3364,6 @@ impl Runtime {
             .count();
         !in_force.is_empty()
             && down <= booking.shape.quorum.tolerated_failures(in_force.len())
-            && self.record.keeps_matchmakers_without(booking, gone)
-            && self.record.keeps_replicas_without(booking, gone)
             && keeps_diskless_without(booking, gone)
     }
 
@@ -3239,13 +3402,14 @@ impl Runtime {
         for booking in bookings {
             let stores = shape::now(booking).filter(|(role, _)| !diskless(*role));
             let stay = stores.filter(|(_, on)| gone.contains(on) && !back.contains(on));
-            for (role, _) in stay.filter(|(_, on)| !self.is_on_the_departed(cell, *on)) {
+            for (role, on) in stay.filter(|(_, on)| !self.is_on_the_departed(cell, *on)) {
                 let task = Task {
                     tenant: booking.tenant,
                     journal: booking.journal,
                     role,
                 };
-                self.record.lose_with_disk(task, &self.ctx);
+                let ip = cell.machines()[&on].socket.ip().to_string();
+                self.record.lose_with_disk(task, &ip, &self.ctx);
             }
         }
         if !short.is_empty() && short.len() < bookings.len() {
@@ -3508,11 +3672,14 @@ impl Runtime {
         let window = config.tunables.tick
             * u32::try_from(config.tunables.election_ticks.1).unwrap_or(u32::MAX);
         let pool = config.nodes.keys().map(|id| node_task(*id)).collect();
+        let replicas = 0..config.replicas.len();
+        let replicas = replicas.map(|index| record::task_id(Role::Replica(index)));
         let matchmakers = config.matchmakers.keys();
         let matchmakers = matchmakers.map(|id| matchmaker_task(*id)).collect();
         let now = self.now_ms();
         registry.record(now, Event::Pool(pool));
         registry.record(now, Event::MatchmakerPool(matchmakers));
+        registry.record(now, Event::Replicas(replicas.collect()));
         let window_ms = u64::try_from(window.as_millis()).unwrap_or(u64::MAX);
         registry.record(now, Event::Pace { window_ms });
     }

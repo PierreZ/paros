@@ -44,8 +44,9 @@ use paros_journal::task::Kind;
 use paros_protocol::{Health, MachineHealth};
 use parosctl::Level;
 use parosctl::status::{
-    Asked, Controller, ControllerFact, Duty, FACTS, Facts, JournalFact, JournalLine, JournalState,
-    LONGEST, MachineLine, MachineState, Report, RoleLine, cell, gather, gather_level, report, view,
+    Asked, Controller, ControllerFact, Duty, FACTS, Facts, Healing, JournalFact, JournalLine,
+    JournalState, LONGEST, MachineLine, MachineState, Report, RoleLine, cell, gather, gather_level,
+    report, view,
 };
 use serde_json::{Value as Json, json};
 
@@ -745,6 +746,7 @@ fn keep_lost_spares(facts: &Facts, said: &mut Report) {
                     state: MachineState::Lost,
                     lost: false,
                     row: None,
+                    log: None,
                 });
             }
         }
@@ -953,6 +955,7 @@ impl InForce {
             state: state(on),
             lost: lost && state(on) == MachineState::Answers,
             row: None,
+            log: None,
         };
         let there = |role: &RoleLine| !role.lost && role.state != MachineState::Lost;
         let mut roles = Vec::new();
@@ -1064,8 +1067,10 @@ pub(crate) fn truth(
         let tolerance = Shape::CELL.tolerates().checked_sub(short);
         JournalLine {
             name: one.name.clone(),
-            state: if short > 0 || !ends_moves {
+            state: if short > 0 {
                 JournalState::CannotHeal
+            } else if !ends_moves {
+                JournalState::Healing(Healing::Replicas)
             } else if index_down.is_empty() {
                 JournalState::Healthy
             } else {

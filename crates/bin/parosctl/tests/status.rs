@@ -116,6 +116,7 @@ fn journal(members: [u8; 4], spare: u8) -> JournalFact {
         records: Some((0, 3)),
         claimed: Some(false),
         decided: three.map(|n| (id(n), decided(Kind::Steady, &[]))).into(),
+        copied: (0..3).map(|index| (index, 40)).collect(),
     }
 }
 
@@ -505,6 +506,7 @@ Controller details:
     let roles = users.json["roles"].as_array().expect("the roles");
     let four = json!({
         "role": "acceptor", "node": "10.0.0.4:4500", "spare": false, "state": "down", "grid_row": 2,
+        "log_percent": null,
     });
     assert!(roles.contains(&four), "{roles:?}");
     assert_eq!(users.json["next_position"], 3);
@@ -1105,7 +1107,7 @@ fn a_journal_with_a_dead_index_task_is_short() {
     // Two of three replicas are left: one more, and no move ends.
     assert_eq!(users_now.tolerance, Some(0));
     assert_eq!(summary(&facts), is(true, "short", "0 nodes"));
-    let short = "SHORT: a role that has no spare is down";
+    let short = "SHORT: a role is short of a task, until another node runs it";
     assert_eq!(value(&facts, "Journal health"), short);
     assert_eq!(issues(&facts)[1], "1 journal is short: acme/default/users.");
 
@@ -1143,24 +1145,44 @@ fn the_slow_writes_have_the_role_that_is_down() {
 }
 
 #[test]
-fn a_journal_with_one_replica_left_cannot_heal() {
+fn a_journal_with_one_replica_left_waits_for_other_nodes() {
     let mut facts = well();
     only_index_tasks_on_four(&mut facts);
     kill(&mut facts, 4);
     lose(&mut facts, Role::Replica(1));
-    assert_eq!(
-        state(&facts, "acme/default/users"),
-        JournalState::CannotHeal
-    );
-    // Its spares are there: they are not the reason.
-    let stuck = "STUCK: too few replicas are up to move it";
-    assert_eq!(value(&facts, "Journal health"), stuck);
-    // A move does not end either.
+    let healing = JournalState::Healing(Healing::Replicas);
+    assert_eq!(state(&facts, "acme/default/users"), healing);
+    let healing_now = value(&facts, "Journal health");
+    let why = "too few replicas are up to move it, until other nodes run them";
+    assert!(healing_now.contains(why), "{healing_now}");
+    // A move that runs does not end before that either.
     users(&mut facts).members.as_mut().expect("members").moving = true;
+    assert_eq!(state(&facts, "acme/default/users"), healing);
+}
+
+/// Replica 1 is new, and copies the log.
+#[test]
+fn the_status_of_a_journal_says_how_far_a_new_replica_is() {
+    let page = |copied: [(u32, u64); 2]| {
+        let mut facts = well();
+        users(&mut facts).copied = copied.into();
+        let (answer, _) = view(&users_level(), &facts).expect("an answer");
+        (answer.text.matches("(has 25% of the log)").count(), answer)
+    };
+    let (new, answer) = page([(0, 40), (1, 10)]);
+    assert_eq!(new, 1, "{}", answer.text);
     assert_eq!(
-        state(&facts, "acme/default/users"),
-        JournalState::CannotHeal
+        answer
+            .json
+            .to_string()
+            .matches("\"log_percent\":25")
+            .count(),
+        1
     );
+    // Control: a replica that holds the log says nothing.
+    let (new, answer) = page([(0, 40), (1, 40)]);
+    assert_eq!(new, 0);
+    assert!(!answer.text.contains("of the log"), "{}", answer.text);
 }
 
 #[test]

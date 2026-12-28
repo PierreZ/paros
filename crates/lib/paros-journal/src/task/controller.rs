@@ -61,7 +61,7 @@ pub struct Observer<M, D> {
     /// Gets the decision of each beat, and the helpers and the replicas that
     /// do not answer ([`Tunables::helper_silence`]). The rules do nothing
     /// for these: the program may start each one on another machine, and say so with
-    /// [`JournalConfig::move_helper`].
+    /// [`JournalConfig::move_task`].
     ///
     /// [`Tunables::helper_silence`]: crate::config::Tunables::helper_silence
     pub decided: D,
@@ -840,7 +840,7 @@ impl<'a, N: Network> Controller<'a, N> {
         let free = |id: &NodeId| {
             self.addresses
                 .get(*id)
-                .is_some_and(|address| !taken.contains(&self.network.host(address)))
+                .is_some_and(|address| !taken.contains(&self.network.host(&address)))
         };
         let mut nodes = self.usable_nodes();
         nodes.retain(free);
@@ -895,7 +895,7 @@ impl<'a, N: Network> Controller<'a, N> {
             .into_iter()
             .filter(|id| !self.view.lost().contains_key(id))
             .filter_map(|id| self.addresses.get(id))
-            .map(|address| self.network.host(address))
+            .map(|address| self.network.host(&address))
             .collect()
     }
 
@@ -1031,7 +1031,7 @@ impl<'a, N: Network> Controller<'a, N> {
             call,
         };
         self.next_call += 1;
-        let _ = self.network.send(address, packet).await;
+        let _ = self.network.send(&address, packet).await;
     }
 
     /// Carries an order of a move onto `config`, fenced by `since`, to the
@@ -1103,7 +1103,7 @@ impl<'a, N: Network> Controller<'a, N> {
             };
             for id in &members {
                 if let Some(address) = self.addresses.get(*id) {
-                    let _ = self.network.send(address, ask.clone()).await;
+                    let _ = self.network.send(&address, ask.clone()).await;
                 }
             }
             self.booked.insert(target, self.asked);
@@ -1993,7 +1993,7 @@ mod tests {
                 },
             },
         );
-        assert_eq!(controller.addresses.get(NodeId(9)), Some(&joined));
+        assert_eq!(controller.addresses.get(NodeId(9)), Some(joined.clone()));
         // A node that announces again keeps its address.
         take(
             &mut controller,
@@ -2006,7 +2006,7 @@ mod tests {
                 },
             },
         );
-        assert_eq!(controller.addresses.get(NodeId(9)), Some(&joined));
+        assert_eq!(controller.addresses.get(NodeId(9)), Some(joined.clone()));
         controller.whole.insert(NodeId(9));
         assert!(controller.spare_nodes().contains(&NodeId(9)));
         done(controller.beat(&Counter::default()));

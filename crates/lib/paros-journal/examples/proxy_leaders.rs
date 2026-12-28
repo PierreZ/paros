@@ -11,7 +11,7 @@
 //!
 //! Then the machine of one proxy leader is gone for good. The program starts
 //! that proxy leader on another machine, and tells the running tasks where it is
-//! with one call of `JournalConfig::move_helper`: no task restarts. A program
+//! with one call of `JournalConfig::move_task`: no task restarts. A program
 //! learns from its journal controller which one is silent (`Observer::decided`).
 //!
 //! The module `common` is the one of the example `journal`: disks and a
@@ -79,7 +79,7 @@ fn main() {
             address: moved.clone(),
         };
         // Every task and every handle got a clone of this configuration.
-        assert!(config.move_helper(Role::ProxyLeader(0), place));
+        assert!(config.move_task(Role::ProxyLeader(0), place));
         let wire = Wire {
             me: moved.clone(),
             mailboxes: Rc::clone(&machines.mailboxes),

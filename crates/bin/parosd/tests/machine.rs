@@ -910,9 +910,9 @@ async fn old_disk(
     for journal in &known.journals {
         for (role, on) in journal.booking().tasks() {
             if let Role::Replica(index) = role
-                && on == old
+                && journal.machines()[&on] == one
             {
-                shard::lose_replica(&journal.config(), index);
+                shard::lose_replica(&journal.config(), index, &one.to_string());
             }
         }
     }

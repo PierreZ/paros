@@ -275,6 +275,23 @@ pub const MUST_REACH: &[Must] = &[
         "paros-journal: a client passes over a silent batcher",
         "a client sends no copy to a batcher that left one with no reply, while another one is not silent",
     ),
+    // The replicas that another machine replaces.
+    mark(
+        "journal-sim: a replica gets a new place",
+        "a replica that is silent gets a place with an empty store (#2286 (replace dead roles))",
+    ),
+    mark(
+        "paros-journal: a replica that moved holds the whole copy",
+        "the store at the new place takes the place of the old one in the tier (`shard::replicas`)",
+    ),
+    mark(
+        "paros-journal: a former replica ends, the new one holds it all",
+        "the store of an old place goes only when the new one holds as much",
+    ),
+    mark(
+        "catch-up: a replica pulls from the former store of its place",
+        "a new replica pulls the slots that it misses from the store of its old place",
+    ),
     // The helpers that another machine replaces.
     mark(
         "paros-journal: controller: finds a helper or a replica silent",
