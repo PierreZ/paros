@@ -210,8 +210,10 @@ struct Copies {
     whole: BTreeSet<String>,
     /// What the store of each machine holds, by its ip.
     holds: BTreeMap<String, Slot>,
-    /// The first slot that the store of each machine lacks, by its ip: it can hold
-    /// more than it reported.
+    /// The first slot that the store of each machine lacks, by its ip, as the store last
+    /// told: it can hold more than it reported. A lost store keeps its last word until its
+    /// machine makes a new one, because the harness also counts a store as lost when it
+    /// holds the machine down, with the disk whole.
     ends: BTreeMap<String, u64>,
     /// What each former replica heard, since it started, that the new one holds.
     heard: BTreeMap<String, Slot>,
@@ -227,7 +229,6 @@ impl Copies {
     /// The store on the machine at `ip` is lost now. `false` when it was lost before.
     fn lose(&mut self, ip: &str) -> bool {
         self.holds.remove(ip);
-        self.ends.remove(ip);
         // Nobody counts on a replica that never reported.
         self.behind |= self.whole.remove(ip) && self.whole.is_empty();
         self.lost.insert(ip.to_owned())
@@ -1829,7 +1830,10 @@ mod tests {
 
         move_replica(&record, journal, 1, (second, first));
         assert_eq!(record.learned(journal, task.role), 112);
+        // The harness holds the machine down, and then its disk is new.
         assert!(record.takes(task, &ip(first)));
+        assert_eq!(record.learned(journal, task.role), 112);
+        record.learns(task, &ip(first), 0);
         assert_eq!(record.learned(journal, task.role), 0);
     }
 
