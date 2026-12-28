@@ -21,7 +21,7 @@ use moonpool_rpc::RpcProviders;
 use paros_control::cell::{Cell, Description};
 use paros_metrics::Metrics;
 use paros_protocol::CatalogRequest;
-use paros_replicated_state_machine::{Member, Tunables, WriterMode};
+use paros_replicated_state_machine::{Error, Member, Tunables, WriterMode};
 
 use crate::answer;
 use crate::controller::Machinery;
@@ -35,11 +35,13 @@ pub(crate) type Asked<'a, T, M> = (Caller<'a, T, M>, CatalogRequest);
 
 /// Follows the control journal of `cell`, a cell that read nothing yet, from
 /// `control`, the newest description that this machine has. It ends only when
-/// the network stopped.
+/// the network stopped, or when the fold of the journal cannot go on.
 ///
 /// A read that fails gives no state. The next one goes on from the records
 /// that the earlier ones took. A request of `asked` that waits for a slow or
-/// failed read is answered "not ready". The slow read itself goes on.
+/// failed read is answered "not ready". The slow read itself goes on. A record
+/// that this version cannot read stops the machine: it would hold another state
+/// than the other machines.
 pub(crate) async fn follow<'a, P: RpcProviders, W: Watch>(
     on: &Machinery<'a, P, W>,
     cell: Cell,
@@ -69,10 +71,10 @@ pub(crate) async fn follow<'a, P: RpcProviders, W: Watch>(
                 let mut slow = pin!(providers.time().sleep(settings.slow_read).fuse());
                 loop {
                     futures::select_biased! {
-                        read = reading => break read.is_ok(),
+                        read = reading => break read,
                         request = asked.next() => later.extend(request),
                         slept = slow => if slept.is_err() {
-                            return io::Error::other("the clock stopped");
+                            return clock_stopped();
                         },
                     }
                     if slow.is_terminated() {
@@ -81,6 +83,10 @@ pub(crate) async fn follow<'a, P: RpcProviders, W: Watch>(
                     }
                 }
             };
+            if let Err(Error::Fold(error)) = read {
+                return error.into();
+            }
+            let read = read.is_ok();
             let cell = member.state().filter(|_| read);
             if given != Some(member.position())
                 && let Some(cell) = cell
@@ -113,13 +119,18 @@ pub(crate) async fn follow<'a, P: RpcProviders, W: Watch>(
                 // The machine asks as long as it runs.
                 Either::Left((request, _)) => waiting.extend(request),
                 Either::Right((Ok(()), _)) => {}
-                Either::Right((Err(_), _)) => return io::Error::other("the clock stopped"),
+                Either::Right((Err(_), _)) => return clock_stopped(),
             }
         }
     };
     match future::select(pin!(reads), pin!(receiver.run())).await {
-        Either::Left((error, _)) | Either::Right((error, _)) => MachineError::Failed(error),
+        Either::Left((error, _)) => error,
+        Either::Right((error, _)) => MachineError::Failed(error),
     }
+}
+
+fn clock_stopped() -> MachineError {
+    MachineError::Failed(io::Error::other("the clock stopped"))
 }
 
 /// Answers "not ready" to each of `requests`.

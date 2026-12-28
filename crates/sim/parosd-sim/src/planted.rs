@@ -15,6 +15,7 @@
 //! [`Break::PastTheEdge`] stops more machines than a journal can lose, and
 //! [`Break::InitTrustsMachines`] takes their disks (`program.rs`). [`Break::MatchmakersStay`] loses what the controllers of a
 //! journal send, and [`Break::RetiresNodes`] adds a call to it (`watch.rs`).
+//! [`Break::PassesOverARecord`] changes a record that a machine reads (`line.rs`).
 //! The breaks of `status` change what
 //! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
 //! read (`status.rs`). The breaks of the clients of a created journal are in `chain.rs` and `chain/open.rs`,
@@ -195,6 +196,8 @@ pub enum Break {
     /// The controller of the cell never writes the record that gives the tasks of a
     /// silent machine to other ones.
     NeverReplaces,
+    /// A machine passes over a record of the control journal that it cannot read.
+    PassesOverARecord,
     /// A machine never stops a task that keeps nothing on disk, also when another
     /// machine has its place.
     KeepsMovedTasks,
@@ -355,6 +358,7 @@ impl Break {
             | Self::NeverSeats
             | Self::NeverReplaces
             | Self::KeepsMovedTasks
+            | Self::PassesOverARecord
             | Self::NeverBooks
             | Self::StopsAfterTheFaults
             | Self::NeverEnds

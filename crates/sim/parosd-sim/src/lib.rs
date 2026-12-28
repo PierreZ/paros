@@ -27,6 +27,7 @@
 //!   a call for another cell.
 //! - `one_universe`: the two cells in one universe, and the judge that a client finds the
 //!   cell of a namespace.
+//! - `newer`: the judge of a machine that reads a record of a newer version.
 //! - [`numbers`]: the judge of the numbers that a machine records.
 //! - `wall`: the judge of what a tenant sees of the other ones.
 //! - [`ledger`]: what somebody wrote to a journal, and its judge.
@@ -52,6 +53,7 @@ mod load;
 pub mod machine;
 pub mod must_reach;
 pub mod neighbour;
+mod newer;
 pub mod numbers;
 mod one_universe;
 pub mod planted;

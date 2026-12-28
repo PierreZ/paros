@@ -43,7 +43,7 @@ can still end. The other exit codes:
 | Code | Meaning |
 |---|---|
 | 75 | the disk or the network failed: start the same command again. An address that the host does not have now counts here too, because it can come back |
-| 70 | a wrong flag, a wrong variable or a bug: the same command fails again |
+| 70 | a wrong flag, a wrong variable, a record of a newer version of parosd or a bug: the same command fails again |
 
 The program raises its soft limit of open files to the hard one: each store
 holds about four files.
@@ -126,6 +126,10 @@ The rules of a cell are in `crates/lib/paros-control`, and the design is in
    formats that store again, and keeps its id.
 6. When its old disk comes back after that, the machine reads that another one
    took its address, and stops with `MachineError::Broken`.
+7. When it reads a record of the control journal that its version cannot read, it
+   stops with `MachineError::Broken` too. A newer version wrote the record. A machine
+   that goes on without it holds another state than the others, and could decide from
+   it as the controller. Start the newer version on the same disk.
 
 When the disk fails or does not answer in time, `run` returns
 `MachineError::Failed`. The program must end the whole process and start it

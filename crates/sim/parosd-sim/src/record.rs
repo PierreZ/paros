@@ -53,6 +53,7 @@ use crate::ledger::Ledger;
 use crate::load::Lives;
 use crate::machine::Pace;
 use crate::neighbour::{self, NEIGHBOUR};
+use crate::newer::Newer;
 use crate::numbers::Numbers;
 use crate::program::waves;
 use crate::reigns::Reigns;
@@ -153,6 +154,7 @@ struct Inner {
     story: Vec<String>,
     /// The numbers of each machine that runs.
     numbers: BTreeMap<String, Arc<Numbers>>,
+    newer: Newer,
     /// See [`Record::seal`].
     seal: Option<u64>,
 }
@@ -420,6 +422,11 @@ impl Record {
     /// The numbers of each machine that runs.
     pub(crate) fn numbers(&self) -> BTreeMap<String, Arc<Numbers>> {
         self.lock().numbers.clone()
+    }
+
+    /// What the machines did with the record of a newer version.
+    pub(crate) fn newer<T>(&self, look: impl FnOnce(&mut Newer) -> T) -> T {
+        look(&mut self.lock().newer)
     }
 
     /// Seals all that happened up to now, with its times: two runs with one seal

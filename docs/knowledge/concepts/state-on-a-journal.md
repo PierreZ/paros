@@ -148,7 +148,11 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 
 ## 10. Pitfalls
 
-- A record that does not decode is data: the fold voids it, never panics.
+- A record that does not decode is data: the fold never panics. The state machine says what it
+  means (`StateMachine::READS_ALL`): the fold voids it, or it stops there
+  (`FoldError::Unreadable`) and does not move. The cell of parosd stops: a member that passes over
+  the command of a newer version holds another state than the others. A checkpoint with the right
+  checksum that does not restore counts as such a record.
 - A new member must keep the commands from the floor on, also the ones before the `Begin`: the run
   does not hold them.
 - A run for a position below the floor can still end after the truncate. A new member must not take

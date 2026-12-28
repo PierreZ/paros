@@ -22,12 +22,18 @@ pub trait StateMachine: Sized {
     /// What applying one command did: the answer that its proposer learns.
     type Outcome;
 
+    /// Whether the state counts only when it holds every record of its
+    /// journal. The fold then stops at a record that it cannot read
+    /// ([`FoldError::Unreadable`](crate::FoldError::Unreadable)): a newer
+    /// program wrote it, and a member that passes over it holds another state
+    /// than the others. Else such a record is void.
+    const READS_ALL: bool = false;
+
     /// The bytes of `command` in a record.
     fn encode(command: &Self::Command) -> Vec<u8>;
 
     /// The command in `bytes`, or `None` when the bytes hold no command of
-    /// this state machine. The fold voids such a record: it changes
-    /// nothing.
+    /// this state machine ([`StateMachine::READS_ALL`]).
     fn decode(bytes: &[u8]) -> Option<Self::Command>;
 
     /// Applies `command`, which the journal holds at position `at`.
@@ -38,6 +44,6 @@ pub trait StateMachine: Sized {
 
     /// The state in `bytes`, written by [`StateMachine::checkpoint`], or
     /// `None` when the bytes hold no state. The fold then takes no
-    /// checkpoint.
+    /// checkpoint ([`StateMachine::READS_ALL`]).
     fn restore(bytes: &[u8]) -> Option<Self>;
 }
