@@ -16,6 +16,7 @@ use paros_consensus::replica::LogRead;
 
 use crate::config::{Address, Tunables};
 use crate::ports::{LearnedStorage, Records};
+use crate::task::underway::Wanted;
 use crate::wire::{ClientAnswer, PageAsk};
 
 /// A read that the learner holds until its replica executed the read's
@@ -111,6 +112,12 @@ impl Reads {
         }
         self.readers.insert(reader, (reply_to, now));
         Taken::Step(message)
+    }
+
+    /// Each read that waits, with the handle that waits for it.
+    pub(crate) fn waiting(&self) -> impl Iterator<Item = (Address, Wanted)> {
+        let reading = self.reading.values();
+        reading.map(|reading| (reading.reply_to.clone(), Wanted::Call(reading.page.ctx)))
     }
 
     /// The address that `reader` last sent from.
@@ -347,6 +354,28 @@ mod tests {
         assert_eq!(reads.held(), 1);
         wait(&mut reads, 4);
         assert_eq!(next(&mut reads), Some((7, vec![4])));
+    }
+
+    /// The learner tells the handle of each read that waits that the links still
+    /// move, also when the read waits for the disk.
+    #[test]
+    fn a_read_that_waits_for_the_disk_still_waits() {
+        let waiting = |reads: &Reads| -> Vec<u64> {
+            let token = |(_, wanted)| match wanted {
+                Wanted::Call(ctx) => ctx,
+                Wanted::Request(..) => panic!("a read is a call"),
+            };
+            reads.waiting().map(token).collect()
+        };
+        let mut reads = Reads::default();
+        for (reader, from) in [(1, 7), (2, 9), (3, 11)] {
+            ask(&mut reads, reader, from, 0);
+        }
+        wait(&mut reads, 1);
+        wait(&mut reads, 2);
+        assert_eq!(waiting(&reads), [1, 2, 3]);
+        assert_eq!(next(&mut reads), Some((7, vec![1])));
+        assert_eq!(waiting(&reads), [2, 3]);
     }
 
     #[test]

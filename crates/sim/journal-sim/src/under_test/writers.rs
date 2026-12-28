@@ -23,6 +23,9 @@
 //!   and nobody answers it. The judge of the writers sees the two requests
 //!   in flight on the wire.
 //!
+//! [`WriterBreak::WaitsForEver`] is a handle that counts no silence: the client
+//! ends its calls ([`super::silence`]).
+//!
 //! A third break is about the batchers: [`WriterBreak::ForgetsSilence`] sends
 //! each copy to the next batcher in turn, also to one that does not answer.
 //! The judge of the silent batchers turns red
@@ -41,6 +44,7 @@ use std::time::Duration;
 
 use moonpool_sim::{RandomProvider, SimContext, SimTimeProvider, TimeProvider, assert_sometimes};
 use paros_consensus::journal::{ClientId, Control, Op, Outcome, Request, RequestId};
+use paros_consensus::links::Moving;
 use paros_journal::config::{Address, JournalConfig, Role};
 use paros_journal::ports::Network;
 use paros_journal::wire::Packet;
@@ -49,6 +53,7 @@ use crate::event::{Event, JournalRef, Registry, journal_key};
 use crate::operation::Writers as Mode;
 
 use super::helpers::Booked;
+use super::silence::Progress;
 
 /// The share of the seeds whose clients write as many writers.
 const MANY_ODDS: f64 = 0.375;
@@ -91,6 +96,9 @@ pub enum WriterBreak {
     /// Every request of the handle speaks as one client of the table: two
     /// requests at once are two requests of one client in flight.
     Pipeline,
+    /// The handle believes that data moves for ever, and each reply to it is
+    /// lost once the faults stopped: no clock of the handle ends a call.
+    WaitsForEver,
 }
 
 impl WriterBreak {
@@ -100,7 +108,7 @@ impl WriterBreak {
         match self {
             Self::ResendNewId => !sets_leader,
             Self::ReclaimNewId => sets_leader,
-            Self::ForgetsSilence | Self::Pipeline => false,
+            Self::ForgetsSilence | Self::Pipeline | Self::WaitsForEver => false,
         }
     }
 }
@@ -141,6 +149,8 @@ pub struct Writers<N> {
     copies: AtomicUsize,
     /// How many times the workload waited again on a ticket of the handle.
     pub waits: Arc<AtomicU64>,
+    /// What the network says of the data that moves, for the client.
+    pub progress: Progress,
 }
 
 /// The high bits of the clients that a break makes up: a handle draws its
@@ -169,6 +179,7 @@ impl<N> Writers<N> {
             config: config.clone(),
             resend: config.tunables.resend,
             copies: AtomicUsize::new(0),
+            progress: Progress::new(ctx.time().clone()),
             waits: Arc::default(),
         }
     }
@@ -194,6 +205,7 @@ impl<N> Writers<N> {
             batchers,
             resend: self.resend,
             at: self.time.now(),
+            quiet: self.progress.quiet(),
             waits: self.waits.load(Ordering::Relaxed),
         });
         at.address
@@ -268,7 +280,13 @@ impl<N: Network> Network for Writers<N> {
     }
 
     async fn receive(&self) -> io::Result<Packet> {
-        let mut packet = self.inner.receive().await?;
+        let mut packet = loop {
+            let packet = self.inner.receive().await?;
+            let lost = self.planted == Some(WriterBreak::WaitsForEver) && self.registry.quiet();
+            if !(lost && matches!(packet, Packet::Reply(_))) {
+                break packet;
+            }
+        };
         match &mut packet {
             Packet::Reply(reply) => {
                 let accepted = matches!(reply.outcome, Outcome::Accepted { .. });
@@ -286,6 +304,12 @@ impl<N: Network> Network for Writers<N> {
                     self.back(&mut request.client, &mut request.id);
                 }
             }
+            Packet::Underway { requests, .. } => {
+                self.progress.is_underway();
+                for (client, id) in requests {
+                    self.back(client, id);
+                }
+            }
             _ => {}
         }
         Ok(packet)
@@ -293,5 +317,19 @@ impl<N: Network> Network for Writers<N> {
 
     fn host(&self, address: &Address) -> String {
         self.inner.host(address)
+    }
+
+    fn moving(&self, address: &Address) -> Option<Moving> {
+        let moving = self.inner.moving(address);
+        if moving.is_some() {
+            self.progress.link_moves();
+        }
+        if self.planted == Some(WriterBreak::WaitsForEver) {
+            return Some(Moving {
+                carried: 0,
+                most: u64::MAX,
+            });
+        }
+        moving
     }
 }

@@ -196,6 +196,10 @@ impl Network for Echo {
     fn host(&self, address: &Address) -> String {
         format!("host of {address}")
     }
+
+    fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+        None
+    }
 }
 
 #[test]

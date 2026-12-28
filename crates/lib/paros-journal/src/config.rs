@@ -214,8 +214,9 @@ pub struct Tunables {
     /// With zero, nodes that a campaign does not ask can restart it for
     /// ever.
     pub election_doublings: u32,
-    /// How long a handle waits for the answer to one call before it
-    /// answers [`CallError::Unknown`](crate::handle::CallError::Unknown).
+    /// How much silence a handle bears in one call before it answers
+    /// [`CallError::Unknown`](crate::handle::CallError::Unknown).
+    /// The time in which data moves for the call does not count.
     /// Floor: above [`Tunables::resend`], so that a call has room for a
     /// re-send. Keep it well above the time that the network
     /// and the disks need for one commit: below that time, every call ends
@@ -289,7 +290,7 @@ pub struct Tunables {
     /// the tick acts as the tick, because a beat sends the lane too. Floor:
     /// none; with zero a batcher waits for no other request.
     pub batch_delay: Duration,
-    /// How long a handle waits for the reply to a request before it sends
+    /// How much silence a handle bears for a request before it sends
     /// the same request again: to another batcher, or, with no batcher, to
     /// every node of the journal. The client
     /// table runs a request once, however many copies reach the leader. It is
@@ -444,8 +445,13 @@ impl Tunables {
     /// The ticks that a handle keeps a read open: as long as its call lasts, and
     /// no less than the read window of a node.
     pub(crate) fn reader_window(&self) -> u64 {
+        self.call_ticks().max(READ_TTL_TICKS)
+    }
+
+    /// The ticks of [`Tunables::call_timeout`].
+    pub(crate) fn call_ticks(&self) -> u64 {
         let ticks = self.call_timeout.as_nanos().div_ceil(self.tick.as_nanos());
-        u64::try_from(ticks).unwrap_or(u64::MAX).max(READ_TTL_TICKS)
+        u64::try_from(ticks).unwrap_or(u64::MAX)
     }
 
     /// The node ticks with no ask for feedback after which a node tells

@@ -44,12 +44,14 @@ mod controller;
 mod counted;
 mod matchmaker;
 mod node;
+mod pages;
 mod proxy_leader;
 mod reads;
 mod relaxed;
 mod replica;
 mod rests;
 mod unbatcher;
+pub(crate) mod underway;
 
 pub use batcher::run_batcher;
 pub use controller::{Observer, Silent, run_controller};
@@ -368,6 +370,10 @@ pub(crate) mod tests {
 
         fn host(&self, address: &Address) -> String {
             address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
         }
     }
 
