@@ -125,7 +125,7 @@ pub mod work;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -3046,7 +3046,7 @@ const BESIDE_READERS: u32 = 3;
 
 /// A program writes one block after the other, and beside it a few readers read
 /// all that the journal held at the start, again and again. The writes never stop
-/// before the readers are done, so a journal that answers reads only once nobody
+/// before the readers are done, and the program ends its last write. So a journal that answers reads only once nobody
 /// writes is red: a reader waits [`LAST_READS_STALL`] at most for an answer
 /// ([`Client::read_all`]), each write [`QUIET_FOR`], and the judge of prompt
 /// answers ([`crate::judge::answered`]) holds each call to its timeout.
@@ -3073,11 +3073,13 @@ async fn read_beside_writes(
     // A reader whose pages hold one block is no faster than the writer, so it
     // never reaches an end that moves.
     let written = writer.view.next_seq;
+    let read = AtomicBool::new(false);
     let writing = async {
-        loop {
+        while !read.load(Ordering::Relaxed) {
             let end = now_ms(ctx) + millis(QUIET_FOR);
             writer.write_once(end, Size::OneBlock).await?;
         }
+        Ok::<(), SimulationError>(())
     };
     let reading = readers.into_iter().map(|mut reader| async move {
         for _ in 0..BESIDE_ROUNDS {
@@ -3085,10 +3087,12 @@ async fn read_beside_writes(
         }
         Ok::<(), SimulationError>(())
     });
-    moonpool_sim::select! {
-        red = writing => red,
-        read = futures::future::try_join_all(reading) => read.map(drop),
-    }?;
+    let reading = async {
+        futures::future::try_join_all(reading).await?;
+        read.store(true, Ordering::Relaxed);
+        Ok(())
+    };
+    futures::future::try_join(writing, reading).await?;
     assert_sometimes!(
         true,
         "journal-sim: a reader reads the journal while a program writes"
