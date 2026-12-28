@@ -3200,12 +3200,18 @@ impl Runtime {
                 && self.record.replicas_without(booking, &gone) > 0
                 && self.keeps_set_without(cell, booking, &gone)
         };
+        up >= on.len() + REPLICAS
+            && cell.bookings().all(goes_on)
+            && self.keeps_registers_without(cell, &gone)
+    }
+
+    /// Whether the election keeps most of its registers in force while the machines of
+    /// `gone` are down. With fewer, the cell gets no new controller.
+    fn keeps_registers_without(&self, cell: &Cell, gone: &BTreeSet<MachineId>) -> bool {
         let registers = cell.describe(cell.election()).team();
         let is_left = |at: &SocketAddr| !gone.iter().any(|on| cell.machines()[on].socket == *at);
         let left: Vec<bool> = registers.iter().map(is_left).collect();
-        up >= on.len() + REPLICAS
-            && cell.bookings().all(goes_on)
-            && self.record.reigns().keeps_registers(&left)
+        self.record.reigns().keeps_registers(&left)
     }
 
     /// A journal of `cell`, and two machines of its replicas that can stop at one time,
@@ -3239,7 +3245,8 @@ impl Runtime {
     }
 
     /// Stops one machine that every journal can heal without, or, short of a
-    /// spare node, go on without. It stops one on half of the calls while no
+    /// spare node, go on without, and that leaves the election most of its registers
+    /// in force. It stops one on half of the calls while no
     /// machine was replaced, and always when one was, or when some journals heal
     /// without a machine and others do not. Half of the time it is the machine
     /// that leaves some journal with the fewest proxy leaders or replicas. Else it
@@ -3262,7 +3269,9 @@ impl Runtime {
                         || self.goes_on_without(cell, booking, &gone);
                     heals && self.keeps_set_without(cell, booking, &gone)
                 };
-                **health == Health::Answers && bookings.iter().all(heals)
+                **health == Health::Answers
+                    && bookings.iter().all(heals)
+                    && self.keeps_registers_without(cell, &gone)
             })
             .map(|(id, _)| *id)
             .collect();
