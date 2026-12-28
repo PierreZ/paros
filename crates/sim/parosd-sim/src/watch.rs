@@ -467,6 +467,10 @@ impl<N: Network> Running<N> {
         {
             return Ok(());
         }
+        if let Packet::ReplicaHolds { holds, .. } = packet {
+            let me = self.ctx.my_ip();
+            self.record.says_it_holds(self.task, me, holds);
+        }
         self.inner.send(to, packet).await
     }
 
@@ -497,6 +501,10 @@ impl<N: Network> Running<N> {
         }
         let packet = self.inner.receive().await?;
         self.calls.hears(&packet, now_ms(&self.ctx));
+        if let Packet::ReplicaHolds { holds, .. } = packet {
+            let me = self.ctx.my_ip();
+            self.record.hears_it_holds(self.task, me, holds);
+        }
         let asks = |packet: &Packet| {
             let call = ClientCall::Retire;
             matches!(packet, Packet::Call { call: asked, .. } if *asked == call)

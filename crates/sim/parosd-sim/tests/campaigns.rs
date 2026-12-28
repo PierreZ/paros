@@ -550,7 +550,10 @@ fn a_machine_that_deletes_a_former_store_at_once_turns_red() {
     turns_red(
         Level::Calm,
         Break::DeletesFormerStores,
-        &["former store:", "and no other one holds as much"],
+        &[
+            "former store:",
+            "and heard of no other one that holds as much",
+        ],
     );
 }
 
