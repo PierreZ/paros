@@ -1204,6 +1204,7 @@ impl ColocatedNode {
                 "matchmaking: a campaign that a handover stopped opens again soon"
             );
             self.next_campaign = NextCampaign::Soon;
+            self.election_elapsed = 0;
         }
         self.reset_gc_for_generation();
         // The belief moved forward to exactly the set handed in.

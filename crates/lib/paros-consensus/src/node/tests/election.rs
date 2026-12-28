@@ -275,7 +275,8 @@ pub(super) fn campaigns_soon(n: &mut ColocatedNode, lost: Ballot) -> bool {
 /// A campaign that asked from below a floor opens again after `SOON_TICKS`,
 /// from the floor it learned. A `Nack` that teaches no floor speaks for a
 /// higher ballot, so the node waits its whole election timeout. So does a
-/// node that hears a leader first, and one that campaigned since.
+/// node that hears a leader or another campaign first, and one that
+/// campaigned since.
 #[test]
 fn a_campaign_from_below_the_floor_opens_again_soon() {
     let nack = |ballot: Ballot, floor: u64| Message::Nack {
@@ -335,13 +336,18 @@ fn a_campaign_from_below_the_floor_opens_again_soon() {
         command: ucmd(9, 0, 1),
         config: None,
     };
-    for heard in [beat, vote] {
+    let prepare = Message::Prepare {
+        reply_to: NodeId(1),
+        ballot: leader,
+        from_slot: Slot(2),
+        config: None,
+    };
+    for heard in [beat, vote, prepare] {
         let (mut led, _) = lost(2);
         led.step(heard);
         let _ = drain(&mut led);
-        assert_eq!(led.leader(), Some(NodeId(1)));
         let followed = led.ballot();
-        assert!(!campaigns_soon(&mut led, followed), "a leader works");
+        assert!(!campaigns_soon(&mut led, followed), "another node works");
     }
 }
 

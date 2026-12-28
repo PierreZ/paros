@@ -1573,12 +1573,16 @@ fn a_refusal_naming_a_later_set_supersedes_the_believed_set() {
 /// another proposer since, waits its whole election timeout.
 #[test]
 fn a_campaign_that_a_handover_stopped_opens_again_soon() {
-    for refused_first in [true, false] {
+    for refusal in [
+        Some(MatchRefusal::Stopped { successor: None }),
+        Some(MatchRefusal::Inactive),
+        Some(MatchRefusal::Generation { current: set_at(0) }),
+        None,
+    ] {
         let (mut n, b) = campaigning();
-        if refused_first {
+        if let Some(refusal) = &refusal {
             for matchmaker in [1, 2] {
-                let refusal = MatchRefusal::Stopped { successor: None };
-                let _ = n.on_match_reply(refused(matchmaker, b, refusal));
+                let _ = n.on_match_reply(refused(matchmaker, b, refusal.clone()));
             }
             assert_eq!(n.role(), NodeRole::Follower);
             assert!(!campaigns_soon(&mut n, b), "the set is still stopped");
@@ -1586,7 +1590,7 @@ fn a_campaign_that_a_handover_stopped_opens_again_soon() {
         assert!(n.learn_matchmakers(&set_at(1)));
         assert_eq!(n.role(), NodeRole::Follower);
         let _ = drain(&mut n);
-        assert!(campaigns_soon(&mut n, b), "refused first: {refused_first}");
+        assert!(campaigns_soon(&mut n, b), "refused first: {refusal:?}");
         let requests = drain_match_requests(&mut n);
         assert!(
             requests

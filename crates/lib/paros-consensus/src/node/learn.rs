@@ -32,7 +32,6 @@ impl ColocatedNode {
         }
         if ballot >= self.ballot {
             self.election_elapsed = 0;
-            self.next_campaign = NextCampaign::OnTimeout;
         }
         self.mark_chosen(slot, command, ballot);
         // `mark_chosen` closed the round open at the slot, if any
