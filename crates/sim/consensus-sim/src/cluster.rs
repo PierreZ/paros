@@ -976,16 +976,7 @@ impl Model for Cluster {
                         let node = self.node_mut(id).live.as_mut().expect("a live node");
                         let _ = node.step_matchmaker(reply);
                     }
-                    Wire::GcAck(ack) => {
-                        let node = self.node_mut(id).live.as_mut().expect("a live node");
-                        // A frozen set is the owners' to finish: the node
-                        // only stops counting its acks.
-                        let open = node.gc_effective().is_none();
-                        let _ = node.step_matchmaker(ack);
-                        if open && node.gc_effective().is_some() {
-                            self.judge_collected(id);
-                        }
-                    }
+                    Wire::GcAck(ack) => self.gc_ack(id, ack),
                     Wire::FormerHolds(_)
                     | Wire::AskFormer(_)
                     | Wire::Match(_)
@@ -2292,6 +2283,17 @@ impl Cluster {
         } = msg
         {
             self.ledger.paged(who, *point, state, *start, *next);
+        }
+    }
+
+    /// Node `id` hears `ack`. A frozen set is the owners' to finish: the node
+    /// only stops counting its acks.
+    fn gc_ack(&mut self, id: NodeId, ack: GcAck) {
+        let node = self.node_mut(id).live.as_mut().expect("a live node");
+        let open = node.gc_effective().is_none();
+        let _ = node.step_matchmaker(ack);
+        if open && node.gc_effective().is_some() {
+            self.judge_collected(id);
         }
     }
 
