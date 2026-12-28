@@ -6,8 +6,9 @@
 //! A controller runs a handover in two cases, and in no other:
 //!
 //! - the rules order one ([`Order::RunHandover`]): a set that a stop froze
-//!   (item M1 of `paros_controller::rules`), or a member of the set in
-//!   force that stays stuck (item M2);
+//!   (item M1 of `paros_controller::rules`), a chosen set that no majority
+//!   serves (item M1b), or a member of the set in force that stays stuck
+//!   (item M2);
 //! - an operator asks for one ([`ClientCall::HandOver`]).
 //!
 //! It runs one handover at a time. It keeps nothing on disk: each run of

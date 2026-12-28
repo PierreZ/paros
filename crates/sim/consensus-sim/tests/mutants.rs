@@ -72,6 +72,18 @@ fn a_lost_chosen_index_is_caught_by_the_prefix_oracle() {
 }
 
 #[test]
+fn a_torn_vote_with_no_promise_is_caught_by_the_boot_of_the_core() {
+    let boot = "the durable promise dominates every accepted record";
+    caught(Flavor::multi_paxos(), Mutant::BareVote, boot);
+}
+
+#[test]
+fn a_torn_vote_with_no_testimony_is_caught_by_the_boot_of_the_core() {
+    let boot = "the owner testimony covers every vote at a ballot of its own";
+    caught(Flavor::behind_replicas(), Mutant::BareWin, boot);
+}
+
+#[test]
 fn an_early_commit_is_caught_by_the_commit_oracle() {
     caught(Flavor::multi_paxos(), Mutant::EarlyCommit, COMMIT_BACKED);
 }
@@ -272,7 +284,7 @@ fn a_proxy_that_keeps_a_chosen_round_is_caught_by_the_judge_of_the_proxies() {
 #[test]
 fn no_recover_is_caught_by_the_liveness_judge() {
     caught(
-        Flavor::multi_paxos(),
+        Flavor::lost_member(),
         Mutant::NoRecover,
         "the model did not converge",
     );

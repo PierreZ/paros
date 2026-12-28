@@ -7,6 +7,7 @@ use paros_consensus::journal::state::JournalState;
 use paros_consensus::journal::{
     Command, Entry, JournalId as ParosJournal, LeaderUuid, Op, Request, Seq,
 };
+use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Ballot, Config, NodeId, Slot, Storage as CoreStorage, Value, WriteOp};
 use paros_journal::ports::{LearnedStorage, Records, Scrub, Scrubbed, Storage};
 
@@ -696,6 +697,42 @@ fn a_vote_whose_promise_was_lost_raises_the_promise() {
             image.accepted(Slot(0)),
             Some((ballot(4, 2), write(0, b"vote")))
         );
+    });
+}
+
+/// The same crash at a leader: its vote says that it won its ballot, so the
+/// owner testimony covers it. The vote of another leader says nothing of what
+/// this node won.
+#[test]
+fn a_vote_whose_testimony_was_lost_raises_the_testimony() {
+    let dir = Dir::new("node-lost-testimony");
+    run(async {
+        let provider = TokioStorageProvider::new();
+        let mut deployed = config();
+        deployed.matchmakers = vec![MatchmakerId(0)];
+        let small = JournalConfig::small;
+        NodeStore::format(provider.clone(), dir.path(), ID, small(), deployed)
+            .await
+            .expect("format");
+        for (slot, vote, won) in [
+            (0, ballot(3, 1), ballot(3, 1)),
+            (1, ballot(4, 2), ballot(3, 1)),
+            (2, ballot(5, 1), ballot(5, 1)),
+        ] {
+            // The entries of the batch, without its metainfo.
+            let journal = Journal::open(provider.clone(), dir.path(), ID, small()).await;
+            let (mut journal, _) = journal.expect("open").expect("a journal");
+            let payload = postcard::to_allocvec(&write(slot, b"vote")).expect("encode");
+            let mut batch = Batch::new();
+            batch.put(slot, 4, ballot_id(vote), payload);
+            journal.commit(batch).await.expect("commit");
+            drop(journal);
+            let mut store = NodeStore::new(provider.clone(), dir.path(), ID, small());
+            let image = store.load().await.expect("load").expect("a mark");
+            assert_eq!(image.phase2_opened(), won, "after the vote at slot {slot}");
+            let (hard, _) = image.initial_state();
+            assert_eq!(hard.max_promised_ballot, vote);
+        }
     });
 }
 
