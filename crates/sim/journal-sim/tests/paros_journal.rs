@@ -847,24 +847,26 @@ fn a_handover_whose_pages_are_lost_turns_red() {
     a_change_that_never_ends_turns_red(Break::LostPage, "a handover was left half done");
 }
 
-/// The seeds of a leader that keeps its old list, at most: 26 of 96 seeds were
+/// The seeds of a leader that keeps its old list, at most: 27 of 96 seeds were
 /// red when measured, so 60 seeds miss it about once in a hundred million runs.
 const OLD_LIST_SEEDS: usize = 5 * BATCH;
 
-/// The planted break of a node that keeps its old list of the proxy leaders:
-/// it hears that a proxy leader has a new place, and it goes on handing slots
-/// to the old one (#2286 (replace dead roles)).
-#[test]
-fn a_leader_that_keeps_the_old_list_turns_red() {
+/// The seeds of a leader that keeps the old replicas, at most: 26 of 150 seeds were
+/// red when measured, so 120 seeds miss it about once in a billion runs.
+const OLD_REPLICAS_SEEDS: usize = 10 * BATCH;
+
+/// Runs the journal with `planted`, a node that knows a new place and goes on with
+/// the old one: a seed turns red in the judge of the places, and none without it.
+fn a_node_that_keeps_an_old_place_turns_red(planted: Break, level: Level, seeds: usize) {
     let red = red_until(
-        ParosJournal::planted(Break::KeepsOldList),
-        Level::Reboot,
-        (OLD_LIST_SEEDS, BATCH),
+        ParosJournal::planted(planted),
+        level,
+        (seeds, BATCH),
         "judge places:",
     );
     assert!(
         red.iter().any(|red| red.cause.contains("judge places:")),
-        "no seed turned red for a leader that keeps its old list: {red:?}"
+        "no seed turned red for {planted:?}: {red:?}"
     );
     for red in &red {
         assert!(
@@ -874,6 +876,25 @@ fn a_leader_that_keeps_the_old_list_turns_red() {
             red.cause
         );
     }
+}
+
+/// The planted break of a node that keeps its old list of the proxy leaders:
+/// it hears that a proxy leader has a new place, and it goes on handing slots
+/// to the old one (#2286 (replace dead roles)).
+#[test]
+fn a_leader_that_keeps_the_old_list_turns_red() {
+    a_node_that_keeps_an_old_place_turns_red(Break::KeepsOldList, Level::Reboot, OLD_LIST_SEEDS);
+}
+
+/// The planted break of a node that does not hear where a replica says that it is:
+/// a leader goes on with the old store of the replica.
+#[test]
+fn a_leader_that_keeps_the_old_replicas_turns_red() {
+    a_node_that_keeps_an_old_place_turns_red(
+        Break::KeepsOldReplicas,
+        Level::Top,
+        OLD_REPLICAS_SEEDS,
+    );
 }
 
 /// The seeds of a member that never learns the log. The judge named it in 10

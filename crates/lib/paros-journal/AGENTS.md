@@ -12,7 +12,7 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
 | Concern | File |
 |---|---|
 | the configuration of a journal, its limits and tunables, the address of each node | `src/config.rs`, `src/config/address_book.rs` |
-| where each batcher, unbatcher and proxy leader runs now | `src/config/places.rs` |
+| where each batcher, unbatcher, proxy leader and replica runs now | `src/config/places.rs` |
 | the storage, network, clock and random values that a program gives | `src/ports.rs` |
 | the numbers of a disk and of a network, and the answers to clients | `src/measured.rs` |
 | the numbers of a node and of a controller | `src/numbers.rs` |
@@ -33,7 +33,7 @@ ports in memory, a small executor and the machines. The `checks` job runs each o
 
 - **Every task and the handle reach a node through an `AddressBook`.** Never read
   `JournalConfig::nodes` to reach a node: the pool grows after the journal starts.
-- **Every task and the handle reach a batcher, an unbatcher or a proxy leader through
+- **Every task and the handle reach a batcher, an unbatcher, a proxy leader or a replica through
   `JournalConfig::place`**, read just before the packet leaves. The lists of `JournalConfig` and
   `JournalConfig::address` hold only the first places.
 - **Each shard has one caller**, because the last `shard!` call is the whole truth. Several

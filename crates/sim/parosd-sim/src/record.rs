@@ -65,6 +65,21 @@ const KEY: &str = "parosd-sim record";
 /// The machine was away while another one got its task.
 pub(crate) const MOVED: &str = "machine ran a task that another machine has now";
 
+/// A machine deleted the store of a replica that moved, once the new one held as much.
+pub(crate) const FORMER_STORE: &str = "former store of a replica deleted";
+
+/// The machine of a replica of a journal was down until the cell moved the replica, and
+/// came back.
+pub(crate) const ONE_REPLICA: &str = "machine of a replica that moved came back";
+
+/// The machine of a new replica stopped when the former one came back.
+pub(crate) const NEW_STOPS: &str =
+    "machine of a new replica stopped before the former one came back";
+
+/// Two of the three replicas of a journal were down until the cell moved them, and their
+/// machines came back.
+pub(crate) const TWO_REPLICAS: &str = "machines of two replicas that moved came back";
+
 /// The count of the calls `register` that a controller refused, because the
 /// address of the machine answers with another id.
 pub(crate) const LATE_REGISTER: &str = "late register of a lost machine";
@@ -105,13 +120,10 @@ struct Inner {
     ledgers: BTreeMap<JournalId, Ledger>,
     calls: BTreeMap<JournalId, Calls>,
     machines: BTreeMap<String, Machine>,
-    /// The tasks whose store is lost.
+    /// The nodes and the matchmakers whose store is lost.
     lost: BTreeSet<Task>,
-    /// The highest durable report of each replica: it holds each slot below.
-    reported: BTreeMap<Task, Slot>,
-    /// The replicas that lost their store and do not hold again what they
-    /// reported.
-    behind: BTreeSet<Task>,
+    /// The stores of each replica.
+    replicas: BTreeMap<Task, Copies>,
     /// The tasks that a machine lost with its whole disk.
     disks: BTreeSet<Task>,
     /// What the store of each matchmaker holds.
@@ -166,10 +178,84 @@ fn has_one_in_service(cell: &Cell, ids: &[MachineId]) -> bool {
 }
 
 impl Inner {
+    /// The address of the machine `id`, also of one that lost its disk.
+    fn home_of(&self, id: MachineId) -> Option<&str> {
+        let mut machines = self.machines.iter();
+        let home = machines.find(|(_, one)| one.id == Some(id) || one.gone.contains(&id));
+        home.map(|(ip, _)| ip.as_str())
+    }
+
+    /// Whether the store of `task` on the machine at `ip` is lost.
+    fn is_lost(&self, task: &Task, ip: Option<&str>) -> bool {
+        if !matches!(task.role, Role::Replica(_)) {
+            return self.lost.contains(task);
+        }
+        let copies = self.replicas.get(task);
+        ip.is_some_and(|ip| copies.is_some_and(|copies| copies.lost.contains(ip)))
+    }
+
     /// Whether the machine at `ip` can run: one that is held down, or gone for
     /// good, runs nothing.
     fn can_run(&self, ip: &str) -> bool {
         !self.held.contains(ip) && self.left.as_deref() != Some(ip)
+    }
+}
+
+/// The stores of one replica, on the machines that had its place.
+#[derive(Default)]
+struct Copies {
+    /// The highest durable report: the acceptors dropped their votes below it.
+    reported: Option<Slot>,
+    /// The machines whose store holds all of it, by their ip.
+    whole: BTreeSet<String>,
+    /// What the store of each machine holds, by its ip.
+    holds: BTreeMap<String, Slot>,
+    /// What each former replica heard, since it started, that the new one holds.
+    heard: BTreeMap<String, Slot>,
+    /// The last of these stores is lost, and no other one holds as much yet.
+    behind: bool,
+    /// The machines that lost the store, and did not make a new one.
+    lost: BTreeSet<String>,
+    /// The machines that delete the store, because another one has the place.
+    left: BTreeSet<String>,
+}
+
+impl Copies {
+    /// The store on the machine at `ip` is lost now. `false` when it was lost before.
+    fn lose(&mut self, ip: &str) -> bool {
+        self.holds.remove(ip);
+        // Nobody counts on a replica that never reported.
+        self.behind |= self.whole.remove(ip) && self.whole.is_empty();
+        self.lost.insert(ip.to_owned())
+    }
+
+    /// The store on the machine at `ip` holds each slot below `watermark`. Whether
+    /// a lost store has a whole copy again with it.
+    fn report(&mut self, ip: &str, watermark: Slot) -> bool {
+        self.holds.insert(ip.to_owned(), watermark);
+        if self.reported > Some(watermark) {
+            return false;
+        }
+        if self.reported < Some(watermark) {
+            self.whole.clear();
+        }
+        self.reported = Some(watermark);
+        self.whole.insert(ip.to_owned());
+        std::mem::take(&mut self.behind)
+    }
+
+    /// Whether the store on the machine at `ip` holds all that the replica reported.
+    fn is_whole(&self, ip: &str) -> bool {
+        !self.behind && (self.whole.is_empty() || self.whole.contains(ip))
+    }
+
+    /// The machine at `ip` deletes its store. Whether it did not hear that another one
+    /// holds as much.
+    fn leave(&mut self, ip: &str) -> bool {
+        self.left.insert(ip.to_owned());
+        self.behind |= self.whole.remove(ip) && self.whole.is_empty();
+        let held = self.holds.remove(ip);
+        held.is_some() && self.heard.get(ip).copied() < held
     }
 }
 
@@ -323,10 +409,10 @@ pub(crate) fn disk_explains_restart(ctx: &SimContext, before: usize) -> bool {
     damage.machine || !damage.damaged.is_empty() || shards.iter().any(|shards| !shards.is_empty())
 }
 
-/// The name of `task` in the event stream of its journal. A cell counts its
+/// The name of the task `role` in the event stream of its journal. A cell counts its
 /// ids from one, and the tasks with an index count from the top.
-fn task_id(task: Task) -> TaskId {
-    match task.role {
+pub(crate) fn task_id(role: Role) -> TaskId {
+    match role {
         Role::Matchmaker(id) => matchmaker_task(id),
         Role::Node(id) | Role::Controller(id) => node_task(id),
         Role::Batcher(index) => from_the_top(4 * index),
@@ -809,12 +895,20 @@ impl Record {
         Some(cell.describe(&created.entry.booking))
     }
 
+    /// Whether the newest booking that the record knows gives `task` to the machine at
+    /// `ip`.
+    pub(crate) fn has_place(&self, task: Task, ip: &str) -> bool {
+        let described = self.reigns().described(task.journal);
+        let now = described.last().map(|(_, journal)| journal);
+        now.is_none_or(|now| shape::is_on(now, task.role, socket(ip)))
+    }
+
     /// The recorder of `task`.
     #[must_use]
     pub fn recorder(&self, task: Task, ctx: &SimContext) -> Recorder {
         // It exists, and knows whether the faults stopped.
         let _ = self.journal(task.journal, ctx);
-        Recorder::new(JournalRef(task.journal.0), task_id(task), ctx)
+        Recorder::new(JournalRef(task.journal.0), task_id(task.role), ctx)
     }
 
     /// The machine of `ctx` starts. When its disk was wiped since its last
@@ -904,10 +998,7 @@ impl Record {
 
     /// The address of the machine `id`, also of one that lost its disk.
     pub(crate) fn home_of(&self, id: MachineId) -> Option<String> {
-        let inner = self.lock();
-        let mut machines = inner.machines.iter();
-        let home = machines.find(|(_, one)| one.id == Some(id) || one.gone.contains(&id));
-        home.map(|(ip, _)| ip.clone())
+        self.lock().home_of(id).map(str::to_owned)
     }
 
     /// The controller on the machine at `ip` ended a round of the health check
@@ -1060,34 +1151,34 @@ impl Record {
             self.count("machine lost its disk");
         }
         for task in stores {
-            self.lose_with_disk(task, ctx);
+            self.lose_with_disk(task, ctx.my_ip(), ctx);
         }
     }
 
-    /// Whether the disk that a machine has now holds a store of `task`.
+    /// Whether the disk that the machine at `ip` has now holds a store of `task`.
     #[must_use]
-    pub fn has_store(&self, task: Task) -> bool {
+    pub fn has_store(&self, task: Task, ip: &str) -> bool {
         let inner = self.lock();
-        let mut machines = inner.machines.values();
-        machines.any(|one| one.stores.contains(&task))
+        let machine = inner.machines.get(ip);
+        machine.is_some_and(|one| one.stores.contains(&task))
     }
 
-    /// The store of `task` is lost with the whole disk of its machine.
-    pub fn lose_with_disk(&self, task: Task, ctx: &SimContext) {
+    /// The store of `task` is lost with the whole disk of the machine at `ip`.
+    pub fn lose_with_disk(&self, task: Task, ip: &str, ctx: &SimContext) {
         self.lock().disks.insert(task);
-        self.lose(task, ctx);
+        self.lose(task, ip, ctx);
     }
 
-    /// The store of `task` is lost.
+    /// The store of `task` on the machine at `ip` is lost.
     ///
     /// # Panics
     ///
     /// When `task` keeps nothing on disk.
-    pub fn lose(&self, task: Task, ctx: &SimContext) {
-        if !self.takes(task) {
+    pub fn lose(&self, task: Task, ip: &str, ctx: &SimContext) {
+        if !self.takes(task, ip) {
             return;
         }
-        self.note(ctx, format_args!("lost {}", task.name()));
+        self.note(ctx, format_args!("{ip} lost {}", task.name()));
         let recorder = self.recorder(task, ctx);
         match task.role {
             Role::Node(_) => recorder.wiped(),
@@ -1098,17 +1189,62 @@ impl Record {
         }
     }
 
-    /// The store of `task` is lost now. `false` when it was lost before.
-    fn takes(&self, task: Task) -> bool {
+    /// The store of `task` on the machine at `ip` is lost now. `false` when it was lost
+    /// before.
+    fn takes(&self, task: Task, ip: &str) -> bool {
         let mut inner = self.lock();
-        if !inner.lost.insert(task) {
-            return false;
+        if matches!(task.role, Role::Replica(_)) {
+            inner.replicas.entry(task).or_default().lose(ip)
+        } else {
+            inner.lost.insert(task)
         }
-        // Nobody counts on a replica that never reported.
-        if inner.reported.contains_key(&task) {
-            inner.behind.insert(task);
+    }
+
+    /// The machine of `ctx` deletes its store of the replica `task`, because another
+    /// machine has the place.
+    pub(crate) fn leaves_store(&self, task: Task, ctx: &SimContext) {
+        self.note(ctx, format_args!("deletes the store of {}", task.name()));
+        self.deletes(task, ctx.my_ip());
+    }
+
+    /// The replica `task` on the machine at `ip` says to the former one that it holds
+    /// every slot below `holds`. The rule: its store holds them.
+    pub(crate) fn says_it_holds(&self, task: Task, ip: &str, holds: Slot) {
+        let mut inner = self.lock();
+        let copies = inner.replicas.entry(task).or_default();
+        if holds > copies.holds.get(ip).copied().unwrap_or_default() {
+            let why = format!(
+                "former store: {} on {ip} says that it holds more than its store does",
+                task.name()
+            );
+            inner.reds.push(why);
         }
-        true
+    }
+
+    /// The former replica `task` on the machine at `ip` heard that the new one holds
+    /// every slot below `holds`.
+    pub(crate) fn hears_it_holds(&self, task: Task, ip: &str, holds: Slot) {
+        let mut inner = self.lock();
+        let copies = inner.replicas.entry(task).or_default();
+        let heard = copies.heard.entry(ip.to_owned()).or_default();
+        *heard = holds.max(*heard);
+    }
+
+    /// The rule: a store stays until its machine hears that another one holds as much.
+    fn deletes(&self, task: Task, ip: &str) {
+        let mut inner = self.lock();
+        if let Some(machine) = inner.machines.get_mut(ip) {
+            machine.stores.remove(&task);
+        }
+        let copies = inner.replicas.entry(task).or_default();
+        if copies.leave(ip) {
+            let why = format!(
+                "former store: {ip} deletes the store of {}, and heard of no other one that holds as much",
+                task.name()
+            );
+            inner.reds.push(why);
+        }
+        *inner.counts.entry(FORMER_STORE).or_default() += 1;
     }
 
     /// The machine of `ctx` runs `task` now, until the caller drops the [`Run`].
@@ -1229,8 +1365,8 @@ impl Record {
         shape::stopped(cell, now).collect()
     }
 
-    /// Each task of `cell` that keeps nothing on disk and has its place on a machine
-    /// that cannot run: the cell must give it to another one. A controller that a
+    /// Each task of `cell` that keeps nothing on disk, or is a replica, and has its
+    /// place on a machine that cannot run: the cell must give it to another one. A controller that a
     /// machine lost with its disk has another one in its place.
     #[must_use]
     pub fn homeless(&self, cell: &Cell) -> Vec<Task> {
@@ -1241,14 +1377,14 @@ impl Record {
         };
         let all = cell.bookings().flat_map(|booking| {
             let tasks = booking.tasks();
-            let tasks = tasks.filter(|(role, on)| shape::diskless(*role) && is_away(*on));
+            let tasks = tasks.filter(|(role, on)| shape::moves(*role) && is_away(*on));
             tasks.map(|(role, _)| task(booking, role))
         });
         all.collect()
     }
 
-    /// Each task that keeps nothing on disk, that a machine runs, and that `cell`
-    /// gives to another address.
+    /// Each task that keeps nothing on disk, or is a replica, that a machine runs, and
+    /// that `cell` gives to another address.
     #[must_use]
     pub fn left_over(&self, cell: &Cell) -> Vec<Task> {
         let booked: BTreeSet<(Task, SocketAddr)> = (cell.bookings())
@@ -1264,7 +1400,7 @@ impl Record {
             .filter(|(ip, _)| inner.up.contains(*ip));
         let runs = up.flat_map(|(ip, one)| one.running.keys().map(|task| (*task, socket(ip))));
         let left = runs
-            .filter(|(task, _)| shape::diskless(task.role))
+            .filter(|(task, _)| shape::moves(task.role))
             .filter(|one| !booked.contains(one));
         left.map(|(task, _)| task).collect()
     }
@@ -1296,7 +1432,7 @@ impl Record {
         })
     }
 
-    /// The names of the tasks whose store is lost.
+    /// The names of the nodes and the matchmakers whose store is lost.
     #[must_use]
     pub fn lost_tasks(&self) -> BTreeSet<String> {
         self.lock().lost.iter().map(Task::name).collect()
@@ -1323,10 +1459,16 @@ impl Record {
     pub fn keeps_replicas_without(&self, booking: &Booking, gone: &BTreeSet<MachineId>) -> bool {
         let all = booking.shape.index_seats();
         let all = all.filter(|seat| seat.role == IndexRole::Replica).count();
+        self.replicas_without(booking, gone) > all / 2
+    }
+
+    /// How many replicas of the journal of `booking` keep their stores on machines that
+    /// are not in `gone`.
+    pub(crate) fn replicas_without(&self, booking: &Booking, gone: &BTreeSet<MachineId>) -> usize {
         let left = shape::now(booking).filter(|(role, on)| {
             matches!(role, Role::Replica(_)) && self.stays(booking, *role, *on, gone)
         });
-        left.count() > all / 2
+        left.count()
     }
 
     /// The tasks of `booking` whose store is on `on` and can be lost: the
@@ -1368,8 +1510,9 @@ impl Record {
     }
 
     /// Whether the task `role` of `booking` on the machine `on` keeps its store
-    /// and is not on a machine of `gone`. A replica that lost its store keeps one
-    /// again once it holds what it reported, as `paros_journal::shard` counts it.
+    /// and is not on a machine of `gone`. The store of a replica is the one that holds
+    /// all that it reported, as `paros_journal::shard` counts it: after a move, it is
+    /// on the machine before `on` until the new one caught up.
     fn stays(
         &self,
         booking: &Booking,
@@ -1379,43 +1522,59 @@ impl Record {
     ) -> bool {
         let task = task(booking, role);
         let inner = self.lock();
-        !gone.contains(&on) && !inner.lost.contains(&task) && !inner.behind.contains(&task)
+        if !matches!(role, Role::Replica(_)) {
+            return !gone.contains(&on) && !inner.lost.contains(&task);
+        }
+        let copies = inner.replicas.get(&task);
+        let gone: BTreeSet<_> = gone.iter().filter_map(|id| inner.home_of(*id)).collect();
+        let stays =
+            |at: Option<&str>| !inner.is_lost(&task, at) && at.is_none_or(|ip| !gone.contains(ip));
+        match copies {
+            Some(copies) if copies.behind => false,
+            Some(copies) if !copies.whole.is_empty() => {
+                copies.whole.iter().any(|ip| stays(Some(ip)))
+            }
+            _ => stays(inner.home_of(on)),
+        }
     }
 
-    /// The store of the replica `task` holds a report of every slot below
+    /// The store of the replica `task` on the machine at `ip` holds every slot below
     /// `watermark`.
-    pub(crate) fn reports(&self, task: Task, watermark: Slot) {
+    pub(crate) fn reports(&self, task: Task, watermark: Slot, ip: &str) {
         let mut inner = self.lock();
-        let highest = inner.reported.entry(task).or_insert(watermark);
-        let whole = watermark >= *highest;
-        *highest = watermark.max(*highest);
-        if whole && inner.behind.remove(&task) {
+        if (inner.replicas.entry(task).or_default()).report(ip, watermark) {
             let count = "lost replica holds again what it reported";
             *inner.counts.entry(count).or_default() += 1;
         }
     }
 
-    /// Each replica of `cell` that lost its store, is booked on a machine that
-    /// has the id of the booking, and does not hold again what it reported. A
+    /// Each replica of `cell` that lost its store or moved, is booked on a machine that
+    /// has the id of the booking, and does not hold there what it reported. A
     /// machine that is held down holds nothing again before it is back, and one
     /// that is gone for good never does.
     pub(crate) fn behind(&self, cell: &Cell) -> Vec<Task> {
         let inner = self.lock();
-        let runs = |on: MachineId| {
+        let at = |on: MachineId| {
             let mut machines = inner.machines.iter();
-            machines.any(|(ip, one)| one.id == Some(on) && inner.can_run(ip))
+            let home = machines.find(|(ip, one)| one.id == Some(on) && inner.can_run(ip));
+            home.map(|(ip, _)| ip)
         };
         let all = cell.bookings().flat_map(|booking| {
-            let tasks = booking.tasks().filter(|(_, on)| runs(*on));
-            tasks.map(|(role, _)| task(booking, role))
+            let tasks = booking.tasks();
+            tasks.filter_map(|(role, on)| Some((task(booking, role), at(on)?)))
         });
-        all.filter(|task| inner.behind.contains(task)).collect()
+        let is_behind = |(task, ip): &(Task, &String)| {
+            let copies = inner.replicas.get(task);
+            copies.is_some_and(|copies| !copies.is_whole(ip))
+        };
+        all.filter(is_behind).map(|(task, _)| task).collect()
     }
 
-    /// Whether the store of the task `role` of `booking` is lost.
+    /// Whether the store of the task `role` of `booking`, on the machine `on`, is lost.
     #[must_use]
-    pub fn is_lost(&self, booking: &Booking, role: Role) -> bool {
-        self.lock().lost.contains(&task(booking, role))
+    pub fn is_lost(&self, booking: &Booking, role: Role, on: MachineId) -> bool {
+        let inner = self.lock();
+        inner.is_lost(&task(booking, role), inner.home_of(on))
     }
 
     /// The store of `task` is on the disk of the machine of `ctx`, and the
@@ -1429,25 +1588,37 @@ impl Record {
         let mut inner = self.lock();
         let machine = inner.machines.entry(ip.to_owned()).or_default();
         machine.stores.insert(task);
+        if let Some(copies) = inner.replicas.get_mut(&task) {
+            copies.heard.remove(ip);
+        }
         if empty && matches!(task.role, Role::Replica(_)) {
-            if inner.lost.remove(&task) {
+            let copies = inner.replicas.entry(task).or_default();
+            copies.left.remove(ip);
+            let is_known = copies.reported.is_none() || !copies.is_whole(ip);
+            if copies.lost.remove(ip) {
                 *inner.counts.entry("lost replica starts empty").or_default() += 1;
-            } else if inner.reported.contains_key(&task) && !inner.behind.contains(&task) {
+            } else if !is_known {
                 let why = format!("format: the store of {} is new again", task.name());
                 inner.reds.push(why);
             }
         }
-        if inner.lost.contains(&task) {
+        if inner.is_lost(&task, Some(ip)) {
             let why = format!("lost task: {} runs again after it was lost", task.name());
             inner.reds.push(why);
         }
     }
 
     /// The machine of `ctx` finds no store of `task`, which its manifest
-    /// calls formatted. Only a store that is lost can be gone.
-    pub fn finds_no_store(&self, task: Task) {
+    /// calls formatted. Only a store that is lost can be gone, or the one of a replica
+    /// that moved, when the machine stopped between the delete and its manifest.
+    pub fn finds_no_store(&self, task: Task, ctx: &SimContext) {
+        let ip = ctx.my_ip();
         let mut inner = self.lock();
-        if inner.lost.contains(&task) {
+        let left = inner.replicas.get(&task);
+        if left.is_some_and(|copies| copies.left.contains(ip)) {
+            let what = "machine deleted a former store again";
+            *inner.counts.entry(what).or_default() += 1;
+        } else if inner.is_lost(&task, Some(ip)) {
             let what = match task.role {
                 Role::Node(_) => "lost node found no store",
                 Role::Replica(_) => "lost replica found no store",
@@ -1526,18 +1697,18 @@ mod tests {
     #[test]
     fn a_lost_replica_is_a_copy_again_once_it_holds_what_it_reported() {
         let record = Record::default();
-        let behind = || record.lock().behind.contains(&REPLICA);
+        let behind = || record.lock().replicas[&REPLICA].behind;
         record.runs_at(REPLICA, true, "m");
-        record.reports(REPLICA, Slot(5));
-        assert!(record.takes(REPLICA));
-        assert!(!record.takes(REPLICA));
+        record.reports(REPLICA, Slot(5), "m");
+        assert!(record.takes(REPLICA, "m"));
+        assert!(!record.takes(REPLICA, "m"));
         assert!(behind());
         record.runs_at(REPLICA, true, "m");
-        record.reports(REPLICA, Slot(4));
+        record.reports(REPLICA, Slot(4), "m");
         assert!(behind());
         // It starts again before it holds a slot.
         record.runs_at(REPLICA, true, "m");
-        record.reports(REPLICA, Slot(5));
+        record.reports(REPLICA, Slot(5), "m");
         assert!(!behind());
         assert_eq!(reds_of(&record), Vec::<String>::new());
     }
@@ -1546,10 +1717,79 @@ mod tests {
     fn a_replica_that_a_machine_empties_with_no_fault_is_red() {
         let record = Record::default();
         record.runs_at(REPLICA, true, "m");
-        record.reports(REPLICA, Slot(5));
+        record.reports(REPLICA, Slot(5), "m");
         record.runs_at(REPLICA, true, "m");
         assert_eq!(reds_of(&record).len(), 1, "{:?}", reds_of(&record));
         assert!(reds_of(&record)[0].contains("is new again"));
+    }
+
+    /// The replica moves from the machine `m` to the machine `n`.
+    #[test]
+    fn a_store_that_goes_before_the_new_one_holds_as_much_is_red() {
+        let moved = |holds: u64| {
+            let record = Record::default();
+            record.runs_at(REPLICA, true, "m");
+            record.reports(REPLICA, Slot(5), "m");
+            record.runs_at(REPLICA, true, "n");
+            record.reports(REPLICA, Slot(holds), "n");
+            record.hears_it_holds(REPLICA, "m", Slot(holds));
+            record.deletes(REPLICA, "m");
+            // The place comes back: the store there is new.
+            record.runs_at(REPLICA, true, "m");
+            reds_of(&record)
+        };
+        assert_eq!(moved(5), Vec::<String>::new());
+        assert!(moved(4)[0].starts_with("former store: m deletes"));
+    }
+
+    /// The machine `m` did not read yet that `n` has the place, and reports again.
+    #[test]
+    fn a_store_can_go_when_two_hold_as_much() {
+        let record = Record::default();
+        record.runs_at(REPLICA, true, "m");
+        record.runs_at(REPLICA, true, "n");
+        for ip in ["m", "n", "m"] {
+            record.reports(REPLICA, Slot(5), ip);
+        }
+        record.hears_it_holds(REPLICA, "m", Slot(5));
+        record.deletes(REPLICA, "m");
+        assert_eq!(reds_of(&record), Vec::<String>::new());
+        assert!(record.takes(REPLICA, "n"));
+        assert!(record.lock().replicas[&REPLICA].behind);
+    }
+
+    /// The new store holds more, and is lost before the old one goes. The old one can
+    /// go when it heard of the new one before, since it started.
+    #[test]
+    fn a_store_that_goes_with_no_word_of_the_new_one_is_red() {
+        let goes = |hears: bool, starts_again: bool| {
+            let record = Record::default();
+            record.runs_at(REPLICA, true, "m");
+            record.reports(REPLICA, Slot(5), "m");
+            record.reports(REPLICA, Slot(6), "n");
+            if hears {
+                record.hears_it_holds(REPLICA, "m", Slot(6));
+            }
+            if starts_again {
+                record.runs_at(REPLICA, false, "m");
+            }
+            assert!(record.takes(REPLICA, "n"));
+            record.deletes(REPLICA, "m");
+            reds_of(&record).len()
+        };
+        assert_eq!(goes(true, false), 0);
+        assert_eq!(goes(false, false), 1);
+        assert_eq!(goes(true, true), 1);
+    }
+
+    #[test]
+    fn a_replica_that_says_more_than_it_holds_is_red() {
+        let record = Record::default();
+        record.reports(REPLICA, Slot(5), "n");
+        record.says_it_holds(REPLICA, "n", Slot(5));
+        assert_eq!(reds_of(&record), Vec::<String>::new());
+        record.says_it_holds(REPLICA, "n", Slot(6));
+        assert_eq!(reds_of(&record).len(), 1);
     }
 
     #[test]
@@ -1605,7 +1845,7 @@ mod tests {
         let ip = format!("10.0.1.{}", on.0);
         let mut inner = record.lock();
         inner.machines.entry(ip.clone()).or_default().id = Some(on);
-        inner.behind.insert(replica);
+        inner.replicas.entry(replica).or_default().behind = true;
         drop(inner);
         let behind = || record.behind(&cell).contains(&replica);
         assert!(behind(), "it holds nothing again");

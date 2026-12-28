@@ -23,7 +23,7 @@ use paros_client::{
     Patience, Seq, TenantName, UniverseId, Who,
 };
 use paros_control::cell::health::TaskHealth;
-use paros_control::cell::{Decided, Report, Task};
+use paros_control::cell::{Decided, IndexRole, Report, Task};
 use paros_journal::config::Role;
 use paros_journal::handle::{CallError, Page};
 use paros_protocol::{Health, HealthReply, MachinesRequest};
@@ -301,7 +301,7 @@ pub(crate) async fn gather_about<P: RpcProviders>(
 /// The last step: what answers at the addresses that only the cell knows, and at the
 /// `slow` ones, which have a second chance. In `facts` it fills in the machines that
 /// the controller does not hear, and with `of_one` what the controllers of its
-/// journals decided. `asked` is what answered before.
+/// journals decided and what its replicas hold. `asked` is what answered before.
 async fn ask_the_rest<P: RpcProviders>(
     last: &Until<P>,
     wait: Duration,
@@ -326,12 +326,15 @@ async fn ask_the_rest<P: RpcProviders>(
         let at = facts.machines.as_ref()?.get(id)?.socket;
         can_answer(id, &at).then_some((*id, at))
     });
-    // The controllers of a journal say themselves what they decided: the journal that
+    // The tasks of a journal say themselves what they decided or hold: the journal that
     // waits can be one that the controller of the cell needs.
     let mut deciding = BTreeMap::new();
     if of_one {
         let journals = facts.named().into_iter();
-        deciding.extend(journals.flat_map(|(_, fact)| controllers_of(fact)));
+        for (_, fact) in journals {
+            deciding.extend(controllers_of(fact));
+            deciding.extend(replicas_of(fact).map(|(_, id, at)| (id, at)));
+        }
         deciding.retain(|id, at| can_answer(id, at));
     }
     let (more, heard, reports) = join3(
@@ -345,6 +348,7 @@ async fn ask_the_rest<P: RpcProviders>(
     let journals = tenants.flatten().flat_map(BTreeMap::values_mut);
     for fact in journals.chain([&mut facts.control, &mut facts.election]) {
         fact.decided = decided_in(fact, &reports);
+        fact.copied = copied_in(fact, &reports);
     }
     more
 }
@@ -449,6 +453,33 @@ fn controllers_of(fact: &JournalFact) -> impl Iterator<Item = (MachineId, Socket
         let on = description.booking().controllers.values();
         on.map(|on| (*on, description.machines()[on]))
     })
+}
+
+/// Each replica of the journal of `fact`: its task, its machine, and where that is.
+fn replicas_of(fact: &JournalFact) -> impl Iterator<Item = (Task, MachineId, SocketAddr)> + '_ {
+    let descriptions = fact.description.iter();
+    descriptions.flat_map(|description| {
+        let booking = description.booking();
+        let holders = booking.holders();
+        let replicas = holders.filter(|(seat, ..)| seat.role == IndexRole::Replica);
+        replicas.map(|(seat, on, _)| {
+            let task = Task {
+                tenant: booking.tenant,
+                journal: booking.journal,
+                role: seat.task(),
+            };
+            (task, on, description.machines()[&on])
+        })
+    })
+}
+
+/// What the replicas of the journal of `fact` hold, by the `reports` of their machines.
+fn copied_in(fact: &JournalFact, reports: &BTreeMap<MachineId, Report>) -> BTreeMap<u32, u64> {
+    let holds = |(index, (task, on, _)): (u32, (Task, MachineId, SocketAddr))| {
+        let slot = reports.get(&on)?.holds.get(&task.name())?;
+        Some((index, slot.0))
+    };
+    (0..).zip(replicas_of(fact)).filter_map(holds).collect()
 }
 
 /// What the controllers of the journal of `fact` decided, by the `reports` of their

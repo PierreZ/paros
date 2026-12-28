@@ -71,7 +71,7 @@ pub async fn run_proxy_leader<N: Network>(
             book.learn(config);
         }
         if matches!(message, Message::Heartbeat { .. }) {
-            proxy.hear_links(|node| network.moving(book.get(node)?));
+            proxy.hear_links(|node| network.moving(&book.get(node)?));
         }
         proxy.step(message);
         let ready = proxy.ready();
@@ -88,7 +88,7 @@ pub async fn run_proxy_leader<N: Network>(
             // The learners are the nodes of the pool and the replicas of
             // the tier, which no pool names.
             let replicas: Vec<NodeId> = if audience == Audience::Learners {
-                book.replicas().map(|(replica, _)| replica).collect()
+                book.replicas().collect()
             } else {
                 Vec::new()
             };
@@ -103,7 +103,7 @@ pub async fn run_proxy_leader<N: Network>(
                         at: me.clone(),
                         message: message.clone(),
                     };
-                    let _ = network.send(address, packet).await;
+                    let _ = network.send(&address, packet).await;
                 }
             }
         }
@@ -344,7 +344,7 @@ mod tests {
             generation: 2,
             address: Address::from("proxy-new"),
         };
-        assert!(config.move_helper(Role::ProxyLeader(1), place.clone()));
+        assert!(config.move_task(Role::ProxyLeader(1), place.clone()));
         let accept = Message::Accept {
             reply_to: Party::Proxy(ProxyId(1)),
             leader: NodeId(1),

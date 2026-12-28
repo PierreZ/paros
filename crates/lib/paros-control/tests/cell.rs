@@ -263,6 +263,7 @@ fn a_journal_healed_when_its_move_ended_and_its_quorums_run() {
         let report = |machine: &MachineId| Report {
             machine: *machine,
             position: None,
+            holds: BTreeMap::new(),
             tasks: control
                 .tasks()
                 .filter(|(_, on)| on == machine)

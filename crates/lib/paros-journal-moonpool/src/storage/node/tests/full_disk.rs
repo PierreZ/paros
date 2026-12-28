@@ -14,7 +14,7 @@ use paros_consensus::journal::state::JournalState;
 use paros_journal::ports::{Scrubbed, Storage};
 
 use super::super::{NodeMeta, SEALED};
-use super::{ID, NodeStore, accept, ballot, ballot_id, config, run, write};
+use super::{ID, NodeStore, SharedDisk, accept, ballot, ballot_id, config, run, write};
 
 const DIR: &str = "node";
 const IP: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
@@ -82,7 +82,7 @@ fn a_header_that_a_full_disk_refuses_keeps_the_store_from_whole() {
             NodeStore::format(disk.clone(), DIR, ID, small(), config())
                 .await
                 .expect("format");
-            let mut store = NodeStore::new(disk.clone(), DIR, ID, small());
+            let mut store = NodeStore::new(disk.clone(), DIR, ID, small(), &SharedDisk::default());
             store.load().await.expect("load").expect("a mark");
             let vote = accept(0, ballot(1, 1), write(0, b"vote"));
             store.persist(&[vote]).await.expect("persist");
@@ -92,7 +92,7 @@ fn a_header_that_a_full_disk_refuses_keeps_the_store_from_whole() {
         on(&mut sim, made).await;
         fill(&sim);
 
-        let mut store = NodeStore::new(disk, DIR, ID, small());
+        let mut store = NodeStore::new(disk, DIR, ID, small(), &SharedDisk::default());
         let image = on(&mut sim, store.load()).await;
         image.expect("load on the full disk").expect("a mark");
         for pass in 0..3 {
@@ -154,7 +154,7 @@ fn restated_on_a_full_disk(scrubs: bool) {
         assert_eq!(on(&mut sim, floor_on(&disk)).await, Slot(0));
         fill(&sim);
 
-        let mut store = NodeStore::new(disk.clone(), DIR, ID, small());
+        let mut store = NodeStore::new(disk.clone(), DIR, ID, small(), &SharedDisk::default());
         let image = on(&mut sim, store.load()).await;
         image.expect("load on the full disk").expect("a mark");
         if scrubs {
@@ -194,7 +194,7 @@ fn merges_on_a_full_disk(room: u64) -> bool {
             NodeStore::format(disk.clone(), DIR, ID, small(), config())
                 .await
                 .expect("format");
-            let mut store = NodeStore::new(disk.clone(), DIR, ID, small());
+            let mut store = NodeStore::new(disk.clone(), DIR, ID, small(), &SharedDisk::default());
             store.load().await.expect("load").expect("a mark");
             for round in 1..=10 {
                 store.persist(&[vote(round)]).await.expect("persist");
@@ -219,7 +219,7 @@ fn merges_on_a_full_disk(room: u64) -> bool {
             assert!(error.to_string().contains("did not commit"), "{error}");
         }
 
-        let mut store = NodeStore::new(disk.clone(), DIR, ID, small());
+        let mut store = NodeStore::new(disk.clone(), DIR, ID, small(), &SharedDisk::default());
         let image = on(&mut sim, store.load()).await;
         image.expect("load on the full disk").expect("a mark");
         fill(&sim);

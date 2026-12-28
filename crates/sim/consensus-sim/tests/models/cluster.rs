@@ -116,5 +116,5 @@ fn each_argument_of_a_step_is_judged() {
         (Flavor::seated_again_moved(), 10),
         (Flavor::handover(), 10),
     ];
-    LOG.judges_each_argument(&flavors, 53);
+    LOG.judges_each_argument(&flavors, 54);
 }

@@ -33,7 +33,7 @@ use paros_journal::task::{run_matchmaker, run_node};
 use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
     Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, RpcNetwork,
-    address, rpc_config,
+    SharedDisk, address, rpc_config,
 };
 
 /// The id of the journal.
@@ -152,7 +152,13 @@ async fn machine(
         store.clone(),
     )
     .await?;
-    let node_disk = NodeStore::new(provider.clone(), &node_dir, node_id, store.clone());
+    let node_disk = NodeStore::new(
+        provider.clone(),
+        &node_dir,
+        node_id,
+        store.clone(),
+        &SharedDisk::default(),
+    );
     let matchmaker_disk = MatchmakerStore::new(provider, &matchmaker_dir, matchmaker_id, store);
     // The two tasks hold large state: they live on the heap.
     let tasks = Box::pin(future::join(

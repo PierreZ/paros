@@ -13,7 +13,7 @@ use paros_journal::ports::{LearnedStorage, Records, Scrub, Scrubbed, Storage};
 
 use super::recent::Recent;
 use super::{NodeImage, NodeRecord, NodeStore, PART_BYTES, ballot_id, id_ballot, learned_key};
-use crate::storage::{MERGE_BUDGET, SCRUB_BUDGET, SCRUB_EVERY, StoreKind, journal_id};
+use crate::storage::{MERGE_BUDGET, SCRUB_BUDGET, SCRUB_EVERY, SharedDisk, StoreKind, journal_id};
 
 mod full_disk;
 mod sealed;
@@ -93,7 +93,7 @@ async fn formatted(dir: &Dir, journal: JournalConfig) -> NodeStore<TokioStorageP
     NodeStore::format(provider.clone(), dir.path(), ID, journal.clone(), config())
         .await
         .expect("format");
-    NodeStore::new(provider, dir.path(), ID, journal)
+    NodeStore::new(provider, dir.path(), ID, journal, &SharedDisk::default())
 }
 
 /// Every read of the core port, compared with the reference store.
@@ -166,7 +166,13 @@ fn a_store_with_no_journal_loads_as_no_mark() {
     let dir = Dir::new("node-blank");
     run(async {
         let provider = TokioStorageProvider::new();
-        let mut store = NodeStore::new(provider, dir.path(), ID, JournalConfig::small());
+        let mut store = NodeStore::new(
+            provider,
+            dir.path(),
+            ID,
+            JournalConfig::small(),
+            &SharedDisk::default(),
+        );
         assert_eq!(store.load().await.expect("load"), None);
     });
 }
@@ -298,6 +304,7 @@ fn a_damaged_record_reads_as_faulty_until_a_write_repairs_it() {
             dir.path(),
             ID,
             JournalConfig::small(),
+            &SharedDisk::default(),
         );
         let image = store.load().await.expect("load").expect("a mark");
         assert_eq!(image.faulty_entries(), vec![(Slot(0), ballot(1, 2))]);
@@ -334,6 +341,7 @@ fn a_damaged_learned_record_reads_as_faulty_until_a_learn_repairs_it() {
             dir.path(),
             ID,
             JournalConfig::small(),
+            &SharedDisk::default(),
         );
         let image = store.load().await.expect("load").expect("a mark");
         assert_eq!(image.learned_faulty(), vec![Slot(0)]);
@@ -404,7 +412,7 @@ fn a_load_leaves_old_records_on_the_disk() {
         )
         .await
         .expect("format");
-        let mut store = NodeStore::new(provider, dir.path(), ID, files);
+        let mut store = NodeStore::new(provider, dir.path(), ID, files, &SharedDisk::default());
         let mut reference = MemStorage::new(node);
         store.load().await.expect("load");
         let slots: Vec<u64> = (0..SLOTS).collect();
@@ -580,6 +588,7 @@ fn a_double_fault_of_the_last_batch_refuses_as_damage() {
             dir.path(),
             ID,
             JournalConfig::small(),
+            &SharedDisk::default(),
         );
         let refused = store.load().await.expect_err("a double fault refuses");
         assert!(crate::storage::is_damage(&refused), "{refused}");
@@ -689,7 +698,13 @@ fn a_vote_whose_promise_was_lost_raises_the_promise() {
         batch.put(0, 4, ballot_id(ballot(4, 2)), payload);
         journal.commit(batch).await.expect("commit");
         drop(journal);
-        let mut store = NodeStore::new(provider, dir.path(), ID, JournalConfig::small());
+        let mut store = NodeStore::new(
+            provider,
+            dir.path(),
+            ID,
+            JournalConfig::small(),
+            &SharedDisk::default(),
+        );
         let image = store.load().await.expect("load").expect("a mark");
         let (hard, _) = image.initial_state();
         assert_eq!(hard.max_promised_ballot, ballot(4, 2));
@@ -727,7 +742,13 @@ fn a_vote_whose_testimony_was_lost_raises_the_testimony() {
             batch.put(slot, 4, ballot_id(vote), payload);
             journal.commit(batch).await.expect("commit");
             drop(journal);
-            let mut store = NodeStore::new(provider.clone(), dir.path(), ID, small());
+            let mut store = NodeStore::new(
+                provider.clone(),
+                dir.path(),
+                ID,
+                small(),
+                &SharedDisk::default(),
+            );
             let image = store.load().await.expect("load").expect("a mark");
             assert_eq!(image.phase2_opened(), won, "after the vote at slot {slot}");
             let (hard, _) = image.initial_state();
@@ -1006,13 +1027,15 @@ fn a_scrub_reports_a_pass_over_the_whole_store() {
         let read_all = Scrub {
             read: true,
             found: Scrubbed::Pass,
+            stores: 1,
         };
         for _ in 1..SCRUB_EVERY {
             assert_eq!(
                 store.scrub(false).await.expect("a beat"),
                 Scrub {
                     read: false,
-                    found: Scrubbed::Part
+                    found: Scrubbed::Part,
+                    stores: 1,
                 },
                 "no scrub before its beat"
             );
@@ -1027,6 +1050,18 @@ fn a_scrub_reports_a_pass_over_the_whole_store() {
             store.scrub(true).await.expect("a beat"),
             read_all,
             "a spare scrubs at once"
+        );
+        // It says how many stores its disk has, for the rest that follows.
+        let disk = SharedDisk::default();
+        store.disk = disk.place();
+        let _other = disk.place();
+        let scrub = store.scrub(true).await.expect("a beat");
+        assert_eq!(
+            scrub,
+            Scrub {
+                stores: 2,
+                ..read_all
+            }
         );
     });
 }
@@ -1061,6 +1096,7 @@ fn a_scrub_does_not_report_again_the_damage_that_the_load_handed_over() {
             dir.path(),
             ID,
             JournalConfig::small(),
+            &SharedDisk::default(),
         );
         let image = store.load().await.expect("load").expect("a mark");
         assert_eq!(image.faulty_entries(), vec![(Slot(0), ballot(1, 2))]);
@@ -1131,6 +1167,7 @@ fn a_store_with_known_damage_is_not_whole_before_its_repair() {
             dir.path(),
             ID,
             JournalConfig::small(),
+            &SharedDisk::default(),
         );
         let image = store.load().await.expect("load").expect("a mark");
         assert_eq!(image.faulty_entries(), vec![(Slot(2), ballot(1, 2))]);
@@ -1176,6 +1213,7 @@ fn a_store_that_waits_for_a_write_scrubs_at_the_pace_of_a_member() {
             dir.path(),
             ID,
             JournalConfig::small(),
+            &SharedDisk::default(),
         );
         store.load().await.expect("load").expect("a mark");
         assert_eq!(
@@ -1240,6 +1278,7 @@ fn a_store_with_damage_for_a_merge_is_not_whole_before_the_merge() {
             dir.path(),
             ID,
             JournalConfig::default(),
+            &SharedDisk::default(),
         );
         let image = store.load().await.expect("load").expect("a mark");
         assert!(image.faulty_entries().is_empty(), "each entry is whole");
@@ -1289,6 +1328,7 @@ fn a_pass_with_a_repair_in_the_middle_does_not_count() {
             dir.path(),
             ID,
             JournalConfig::default(),
+            &SharedDisk::default(),
         );
         let image = store.load().await.expect("load").expect("a mark");
         assert_eq!(image.faulty_entries().len(), 1);
@@ -1336,6 +1376,7 @@ fn learned_keys_below_a_durable_floor_are_cleared_before_a_scrub() {
             dir.path(),
             ID,
             JournalConfig::small(),
+            &SharedDisk::default(),
         );
         let image = store.load().await.expect("load").expect("a mark");
         assert_eq!(image.learned_first(), Slot(1));
@@ -1403,7 +1444,13 @@ fn a_storage_io_past_its_limit_leaves_the_store_as_timed_out() {
             clock.clone(),
             std::time::Duration::from_secs(30),
         );
-        let mut store = NodeStore::new(bounded, dir.path(), ID, JournalConfig::small());
+        let mut store = NodeStore::new(
+            bounded,
+            dir.path(),
+            ID,
+            JournalConfig::small(),
+            &SharedDisk::default(),
+        );
         store.load().await.expect("an I/O on time answers");
         clock.set_late(true);
         let error = store

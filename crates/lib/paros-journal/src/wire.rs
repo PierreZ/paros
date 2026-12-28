@@ -50,7 +50,7 @@ use paros_consensus::matchmaker::{FromMatchmaker, ToMatchmaker};
 use paros_consensus::membership::{
     AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, ProxyId,
 };
-use paros_consensus::{Ballot, Message, NodeId, Value};
+use paros_consensus::{Ballot, Message, NodeId, Slot, Value};
 
 use crate::config::{Address, Place, Role};
 
@@ -185,6 +185,27 @@ pub enum Packet {
         /// not know it decodes the message all the same.
         at: Place,
     },
+    /// The replica at a former place of an index of the tier tells the one that
+    /// has the place now what its store holds (#2286 (replace dead roles)). The
+    /// new one answers with [`Packet::ReplicaHolds`], and when it misses a slot
+    /// it pulls from the sender (`ReplicaNode::hear_former`).
+    FormerHolds {
+        /// Where the sender runs.
+        reply_to: Address,
+        /// The generation of the place that the packet goes to: a replica at
+        /// another place does not answer.
+        generation: u64,
+        /// The store of the sender holds the log below this slot.
+        holds: Slot,
+    },
+    /// The replica that has a place answers a [`Packet::FormerHolds`]: the
+    /// former store has no use once this one holds as much.
+    ReplicaHolds {
+        /// The generation of its place.
+        generation: u64,
+        /// Its store durably holds the log below this slot.
+        holds: Slot,
+    },
     /// A task tells a handle that it still works on these: it holds them, and
     /// the data that they wait for moves ([`paros_consensus::links`]). The
     /// handle does not see those links, and its calls end after a time with
@@ -259,6 +280,17 @@ pub enum Feedback {
         matchmaker: MatchmakerId,
         /// Its address.
         at: Address,
+    },
+    /// A replica that moved, and that hears no leader for
+    /// [`Tunables::announce_ticks`](crate::config::Tunables::announce_ticks)
+    /// ticks, tells each node where it is: the program of a node can be late to
+    /// learn of the move ([`JournalConfig::move_task`](crate::config::JournalConfig::move_task)),
+    /// and a leader there beats to the machine before. It answers no ask.
+    ReplicaAnnounce {
+        /// The index of the replica.
+        index: usize,
+        /// Its place.
+        place: Place,
     },
     /// The feedback of a proxy leader. It tells that the proxy leader is
     /// alive too, as [`Feedback::Alive`] does.

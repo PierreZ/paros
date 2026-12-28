@@ -1,5 +1,6 @@
-//! The helpers that another machine replaces: the batchers, the unbatchers
-//! and the proxy leaders of the journal (#2286 (replace dead roles)).
+//! The helpers and the replicas that another machine replaces: the batchers, the
+//! unbatchers, the proxy leaders and the replicas of the journal (#2286 (replace dead
+//! roles)).
 //!
 //! A helper keeps no data, so a cell replaces one whose machine is gone. The
 //! journal controller finds it silent; the cell books a new place under the
@@ -18,29 +19,38 @@
 //!   new task runs at a port of its own of the same process
 //!   ([`super::incarnation`]), as the later nodes of a machine do;
 //! - **the news** ([`Program`]): each program (a task with its runtime, or a
-//!   client) reads the bookings at drawn times, and tells its tasks with
-//!   `JournalConfig::move_helper`. No task restarts for it. An old task stops
+//!   client) reads the bookings at drawn times, one in four of them seldom while the faults run, and tells its tasks with
+//!   `JournalConfig::move_task`. No task restarts for it. An old task stops
 //!   when its own program reads the booking.
+//!
+//! A replica moves in the same way, when it is silent for the window of the seed, and
+//! no replica is lost for good here. Its new place is a store of its own on the same
+//! process. The old one runs until the new one holds as much.
 //!
 //! The judge of the places ([`crate::judge::places`]) reads each packet that a
 //! program sends to an old place. The judge of the quiet tail asks each helper
 //! to run, so a helper that nobody replaces is red there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use moonpool_sim::{RandomProvider, SimContext, StateHandle, TimeProvider, assert_sometimes};
+use moonpool_sim::{
+    RandomProvider, SimContext, StateHandle, TimeProvider, assert_sometimes, chaos_ended_at,
+};
 use paros_consensus::Message;
 use paros_consensus::membership::ProxyId;
-use paros_journal::config::{Address, JournalConfig, Place, Role};
+use paros_journal::config::{Address, JournalConfig, Place, Role, replica_node_id};
 use paros_journal::ports::Network;
 use paros_journal::task::Silent;
-use paros_journal::wire::Packet;
+use paros_journal::wire::{Feedback, Packet};
 
-use super::{BATCHER, INCARNATIONS, PROXY_LEADER, incarnation, stateless_index, task_address};
+use super::planted::Break;
+use super::{
+    BATCHER, INCARNATIONS, PROXY_LEADER, REPLICA, incarnation, stateless_index, task_address,
+};
 use crate::event::{Event, HelperRef, JournalRef, Registry, of_journal};
 use crate::topology::{Task, Topology};
 
@@ -50,6 +60,15 @@ const BOOKED: &str = "journal-sim helpers";
 /// The longest time between two reads of the bookings by one program, in
 /// milliseconds: a machine reads its control journal every half second.
 const NEWS_MS: u64 = 500;
+
+/// One program in this many runs on a machine that gets few answers from its control
+/// journal while the faults run. A leader there learns from the others where the tasks of
+/// its journal are, or beats to old places for as long.
+const LATE_ONE_IN: u64 = 4;
+
+/// Such a program reads the bookings at one in this many of its tries: about once in
+/// 5 seconds.
+const LATE_READS_ONE_IN: u64 = 20;
 
 /// How often a helper looks whether it must stop, and its machine whether it
 /// must start a new one, in milliseconds.
@@ -69,6 +88,9 @@ struct Ledger {
     ran: BTreeMap<Role, u64>,
     /// The generations that are lost for good.
     lost: BTreeMap<Role, u64>,
+    /// The generations of the replicas whose store is gone: the new one held as much,
+    /// or a fault took it.
+    left: BTreeSet<(Role, u64)>,
     /// How many programs ran.
     programs: u64,
 }
@@ -106,10 +128,7 @@ impl Booked {
         now: u64,
     ) {
         for (role, generation) in silent {
-            let Some(task) = helper_task(topology, *role) else {
-                // A replica: it holds data, and it keeps its machine.
-                continue;
-            };
+            let task = task_of(topology, *role).expect("a task of the topology");
             let booked = self.generation(*role);
             let mut ledger = self.lock();
             if *generation != booked || ledger.ran.get(role) != Some(&booked) {
@@ -119,14 +138,27 @@ impl Booked {
             let places = ledger.places.entry(*role).or_insert_with(first);
             places.push(place(task, booked + 1));
             drop(ledger);
-            let helper = helper_ref(*role).expect("a helper");
             let generation = booked + 1;
+            let helper = helper_ref(*role);
             registry.record(now, Event::HelperMoved { helper, generation });
+            if let Role::Replica(_) = role {
+                assert_sometimes!(true, "journal-sim: a replica gets a new place");
+            }
         }
     }
 
+    /// The store of the replica `role` at its place of `generation` is gone.
+    pub(super) fn leaves(&self, role: Role, generation: u64) {
+        self.lock().left.insert((role, generation));
+    }
+
+    /// Is the store of the replica `role` at its place of `generation` gone?
+    pub(super) fn has_left(&self, role: Role, generation: u64) -> bool {
+        self.lock().left.contains(&(role, generation))
+    }
+
     /// The task of `role` runs at its place of `generation`.
-    fn runs(&self, role: Role, generation: u64) {
+    pub(super) fn runs(&self, role: Role, generation: u64) {
         let mut ledger = self.lock();
         let ran = ledger.ran.entry(role).or_default();
         *ran = generation.max(*ran);
@@ -170,10 +202,13 @@ impl Booked {
     }
 }
 
-/// The task of the topology whose process runs helper `role`.
-fn helper_task(topology: &Topology, role: Role) -> Option<&Task> {
+/// The task of the topology whose process runs helper or replica `role`.
+fn task_of(topology: &Topology, role: Role) -> Option<&Task> {
     let mut tasks = topology.tasks.iter();
-    tasks.find(|task| helper_role(topology, task) == Some(role))
+    tasks.find(|task| match role {
+        Role::Replica(index) => task.role == REPLICA && stateless_index(topology, task) == index,
+        _ => helper_role(topology, task) == Some(role),
+    })
 }
 
 /// The helper that `task` runs, or `None` when it runs another role.
@@ -188,14 +223,33 @@ pub(super) fn helper_role(topology: &Topology, task: &Task) -> Option<Role> {
 }
 
 /// `role`, as the judges name it.
-fn helper_ref(role: Role) -> Option<HelperRef> {
-    let (Role::Batcher(index) | Role::Unbatcher(index) | Role::ProxyLeader(index)) = role else {
-        return None;
+fn helper_ref(role: Role) -> HelperRef {
+    let (Role::Batcher(index)
+    | Role::Unbatcher(index)
+    | Role::ProxyLeader(index)
+    | Role::Replica(index)) = role
+    else {
+        panic!("{role:?} keeps its place");
     };
-    Some(HelperRef {
+    HelperRef {
         role: role.name(),
         index,
-    })
+    }
+}
+
+/// Whether `packet` is the pull of the new replica at `role` from the former
+/// store of its place: it goes to the old place on purpose.
+fn pulls_from_former(role: Role, packet: &Packet) -> bool {
+    matches!(
+        (role, packet),
+        (
+            Role::Replica(index),
+            Packet::Peer {
+                from,
+                message: Message::CatchUpRequest { .. },
+            },
+        ) if *from == replica_node_id(index)
+    )
 }
 
 /// The task that runs helper `task` at its place of `generation`: a later one
@@ -261,6 +315,7 @@ fn is_answer(packet: &Packet) -> bool {
         | Packet::FromMatchmaker(_)
         | Packet::Answer { .. }
         | Packet::Reply(_)
+        | Packet::ReplicaHolds { .. }
         | Packet::Underway { .. } => true,
         Packet::Peer { .. }
         | Packet::ToMatchmaker { .. }
@@ -270,7 +325,8 @@ fn is_answer(packet: &Packet) -> bool {
         | Packet::Submit { .. }
         | Packet::Propose { .. }
         | Packet::Results(_)
-        | Packet::FromProxy { .. } => false,
+        | Packet::FromProxy { .. }
+        | Packet::FormerHolds { .. } => false,
     }
 }
 
@@ -349,10 +405,10 @@ impl Program {
             *told = generation.max(*told);
             news
         };
-        if let Some(helper) = helper_ref(role).filter(|_| news) {
+        if news {
             self.record(Event::HelperTold {
                 program: self.number,
-                helper,
+                helper: helper_ref(role),
                 generation,
             });
         }
@@ -360,15 +416,22 @@ impl Program {
 
     /// Reads the bookings at drawn times, for ever.
     pub(super) async fn run(self) -> Infallible {
+        let late = self.ctx.random().random_range(0..LATE_ONE_IN) == 0;
         loop {
             let wait = self.ctx.random().random_range(1..NEWS_MS + 1);
             if (self.ctx.time().sleep(Duration::from_millis(wait)).await).is_err() {
                 match std::future::pending::<Infallible>().await {}
             }
+            if late
+                && chaos_ended_at().is_none()
+                && self.ctx.random().random_range(0..LATE_READS_ONE_IN) != 0
+            {
+                continue;
+            }
             for (role, place) in self.booked.newest() {
                 let generation = place.generation;
                 // The message of a proxy leader can have told the tasks first.
-                let _news = self.config.move_helper(role, place);
+                let _news = self.config.move_task(role, place);
                 self.tells(role, generation);
             }
         }
@@ -381,36 +444,42 @@ impl Program {
         if is_answer(packet) {
             return;
         }
-        let at = self.booked.at(to);
-        if at.is_some_and(|(_, generation)| generation > 1) {
+        let Some((role, generation)) = self.booked.at(to) else {
+            return;
+        };
+        if generation > 1 {
             mark_work(packet);
         }
-        if let Some((helper, generation)) =
-            at.and_then(|(role, generation)| Some((helper_ref(role)?, generation)))
-        {
+        if !pulls_from_former(role, packet) {
             self.record(Event::ToHelper {
                 program: self.number,
-                helper,
+                helper: helper_ref(role),
                 generation,
             });
         }
     }
 
     /// `network` of a node of the program: the node learns where a proxy leader
-    /// is when it takes its message. No wrapper goes around this one: a wrapper
+    /// is when it takes its message, and where a replica is when that one says
+    /// so. With [`Break::KeepsOldReplicas`] the node hears nothing of the
+    /// latter. No wrapper goes around this one: a wrapper
     /// can hold a message back, as a slow link does
     /// ([`Slowed`](super::slow_leaver::Slowed)), and the node knows nothing of
     /// it meanwhile.
-    pub(super) fn hears<N>(self, network: N) -> Hears<N> {
+    pub(super) fn hears<N>(self, network: N, planted: Option<Break>) -> Hears<N> {
         Hears {
             inner: network,
             program: self,
+            deaf: planted == Some(Break::KeepsOldReplicas),
         }
     }
 
     /// A node of the program takes `packet`: the message of a proxy leader tells
-    /// it where that one runs.
+    /// it where that one runs, and so does the announcement of a replica.
     fn received(&self, packet: &Packet) {
+        if let Some((index, place)) = announced(packet) {
+            self.tells(Role::Replica(index), place.generation);
+        }
         if let Packet::FromProxy {
             from: ProxyId(index),
             at,
@@ -428,6 +497,19 @@ impl Program {
 pub struct Hears<N> {
     inner: N,
     program: Program,
+    /// The node does not hear where a replica says that it is.
+    deaf: bool,
+}
+
+/// The replica that says in `packet` where it is, and the place.
+fn announced(packet: &Packet) -> Option<(usize, &Place)> {
+    match packet {
+        Packet::Feedback {
+            feedback: Feedback::ReplicaAnnounce { index, place },
+            ..
+        } => Some((*index, place)),
+        _ => None,
+    }
 }
 
 impl<N: Network> Network for Hears<N> {
@@ -436,9 +518,13 @@ impl<N: Network> Network for Hears<N> {
     }
 
     async fn receive(&self) -> io::Result<Packet> {
-        let packet = self.inner.receive().await?;
-        self.program.received(&packet);
-        Ok(packet)
+        loop {
+            let packet = self.inner.receive().await?;
+            self.program.received(&packet);
+            if !(self.deaf && announced(&packet).is_some()) {
+                return Ok(packet);
+            }
+        }
     }
 
     fn host(&self, address: &Address) -> String {

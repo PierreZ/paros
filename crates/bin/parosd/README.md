@@ -109,8 +109,9 @@ The rules of a cell are in `crates/lib/paros-control`, and the design is in
    in its manifest, formats the stores that the plan gives to its id, and
    answers. Its tasks run.
 3. It reads the control journal again and again. It formats and runs each task
-   that a new record books on it. A read that fails changes nothing, and no
-   read stops a task.
+   that a new record books on it. A read that fails changes nothing. When a record gave the
+   place of a task to another machine, it stops the task. The store of a replica stays until
+   the new one holds as much.
 4. At a restart, it runs the tasks of its manifest at once. It waits for no
    other machine. It says "not ready" to a client until it read the control
    journal to its end.

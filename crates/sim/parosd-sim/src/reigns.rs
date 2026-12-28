@@ -282,6 +282,23 @@ impl Reigns {
         inner.ips.get(&life).cloned()
     }
 
+    /// Whether most of the registers in force run, where `runs` says it of each register.
+    /// With fewer, no controller can take the turn. Not while a record is on its way: it
+    /// can name another set.
+    #[must_use]
+    pub fn keeps_registers(&self, runs: &[bool]) -> bool {
+        let mut inner = self.lock();
+        inner.turn();
+        if inner.truth.1.end() < inner.acts.len() as u64 {
+            return false;
+        }
+        let set = inner.truth.1.set;
+        let is_in_force = |place: usize| set.is_none_or(|set| set >> place & 1 == 1);
+        let in_force = || (0..).zip(runs).filter(|(place, _)| is_in_force(*place));
+        let left = in_force().filter(|(_, runs)| **runs).count();
+        2 * left > in_force().count()
+    }
+
     /// The cell is formed with `plan`.
     pub fn formed(&self, plan: &Plan) {
         self.lock().cell.get_or_insert_with(|| Cell::formed(plan));

@@ -58,7 +58,7 @@ use paros_journal_moonpool::methods::{Envelope, encode};
 use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
     Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, RpcNetwork,
-    Traffic, address, rpc_config,
+    SharedDisk, Traffic, address, rpc_config,
 };
 use prost::Message as _;
 
@@ -386,7 +386,13 @@ impl Machine {
         let disk = Disk::new(ctx, &config, n);
         let store = StoreConfig::small();
         let (dir, id) = disk.node;
-        let node_store = NodeStore::new(disk.provider.clone(), &dir, id, store.clone());
+        let node_store = NodeStore::new(
+            disk.provider.clone(),
+            &dir,
+            id,
+            store.clone(),
+            &SharedDisk::default(),
+        );
         let (dir, id) = disk.matchmaker;
         let matchmaker_store = MatchmakerStore::new(disk.provider, &dir, id, store);
         let node = run_node(

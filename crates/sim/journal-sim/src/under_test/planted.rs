@@ -77,6 +77,10 @@ pub enum Break {
     /// program tells it (#2286 (replace dead roles)): a leader goes on
     /// handing slots to a proxy leader that is gone.
     KeepsOldList,
+    /// A node does not hear where a replica that moved says that it is
+    /// (`Feedback::ReplicaAnnounce`): a leader whose program did not read the
+    /// move beats to the old place.
+    KeepsOldReplicas,
 }
 
 /// The latest configuration that the reports to a controller named

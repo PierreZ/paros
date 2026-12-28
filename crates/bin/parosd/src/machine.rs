@@ -48,6 +48,10 @@
 //! **The register.** Every machine that has the plan answers the beats of the
 //! candidates from its memory (`src/register.rs`), also beside that loop.
 //!
+//! **A replica that has another machine now** runs here from its old store until the new
+//! one holds as much ([`paros_journal::task::run_replica`]). The machine then deletes that
+//! store, and writes it in its manifest.
+//!
 //! **Nothing stops a task.** A read of the control journal that fails changes
 //! nothing: the machine keeps the state that it has, and reads again
 //! (`src/follow.rs`).
@@ -77,12 +81,13 @@ use paros_control::cell::health::{SILENT_AFTER, TaskHealth};
 use paros_control::cell::reign::Rules;
 use paros_control::cell::replace::CONTROLLER_SILENT_AFTER;
 use paros_control::cell::{
-    Cell, CellId, Description, IndexSeat, News, Plan, Start, Task, WriteLimits, lost, stops, work,
+    Cell, CellId, Description, IndexSeat, News, Plan, Start, Task, Work, WriteLimits, lost, stops,
+    work,
 };
 use paros_journal::config::{Role, Tunables};
 use paros_journal::task::{Policy, TaskError};
 use paros_journal_moonpool::storage::{self, JournalConfig};
-use paros_journal_moonpool::{Bounded, JournalRpc};
+use paros_journal_moonpool::{Bounded, JournalRpc, SharedDisk};
 use paros_metrics::Metrics;
 use paros_protocol::{
     CatalogRequest, CatalogServer, CellControllerRef, FormReply, FormRequest, FormationRequest,
@@ -93,6 +98,7 @@ use paros_replicated_state_machine::FoldError;
 use prost::Message;
 
 use crate::controller::{Machinery, run_cell_controller};
+use crate::copied::Copied;
 use crate::decisions::Decisions;
 use crate::disk::Disk;
 use crate::events::{self, Ended};
@@ -318,16 +324,19 @@ async fn life<P: RpcProviders, W: Watch>(
     let (driver, rpc) = RpcDriver::listen(providers.clone(), &at, config.clone()).await?;
     let journals = JournalRpc::register(&rpc, &config)?;
     let (tell_ended, ended_tasks) = unbounded();
-    let (decisions, helpers) = (Decisions::default(), Helpers::default());
+    let (decisions, copied, helpers) = <(Decisions, Copied, Helpers)>::default();
     let runner = Runner {
         providers: providers.clone(),
         journals: journals.clone(),
         storage,
         dir: settings.dir.clone(),
+        here: at,
         store: settings.store.clone(),
+        disk: SharedDisk::default(),
         policy: settings.policy,
         watch,
         decisions: &decisions,
+        copied: &copied,
         helpers: &helpers,
         ended: tell_ended,
     };
@@ -338,6 +347,7 @@ async fn life<P: RpcProviders, W: Watch>(
         disk,
         load: &window,
         decisions: &decisions,
+        copied: &copied,
         settings,
         cell: None,
         jobs,
@@ -439,6 +449,8 @@ struct Machine<'a, S: LocalStorageProvider> {
     load: &'a Window,
     /// The controllers of the journals fill it.
     decisions: &'a Decisions,
+    /// The replicas fill it.
+    copied: &'a Copied,
     settings: &'a Settings,
     /// The state of the cell at the last whole read of the control journal.
     cell: Option<Cell>,
@@ -562,7 +574,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 leader = leaders.select_next_some() => {
                     here.controller = leader.as_ref().and_then(controller);
                 }
-                (task, why) = ended_tasks.select_next_some() => self.ended(task, why),
+                (task, why) = ended_tasks.select_next_some() => self.ended(task, why, on).await?,
                 error = following => return Err(error),
                 _ = checked => {
                     let next = self.check(providers).await?;
@@ -573,13 +585,31 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
     }
 
     /// `task` of this machine ended, because of `why`.
-    fn ended(&mut self, task: Task, why: Ended) {
+    async fn ended<P: RpcProviders, W: Watch>(
+        &mut self,
+        task: Task,
+        why: Ended,
+        on: &Machinery<'_, P, W>,
+    ) -> Result<(), MachineError> {
         events::ended(self.disk.manifest(), self.cell.as_ref(), task, why);
         if matches!(why, Ended::Lost | Ended::Damaged)
             && let Some(running) = self.running.get_mut(&task)
         {
             running.health = TaskHealth::Lost;
         }
+        if let (Ended::Left { .. }, Role::Replica(index)) = (why, task.role) {
+            self.running.remove(&task);
+            self.copied.forget(task);
+            let work = work(self.disk.manifest(), self.cell.as_ref());
+            // The place can be here again: the replica then goes on from its store.
+            let is_former = |work: &Work| work.start == Start::Former;
+            if work.get(&task).is_some_and(is_former) {
+                on.watch.leaves(task);
+                self.disk.leave(task, index).await?;
+            }
+            self.start(on.calls).await?;
+        }
+        Ok(())
     }
 
     /// Answers `request`, or gives it to the reader of the control journal, which
@@ -600,12 +630,13 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             (cell, CatalogRequest::Report(IncomingRequest { reply, .. })) => {
                 let machine = self.disk.manifest().machine();
                 let decided = self.decisions.at(now);
+                let copied = self.copied.now();
                 let load = self.load.load();
                 let tasks = self.running.iter();
                 let tasks = tasks.map(|(task, one)| (*task, one.health)).collect();
                 caller.gets(
                     reply,
-                    &answer::report(machine, cell, &tasks, &decided, &load),
+                    &answer::report(machine, cell, &tasks, &decided, &copied, &load),
                 );
             }
             (_, CatalogRequest::Map(IncomingRequest { reply, .. })) => {
@@ -739,8 +770,8 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         self.start(on.calls).await
     }
 
-    /// Tells everything that runs where the helpers of the journals of the machine are,
-    /// stops the tasks that have another place now, and starts the helpers that have
+    /// Tells everything that runs where the tasks with an index of the journals of the
+    /// machine are, stops the helpers that have another place now, and starts those that have
     /// theirs here. A helper keeps nothing on disk, so it does not wait for the
     /// manifest. The journal of an inherited helper is not in `news`.
     fn moves<P: RpcProviders, W: Watch>(&mut self, news: &[News], on: &Machinery<'_, P, W>) {
@@ -767,9 +798,10 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             metrics::ended(on.watch.metrics(), task.role.name(), Ended::Moved);
             events::ended(manifest, self.cell.as_ref(), task, Ended::Moved);
         }
+        let here = manifest.socket().to_string();
         for journal in news {
             for task in journal.left() {
-                copies::lost(task, &journal.before);
+                copies::lost(task, &journal.before, &here);
             }
         }
         let is_helper = |task: &Task| {
@@ -899,8 +931,9 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         }
         // Before a new task runs at the address of a lost one.
         let lost = lost(self.disk.manifest(), self.cell.as_ref());
+        let here = self.settings.socket.to_string();
         for (task, journal) in &lost {
-            copies::lost(*task, journal);
+            copies::lost(*task, journal, &here);
         }
         let mut started = std::mem::take(&mut self.unnamed);
         for (task, work) in work(self.disk.manifest(), self.cell.as_ref()) {
@@ -949,12 +982,14 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             generation: journal.generation(task.role),
             stop,
         };
+        let on = self.disk.manifest().machine();
         self.running.insert(task, running);
         // The runner takes the jobs as long as the machine runs.
         let _ = self.jobs.unbounded_send(Job {
             task,
             journal,
             lost,
+            on,
             stop: stopped,
         });
     }
@@ -1008,7 +1043,7 @@ async fn learn<P: RpcProviders>(
 /// for the disk. The nodes and the replicas of every journal of the machine
 /// write to the same disk.
 fn rest(scrub: Duration, took: Duration) -> Duration {
-    scrub.max(Tunables::DEFAULT.rest_after(took))
+    scrub.max(Tunables::DEFAULT.rest_after(took, 1))
 }
 
 #[cfg(test)]

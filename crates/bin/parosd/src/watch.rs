@@ -119,6 +119,10 @@ pub trait Watch {
     /// address answers with another id.
     fn late(&self, machine: MachineId);
 
+    /// The machine is about to delete its store of `task`, a replica that another
+    /// machine has now.
+    fn leaves(&self, task: Task);
+
     /// The controller of this machine ended a round of the health check, and
     /// `view` is what it says of each machine now.
     fn round(&self, view: &View);
@@ -199,6 +203,8 @@ impl<F: Fn(MachineId, Found), M: Metrics> Watch for Reports<F, M> {
     fn step(&self, _: Step) {}
 
     fn late(&self, _: MachineId) {}
+
+    fn leaves(&self, _: Task) {}
 
     fn round(&self, _: &View) {}
 }

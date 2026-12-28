@@ -3,9 +3,9 @@
 //! The [`Shape`] of the journal gives the count of each role. When a machine
 //! loses its disk, the machine that replaces it at the same address takes its
 //! seats ([`Cell::missing`](super::Cell::missing)). So a booking gets more
-//! spares and more controllers during its life. The nodes, the matchmakers and
-//! the replicas stay at the addresses of its birth. A helper (a batcher, an
-//! unbatcher or a proxy leader) and a controller keep nothing on disk: when their
+//! spares and more controllers during its life. The nodes and the matchmakers
+//! stay at the addresses of its birth. A replica, a helper (a batcher, an
+//! unbatcher or a proxy leader) and a controller have no vote: when their
 //! machine is silent for long, another machine takes their place
 //! ([`Command::Replace`](super::Command::Replace)).
 //!
@@ -69,8 +69,8 @@ impl<I: Copy + Ord> Seats<I> {
 
 /// The ids of a journal, and the machine of each of its tasks.
 ///
-/// The cell never withdraws a task with a store, and never gives an id again.
-/// The task of a helper or of a controller can move to another machine
+/// The cell never withdraws a node or a matchmaker, and never gives an id again.
+/// The task of a replica, of a helper or of a controller can move to another machine
 /// ([`Command::Replace`](super::Command::Replace)). [`Booking::version`] grows with
 /// each change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,8 +91,7 @@ pub struct Booking {
     /// The machines of each task with an index, in the order in which they
     /// came: each one replaced the one before it. The last one has the place, and
     /// their number is the generation of the place
-    /// ([`Place::generation`](paros_journal::config::Place::generation)). The
-    /// machines of a replica are all at one address.
+    /// ([`Place::generation`](paros_journal::config::Place::generation)).
     pub places: BTreeMap<IndexSeat, Vec<MachineId>>,
 }
 
@@ -142,9 +141,8 @@ impl Booking {
         places.filter_map(|(seat, on)| Some((*seat, *on.last()?, on.len() as u64)))
     }
 
-    /// Every task, with its machine. A replica that a new machine took over is
-    /// there with each of its machines, because each one had a store. A helper is
-    /// there only with the machine that has its place now.
+    /// Every task, with its machine. A task with an index is there only with the
+    /// machine that has its place now ([`Booking::formers`] gives the others).
     pub fn tasks(&self) -> impl Iterator<Item = (Role, MachineId)> + '_ {
         let nodes = self.nodes.all().map(|(id, on)| (Role::Node(id), on));
         let matchmakers = self
@@ -155,15 +153,20 @@ impl Booking {
             .controllers
             .iter()
             .map(|(id, on)| (Role::Controller(*id), *on));
-        let places = self.places.iter().flat_map(|(seat, on)| {
-            let first = if seat.role.keeps_nothing() {
-                on.len().saturating_sub(1)
-            } else {
-                0
-            };
-            on[first..].iter().map(|on| (seat.task(), *on))
-        });
+        let places = self.holders().map(|(seat, on, _)| (seat.task(), on));
         nodes.chain(matchmakers).chain(controllers).chain(places)
+    }
+
+    /// Each replica with each machine that had its place before another one: that
+    /// machine can still hold a store of it.
+    pub fn formers(&self) -> impl Iterator<Item = (Role, MachineId)> + '_ {
+        let replicas = self.places.iter();
+        let replicas = replicas.filter(|(seat, _)| !seat.role.keeps_nothing());
+        replicas.flat_map(|(seat, on)| {
+            let now = on.last();
+            let before = on.iter().filter(move |on| Some(*on) != now);
+            before.map(|on| (seat.task(), *on))
+        })
     }
 
     /// Whether the journal needs none of the disks that its cell lost, as its

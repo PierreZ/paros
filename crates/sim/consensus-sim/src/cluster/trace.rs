@@ -417,6 +417,9 @@ pub enum ClusterEvent {
     },
     /// `replica` booted again; its fold is at `from`.
     ReplicaBoot { replica: NodeId, from: Slot },
+    /// `replica` starts again with an empty store: it lost its disk, or its
+    /// place moved.
+    ReplicaLost { replica: NodeId },
     /// `replica` reported `watermark` durable on a beat answer
     /// (`WriteOp::Report`, `RReport`).
     ReplicaReport { replica: NodeId, watermark: Slot },
