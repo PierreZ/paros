@@ -53,7 +53,8 @@ jobs:
   # A campaign runs its seeds on every core, and nextest runs as many
   # campaigns at once as the runner has cores, so a runner holds up to
   # cores x cores simulations at once (about 260 MB for one campaign), and twice
-  # that for the tests of parosd-sim, whose campaigns run side by side. The
+  # that for the tests of parosd-sim, whose campaigns run side by side. The test
+  # with two cells runs alone (`.config/nextest.toml`). The
   # campaigns fill the four cores of one runner for about 300 minutes. The
   # twelve shards take every twelfth test each (`--partition slice`): about 25
   # minutes for a shard, and up to twice as long with long tests in it or on a
