@@ -204,5 +204,10 @@ Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure
   floor; the learners serve the slots below it.
   A `Nack` carries the sender's acceptor floor, and the receiver raises its own to it: a candidate
   whose floor lags asks again from a higher point (`AskAgain` of [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/)).
+- **A campaign that could not win opens again soon** (`NextCampaign`, liveness only): its `Prepare`
+  asked from below a floor, or its `MatchA` met a handover of the matchmakers. The node
+  campaigns after two ticks with no leader, not after its election timeout, once it knows the
+  floor or the new set. One new floor or one new set gives one such campaign. A new set whose
+  members do not serve it yet ends that campaign, and the next one waits the election timeout.
 - **The allocator frontier is durable by construction**: a leader records every round it opens
   (`record_own_round`).

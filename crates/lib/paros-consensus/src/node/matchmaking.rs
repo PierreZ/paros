@@ -92,7 +92,7 @@
 //!   timeout asks every matchmaker that has not answered again. The clock
 //!   never abandons a campaign: only a refusal or a higher ballot does.
 
-use super::{Ballot, ColocatedNode, NodeId, NodeRole};
+use super::{Ballot, ColocatedNode, NextCampaign, NodeId, NodeRole};
 use crate::collector::GcStep;
 use crate::contract::WriteOp;
 use crate::matchmaker::{
@@ -1086,6 +1086,12 @@ impl ColocatedNode {
         // `learn_matchmakers` takes only a set later than the believed one.
         let successor = refusal.successor().cloned();
         self.become_follower(None);
+        if matches!(
+            refusal,
+            MatchRefusal::Stopped { .. } | MatchRefusal::Generation { .. } | MatchRefusal::Inactive
+        ) {
+            self.next_campaign = NextCampaign::OnNewSet;
+        }
         // The campaign is abandoned whole.
         assert!(
             self.matchmaking.is_none(),
@@ -1156,12 +1162,18 @@ impl ColocatedNode {
     /// later generation than the one believed (#125): a refusal naming a
     /// successor, a reconfiguration this node's driver completed, or a reply
     /// from a later generation. An open matchmaking against the superseded
-    /// set is abandoned (the next election timeout re-campaigns against the
-    /// new one), a pending GC tally starts over, an open retirement check
+    /// set is abandoned, a pending GC tally starts over, an open retirement check
     /// asks the new set its floor again on a fresh tag (while legs 1 to 5
     /// of [`ColocatedNode::may_retire`] still hold),
     /// and a plain deployment never moves (it has no generation to move).
     /// Returns whether the belief moved.
+    ///
+    /// A campaign that a handover of the matchmakers stopped, before this
+    /// call or in it, opens again at the new set after `SOON_TICKS`
+    /// (`NextCampaign`): a stopped set registers no ballot, so the campaign
+    /// could not win, whoever else campaigns. If the members of the new set
+    /// do not serve it yet, that campaign ends too, and the next one waits
+    /// the election timeout.
     ///
     /// # Panics
     ///
@@ -1180,10 +1192,19 @@ impl ColocatedNode {
         // ends every check before the last matchmaker agrees.
         let checking = self.query.retire().map(RetireCheck::watermark);
         self.query.forget();
+        let stopped = self.next_campaign == NextCampaign::OnNewSet || self.matchmaking.is_some();
         if self.matchmaking.is_some() {
             // The registrations collected so far were for a replaced
             // generation; a stopped quorum will never complete them.
             self.become_follower(None);
+        }
+        if stopped {
+            probe!(
+                reachable,
+                "matchmaking: a campaign that a handover stopped opens again soon"
+            );
+            self.next_campaign = NextCampaign::Soon;
+            self.election_elapsed = 0;
         }
         self.reset_gc_for_generation();
         // The belief moved forward to exactly the set handed in.

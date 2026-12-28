@@ -1,5 +1,6 @@
 use super::{
-    Audience, Ballot, BeliefSource, ColocatedNode, Command, Message, NodeId, NodeRole, Party, Slot,
+    Audience, Ballot, BeliefSource, ColocatedNode, Command, Message, NextCampaign, NodeId,
+    NodeRole, Party, Slot,
 };
 use crate::belief::Judgement;
 use crate::contract::write::Bound;
@@ -519,7 +520,7 @@ impl ColocatedNode {
         self.leader = leader;
         self.clear_leadership_state();
         self.election_elapsed = 0;
-        self.campaign_soon = false;
+        self.next_campaign = NextCampaign::OnTimeout;
         self.needs_election_timeout = true;
         assert!(
             self.proposer.probe().is_none(),
