@@ -410,7 +410,8 @@ node).
 | Kind | Name | Proves |
 |---|---|---|
 | mark | `paros-journal: handover: the operator starts one` | a controller runs the handover that the operator asks for |
-| mark | `paros-journal: handover: a controller runs one on its rules` | a controller runs a handover on item M1 or M2 of its rules (#1766) |
+| mark | `paros-journal: handover: a controller runs one on its rules` | a controller runs a handover on item M1, M1b or M2 of its rules (#1766) |
+| mark | `paros-journal: handover: a chosen set gets its bootstrap again` | item M1b: a chosen set that no majority serves gets its bootstrap, when no member of the set before reports a stop that did not end |
 | mark | `paros-journal: handover: a matchmaker stops` | a matchmaker of the old set freezes |
 | mark | `paros-journal: handover: the stop closes at a majority` | the stop closes at f + 1 answers |
 | mark | `paros-journal: handover: a stop answer comes in pages` | a frozen registry larger than `Limits::registry_page` comes in pages (M17) |
