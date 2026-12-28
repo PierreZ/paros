@@ -1169,6 +1169,9 @@ fn the_status_of_a_journal_says_how_far_a_new_replica_is() {
         let (answer, _) = view(&users_level(), &facts).expect("an answer");
         (answer.text.matches("(has 25% of the log)").count(), answer)
     };
+    let (_, answer) = page([(0, 40), (1, 0)]);
+    let text = answer.text;
+    assert_eq!(text.matches("(has 0% of the log)").count(), 1, "{text}");
     let (new, answer) = page([(0, 40), (1, 10)]);
     assert_eq!(new, 1, "{}", answer.text);
     assert_eq!(

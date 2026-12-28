@@ -187,8 +187,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     the tasks of today. A call of `paros_client::Journal` that gets no answer opens the journal
     again with the description of today, except while an append has no answer. A handle that a
     program keeps by itself, and a task that already runs, get no newer description
-    (#2286 (replace dead roles)). Only the place of a batcher, an unbatcher or a proxy leader
-    changes for them, when the program calls `JournalConfig::move_task` (D21).
+    (#2286 (replace dead roles)). Only the place of a batcher, an unbatcher, a proxy leader
+    or a replica changes for them, when the program calls `JournalConfig::move_task` (D21).
   - **One journal for each set of tasks.** A `JournalConfig` names one `JournalId`, and each
     task (a node, a matchmaker, a controller) serves that journal alone. A runtime of
     paros-journal-moonpool can carry the tasks of many journals, each at its own address. A

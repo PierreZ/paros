@@ -201,6 +201,10 @@ impl Inner {
     }
 }
 
+/// For how long, in ms, the words of a replica that it holds the log can be on their
+/// way to the former one, after its own store is lost.
+const ON_ITS_WAY_MS: u64 = 5_000;
+
 /// The stores of one replica, on the machines that had its place.
 #[derive(Default)]
 struct Copies {
@@ -208,6 +212,10 @@ struct Copies {
     reported: Option<Slot>,
     /// The machines whose store holds all of it, by their ip.
     whole: BTreeSet<String>,
+    /// What the store of each machine holds, by its ip.
+    holds: BTreeMap<String, Slot>,
+    /// When the last store was lost, and what it held.
+    went: Option<(u64, Slot)>,
     /// The last of these stores is lost, and no other one holds as much yet.
     behind: bool,
     /// The machines that lost the store, and did not make a new one.
@@ -217,8 +225,11 @@ struct Copies {
 }
 
 impl Copies {
-    /// The store on the machine at `ip` is lost now. `false` when it was lost before.
-    fn lose(&mut self, ip: &str) -> bool {
+    /// The store on the machine at `ip` is lost at `now`. `false` when it was lost before.
+    fn lose(&mut self, ip: &str, now: u64) -> bool {
+        if let Some(held) = self.holds.remove(ip) {
+            self.went = Some((now, held));
+        }
         // Nobody counts on a replica that never reported.
         self.behind |= self.whole.remove(ip) && self.whole.is_empty();
         self.lost.insert(ip.to_owned())
@@ -227,6 +238,7 @@ impl Copies {
     /// The store on the machine at `ip` holds each slot below `watermark`. Whether
     /// a lost store has a whole copy again with it.
     fn report(&mut self, ip: &str, watermark: Slot) -> bool {
+        self.holds.insert(ip.to_owned(), watermark);
         if self.reported > Some(watermark) {
             return false;
         }
@@ -243,10 +255,19 @@ impl Copies {
         !self.behind && (self.whole.is_empty() || self.whole.contains(ip))
     }
 
-    /// The machine at `ip` deletes its store. Whether no other one holds as much.
-    fn leave(&mut self, ip: &str) -> bool {
+    /// The machine at `ip` deletes its store at `now`. Whether no other one holds as
+    /// much, or did just before.
+    fn leave(&mut self, ip: &str, now: u64) -> bool {
         self.left.insert(ip.to_owned());
-        self.whole.remove(ip) && self.whole.is_empty()
+        self.behind |= self.whole.remove(ip) && self.whole.is_empty();
+        let Some(held) = self.holds.remove(ip) else {
+            return false;
+        };
+        let went = self.went.filter(|(at, _)| now < at + ON_ITS_WAY_MS);
+        let others = self.holds.values().copied();
+        !others
+            .chain(went.map(|(_, other)| other))
+            .any(|other| other >= held)
     }
 }
 
@@ -1166,7 +1187,7 @@ impl Record {
     ///
     /// When `task` keeps nothing on disk.
     pub fn lose(&self, task: Task, ip: &str, ctx: &SimContext) {
-        if !self.takes(task, ip) {
+        if !self.takes(task, ip, now_ms(ctx)) {
             return;
         }
         self.note(ctx, format_args!("{ip} lost {}", task.name()));
@@ -1180,12 +1201,12 @@ impl Record {
         }
     }
 
-    /// The store of `task` on the machine at `ip` is lost now. `false` when it was lost
+    /// The store of `task` on the machine at `ip` is lost at `now`. `false` when it was lost
     /// before.
-    fn takes(&self, task: Task, ip: &str) -> bool {
+    fn takes(&self, task: Task, ip: &str, now: u64) -> bool {
         let mut inner = self.lock();
         if matches!(task.role, Role::Replica(_)) {
-            inner.replicas.entry(task).or_default().lose(ip)
+            inner.replicas.entry(task).or_default().lose(ip, now)
         } else {
             inner.lost.insert(task)
         }
@@ -1195,17 +1216,17 @@ impl Record {
     /// machine has the place.
     pub(crate) fn leaves_store(&self, task: Task, ctx: &SimContext) {
         self.note(ctx, format_args!("deletes the store of {}", task.name()));
-        self.deletes(task, ctx.my_ip());
+        self.deletes(task, ctx.my_ip(), now_ms(ctx));
     }
 
     /// The rule: a store that holds what no other store of the replica holds stays.
-    fn deletes(&self, task: Task, ip: &str) {
+    fn deletes(&self, task: Task, ip: &str, now: u64) {
         let mut inner = self.lock();
         if let Some(machine) = inner.machines.get_mut(ip) {
             machine.stores.remove(&task);
         }
         let copies = inner.replicas.entry(task).or_default();
-        if copies.leave(ip) {
+        if copies.leave(ip, now) {
             let why = format!(
                 "former store: {ip} deletes the store of {}, and no other one holds as much",
                 task.name()
@@ -1665,8 +1686,8 @@ mod tests {
         let behind = || record.lock().replicas[&REPLICA].behind;
         record.runs_at(REPLICA, true, "m");
         record.reports(REPLICA, Slot(5), "m");
-        assert!(record.takes(REPLICA, "m"));
-        assert!(!record.takes(REPLICA, "m"));
+        assert!(record.takes(REPLICA, "m", 0));
+        assert!(!record.takes(REPLICA, "m", 0));
         assert!(behind());
         record.runs_at(REPLICA, true, "m");
         record.reports(REPLICA, Slot(4), "m");
@@ -1697,7 +1718,7 @@ mod tests {
             record.reports(REPLICA, Slot(5), "m");
             record.runs_at(REPLICA, true, "n");
             record.reports(REPLICA, Slot(holds), "n");
-            record.deletes(REPLICA, "m");
+            record.deletes(REPLICA, "m", 0);
             // The place comes back: the store there is new.
             record.runs_at(REPLICA, true, "m");
             reds_of(&record)
@@ -1715,10 +1736,26 @@ mod tests {
         for ip in ["m", "n", "m"] {
             record.reports(REPLICA, Slot(5), ip);
         }
-        record.deletes(REPLICA, "m");
+        record.deletes(REPLICA, "m", 0);
         assert_eq!(reds_of(&record), Vec::<String>::new());
-        assert!(record.takes(REPLICA, "n"));
+        assert!(record.takes(REPLICA, "n", 0));
         assert!(record.lock().replicas[&REPLICA].behind);
+    }
+
+    /// The new store held more than the old one, and is lost before the old one goes.
+    #[test]
+    fn a_store_that_goes_after_the_new_one_is_lost_is_red() {
+        let goes = |after: u64| {
+            let record = Record::default();
+            record.reports(REPLICA, Slot(5), "m");
+            record.reports(REPLICA, Slot(6), "n");
+            assert!(record.takes(REPLICA, "n", 0));
+            record.deletes(REPLICA, "m", after);
+            reds_of(&record).len()
+        };
+        assert_eq!(goes(ON_ITS_WAY_MS), 1);
+        // The words of the new one were on their way.
+        assert_eq!(goes(ON_ITS_WAY_MS - 1), 0);
     }
 
     #[test]

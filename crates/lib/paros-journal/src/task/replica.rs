@@ -58,7 +58,7 @@ use crate::wire::{ClientAnswer, Packet};
 /// When the place comes back before that, the replica goes on.
 ///
 /// `reported` gets each slot below which the storage durably holds the log, when
-/// it rises.
+/// it rises, and the slot 0 at the start of a new storage.
 ///
 /// The storage holds the configuration of [`JournalConfig::replica_config`]
 /// from its creation; a blank storage is refused
@@ -119,6 +119,9 @@ where
         !crate::shard::replica_lost_unsaid(config, index, || network.host(me), new),
         "a program says that the store of a replica is lost before it formats a new one"
     );
+    if new {
+        reported(Slot(0));
+    }
     let mut replica = Replica {
         index,
         config,

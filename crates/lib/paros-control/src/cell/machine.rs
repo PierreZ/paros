@@ -585,7 +585,11 @@ pub fn lost(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Descript
                 // They keep nothing: the machine runs the same one now.
                 Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => false,
             };
-            let is_here = journal.machines()[&machine] == manifest.socket;
+            // A description has no address for a former machine that lost its disk.
+            let known = cell.and_then(|cell| cell.machines().get(&machine));
+            let known = known.map(|one| one.socket);
+            let at = journal.machines().get(&machine).copied().or(known);
+            let is_here = at == Some(manifest.socket);
             if is_lost && is_here && machine != manifest.machine {
                 lost.insert(task, journal.clone());
             }

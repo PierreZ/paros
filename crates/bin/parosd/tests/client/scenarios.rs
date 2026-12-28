@@ -126,7 +126,7 @@ enum Case {
     /// `a_register_answers_while_its_machine_starts_on_a_slow_disk`
     SlowStart,
     /// `a_cell_of_six_goes_on_when_three_machines_die_one_after_the_other`
-    ThreeDie {
+    MachinesDie {
         /// No record that puts other registers in force reaches the journal, so each
         /// controller gives its turn up for nothing.
         keeps_registers: bool,
@@ -182,9 +182,10 @@ impl Workload for Program {
                 }
                 // It is done: it comes before the cell is formed.
                 Case::SlowStart => Ok(()),
-                Case::ThreeDie { keeps_registers } => {
+                Case::MachinesDie { keeps_registers } => {
                     machines.lock().keeps_registers = keeps_registers;
-                    three_die(ctx, machines, client).await
+                    let losses = if keeps_registers { 2 } else { 3 };
+                    machines_die(ctx, machines, client, losses).await
                 }
                 Case::BatchersMove {
                     keeps_places,
@@ -1207,32 +1208,33 @@ async fn beats_a_slow_machine(
     Err(failed("register: a slow machine gives no answer"))
 }
 
-/// Three machines of six stop for good, any three, each one after the cell healed from
-/// the loss before. After each loss, a controller still creates a tenant.
-async fn three_die(
+/// `losses` machines of six stop for good, any of them, each one after the cell healed
+/// from the loss before. After each loss, a controller still creates a tenant.
+async fn machines_die(
     ctx: &SimContext,
     machines: &Machines,
     client: &Client<SimProviders>,
+    losses: usize,
 ) -> SimulationResult<()> {
     let plan = parosd::join::plan(client.calls()).await.map_err(failed)?;
     let mut left: Vec<_> = plan.machines().keys().copied().collect();
-    let lost = [(); 3].map(|()| left.swap_remove(ctx.random().random_range(0..left.len())));
-    for (nth, machine) in (1..).zip(&lost) {
-        let after = |error| failed(format!("three die: after loss {}: {error}", nth - 1));
-        whole(ctx, machines, client).await.map_err(after)?;
-        machines.lock().down.insert(ip(plan.machines()[machine]));
+    for nth in 1..=losses {
+        let machine = left.swap_remove(ctx.random().random_range(0..left.len()));
+        whole(ctx, machines, client).await?;
+        machines.lock().down.insert(ip(plan.machines()[&machine]));
         // A leader that a loss leaves with too few registers still leads for a lease.
         let sleep = ctx.time().sleep(2 * Config::DEFAULT.timeout);
         sleep.await.map_err(failed)?;
-        if nth == lost.len() {
-            // Now just a majority of the registers is left. A controller that cannot
+        if nth > 1 {
+            // Now just a majority of the first registers is left. A controller that cannot
             // change them gives its turn up again and again, often after a few seconds. So
             // on a slow disk a creation seldom ends in one term.
             machines.lock().writes_wait = Duration::from_secs(5);
         }
         let name = tenant(&format!("after-{nth}"));
         let created = create_tenant(ctx, client, &name).await;
-        created.map_err(|error| failed(format!("three die: after loss {nth}: {error}")))?;
+        created.map_err(|error| failed(format!("machines die: after loss {nth}: {error}")))?;
+        machines.lock().writes_wait = Duration::ZERO;
     }
     Ok(())
 }
@@ -1378,7 +1380,7 @@ fn red(case: Case) -> Option<(u64, String)> {
     let machines = Machines::default();
     let program = Program(machines.clone(), case);
     let count = match case {
-        Case::ThreeDie { .. } => 6,
+        Case::MachinesDie { .. } => 6,
         _ => MACHINES,
     };
     cell::red_with(count, &machines, |simulation| simulation.workload(program))
@@ -1520,17 +1522,17 @@ fn a_candidate_that_waits_for_a_slow_new_store_turns_red() {
 
 #[test]
 fn a_cell_of_six_goes_on_when_three_machines_die_one_after_the_other() {
-    holds(Case::ThreeDie {
+    holds(Case::MachinesDie {
         keeps_registers: false,
     });
 }
 
 #[test]
 fn an_election_whose_new_registers_never_land_turns_red() {
-    let case = Case::ThreeDie {
+    let case = Case::MachinesDie {
         keeps_registers: true,
     };
-    turns_red(case, "three die: after loss");
+    turns_red(case, "machines die: after loss 2");
 }
 
 #[test]

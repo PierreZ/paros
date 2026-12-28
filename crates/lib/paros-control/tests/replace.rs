@@ -13,7 +13,7 @@ use paros_control::cell::replace::CONTROLLER_SILENT_AFTER;
 use paros_control::cell::{
     Booking, Cell, CellId, CellIds, Command, Decided, Done, Entry, IndexRole, IndexSeat, Load,
     MachineId, Manifest, Plan, Refusal, Report, Start, Task, TenantId, UniverseId, View,
-    WriteLimits, stops, work,
+    WriteLimits, lost, stops, work,
 };
 use paros_journal::config::Role;
 use paros_journal::task::Kind;
@@ -477,6 +477,61 @@ fn a_former_store_stays_until_the_machine_deletes_it() {
         assert!(!now(&manifest, cell).contains_key(&task));
         assert_eq!(now(&manifest, &back)[&task].start, Start::First);
     }
+}
+
+/// A replica went to a machine with no node of its journal, and that machine then
+/// lost its disk. Nothing else of the journal names it, and each machine still reads the
+/// state. The new machine there says that the store is lost.
+#[test]
+fn a_former_machine_that_lost_its_disk_stops_no_machine() {
+    let mut cell = cell(8);
+    let nodes: BTreeSet<MachineId> = (cell.control().tasks())
+        .filter(|(role, _)| matches!(role, Role::Node(_)))
+        .map(|(_, on)| on)
+        .collect();
+    let replica = |cell: &Cell| {
+        let mut replicas = cell.control().holders();
+        let first = replicas.find(|(seat, ..)| seat.role == IndexRole::Replica);
+        first.map(|(seat, on, _)| (seat, on)).expect("a replica")
+    };
+    let mut others = (1..=8).map(MachineId).filter(|on| !nodes.contains(on));
+    let (seat, first) = replica(&cell);
+    let outside = others.next().expect("a machine with no node");
+    let moves = |gone, to| Command::Replace {
+        tenant: CELL,
+        journal: CONTROL,
+        gone,
+        places: BTreeMap::from([(seat, to)]),
+        controller: None,
+    };
+    assert_eq!(cell.apply(Seq(0), moves(first, outside)), Ok(Done::Moved));
+    let join = cell.join(MachineId(60), socket(outside.0));
+    let join = join.expect("a new id").expect("a record");
+    assert!(cell.apply(Seq(1), join).is_ok());
+    while let Some(missing) = cell.missing().first().cloned() {
+        let command = cell.seat(&missing);
+        assert!(cell.apply(Seq(2), command).is_ok());
+    }
+    assert_eq!(replica(&cell).1, MachineId(60));
+    let is_gone = !cell
+        .describe(cell.control())
+        .machines()
+        .contains_key(&outside);
+    assert!(is_gone, "the description has no address for it");
+
+    let task = Task {
+        tenant: CELL,
+        journal: CONTROL,
+        role: seat.task(),
+    };
+    let new = |machine, at| {
+        let socket = socket(at);
+        let entries = [Entry::New { machine, socket }, Entry::Plan(plan(8))];
+        Manifest::replay(entries).expect("a machine")
+    };
+    let says = |manifest: &Manifest| lost(manifest, Some(&cell)).contains_key(&task);
+    assert!(says(&new(MachineId(60), outside.0)));
+    assert!(!says(&new(first, first.0)));
 }
 
 /// The registers of the election are on the team of its journal: two candidates with
