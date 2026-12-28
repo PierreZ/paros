@@ -254,7 +254,8 @@ that a file grows past 1 MiB, which no small store writes.
   journal can heal without or go on without: the nodes in force that are left are
   a quorum of each phase, most matchmakers in force are left, with enough stores
   for the set, a majority of the replicas is left, and each role with no disk
-  keeps one task.
+  keeps one task. And most registers in force of the election are left, because the
+  judge waits for a controller.
 - **Lost machines that stay away**: while the machine that is down, and one that
   lost its disk before, stay away, a journal takes no write, does not move its
   matchmakers off them, or, when it has
