@@ -6,13 +6,20 @@ fail-fast = false
 # A shard of the campaigns lasts as long as its last test. A long test that starts
 # last leaves the other cores idle, so the long ones start first: the levels of
 # parosd-sim, then its controls and the longest controls of journal-sim.
+#
+# A campaign has one thread for each core, and a seed that does not end in 30 minutes is
+# red (`FAR_LIMIT` of parosd-sim). With four campaigns at one time, a seed gets a quarter
+# of a core or less, and a seed of seven minutes meets that limit. So a level of
+# parosd-sim runs alone, and two of its controls at most run at one time.
 [[profile.ci.overrides]]
 filter = 'package(parosd-sim) & binary(campaigns) & test(/^(a_cell|two_cells|every_fault|restarts_strike)_/)'
 priority = 100
+threads-required = "num-cpus"
 
 [[profile.ci.overrides]]
 filter = 'package(parosd-sim) & binary(campaigns)'
 priority = 50
+threads-required = 2
 
 [[profile.ci.overrides]]
 filter = 'package(journal-sim) & test(/^a_wipe_past_the_edge/)'
