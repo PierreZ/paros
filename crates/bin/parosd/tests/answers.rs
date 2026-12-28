@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use moonpool_rpc::{AccessClass, Endpoint, EndpointToken, Incarnation};
 use paros_client::decided::to_wire;
+use paros_consensus::Slot;
 use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
@@ -388,25 +389,26 @@ fn a_report_names_each_task_and_the_position_of_the_cell() {
         lasts: Duration::from_secs(3),
     };
     let decided = BTreeMap::from([(one, steady.clone())]);
+    let copied = BTreeMap::from([(other, Slot(9))]);
     let load = Load {
         disk_busy: Some(5),
         ..Load::default()
     };
-    let report = answer::report(MachineId(7), None, &tasks, &decided, &load);
+    let report = answer::report(MachineId(7), None, &tasks, &decided, &copied, &load);
     assert_eq!((report.machine, report.position), (7, None));
     assert_eq!(paros_client::load::from_wire(report.load.as_ref()), load);
     let mut told = vec![
-        (one.name(), false, Some(to_wire(&steady))),
-        (other.name(), true, None),
+        (one.name(), false, Some(to_wire(&steady)), None),
+        (other.name(), true, None, Some(9)),
     ];
     told.sort_by(|one, other| one.0.cmp(&other.0));
     let named = report.tasks.into_iter();
-    let named = named.map(|task| (task.name, task.lost, task.decision));
+    let named = named.map(|task| (task.name, task.lost, task.decision, task.holds));
     assert_eq!(named.collect::<Vec<_>>(), told);
 
     let read = cell.position();
     found(&mut cell, "acme", 2);
-    let report = answer::report(MachineId(7), Some(&cell), &tasks, &decided, &load);
+    let report = answer::report(MachineId(7), Some(&cell), &tasks, &decided, &copied, &load);
     assert_eq!(report.position, Some(cell.position().0));
     assert_ne!(cell.position(), read);
 }
@@ -444,6 +446,7 @@ fn the_health_of_each_machine_comes_from_a_whole_round() {
         position: Some(Seq(id.0)),
         tasks: BTreeMap::from([("node-1".to_owned(), TaskHealth::Lost)]),
         decided: BTreeMap::new(),
+        holds: BTreeMap::new(),
         load: Load {
             process_cpu: Some(u32::from(id.0 == 2)),
             ..Load::default()

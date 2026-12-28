@@ -315,18 +315,21 @@ pub(crate) mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::future::Future;
+    use std::io;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
-    use paros_consensus::Ballot;
+    use paros_consensus::contract::{MemStorage, Message};
     use paros_consensus::membership::{
         AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
     };
+    use paros_consensus::types::Weigh as _;
+    use paros_consensus::{Ballot, Slot, Storage as _};
 
     use super::*;
     use crate::config::{JournalConfig, Place, endpoint_of};
-    use crate::ports::Clock;
+    use crate::ports::{Clock, Records};
 
     /// The feedback of matchmaker 0, whose newest registration is the
     /// configuration of node 9 alone, with its address.
@@ -348,6 +351,40 @@ pub(crate) mod tests {
                 retired: Vec::new(),
             })),
         }
+    }
+
+    /// What a storage that keeps `disk` answers to
+    /// [`LearnedStorage::recall`](crate::ports::LearnedStorage::recall).
+    pub(crate) fn recall_from(
+        disk: &MemStorage,
+        slots: &[Slot],
+        max_bytes: u64,
+    ) -> io::Result<Records> {
+        let mut records = Records::new();
+        let mut weight = 0;
+        for slot in slots {
+            let (ballot, command) = disk
+                .learned(*slot)
+                .ok_or_else(|| io::Error::other("a damaged record"))?;
+            weight += command.weight();
+            if weight > max_bytes && !records.is_empty() {
+                break;
+            }
+            records.insert(*slot, (ballot, command));
+        }
+        Ok(records)
+    }
+
+    /// The slots of each catch-up page in `sent`, in order.
+    pub(crate) fn catch_up_pages(sent: &[Packet]) -> Vec<Vec<Slot>> {
+        let page = |packet: &Packet| match packet {
+            Packet::Peer {
+                message: Message::CatchUpResponse { entries, .. },
+                ..
+            } => Some(entries.keys().copied().collect()),
+            _ => None,
+        };
+        sent.iter().filter_map(page).collect()
     }
 
     /// A network that brings each packet of its queue, then fails, and keeps what it sent.
@@ -405,7 +442,7 @@ pub(crate) mod tests {
                 generation: 3,
                 address: Address::from("another machine"),
             };
-            assert!(config.move_helper(role, place));
+            assert!(config.move_task(role, place));
             let network = Brings::default();
             network.inbox.borrow_mut().push_back(Packet::AskFeedback {
                 reply_to: Address::from("controller"),
@@ -448,7 +485,7 @@ pub(crate) mod tests {
             .with_endpoints([(NodeId(1), endpoint_of(&Address::from("node-1")))].into());
         feedback.reconfigured = feedback.registered.replace((Ballot::default(), old));
         learn_members(&mut book, &Feedback::Matchmaker(feedback));
-        assert_eq!(book.get(NodeId(9)), Some(&Address::from("node-9")));
+        assert_eq!(book.get(NodeId(9)), Some(Address::from("node-9")));
     }
 
     /// A task that knows only lost matchmakers learns the set in force and

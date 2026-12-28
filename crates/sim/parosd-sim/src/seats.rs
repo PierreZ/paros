@@ -10,10 +10,10 @@
 //!   unbatchers that the machine before it had, with no controller of the cell. It asks for its place in
 //!   the cell after it started them, so each of them ran before the control
 //!   journal names the machine.
-//! - After the faults stop, each address that ever carried a node, a matchmaker or
-//!   a replica of a journal has a machine in service that carries a task of the same
+//! - After the faults stop, each address that ever carried a node or a matchmaker
+//!   of a journal has a machine in service that carries a task of the same
 //!   role. So the journal has as many of them that can run as at its birth.
-//! - Each batcher, unbatcher and proxy leader of a journal has its place on a machine
+//! - Each batcher, unbatcher, proxy leader and replica of a journal has its place on a machine
 //!   in service then, and the journal has three controllers there. They can leave
 //!   their first address. `Record::homeless` asks that these machines also run.
 //!
@@ -28,7 +28,7 @@ use std::net::SocketAddr;
 use paros_control::cell::{Booking, Cell, MachineId, Owner, Shape, Task};
 use paros_journal::config::Role;
 
-use crate::shape::diskless;
+use crate::shape::{diskless, moves};
 
 /// The count of the tasks that a machine ran with no seat.
 pub const INHERITS: &str = "empty machine ran a task of the machine before it";
@@ -71,8 +71,8 @@ pub fn member_on(booking: &Booking, lost: &BTreeSet<MachineId>) -> Option<String
 }
 
 /// Each role of a journal of `cell` that an address carried, and that no machine
-/// in service carries there now. For the tasks that keep nothing on disk, each place
-/// that no machine in service has.
+/// in service carries there now. For the tasks that can move, each place that no
+/// machine in service has.
 #[must_use]
 pub fn missed(cell: &Cell) -> Vec<String> {
     let mut missed = Vec::new();
@@ -80,7 +80,7 @@ pub fn missed(cell: &Cell) -> Vec<String> {
         let mut runs: BTreeMap<(&str, SocketAddr), bool> = BTreeMap::new();
         let id = booking.journal.0;
         let (homeless, stores): (Vec<_>, Vec<_>) =
-            booking.tasks().partition(|(role, _)| diskless(*role));
+            booking.tasks().partition(|(role, _)| moves(*role));
         let serves = |on: &MachineId| cell.machines()[on].in_service;
         // A controller on a lost machine stays in the booking, beside the new one.
         let (controllers, helpers): (Vec<_>, Vec<_>) = homeless

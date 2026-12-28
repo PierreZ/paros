@@ -177,7 +177,7 @@ mod tests {
             generation: 2,
             address: Address::from("another machine"),
         };
-        assert!(config.move_helper(BATCHER, place));
+        assert!(config.move_task(BATCHER, place));
         assert!(silence.asks(&config, 6).contains(&BATCHER));
         for ask in 7..=9 {
             silence.asks(&config, ask);

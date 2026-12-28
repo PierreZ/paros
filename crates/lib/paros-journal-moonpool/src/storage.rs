@@ -122,7 +122,9 @@
 //! scrub, so that a slow disk keeps time for the journal
 //! (`paros_journal::config::Tunables::scrub_rest`), nor while it waits after
 //! a whole pass that found no damage (`Tunables::scrub_pass_rest`), so that
-//! an idle journal does not read its small store without end. A damaged entry that no
+//! an idle journal does not read its small store without end. The stores that
+//! a program opens on one [`SharedDisk`] each rest from a scrub for all of
+//! them, unless they know of damage. A damaged entry that no
 //! key points at any more has no twin and nothing to fetch, but the open
 //! still reads its batch: the store then merges until its file pair is gone
 //! ([`Journal::holds_stale_damage`]).
@@ -142,20 +144,24 @@ mod files;
 mod list;
 mod matchmaker;
 mod node;
+mod shared_disk;
 
 pub use files::{StoreKind, clear, is_damage, is_gone, journal_id, refuses};
 pub use list::EntryList;
 pub use matchmaker::{MatchmakerStore, SCALARS};
 pub use node::{NodeImage, NodeRecord, NodeStore};
+pub use shared_disk::SharedDisk;
 
 /// The bytes that one merge call may copy, or the bytes of the commit before
-/// it when they are more.
+/// it when they are more. The merge of a spare that owes a pass may copy more
+/// ([`SCRUB_EVERY`]).
 pub const MERGE_BUDGET: u64 = moonpool_journal::MERGE_BATCH;
 
 /// A node store scrubs its journal once every this many calls of its node, one
 /// at each beat at which the node does not rest from the scrub.
 /// The store of a spare that still owes a pass scrubs at every beat, this
-/// many times [`SCRUB_BUDGET`]: it serves no traffic, and a move may name it
+/// many times [`SCRUB_BUDGET`], and a merge that is due copies as many times
+/// [`MERGE_BUDGET`]: it serves no traffic, and a move may name it
 /// only once a pass read its whole store.
 pub const SCRUB_EVERY: u64 = 8;
 

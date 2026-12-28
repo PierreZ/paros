@@ -254,7 +254,8 @@ that a file grows past 1 MiB, which no small store writes.
   journal can heal without or go on without: the nodes in force that are left are
   a quorum of each phase, most matchmakers in force are left, with enough stores
   for the set, a majority of the replicas is left, and each role with no disk
-  keeps one task.
+  keeps one task. And most registers in force of the election are left, because the
+  judge waits for a controller.
 - **Lost machines that stay away**: while the machine that is down, and one that
   lost its disk before, stay away, a journal takes no write, does not move its
   matchmakers off them, or, when it has
@@ -345,10 +346,9 @@ before it until it starts again with the seat. `TwoProxyLeaders` leaves a journa
 another machine, so the loss of two machines can end its writes.
 `ReplicaFormatsAgain` forgets in the manifest that the stores of the replicas are
 formatted: a replica that reported then starts empty, and nobody said that it is lost.
-`TwoReplicas` leaves a journal two replicas of its three, and a machine with one of
-them stops. The move of the grid off that machine then never ends, because the old
-configuration goes only when `f + 1` replicas hold the log (Matchmaker Paxos §4.5
-deploys `2f + 1` replicas). `status` says for ever that the journal moves to other nodes.
+`TwoReplicas` leaves a journal two replicas of its three: the machine of the third one runs
+it, and no packet reaches it. The cell moves no replica off a machine that answers, so the
+journal never settles.
 `PastTheEdge` stops two machines that carry members of one grid: that journal
 must not settle.
 `InitTrustsMachines` takes the disks of two nodes or two matchmakers in force of
@@ -413,8 +413,9 @@ registration of an id that no machine has. `StopsWithNoFault` is a
 machine that stops as if its disk had failed. `NeverSeats` loses
 each record that gives the seats of a lost machine. `PassesOverARecord` is a machine that
 reads a record of a newer version as one that changes nothing. `NeverReplaces` is a controller of the cell
-that leaves the tasks of a silent machine where they are: only the judge "whole again"
-sees it. `KeepsMovedTasks` is a machine that never stops a task that moved. `NeverBooks` loses each record
+that leaves the tasks of a silent machine where they are. `KeepsMovedTasks` is a machine that never stops a task that moved.
+`DeletesFormerStores` is a machine that takes the new replica for one that holds the whole log, so it
+deletes the store of a replica as soon as it reads that the replica moved. `NeverBooks` loses each record
 that creates a journal. `ListsAnOldState` is a machine that lists the tenants
 without the last one. `FewSpares` books one new
 journal in two with no spares. `OpensOld` gives for ever the

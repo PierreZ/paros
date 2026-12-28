@@ -39,6 +39,7 @@ fn report(machine: u64, position: u64) -> Report {
         machine: MachineId(machine),
         position: Some(Seq(position)),
         tasks: BTreeMap::new(),
+        holds: BTreeMap::new(),
         decided: BTreeMap::new(),
         load: Load::default(),
     }

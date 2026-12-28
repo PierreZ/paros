@@ -35,8 +35,8 @@ use paros_journal::numbers::NoMetrics;
 use paros_journal::task::{run_matchmaker, run_node};
 use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
-    Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, address,
-    rpc_config,
+    Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, SharedDisk,
+    address, rpc_config,
 };
 
 /// The id of the journal.
@@ -157,7 +157,13 @@ impl Process for Machine {
         )
         .await
         .map_err(failed)?;
-        let node_disk = NodeStore::new(provider.clone(), &node_dir, node_id, store.clone());
+        let node_disk = NodeStore::new(
+            provider.clone(),
+            &node_dir,
+            node_id,
+            store.clone(),
+            &SharedDisk::default(),
+        );
         let matchmaker_disk = MatchmakerStore::new(provider, &matchmaker_dir, matchmaker_id, store);
         let tasks = future::join(
             run_node(

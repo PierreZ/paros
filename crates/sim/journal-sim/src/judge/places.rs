@@ -1,4 +1,4 @@
-//! The judge of the places: a task that knows where a helper runs now sends
+//! The judge of the places: a task that knows where a helper or a replica runs now sends
 //! it no work and no ask at an old place (#2286 (replace dead roles)).
 //!
 //! A batcher, an unbatcher or a proxy leader whose machine is gone runs again
@@ -8,6 +8,11 @@
 //! From then on, a packet of the program to an older place
 //! ([`Event::ToHelper`]) is red: a leader that keeps its old list hands slots
 //! to a proxy leader that never answers, for as long as it leads.
+//!
+//! A replica moves the same way, and says itself where it is to the nodes when it
+//! hears no leader: a leader that goes on with its old store never ends a change of
+//! members. The pull of the new replica from the former store of its place goes to
+//! the old place on purpose, and is no such packet.
 //!
 //! An answer is not such a packet: it goes to the address that its question
 //! named, and a helper that was replaced can still run and ask.

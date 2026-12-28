@@ -21,7 +21,8 @@ use super::files::{
     PART_BYTES, clear, commit, commit_failed, damaged_keys, device_failed, merge, open_failed,
     read_failed, refused, scrub,
 };
-use super::{SCRUB_BUDGET, SCRUB_EVERY};
+use super::shared_disk::{OnDisk, SharedDisk};
+use super::{MERGE_BUDGET, SCRUB_BUDGET, SCRUB_EVERY};
 use recent::Recent;
 
 mod recent;
@@ -670,6 +671,8 @@ pub struct NodeStore<P: LocalStorageProvider> {
     /// state held, or a lost floor below learned records that are cleared.
     restates: bool,
     scrubbing: Scrubbing,
+    /// The disk that this store shares with others.
+    disk: OnDisk,
 }
 
 /// Where the scrub of a [`NodeStore`] is.
@@ -688,9 +691,16 @@ impl<P: LocalStorageProvider> NodeStore<P> {
     /// The store in `dir`, with the moonpool journal `id`. It reads nothing
     /// before [`Storage::load`]. The store puts no time limit on an I/O:
     /// give it a provider in [`Bounded`](crate::Bounded), else a hung device
-    /// hangs the task ([`Storage`]'s time limit).
+    /// hangs the task ([`Storage`]'s time limit). `disk` is the disk that holds
+    /// `dir`: the task of the store rests from a scrub for every store there.
     #[must_use]
-    pub fn new(provider: P, dir: &str, id: JournalId, config: JournalConfig) -> Self {
+    pub fn new(
+        provider: P,
+        dir: &str,
+        id: JournalId,
+        config: JournalConfig,
+        disk: &SharedDisk,
+    ) -> Self {
         Self {
             provider,
             dir: dir.to_string(),
@@ -707,6 +717,7 @@ impl<P: LocalStorageProvider> NodeStore<P> {
                 waits: false,
                 calls: 0,
             },
+            disk: disk.place(),
         }
     }
 
@@ -1006,17 +1017,20 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             } else {
                 Scrubbed::Part
             };
-            return Ok(Scrub { read: false, found });
+            return Ok(Scrub {
+                read: false,
+                found,
+                stores: self.disk.stores(),
+            });
         }
-        let budget = if soon {
-            SCRUB_BUDGET * SCRUB_EVERY
-        } else {
-            SCRUB_BUDGET
-        };
+        // The merge that removes repaired damage keeps the pace of the scrub: a
+        // move waits for both.
+        let pace = if soon { SCRUB_EVERY } else { 1 };
         let Some((journal, meta)) = &mut self.open else {
             return Ok(Scrub {
                 read: false,
                 found: Scrubbed::Part,
+                stores: self.disk.stores(),
             });
         };
         // The keys below the durable floors are dead before the scrub reads
@@ -1062,7 +1076,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         }
         // A merge removes the damage that the scrub cannot repair.
         let scrubbed = match cleared {
-            Ok(()) => scrub(journal, budget).await,
+            Ok(()) => scrub(journal, SCRUB_BUDGET * pace).await,
             Err(failed) => Err(failed),
         };
         let scrubbed = match scrubbed {
@@ -1074,7 +1088,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             // so that count is only a guard. A full disk can refuse to write
             // a file header again: the file has one good copy until a later
             // pass writes the other one.
-            Ok(found) => merge(journal, 0).await.map(|()| {
+            Ok(found) => merge(journal, MERGE_BUDGET * pace).await.map(|()| {
                 self.scrubbing.waits = !damaged_keys(journal).is_empty() || self.lost.is_some();
                 let known = self.scrubbing.waits
                     || journal.holds_stale_damage()
@@ -1087,7 +1101,11 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                     (false, true) => Scrubbed::Pass,
                     (false, false) => Scrubbed::Part,
                 };
-                Scrub { read: true, found }
+                Scrub {
+                    read: true,
+                    found,
+                    stores: self.disk.stores(),
+                }
             }),
             Err(failed) => Err(failed),
         };
@@ -1121,7 +1139,7 @@ impl<P: LocalStorageProvider> LearnedStorage for NodeStore<P> {
 /// What [`LearnedStorage::recall`] reads from `journal`.
 ///
 /// The records of consecutive slots lie close together on the disk, so one read
-/// takes many of them. With one read for each record, a page of old records
+/// takes many of them. With one read for each record, an answer of old records
 /// takes seconds on a disk that is slow on each call: the reader no longer waits
 /// for it then, and the next readers wait behind it.
 async fn recalled<P: LocalStorageProvider>(

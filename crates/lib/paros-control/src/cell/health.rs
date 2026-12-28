@@ -17,9 +17,9 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use paros_consensus::NodeId;
 use paros_consensus::journal::Seq;
 use paros_consensus::membership::MatchmakerId;
+use paros_consensus::{NodeId, Slot};
 use paros_journal::task::Kind;
 
 use super::id::MachineId;
@@ -83,6 +83,9 @@ pub struct Report {
     /// The last decision of each of its tasks that controls a journal, by the
     /// name of the task. One that did not decide yet is not there.
     pub decided: BTreeMap<String, Decided>,
+    /// The first slot of the log that each of its replicas does not hold on its disk,
+    /// by the name of the task. One that did not say it yet is not there.
+    pub holds: BTreeMap<String, Slot>,
     /// How busy it is.
     pub load: Load,
 }

@@ -248,6 +248,7 @@ fn node_step(names: &mut Names, event: &ClusterEvent) -> Option<Label> {
             replica: node,
             watermark,
         } => label!("Hold", n = node.0, upto = watermark.0),
+        ClusterEvent::ReplicaLost { replica } => label!("Lose", n = replica.0),
         ClusterEvent::ReplicaFloor {
             replica,
             floor,

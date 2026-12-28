@@ -31,8 +31,8 @@ use paros_journal::numbers::NoMetrics;
 use paros_journal::task::{run_matchmaker, run_node};
 use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
-    Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, address,
-    rpc_config,
+    Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, SharedDisk,
+    address, rpc_config,
 };
 use paros_protocol::{Beat, REGISTER};
 
@@ -193,7 +193,13 @@ impl Process for Machine {
         MatchmakerStore::format(disk.clone(), "matchmaker", matchmakers, small.clone())
             .await
             .map_err(failed)?;
-        let node_disk = NodeStore::new(disk.clone(), "node", nodes, small.clone());
+        let node_disk = NodeStore::new(
+            disk.clone(),
+            "node",
+            nodes,
+            small.clone(),
+            &SharedDisk::default(),
+        );
         let matchmaker_disk = MatchmakerStore::new(disk, "matchmaker", matchmakers, small);
         let clock = MoonpoolClock(ctx.time().clone());
         let random = MoonpoolRandom(ctx.random().clone());
