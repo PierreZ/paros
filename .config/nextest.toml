@@ -12,7 +12,7 @@ fail-fast = false
 # of a core or less, and a seed of seven minutes meets that limit. So a level of
 # parosd-sim runs alone, and two of its controls at most run at one time.
 [[profile.ci.overrides]]
-filter = 'package(parosd-sim) & binary(campaigns) & test(/^(a_cell|two_cells|every_fault|restarts_strike)_/)'
+filter = 'package(parosd-sim) & binary(campaigns) & test(/^(a_cell|two_cells|every_fault|restarts_strike)_/) & !test(/_turns_red$/)'
 priority = 100
 threads-required = "num-cpus"
 
