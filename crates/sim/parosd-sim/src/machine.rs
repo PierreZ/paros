@@ -18,6 +18,7 @@ use paros_control::cell::reign::Rules;
 use paros_control::cell::replace::CONTROLLER_SILENT_AFTER;
 use paros_journal::config::Tunables;
 use paros_journal_moonpool::storage::{JournalConfig, clear};
+use paros_replicated_state_machine::Tunables as Reads;
 use parosd::{MachineError, Settings};
 
 use crate::neighbour;
@@ -97,6 +98,13 @@ impl Pace {
         // to read it. Half of the runs give up after the lease, so a takeover
         // can also outlive it.
         let takeover = lease.mul_f64(random.random_range(0.5..1.5));
+        // Small pages: a member then reads several of them at once, and a later one
+        // can show first.
+        let read_max = if random.random_bool(0.5) {
+            Config::DEFAULT.member.read_max
+        } else {
+            random.random_range(1..9)
+        };
         let slow_read = if random.random_bool(0.5) {
             call + millis(200..1_500)
         } else {
@@ -109,7 +117,10 @@ impl Pace {
                 // The clocks of two machines run up to 5 % fast or slow.
                 timeout: lease + lease / 8 + millis(300..1_500),
                 checkpoint_every: random.random_range(16..64),
-                ..Config::DEFAULT
+                member: Reads {
+                    read_max,
+                    ..Config::DEFAULT.member
+                },
             },
             reign: Rules {
                 takeover,
