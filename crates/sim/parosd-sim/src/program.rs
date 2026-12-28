@@ -3719,6 +3719,16 @@ impl Runtime {
         registry.record(now, Event::Pace { window_ms });
     }
 
+    /// Tells the judge of the quiet tail what each replica of the journal learned.
+    fn tell_learned(&self, config: &JournalConfig, registry: &Registry) {
+        for index in 0..config.replicas.len() {
+            let role = Role::Replica(index);
+            let end = self.record.learned(config.journal, role);
+            let replica = record::task_id(role);
+            registry.record(self.now_ms(), Event::ReplicaHolds { replica, end });
+        }
+    }
+
     fn now_ms(&self) -> u64 {
         u64::try_from(self.ctx.time().now().as_millis()).unwrap_or(u64::MAX)
     }
@@ -3739,6 +3749,7 @@ impl Runtime {
         let mut read = 0;
         let mut away = [away, &self.kept_off(config.journal)].concat();
         loop {
+            self.tell_learned(config, registry);
             registry.record(self.now_ms(), Event::Poll);
             for event in registry.since(read) {
                 judge.observe(&event);
