@@ -219,6 +219,20 @@ impl Limits {
         window_bytes: u64::MAX,
     };
 
+    /// The most bytes of commands in one answer to a `CatchUpRequest`: up to
+    /// [`CATCHUP_ANSWER`] pages. A driver reads as many for a learner that waits
+    /// for old records
+    /// ([`ColocatedNode::recalls`](crate::ColocatedNode::recalls)): with the
+    /// bytes of one page, an answer has one page, and with small pages the
+    /// learner pays a round trip and a disk read for each of them. The fold
+    /// after a restart and a truncation wait for old records in the same way,
+    /// and get as many bytes.
+    #[must_use]
+    pub fn answer_bytes(&self) -> u64 {
+        let pages = self.page_bytes.saturating_mul(CATCHUP_ANSWER as u64);
+        pages.min(CATCHUP_ANSWER_BYTES).max(self.page_bytes)
+    }
+
     /// Checks every page against its range.
     ///
     /// # Panics

@@ -1894,7 +1894,7 @@ where
         if slots.is_empty() {
             return Ok(());
         }
-        let budget = self.config.core_limits().page_bytes;
+        let budget = self.config.core_limits().answer_bytes();
         let records = self
             .last_beat
             .repeated_in(
@@ -2271,7 +2271,7 @@ mod tests {
     use super::*;
     use crate::config::{Place, REPLY_ADDRESS_BYTES, endpoint_of};
     use crate::numbers::{CAMPAIGNS, LEADS};
-    use crate::task::tests::feedback_naming_node_9;
+    use crate::task::tests::{catch_up_pages, feedback_naming_node_9, recall_from};
 
     /// A node storage: its writes are the writes of the core.
     struct NodeDisk(Option<MemStorage>);
@@ -3849,23 +3849,19 @@ mod tests {
         fn recall(
             &mut self,
             slots: &[Slot],
-            _max_bytes: u64,
+            max_bytes: u64,
         ) -> impl Future<Output = io::Result<Records>> {
             self.calls.set(self.calls.get() + 1);
-            let read = slots
-                .iter()
-                .map(|slot| Some((*slot, paros_consensus::Storage::learned(&self.disk, *slot)?)));
-            let read: Option<Records> = read.collect();
-            std::future::ready(read.ok_or_else(|| io::Error::other("a damaged record")))
+            std::future::ready(recall_from(&self.disk, slots, max_bytes))
         }
     }
 
-    /// Node 1 with no room in memory learned one record, and three readers ask
-    /// for two pages. Then `late` arrives after its number of disk calls.
-    fn three_readers(late: Option<(usize, Packet)>) -> Vec<Sent> {
-        use paros_consensus::contract::message::ReadAt;
+    /// Node 1 with no room in memory, and one record in each page of its
+    /// answers, learned two slots. Then it takes `asks`.
+    fn two_old_slots(asks: impl IntoIterator<Item = (usize, Packet)>) -> Vec<Sent> {
         let mut config = journal(1);
         config.limits.window_bytes = 0;
+        config.limits.page_bytes = 1;
         let leader = LeaderUuid(7);
         let ops = [
             Op::Control(Control::SetLeader {
@@ -3896,6 +3892,19 @@ mod tests {
             let from = NodeId(2);
             (0, Packet::Peer { from, message })
         });
+        let calls = Cell::new(0);
+        let shelf = Shelf {
+            disk: MemStorage::new(config.node_config(NodeId(1))),
+            calls: &calls,
+        };
+        let packets = learned.chain(beats).chain(asks);
+        run_storage(&config, Duration::ZERO, (shelf, &calls), packets).1
+    }
+
+    /// Three readers ask for two pages of a node that reads them from its disk.
+    /// Then `late` arrives after its number of disk calls.
+    fn three_readers(late: Option<(usize, Packet)>) -> Vec<Sent> {
+        use paros_consensus::contract::message::ReadAt;
         let reads = [(1, 0), (2, 1), (3, 0)].map(|(reader, from)| {
             let handle = Address(format!("handle-{reader}"));
             let mut packet = read_packet(&handle, reader, vec![reader], ReadAt::AtLeast(None));
@@ -3904,13 +3913,23 @@ mod tests {
             }
             (0, packet)
         });
-        let calls = Cell::new(0);
-        let shelf = Shelf {
-            disk: MemStorage::new(config.node_config(NodeId(1))),
-            calls: &calls,
+        two_old_slots(reads.into_iter().chain(late))
+    }
+
+    /// One read of the disk gives a member that is behind a whole answer, also
+    /// when a page holds one record.
+    #[test]
+    fn one_read_of_the_disk_gives_a_whole_answer() {
+        let ask = Message::CatchUpRequest {
+            from: NodeId(3),
+            from_slot: Slot(0),
+            table_from: None,
         };
-        let packets = learned.chain(beats).chain(reads).chain(late);
-        run_storage(&config, Duration::ZERO, (shelf, &calls), packets).1
+        let from = NodeId(3);
+        // The first disk call wrote the slots, so the answer needs the disk.
+        let sent = two_old_slots([(1, Packet::Peer { from, message: ask })]);
+        let sent: Vec<Packet> = sent.into_iter().map(|(_, packet, _)| packet).collect();
+        assert_eq!(catch_up_pages(&sent), [[Slot(0)], [Slot(1)]]);
     }
 
     /// Two readers of one position share a page, and a packet that waits goes

@@ -484,8 +484,8 @@ impl<N: Network> Running<N> {
         }
         let _ = self.ctx.time().sleep(MOMENT).await;
         self.record.count("planted break");
-        let described = self.record.reigns().described(self.task.journal);
-        let (_, now) = described.last().expect("a journal that moved");
+        let now = self.record.reigns().booked(self.task.journal);
+        let now = now.expect("a journal that moved");
         Packet::ReplicaHolds {
             generation: now.generation(self.task.role),
             holds: Slot(u64::MAX),
