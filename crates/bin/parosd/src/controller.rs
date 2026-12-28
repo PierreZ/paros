@@ -476,8 +476,12 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     ///
     /// # Errors
     ///
-    /// The answer is one that a correct journal never gives.
+    /// The answer is one that a correct journal never gives, or this version
+    /// cannot read a record.
     async fn ended<T>(&mut self, result: &Result<T, Error>) -> Result<Answer, MachineError> {
+        if let Err(Error::Fold(error)) = result {
+            return Err((*error).into());
+        }
         let Some(answer) = Answer::of(result) else {
             let error = result.as_ref().err();
             let what = format!("the control journal gives a wrong answer: {error:?}");
@@ -499,6 +503,9 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             return Ok(());
         };
         let read = busy(self.on, self.server, self.member.sync()).await?;
+        if let Err(Error::Fold(error)) = read {
+            return Err(error.into());
+        }
         let mut bookings = self.member.state().into_iter().flat_map(Cell::bookings);
         if read.is_ok() && !bookings.any(|one| one.journal == declared.journal) {
             declared.sent = false;

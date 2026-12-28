@@ -515,6 +515,20 @@ fn a_controller_that_replaces_no_silent_task_turns_red() {
     );
 }
 
+/// The program of a newer version writes a record at the end of each run.
+#[test]
+fn a_machine_that_passes_over_a_record_of_a_newer_version_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::PassesOverARecord,
+        &[
+            "read a record of a newer version, and go on",
+            "newer: a controller wrote position",
+            "the cell created a tenant after a record of a newer version",
+        ],
+    );
+}
+
 /// On four machines a journal is short of a node without one of them, so the machine that
 /// stopped comes back with its disk, and starts the tasks that moved.
 #[test]

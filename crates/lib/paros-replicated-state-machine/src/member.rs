@@ -129,8 +129,7 @@ pub enum Error {
         /// The position of the record.
         seq: Seq,
     },
-    /// The fold cannot go on (`crate::fold`, rule 4): the journal was
-    /// truncated to a position that no checkpoint run covers up to.
+    /// The fold cannot go on, and another try gives the same error.
     Fold(FoldError),
     /// The fold took no checkpoint run yet: there is nothing to truncate to.
     NoCheckpoint,
