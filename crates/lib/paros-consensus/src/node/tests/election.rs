@@ -1,4 +1,5 @@
 use super::*;
+use crate::node::replication::SOON_TICKS;
 
 #[test]
 fn election_fires_after_timeout_and_becomes_candidate() {
@@ -259,6 +260,95 @@ fn a_nack_teaches_a_lagging_candidate_the_acceptor_floor() {
         floor: Slot(5),
     });
     assert_eq!(n.acceptor().first_slot(), Slot(2));
+}
+
+/// Tick `n` under a long election timeout until it campaigns above `lost`,
+/// at most `SOON_TICKS` ticks. Returns whether it did.
+pub(super) fn campaigns_soon(n: &mut ColocatedNode, lost: Ballot) -> bool {
+    n.set_election_timeout(100 * SOON_TICKS);
+    for _ in 0..SOON_TICKS {
+        n.tick();
+    }
+    n.ballot().round > lost.round
+}
+
+/// A campaign that asked from below a floor opens again after `SOON_TICKS`,
+/// from the floor it learned. A `Nack` that teaches no floor speaks for a
+/// higher ballot, so the node waits its whole election timeout. So does a
+/// node that hears a leader or another campaign first, and one that
+/// campaigned since.
+#[test]
+fn a_campaign_from_below_the_floor_opens_again_soon() {
+    let nack = |ballot: Ballot, floor: u64| Message::Nack {
+        from: NodeId(1),
+        ballot,
+        slot: Slot(0),
+        floor: Slot(floor),
+    };
+    let lost = |floor: u64| {
+        let mut n = node(0, &[0, 1, 2]);
+        campaign(&mut n);
+        let camp = n.ballot();
+        n.step(nack(camp, floor));
+        assert_eq!(n.role(), NodeRole::Follower);
+        let _ = drain(&mut n);
+        (n, camp)
+    };
+    let (mut taught, camp) = lost(2);
+    assert!(campaigns_soon(&mut taught, camp), "it asked too low");
+    // The second refusal at the same floor teaches nothing more.
+    let camp = taught.ballot();
+    taught.step(nack(camp, 2));
+    let _ = drain(&mut taught);
+    assert!(
+        !campaigns_soon(&mut taught, camp),
+        "one floor, one campaign"
+    );
+
+    let (mut refused, camp) = lost(0);
+    assert!(!campaigns_soon(&mut refused, camp), "a duel waits");
+
+    let (mut open, _) = lost(2);
+    open.campaign();
+    let _ = drain(&mut open);
+    let camp = open.ballot();
+    assert!(!campaigns_soon(&mut open, camp), "a campaign is open");
+
+    let (_, camp) = lost(2);
+    let leader = ballot(camp.round + 1, 1);
+    let beat = Message::Heartbeat {
+        from: NodeId(1),
+        ballot: leader,
+        commit: None,
+        config: None,
+        fence: None,
+        floor: Slot(0),
+        gc_floor: None,
+        beat: 1,
+    };
+    let vote = Message::Accept {
+        leader: NodeId(1),
+        ballot: leader,
+        reply_to: Party::Node(NodeId(1)),
+        chosen: Slot(0),
+        column: None,
+        slot: Slot(2),
+        command: ucmd(9, 0, 1),
+        config: None,
+    };
+    let prepare = Message::Prepare {
+        reply_to: NodeId(1),
+        ballot: leader,
+        from_slot: Slot(2),
+        config: None,
+    };
+    for heard in [beat, vote, prepare] {
+        let (mut led, _) = lost(2);
+        led.step(heard);
+        let _ = drain(&mut led);
+        let followed = led.ballot();
+        assert!(!campaigns_soon(&mut led, followed), "another node works");
+    }
 }
 
 #[test]

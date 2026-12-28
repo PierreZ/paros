@@ -576,7 +576,8 @@ const BATCHER_RULES: &[EventRule<BatchEvent>] = &[
 /// operator move on a calm cluster: a retirement needs a leader that stands
 /// while its GC floor becomes effective and every matchmaker checks the
 /// node, and a delegated round needs a leadership of the new configuration
-/// that settles (250 quiet steps). A walk with controllers has 120. A
+/// that settles (250 quiet steps). A walk with controllers or with a held
+/// check has 120. A
 /// lagging-reader walk, a compacting walk and any other walk with matchmakers
 /// have 40: the lagging pools catch up in the calm, a node behind a compaction
 /// takes the state of a peer there, and a leader asks for GC only once
@@ -586,7 +587,7 @@ const BATCHER_RULES: &[EventRule<BatchEvent>] = &[
 pub fn cluster_walk(flavor: Flavor, chaos: u64) -> Walk<Cluster> {
     let quiet = if long_calm(&flavor) {
         250
-    } else if flavor.controllers {
+    } else if flavor.controllers || flavor.steer == Steer::HeldCheck {
         120
     } else if matches!(flavor.steer, Steer::LaggingReader | Steer::Compacting)
         || flavor.matchmakers > 0

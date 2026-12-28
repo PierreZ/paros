@@ -199,6 +199,22 @@ pub enum BeliefSource {
     Heard,
 }
 
+/// When a member with no leader campaigns next. It goes back to `OnTimeout`
+/// when the clock fires, when the node opens a campaign or hears a leader or
+/// a campaign that restarts its clock, and at each step down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextCampaign {
+    /// After its election timeout.
+    OnTimeout,
+    /// After its election timeout, or `SOON_TICKS` after it learns a later
+    /// matchmaker set: a handover of the matchmakers stopped its campaign.
+    OnNewSet,
+    /// After `SOON_TICKS`. The node ended its own work and knows how the
+    /// next campaign does better: from a higher floor (`end_past_floor`,
+    /// `on_nack`), or at a later matchmaker set (`learn_matchmakers`).
+    Soon,
+}
+
 /// **The deployment that colocates all three Paxos roles on one node**, and
 /// the wiring between them.
 ///
@@ -402,12 +418,8 @@ pub struct ColocatedNode {
     /// Ticks since the last leader contact (reset on `Prepare`/`Accept`/
     /// `Heartbeat`/`Commit` at a ballot `>=` ours, and on becoming Leader).
     election_elapsed: u64,
-    /// Whether this node campaigns after `SOON_TICKS` with no leader, not
-    /// after its election window: a jump past its acceptor floor ended its
-    /// own campaign or leadership (`end_past_floor`), so its followers may
-    /// still wait for it. Cleared when the clock fires, when the node hears
-    /// a leader or another campaign, and at each change of role.
-    campaign_soon: bool,
+    /// When a member with no leader campaigns next ([`NextCampaign`]).
+    next_campaign: NextCampaign,
     /// Ticks since a leader opened its move (MMP §4.4) while the move is
     /// still open: its matchmaking, or its fence Phase 1. A move open for
     /// an election timeout ends the leadership, so a fresh campaign runs
@@ -922,7 +934,7 @@ impl ColocatedNode {
             }
             if self.election_timeout != 0 && self.election_elapsed >= self.election_window() {
                 self.election_elapsed = 0;
-                self.campaign_soon = false;
+                self.next_campaign = NextCampaign::OnTimeout;
                 self.needs_election_timeout = true;
                 if self.matchmaking.is_some() && self.round_floor >= self.ballot.round {
                     // A `Stale` or `BelowWatermark` refusal raised the round

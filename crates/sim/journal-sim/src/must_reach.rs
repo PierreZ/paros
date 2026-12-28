@@ -554,7 +554,11 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: handover: a controller runs one on its rules",
-        "a controller runs a handover on item M1 or M2 of its rules (#1766)",
+        "a controller runs a handover on item M1, M1b or M2 of its rules (#1766)",
+    ),
+    mark(
+        "paros-journal: handover: a chosen set gets its bootstrap again",
+        "item M1b: a chosen set that no majority serves gets its bootstrap, when no member of the set before reports a stop that did not end",
     ),
     mark(
         "paros-journal: handover: a matchmaker stops",

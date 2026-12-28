@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 
 use super::replication::SOON_TICKS;
 use super::{
-    BTreeMap, Ballot, ColocatedNode, Command, Delegation, Message, NodeId, NodeRole, Slot, WriteOp,
+    BTreeMap, Ballot, ColocatedNode, Command, Delegation, Message, NextCampaign, NodeId, NodeRole,
+    Slot, WriteOp,
 };
 use crate::contract::limits::RECOVERY_BATCH;
 use crate::matchmaker::{Bound, RegistrationKind};
@@ -113,8 +114,8 @@ impl ColocatedNode {
     /// does not take the leadership back at each timeout. A campaign that
     /// waits on its matchmakers keeps the one timeout, its retry cadence.
     /// A driver's [`ColocatedNode::campaign`] campaigns at once. A member
-    /// whose jump ended its own work waits at most `SOON_TICKS`
-    /// (`campaign_soon`).
+    /// whose next campaign need not wait it waits at most `SOON_TICKS`
+    /// (`NextCampaign::Soon`).
     pub(super) fn election_window(&self) -> u64 {
         let timeout = self.election_timeout;
         if self.config.has_matchmakers()
@@ -122,7 +123,7 @@ impl ColocatedNode {
             && !self.campaign_config().contains(self.config.id)
         {
             timeout.saturating_mul(2)
-        } else if self.campaign_soon {
+        } else if self.next_campaign == NextCampaign::Soon {
             timeout.min(SOON_TICKS)
         } else {
             timeout
@@ -193,6 +194,7 @@ impl ColocatedNode {
         // A campaign and a retirement check never coexist: a candidate is
         // no node that retires.
         self.query.forget();
+        self.next_campaign = NextCampaign::OnTimeout;
         self.role = NodeRole::Candidate;
         self.leader = None;
         self.ballot = Ballot {
@@ -1260,6 +1262,13 @@ impl ColocatedNode {
     /// every future campaign. The Nack's `floor` is a different fact: every
     /// slot below it is chosen, at any ballot, so a pooled sender (correct by
     /// the trust rule, decision 30) raises this node's acceptor floor to it.
+    ///
+    /// A campaign that ends on a floor it did not know asked from too low a
+    /// slot, whether another proposer campaigns or not: the acceptor checks
+    /// the floor before its promise, and the `Nack` does not say what it
+    /// promised. So the node campaigns again after `SOON_TICKS`
+    /// (`NextCampaign::Soon`), from the floor it learned. If that campaign
+    /// is refused at the same floor, the node waits its election timeout.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, round = ballot.round, slot = slot.0)))]
     pub(super) fn on_nack(&mut self, from: NodeId, ballot: Ballot, slot: Slot, floor: Slot) {
         if !self.in_pool(from) {
@@ -1282,6 +1291,8 @@ impl ColocatedNode {
                 .is_some_and(|e| e.ballot() == ballot)
                 || self.proposer.rounds().is_open_at(slot, ballot));
         let role_before = self.role;
+        let too_low =
+            in_flight && self.proposer.election().is_some() && floor > self.acceptor.first_slot();
         if counts && self.proposer.supersedes(ballot, slot) {
             self.become_follower(None);
             // A superseded leadership or campaign dies whole.
@@ -1318,5 +1329,8 @@ impl ColocatedNode {
             "phase1: a Nack teaches an acceptor floor above this node's"
         );
         self.raise_acceptor_floor(floor);
+        if too_low {
+            self.next_campaign = NextCampaign::Soon;
+        }
     }
 }

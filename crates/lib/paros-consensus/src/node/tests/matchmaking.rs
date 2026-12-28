@@ -4,6 +4,7 @@
 //! safety-critical rule — that Phase 1 completes only with a promise quorum
 //! of **every** prior configuration, never of their union.
 
+use super::election::campaigns_soon;
 use super::messages::match_reply;
 use super::*;
 use crate::contract::write::{Bound, StoredConfig};
@@ -596,6 +597,7 @@ fn a_nack_of_a_spare_still_teaches_its_floor() {
     n.step(nack_at_one(3, camp, 5));
     assert_eq!(n.acceptor().first_slot(), Slot(5), "the floor is learned");
     assert_eq!(n.role(), NodeRole::Candidate, "the campaign stays open");
+    assert!(!campaigns_soon(&mut n, camp), "and it does not start again");
 }
 
 /// A keep-alive asks a peer that answered and is a member of the campaign's
@@ -1563,6 +1565,68 @@ fn a_refusal_naming_a_later_set_supersedes_the_believed_set() {
             "{refusal:?}"
         );
     }
+}
+
+/// A campaign that met a handover of the matchmakers opens again after
+/// `SOON_TICKS` once the node learns the new set, whether the stopped set
+/// refused it first or not. A leader that resigned, or a node that promised
+/// another proposer since, waits its whole election timeout.
+#[test]
+fn a_campaign_that_a_handover_stopped_opens_again_soon() {
+    for refusal in [
+        Some(MatchRefusal::Stopped { successor: None }),
+        Some(MatchRefusal::Inactive),
+        Some(MatchRefusal::Generation { current: set_at(0) }),
+        None,
+    ] {
+        let (mut n, b) = campaigning();
+        if let Some(refusal) = &refusal {
+            for matchmaker in [1, 2] {
+                let _ = n.on_match_reply(refused(matchmaker, b, refusal.clone()));
+            }
+            assert_eq!(n.role(), NodeRole::Follower);
+            assert!(!campaigns_soon(&mut n, b), "the set is still stopped");
+        }
+        assert!(n.learn_matchmakers(&set_at(1)));
+        assert_eq!(n.role(), NodeRole::Follower);
+        let _ = drain(&mut n);
+        assert!(campaigns_soon(&mut n, b), "refused first: {refusal:?}");
+        let requests = drain_match_requests(&mut n);
+        assert!(
+            requests
+                .iter()
+                .all(|(_, r)| r.generation == MatchmakerGeneration(1)),
+            "the campaign asks the new set"
+        );
+    }
+
+    // A leader that resigned lets another node try: no handover stopped it.
+    let mut resigned = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 1);
+    open_phase1(&mut resigned, &[cfg(&[0, 1, 2])]);
+    let led = resigned.ballot();
+    resigned.step(promise(1, led));
+    assert!(resigned.is_leader());
+    let _ = drain(&mut resigned);
+    resigned.become_follower(None);
+    let later =
+        crate::membership::MatchmakerSet::new(MatchmakerGeneration(1), vec![MatchmakerId(0)]);
+    assert!(resigned.learn_matchmakers(&later));
+    assert!(!campaigns_soon(&mut resigned, led), "it resigned");
+
+    let (mut passed, b) = campaigning();
+    passed.step(Message::Prepare {
+        reply_to: NodeId(1),
+        ballot: ballot(b.round + 1, 1),
+        from_slot: Slot(0),
+        config: None,
+    });
+    let _ = drain(&mut passed);
+    assert!(passed.learn_matchmakers(&set_at(1)));
+    let promised = passed.acceptor().promised();
+    assert!(
+        !campaigns_soon(&mut passed, promised),
+        "another proposer campaigns"
+    );
 }
 
 /// The first refusal of a quorum stops the campaign. A later refusal of the

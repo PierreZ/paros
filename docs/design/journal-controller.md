@@ -347,13 +347,17 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     in memory. When the owner stops and a member that held it loses its store, fewer than a
     majority can serve the set, and a `Chosen` alone brings a member with no bootstrap nothing.
     M1b runs the handover of the set before toward the chosen set once the chosen set has stayed
-    unserved for
-    `Policy::install_ticks` ticks. A refusal of a member that names the chosen set turns the run
-    to that set, the reconstruction of the frozen majority is its bootstrap (any frozen majority
-    gives a valid one), and the run publishes the set until every member serves it.
-    The stop needs a majority of the set before that is still frozen. With a set of three, one
-    member lost for good and another that already serves the chosen set leave one, so the stop can
-    never close. The run then knows the chosen set from the refusal of the member that serves it.
+    unserved for `Policy::install_ticks` ticks. It needs a majority of the set before that answers
+    and that a stop can close on: a member froze, whether or not it recorded the chosen set, or it
+    missed the stop and still serves the set before. With less, the stop can never close, and M3
+    must go on telling the members that hold the bootstrap. It also needs a member of the chosen set
+    that answers and does not serve: only such a member can take the bootstrap. A refusal of a
+    member that names the chosen set turns the run to that set, the reconstruction of the frozen
+    majority is its bootstrap (any frozen majority gives a valid one), and the run publishes the set
+    until every member serves it. A frozen member can still be lost while the run stops the set
+    before, and then the stop never closes. With a set of three, one member lost for good and
+    another that already serves the chosen set leave one, so the stop can never close. The run then
+    knows the chosen set from the refusal of the member that serves it.
     When each member of the set before that moved on is lost too, no refusal comes: the run then
     knows the chosen set from the feedback of a new member that serves it.
     It sends the `Chosen` to the other members, at that refusal and at each re-send

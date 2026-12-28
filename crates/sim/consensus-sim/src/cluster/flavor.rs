@@ -1047,6 +1047,7 @@ impl Flavor {
             late_matchmakers: 1,
             matchmaker_wipes: true,
             options: &[Action::Reconfigure, Action::Handover, Action::Admit],
+            deliveries: 8,
             reach: &[
                 reach::RECONFIGURED,
                 reach::GC_ACKED,
