@@ -2291,7 +2291,7 @@ impl Runtime {
     async fn all_seated(&self, end: Duration) -> SimulationResult<()> {
         loop {
             let cell = self.cell();
-            let missed = seats::missed(&cell);
+            let missed = [seats::missed(&cell), self.record.short(&cell)].concat();
             if missed.is_empty() {
                 for what in seats::seen(&cell) {
                     self.record.count(what);
@@ -2524,7 +2524,8 @@ impl Runtime {
     /// Every machine runs each task of the cell that keeps nothing on disk, or is a
     /// replica, and that is booked on its id. Each task that keeps nothing on disk is
     /// booked on a machine that runs, and on no other machine it still runs. A replica
-    /// that lost its store holds again what it reported. A journal also answers
+    /// that lost its store holds again what it reported. Each journal has its spares again.
+    /// A journal also answers
     /// without some of them, so no other judge sees one that never ran again.
     async fn whole_again(&self, end: Duration) -> SimulationResult<()> {
         loop {
@@ -2532,9 +2533,9 @@ impl Runtime {
             let cell = &self.cell();
             // In this control no task gets a new place, and a journal that lost both
             // proxy leaders must turn red.
-            let homeless = match self.planted {
-                Some(Break::TwoProxyLeaders) => Vec::new(),
-                _ => self.record.homeless(cell),
+            let (homeless, short) = match self.planted {
+                Some(Break::TwoProxyLeaders) => (Vec::new(), Vec::new()),
+                _ => (self.record.homeless(cell), self.record.short(cell)),
             };
             let wrong = [
                 ("has no machine that runs", homeless),
@@ -2548,16 +2549,18 @@ impl Runtime {
                     self.record.behind(cell),
                 ),
             ];
-            let wrong = wrong
-                .iter()
-                .find_map(|(what, tasks)| Some((tasks.first()?, what, tasks.len())));
-            let Some((task, what, count)) = wrong else {
+            let wrong = wrong.iter().find_map(|(what, tasks)| {
+                let name = tasks.first()?.name();
+                Some(format!("{name} {what}, {} in all", tasks.len()))
+            });
+            let Some(why) = wrong.or_else(|| short.into_iter().next()) else {
+                if cell.bookings().any(|one| !one.nodes.left.is_empty()) {
+                    self.record.count(seats::NEW_SPARE);
+                }
                 return Ok(());
             };
             if self.over(end) {
-                let name = task.name();
-                let why = format!("whole again: {name} {what}, {count} in all");
-                return Err(failed(why));
+                return Err(failed(format!("whole again: {why}")));
             }
             self.sleep_up_to(Duration::from_secs(1)).await?;
         }

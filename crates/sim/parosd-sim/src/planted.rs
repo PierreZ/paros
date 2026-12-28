@@ -196,6 +196,9 @@ pub enum Break {
     /// The controller of the cell never writes the record that gives the tasks of a
     /// silent machine to other ones.
     NeverReplaces,
+    /// The controller of the cell gives no new node and no new matchmaker in place of the
+    /// ones of a silent machine. Its other tasks move.
+    GivesNoSpare,
     /// A machine passes over a record of the control journal that it cannot read.
     PassesOverARecord,
     /// A machine never stops a task that keeps nothing on disk, also when another
@@ -360,6 +363,7 @@ impl Break {
             | Self::LeavesDeclared
             | Self::NeverSeats
             | Self::NeverReplaces
+            | Self::GivesNoSpare
             | Self::KeepsMovedTasks
             | Self::DeletesFormerStores
             | Self::PassesOverARecord

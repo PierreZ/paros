@@ -52,8 +52,8 @@ use crate::newer::{self, Newer};
 use crate::planted::Break;
 use crate::record::Record;
 use crate::reigns::{
-    Taking, creates_one, instead_of_request, on_a_lost_machine, other_request, registers,
-    same_request, seats_one, without_spares,
+    Taking, creates_one, gives_a_spare_alone, instead_of_request, on_a_lost_machine, other_request,
+    registers, same_request, seats_one, without_new_spares, without_spares,
 };
 use crate::{neighbour, socket};
 
@@ -397,6 +397,7 @@ impl<J: Journal> Line<J> {
         let some = |odds| self.ctx.random().random_bool(odds);
         match self.planted? {
             Break::FewSpares if some(0.5) => without_spares(record),
+            Break::GivesNoSpare => without_new_spares(record),
             Break::BooksLost => {
                 // One that the controller can still take for whole, if there
                 // is one: the case is rare.
@@ -423,6 +424,7 @@ impl<J: Journal> Line<J> {
     fn never_written(&self) -> Option<fn(&[u8]) -> bool> {
         match self.planted? {
             Break::NeverSeats => Some(seats_one),
+            Break::GivesNoSpare => Some(gives_a_spare_alone),
             Break::NeverBooks => Some(creates_one),
             // The new machine stays at the old address for long enough.
             Break::HealthTrustsAddress => Some(registers),

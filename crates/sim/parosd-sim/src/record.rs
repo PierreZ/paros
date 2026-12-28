@@ -1383,6 +1383,17 @@ impl Record {
         all.collect()
     }
 
+    /// Each journal of `cell` with too few nodes or matchmakers on machines that can run:
+    /// the cell must give it new spares ([`seats::short`]).
+    #[must_use]
+    pub fn short(&self, cell: &Cell) -> Vec<String> {
+        let inner = self.lock();
+        seats::short(cell, |on| {
+            let machine = &cell.machines()[&on];
+            machine.in_service && inner.can_run(&machine.socket.ip().to_string())
+        })
+    }
+
     /// Each task that keeps nothing on disk, or is a replica, that a machine runs, and
     /// that `cell` gives to another address.
     #[must_use]

@@ -919,6 +919,31 @@ pub fn without_spares(record: &[u8]) -> Option<Vec<u8>> {
     Some(encoded(&command))
 }
 
+/// Whether `record` gives another machine a node or a matchmaker of a silent one, and no
+/// other task.
+#[must_use]
+pub fn gives_a_spare_alone(record: &[u8]) -> bool {
+    matches!(
+        command(record),
+        Some(Command::Replace { places, controller: None, .. }) if places.is_empty()
+    )
+}
+
+/// `record` with no node and no matchmaker, when it gives the tasks of a silent machine
+/// to others.
+#[must_use]
+pub fn without_new_spares(record: &[u8]) -> Option<Vec<u8>> {
+    let mut command = command(record)?;
+    let Command::Replace {
+        node, matchmaker, ..
+    } = &mut command
+    else {
+        return None;
+    };
+    (*node, *matchmaker) = (None, None);
+    Some(encoded(&command))
+}
+
 /// `record` with its first member on `lost`, when it creates a journal.
 #[must_use]
 pub fn on_a_lost_machine(record: &[u8], lost: MachineId) -> Option<Vec<u8>> {

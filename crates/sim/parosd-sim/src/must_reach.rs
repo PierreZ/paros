@@ -21,6 +21,7 @@ use crate::newer;
 use crate::numbers::{OF_A_CELL, OF_A_LIFE, OF_A_WAIT, OF_THE_JOURNALS};
 use crate::program::DONE_UNDER_FAULTS;
 use crate::record::{FORMER_STORE, MOVED, NEW_STOPS, ONE_REPLICA, TWO_REPLICAS};
+use crate::seats::NEW_SPARE;
 use crate::status::OF_A_STUCK_JOURNAL;
 use crate::whole::Part;
 
@@ -116,7 +117,13 @@ struct Wanted {
     counts: &'static [&'static str],
 }
 
-const WANTED: [Wanted; 12] = [
+const WANTED: [Wanted; 13] = [
+    // A cell with more machines than a journal has nodes.
+    Wanted {
+        level: Level::Calm,
+        machines: 8,
+        counts: &[NEW_SPARE],
+    },
     // A disk has a size only while the faults run, and a controller seldom ends a round
     // of its health check then at the other levels.
     Wanted {

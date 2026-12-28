@@ -183,6 +183,13 @@ fn a_cell_of_six_goes_on_without_two_machines() {
     holds_with(6, Level::Wipe);
 }
 
+/// Two machines have no node of a journal, so another one takes the place of a machine
+/// that is gone, and the journal has its spares again.
+#[test]
+fn a_cell_of_eight_gives_new_spares() {
+    holds_with(8, Level::Calm);
+}
+
 /// The smallest cell. A journal has no spare node, so no fault takes the store
 /// of a node: only one of a matchmaker or of a replica. The machines restart, the network and the disks fail, and one
 /// machine is down at the end: the journals go on short of a node, and settle
@@ -515,6 +522,11 @@ fn a_controller_that_replaces_no_silent_task_turns_red() {
             "has no machine that runs",
         ],
     );
+}
+
+#[test]
+fn a_controller_that_gives_no_new_spare_turns_red() {
+    turns_red_with(8, Level::Calm, Break::GivesNoSpare, &["that run, and"]);
 }
 
 /// The program of a newer version writes a record at the end of each run.
