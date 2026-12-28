@@ -38,7 +38,7 @@
 //!   `status-forgets-roles`, `status-keeps-lost-spares`, `status-keeps-records`,
 //!   `status-miscounts-records`,
 //!   `status-mistakes-the-writer`, `status-mistakes-the-wait`, `status-forgets-the-time`,
-//!   `status-mixes-namespaces`, `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
+//!   `status-mixes-namespaces`, `status-misnames-an-issue`, `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `appends-again`, `claims-with-one-id`, `forgets-the-claim`,
 //!   `never-truncates`, `truncates-at-once`,
 //!   `stops-with-no-fault`, `never-seats`, `passes-over-a-record`,
@@ -102,7 +102,7 @@ fn main() -> ExitCode {
              |status-keeps-members|status-forgets-lost|status-forgets-roles\
              |status-keeps-lost-spares|status-keeps-records\
              |status-miscounts-records\
-             |status-mistakes-the-writer|status-mistakes-the-wait|status-forgets-the-time|status-mixes-namespaces|status-has-no-limit\
+             |status-mistakes-the-writer|status-mistakes-the-wait|status-forgets-the-time|status-mixes-namespaces|status-misnames-an-issue|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |appends-again|claims-with-one-id|forgets-the-claim\
              |never-truncates|truncates-at-once|stops-with-no-fault\
@@ -274,6 +274,7 @@ fn planted(name: &str) -> Option<Break> {
         "status-mistakes-the-writer" => Break::StatusMistakesTheWriter,
         "status-mistakes-the-wait" => Break::StatusMistakesTheWait,
         "status-forgets-the-time" => Break::StatusForgetsTheTime,
+        "status-misnames-an-issue" => Break::StatusMisnamesAnIssue,
         "status-mixes-namespaces" => Break::StatusMixesNamespaces,
         "status-has-no-limit" => Break::StatusHasNoLimit,
         "registers-unasked" => Break::RegistersUnasked,

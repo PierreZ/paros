@@ -126,7 +126,8 @@ that a node did not measure is absent, or `not measured`. No decision of paros u
 `--json` works on every command. A command prints one object, and `journal read`
 prints one object on each line: none when it has no record to print. A record that is
 no UTF-8 has `record_hex` in place of `record`. In `status`, `available` is `true`,
-`false`, or `null` when nobody could say. `tenant list` gives for each tenant its name
+`false`, or `null` when nobody could say. `issues` is what is wrong: each issue has a `name`
+that a script can match, and [`ISSUES.md`](ISSUES.md) lists the names. `tenant list` gives for each tenant its name
 (`tenant`) and `used_by_paros`, which is `true` for the tenant of paros itself.
 `namespace list` gives the same for each `namespace`, with `pinned`: `true` for the one that
 holds the state of its cell and never moves. The `load` of a node has

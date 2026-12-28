@@ -57,6 +57,7 @@ recorders and the judges of journal-sim, and the truth of election-sim.
   says "not here", and a client finds the cell of a namespace.
 - `src/numbers.rs` → `Numbers`, the metrics output of one life of a machine and what
   the harness counted by itself, and the judge "numbers".
+- `src/issues.rs` → the judge of the issues in the JSON of `status`.
 - `src/load.rs` → the judge "load": what a machine reports of its CPU, memory and disk.
 - `src/ledger.rs` → what the program wrote, and its judge.
 - `src/must_reach.rs` → what the runs must reach, for each test and for a night.

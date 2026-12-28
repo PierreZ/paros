@@ -17,6 +17,8 @@ paros-client and the crates below it, never on parosd.
   is pure too.
 - `src/status/layout.rs` → `Page`: the one layout of all the levels, the one of
   `fdbcli status`.
+- `src/status/issue.rs` → `IssueName`, the names of the issues for a script, and `Issue`.
+  `ISSUES.md` lists the names, and a test compares the two.
 - `src/status/waits.rs` → what each controller of a journal does or waits for, in text and JSON.
 - `src/status/load.rs` → how each level prints the load of a node.
 - `src/status/gather.rs` → the calls of `status`, which fill `Facts`. A call with no
@@ -35,6 +37,8 @@ Rules of the command line:
   id is it.
 - Each command has its answer in JSON (`--json`) with the same facts, and each error
   has a code. A person can change the text, a program reads the JSON.
+- The name of an issue of `status` never changes its meaning. A new meaning is a new name,
+  with its row in `ISSUES.md` and its test.
 - A command on a name takes `--universe`. `--cell` is only for a command on nodes.
 - An error says the next step when there is one.
 - A fact that a command could not read prints as `unknown`, and `null` in JSON.
