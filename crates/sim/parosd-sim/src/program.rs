@@ -279,6 +279,16 @@ fn silent(cell: &Cell, truth: &BTreeMap<u64, Health>) -> BTreeSet<MachineId> {
         .collect()
 }
 
+/// Whether each register of the election of `cell`, in the order of its team, runs
+/// while the machines of `gone` are down. A register is in memory and belongs to its
+/// address: the machine that is in service there has it, also after it replaced one of `gone`.
+fn registers_without(cell: &Cell, gone: &BTreeSet<MachineId>) -> Vec<bool> {
+    let up = (cell.machines().iter()).filter(|(id, one)| one.in_service && !gone.contains(id));
+    let up: BTreeSet<SocketAddr> = up.map(|(_, one)| one.socket).collect();
+    let registers = cell.describe(cell.election()).team();
+    registers.iter().map(|at| up.contains(at)).collect()
+}
+
 /// The machines of the replicas of `booking`.
 fn replicas(booking: &Booking) -> BTreeSet<MachineId> {
     let replicas = shape::now(booking).filter(|(role, _)| matches!(role, Role::Replica(_)));
@@ -3200,12 +3210,16 @@ impl Runtime {
                 && self.record.replicas_without(booking, &gone) > 0
                 && self.keeps_set_without(cell, booking, &gone)
         };
-        let registers = cell.describe(cell.election()).team();
-        let is_left = |at: &SocketAddr| !gone.iter().any(|on| cell.machines()[on].socket == *at);
-        let left: Vec<bool> = registers.iter().map(is_left).collect();
         up >= on.len() + REPLICAS
             && cell.bookings().all(goes_on)
-            && self.record.reigns().keeps_registers(&left)
+            && self.keeps_registers_without(cell, &gone)
+    }
+
+    /// Whether the election keeps most of its registers in force while the machines of
+    /// `gone` are down. With fewer, the cell gets no new controller.
+    fn keeps_registers_without(&self, cell: &Cell, gone: &BTreeSet<MachineId>) -> bool {
+        let runs = registers_without(cell, gone);
+        self.record.reigns().keeps_registers(&runs)
     }
 
     /// A journal of `cell`, and two machines of its replicas that can stop at one time,
@@ -3239,7 +3253,8 @@ impl Runtime {
     }
 
     /// Stops one machine that every journal can heal without, or, short of a
-    /// spare node, go on without. It stops one on half of the calls while no
+    /// spare node, go on without, and that leaves the election most of its registers
+    /// in force. It stops one on half of the calls while no
     /// machine was replaced, and always when one was, or when some journals heal
     /// without a machine and others do not. Half of the time it is the machine
     /// that leaves some journal with the fewest proxy leaders or replicas. Else it
@@ -3262,7 +3277,9 @@ impl Runtime {
                         || self.goes_on_without(cell, booking, &gone);
                     heals && self.keeps_set_without(cell, booking, &gone)
                 };
-                **health == Health::Answers && bookings.iter().all(heals)
+                **health == Health::Answers
+                    && bookings.iter().all(heals)
+                    && self.keeps_registers_without(cell, &gone)
             })
             .map(|(id, _)| *id)
             .collect();
@@ -3841,7 +3858,8 @@ fn refused(error: &CallError) -> SimulationError {
 #[cfg(test)]
 mod tests {
     use moonpool_sim::{buggify_init, buggify_reset};
-    use paros_control::cell::{CellId, TenantId, UniverseId, WriteLimits};
+    use paros_control::cell::{CellId, Command, TenantId, UniverseId, WriteLimits};
+    use paros_replicated_state_machine::StateMachine;
 
     use super::*;
 
@@ -3890,6 +3908,29 @@ mod tests {
         });
         let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
         Cell::formed(&plan)
+    }
+
+    #[test]
+    fn a_machine_that_replaced_another_one_has_its_register() {
+        let mut cell = five_machines();
+        let gone = BTreeSet::from([MachineId(1), MachineId(3)]);
+        let without = [false, true, false, true, true];
+        assert_eq!(registers_without(&cell, &gone), without);
+
+        // Another machine is now at the address of the first one, and the third is held.
+        let socket = cell.machines()[&MachineId(1)].socket;
+        let replaces = Some(MachineId(1));
+        let register = Command::Register {
+            machine: MachineId(6),
+            socket,
+            replaces,
+        };
+        cell.apply(Seq(0), register).expect("registered");
+        let without = [true, true, false, true, true];
+        assert_eq!(registers_without(&cell, &gone), without);
+        let gone = BTreeSet::from([MachineId(1), MachineId(6)]);
+        let without = [false, true, true, true, true];
+        assert_eq!(registers_without(&cell, &gone), without);
     }
 
     #[test]

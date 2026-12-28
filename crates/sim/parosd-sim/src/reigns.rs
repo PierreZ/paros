@@ -1007,6 +1007,26 @@ mod tests {
         assert!(!is_right('c', None) && !is_right('c', Some(4)));
     }
 
+    /// Three registers of five are in force, and the loss of two of them stops the
+    /// election, also while the two others run.
+    #[test]
+    fn a_small_set_of_registers_lives_through_one_loss() {
+        let reigns = Reigns::default();
+        assert!(reigns.keeps_registers(&[false, true, false, true, true]));
+        let join = Act::Join {
+            candidate: 1,
+            life: 1,
+        };
+        let hand = Act::Hand {
+            session: 0,
+            set: 0b01101,
+        };
+        reigns.lock().acts.extend([(0, join), (1, hand)]);
+        assert!(reigns.keeps_registers(&[false, true, true, true, true]));
+        assert!(!reigns.keeps_registers(&[false, true, false, true, true]));
+        assert!(reigns.keeps_registers(&[true, false, true, false, false]));
+    }
+
     /// The answer to the call of the second writer is lost: a later read
     /// shows that it took the journal.
     #[test]
