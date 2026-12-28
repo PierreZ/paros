@@ -558,7 +558,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: handover: the rules give a chosen set its bootstrap again",
-        "item M1b: a chosen set that no majority serves gets its bootstrap, also when no frozen member reports a stop that did not end",
+        "item M1b: a chosen set that no majority serves gets its bootstrap, when no member of the set before reports a stop that did not end",
     ),
     mark(
         "paros-journal: handover: a matchmaker stops",

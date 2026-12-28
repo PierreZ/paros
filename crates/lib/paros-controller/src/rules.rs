@@ -8,7 +8,7 @@
 //! | # | Guard | Decision |
 //! |---|---|---|
 //! | M1 | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped with no successor; read first | Order: [`Order::RunHandover`] of that set toward the controller's own target (below) |
-//! | M1b | `S` is the chosen set of item M3 (below), no majority of its members sends a fresh feedback that it serves `S`, `S` was first reported at least [`Policy::install_ticks`] ticks ago ([`View::known_for`]), a fresh member of `S` whose store is not lost does not serve it, and a majority of the set before `S` sends a fresh feedback that it froze (it reports that set stopped, or it recorded `S`) with a store that is not lost; read after item M1 | Order: [`Order::RunHandover`] of the set before `S` toward `S` |
+//! | M1b | `S` is the chosen set of item M3 (below), no majority of its members sends a fresh feedback that it serves `S`, `S` was first reported at least [`Policy::install_ticks`] ticks ago ([`View::known_for`]), a fresh member of `S` whose store is not lost does not serve it, and a majority of the set before `S`, with stores that are not lost, sends a fresh feedback that it can close a stop: a member froze (it reports that set stopped, or it recorded `S`), or it still serves the set before, and the stop freezes it; read after item M1 | Order: [`Order::RunHandover`] of the set before `S` toward `S` |
 //! | 1 | No fresh feedback of a leader | The order of item M2, if any; else the order of item M3, if any; else the order of rule 1b, if any; else hold: [`HoldReason::NoLeader`] |
 //! | 1b | Rule 1 holds and items M2 and M3 give no order, or rule 2 would hold on [`HoldReason::LeadershipMoves`] and items M2 and M3 give no order; rule 3 gives a set in force `S`, a fresh node that does not lead and whose retire mark is not checked has a **blocked** campaign configuration (below), and a fresh active member of `S` keeps a registration `(at, c)` that names no node it holds retired ([`MatchmakerFeedback::unretired`]) where `c` is not blocked, is drawn from the pool of that node, is not its campaign configuration, and the fresh nodes are a Phase-1 quorum of `c` that holds a Phase-2 quorum of each column | Order: [`Order::Adopt`] to the lowest such node, of the candidate with the highest `at` |
 //! | 2 | A fresh node or proxy reports a ballot above the ballot of `L`, or a fresh, active member of the matchmaker set in force keeps a registration above it ([`MatchmakerFeedback::registered`]; a later step of the round of `L` is its own move and does not count) while a campaign above it can win: the fresh nodes hold a Phase 1 quorum of the configuration of `L` and of the newest reconfiguration above `L` that each such member reports ([`MatchmakerFeedback::reconfigured`]) | Order: [`Order::StepDown`] of `L` when each such node is **stranded** above `L` and no such proxy reports (the controller takes a registration with no node above `L` as stranded), with the highest such registration as `above`, when a matchmaker set is in force and the fresh nodes hold that Phase 1 quorum (else rule 2 gives nothing: rules 3 to 14); else the order of item M2, if any; else the order of item M3, if any; else the order of rule 1b, if any; else hold: [`HoldReason::LeadershipMoves`] |
@@ -128,11 +128,12 @@
 //! brings a member with no bootstrap nothing. Such a member answers, so the
 //! item waits for one: with none, a handover gives nothing to anybody. The
 //! set before still keeps a frozen majority (the fault engine keeps it
-//! until every member of the chosen set serves), so the item runs the
-//! handover of the set before toward the chosen set: the stop closes on the
-//! frozen members, the reconstruction is the bootstrap of the chosen set,
-//! the decree adopts the chosen set, and the publication gives the
-//! bootstrap to each member that does not serve. The item waits
+//! until every member of the chosen set serves), and a member that missed
+//! the stop still serves the set before, so a new stop freezes it. The item
+//! runs the handover of the set before toward the chosen set: the stop
+//! closes on the frozen members, the reconstruction is the bootstrap of the
+//! chosen set, the decree adopts the chosen set, and the publication gives
+//! the bootstrap to each member that does not serve. The item waits
 //! [`Policy::install_ticks`] ticks after the set was first reported, as
 //! item M2 does: meanwhile the owner that chose the set may still publish
 //! it.
@@ -503,16 +504,17 @@ fn chosen_set<'v>(fresh: &[&'v MatchmakerFeedback]) -> Option<&'v MatchmakerSet>
 /// Item M1b: the set before the chosen set `S` of item M3, and `S`, when no
 /// majority of `S` sends a fresh feedback that it serves `S`, `S` was first
 /// reported at least [`Policy::install_ticks`] ticks ago, a fresh member of
-/// `S` does not serve it, and a fresh majority of the set before froze. The
-/// handover of the set before toward `S` gives each member of `S` the
-/// bootstrap that a frozen majority of the set before rebuilds (#1841 (a
-/// later owner cannot bootstrap a chosen set again)). A lost store counts
-/// never: it takes no bootstrap, and it holds no registry.
+/// `S` does not serve it, and a fresh majority of the set before froze or
+/// still serves that set, so a stop can freeze it. The handover of the set
+/// before toward `S` gives each member of `S` the bootstrap that a frozen
+/// majority of the set before rebuilds (#1841 (a later owner cannot
+/// bootstrap a chosen set again)). A lost store counts never: it takes no
+/// bootstrap, and it holds no registry.
 ///
 /// A frozen member that recorded its successor reports no
 /// [`MatchmakerFeedback::stopped`]. Once every member of the set before
 /// recorded `S`, item M3 has nothing left to tell them, and this item is the
-/// only one that can still bring `S` a majority. With no frozen majority the
+/// only one that can still bring `S` a majority. With no such majority the
 /// stop of the handover could never close (MMP §5 asks `f + 1` answers), and
 /// item M3, which is read later, would never tell a member that holds the
 /// bootstrap: so the item gives no order then.
@@ -546,18 +548,18 @@ fn unserved_set(view: &View, policy: &Policy) -> Option<(MatchmakerSet, Vec<Matc
     if !fresh.iter().any(can_take_it) {
         return None;
     }
-    let frozen: Vec<&MatchmakerFeedback> = fresh
+    let can_close_it: Vec<&MatchmakerFeedback> = fresh
         .iter()
         .copied()
         .filter(|feedback| {
             !feedback.lost
-                && (feedback.stopped || feedback.successor.is_some())
+                && (feedback.active || feedback.stopped || feedback.successor.is_some())
                 && feedback.set.generation.0 + 1 == set.generation.0
                 && feedback.set.contains(feedback.id)
         })
         .collect();
-    let before = frozen.first()?.set.clone();
-    if !before.has_quorum(&frozen.iter().map(|feedback| feedback.id).collect()) {
+    let before = can_close_it.first()?.set.clone();
+    if !before.has_quorum(&can_close_it.iter().map(|feedback| feedback.id).collect()) {
         return None;
     }
     Some((before, set.members().to_vec()))

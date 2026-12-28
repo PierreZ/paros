@@ -1623,20 +1623,23 @@ fn item_m1b_hands_the_set_before_over_to_a_chosen_set_that_no_majority_serves() 
     // A majority serves: item M2 replaces the member that does not.
     assert_ne!(decide(&unserved_view(&[5], POLICY.install_ticks)), rebuild);
 
-    // The frozen majority may be one member that recorded the set and one
-    // that did not learn it yet.
+    // The majority may be one member that recorded the set and one that did
+    // not learn it yet, or one that still serves the set before: the stop
+    // freezes it.
     let config = majority(&[1, 2, 3]);
     let mut view = unserved_view(&[], POLICY.install_ticks);
-    for id in 0..3 {
-        view.observe_matchmaker(MatchmakerFeedback {
-            active: false,
-            lost: id == 2,
-            stopped: id == 0,
-            successor: (id == 1).then(|| set(1, &[3, 4, 5])),
-            ..matchmaker(id, &config)
-        });
+    for active in [true, false] {
+        for id in 0..3 {
+            view.observe_matchmaker(MatchmakerFeedback {
+                active: active && id == 0,
+                lost: id == 2,
+                stopped: !active && id == 0,
+                successor: (id == 1).then(|| set(1, &[3, 4, 5])),
+                ..matchmaker(id, &config)
+            });
+        }
+        assert_eq!(decide(&view), rebuild);
     }
-    assert_eq!(decide(&view), rebuild);
     // A lost store froze nothing that it still holds, and one frozen member
     // is no majority: the stop could never close.
     view.observe_matchmaker(MatchmakerFeedback {

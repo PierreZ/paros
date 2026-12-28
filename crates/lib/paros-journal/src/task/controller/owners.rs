@@ -1058,10 +1058,10 @@ fn the_rules_end_a_handover_that_every_frozen_member_knows() {
 /// The handover from {0, 1, 2} to {2, 3, 4} chose its set. Only 0 recorded
 /// it, 3 and 4 hold its bootstrap, no member serves it, and 1 and 2 are
 /// lost. Each `Chosen` of the next controller is lost for longer than the
-/// install wait of its rules. No frozen majority is left, so the rules start
-/// no handover, and go on telling 3 and 4 the set that 0 recorded.
+/// install wait of its rules. No stop can close, so the rules start no
+/// handover, and go on telling 3 and 4 the set that 0 recorded.
 #[test]
-fn the_rules_tell_a_chosen_set_when_no_frozen_majority_is_left() {
+fn the_rules_tell_a_chosen_set_when_no_stop_can_close() {
     let config = journal();
     let mut world = World::recorded(&config);
     world.lose = |to, packet| to.0 != "mm-0" && is_chosen(packet);
@@ -1078,6 +1078,41 @@ fn the_rules_tell_a_chosen_set_when_no_frozen_majority_is_left() {
     let set = handed_over(1, [2, 3, 4]);
     let chosen = world.beat_until_a_set_past(&set, MatchmakerId(3));
     assert!(!chosen.contains(MatchmakerId(2)), "a spare replaces 2");
+}
+
+/// The handover from {0, 1, 2} to {1, 3, 4} chose its set. 2 missed every
+/// packet, so it still serves the first set; 3 missed its bootstrap; 4 is
+/// lost, and 0 comes back after the install wait of the rules. A stop can
+/// close on 0 and 2 and rebuild the bootstrap of 3, whether or not 0 recorded
+/// the chosen set.
+#[test]
+fn the_rules_end_a_handover_when_a_member_missed_its_stop() {
+    for recorded in [false, true] {
+        let config = journal();
+        let mut world = World::recorded(&config);
+        world.lose = if recorded {
+            |to, packet| to.0 == "mm-2" || (to.0 == "mm-3" && is_bootstrap(packet))
+        } else {
+            |to, packet| {
+                to.0 == "mm-2"
+                    || (to.0 == "mm-3" && is_bootstrap(packet))
+                    || (to.0 == "mm-0" && is_chosen(packet))
+            }
+        };
+        world.boot(100, 1);
+        world.run(100, &first_set(), [1, 3, 4]);
+        while world.deliver(false) {}
+        world.stop(100);
+        world.down.extend([0, 4].map(MatchmakerId));
+        world.lose = |_, _| false;
+        world.boot(101, 1_000);
+        for beat in 0..2 * POLICY.install_ticks {
+            world.beat(beat);
+        }
+        world.down.retain(|id| *id != MatchmakerId(0));
+        let chosen = world.beat_until_a_set_past(&handed_over(1, [1, 3, 4]), MatchmakerId(3));
+        assert!(!chosen.contains(MatchmakerId(4)), "a spare replaces 4");
+    }
 }
 
 /// Matchmaker 2 got no bootstrap of {1, 2, 3}, holds the one of the next set

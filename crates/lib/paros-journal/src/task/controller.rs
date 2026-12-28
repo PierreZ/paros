@@ -1007,8 +1007,8 @@ impl<'a, N: Network> Controller<'a, N> {
                         let reports = matchmakers.map(|aged| &aged.feedback);
                         reports.filter(|feedback| feedback.set == set)
                     };
-                    // Item M1 orders for a member that is stopped and knows
-                    // no successor: with none, this is item M1b.
+                    // Item M1 orders for a fresh member that is stopped and
+                    // knows no successor, item M2 for a set in force.
                     if members().any(|member| member.successor.is_some())
                         && !members().any(|member| member.stopped)
                     {
