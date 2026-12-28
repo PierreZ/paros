@@ -663,8 +663,11 @@ impl Matchmaking {
 /// What a node heard of the nodes that the matchmakers hold retired
 /// (`MatchRefusal::Retired`, #1692 (no leader after a check of a named
 /// node)): for each node, the matchmakers that refused a campaign of this
-/// node as naming it. A matchmaker never drops a node it holds retired, so
-/// each entry stays true. One refusal proves little: the others may still
+/// node as naming it. The entries are of one generation of the matchmaker
+/// set: a matchmaker keeps each record while its set is in force, and a
+/// handover drops the record of a check that did not complete (M2 of
+/// `docs/design/paper-departures.md`), so a node that learns a later set
+/// starts again with none. One refusal proves little: the others may still
 /// take the configuration.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RetiredHeard {
