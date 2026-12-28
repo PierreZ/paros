@@ -25,7 +25,8 @@ use paros_journal::task::run_node;
 use paros_journal::wire::{Feedback, Packet};
 use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
-    Bounded, JournalRpc, MoonpoolClock, MoonpoolRandom, NodeStore, RpcNetwork, address, rpc_config,
+    Bounded, JournalRpc, MoonpoolClock, MoonpoolRandom, NodeStore, RpcNetwork, SharedDisk, address,
+    rpc_config,
 };
 
 const JOURNAL: JournalId = JournalId(1);
@@ -98,7 +99,7 @@ impl Process for Machine {
             );
             let first = old.node_config(NodeId(n));
             NodeStore::format(disk.clone(), "node", id, store.clone(), first).await?;
-            let kept = NodeStore::new(disk, "node", id, store);
+            let kept = NodeStore::new(disk, "node", id, store, &SharedDisk::default());
             let network = rpc.network(&new, &new.nodes[&NodeId(n)])?;
             let clock = MoonpoolClock(ctx.time().clone());
             let random = MoonpoolRandom(ctx.random().clone());

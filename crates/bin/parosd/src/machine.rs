@@ -87,7 +87,7 @@ use paros_control::cell::{
 use paros_journal::config::{Role, Tunables};
 use paros_journal::task::{Policy, TaskError};
 use paros_journal_moonpool::storage::{self, JournalConfig};
-use paros_journal_moonpool::{Bounded, JournalRpc};
+use paros_journal_moonpool::{Bounded, JournalRpc, SharedDisk};
 use paros_metrics::Metrics;
 use paros_protocol::{
     CatalogRequest, CatalogServer, CellControllerRef, FormReply, FormRequest, FormationRequest,
@@ -332,6 +332,7 @@ async fn life<P: RpcProviders, W: Watch>(
         dir: settings.dir.clone(),
         here: at,
         store: settings.store.clone(),
+        disk: SharedDisk::default(),
         policy: settings.policy,
         watch,
         decisions: &decisions,
@@ -1042,7 +1043,7 @@ async fn learn<P: RpcProviders>(
 /// for the disk. The nodes and the replicas of every journal of the machine
 /// write to the same disk.
 fn rest(scrub: Duration, took: Duration) -> Duration {
-    scrub.max(Tunables::DEFAULT.rest_after(took))
+    scrub.max(Tunables::DEFAULT.rest_after(took, 1))
 }
 
 #[cfg(test)]

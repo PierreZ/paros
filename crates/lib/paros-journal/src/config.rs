@@ -323,23 +323,27 @@ pub struct Tunables {
     /// each beat writes them.
     pub learned_wait: Duration,
     /// How many times the time of a scrub a node or a replica then rests from it
-    /// ([`Storage::scrub`]). The beats alone would give the scrub the same
-    /// number of reads on every disk. A machine runs the nodes of many
-    /// journals on one disk, and on a slow one the votes and the reads of the
-    /// journals would wait behind these reads. With 15, the scrub of a member
-    /// waits for its disk a sixteenth of the time at most, while the rest is
-    /// below [`Tunables::scrub_rest_most`]. A spare that owes a pass does not
+    /// ([`Storage::scrub`]), for each store on its disk ([`Scrub::stores`]).
+    /// The beats alone would give the scrub the same number of reads on every
+    /// disk. A machine runs the nodes and the replicas of many journals on one
+    /// disk, and on a slow one the votes and the reads of the journals would
+    /// wait behind these reads. With 15, the scrubs of all the stores of a disk
+    /// together wait for it less than a fifteenth of the time, while the rest is
+    /// below [`Tunables::scrub_rest_most`]. A store that knows of damage rests
+    /// for itself alone, because only a later scrub learns that the damage is
+    /// repaired. A spare that owes a pass does not
     /// rest, because a move waits for it, unless its store waits for the write
     /// of a damaged record: no pass can count before that write. Floor: none;
     /// with zero a node does not rest for the disk.
     ///
     /// [`Storage::scrub`]: crate::ports::Storage::scrub
+    /// [`Scrub::stores`]: crate::ports::Scrub::stores
     pub scrub_rest: u32,
-    /// The longest rest after a scrub. It keeps the time of a pass over a
-    /// store bounded on any disk: for each part, this, the beats to the next
-    /// scrub of the storage, and the read. A larger value leaves rot on a
-    /// slow disk unread for longer. Floor: none; with zero a node does not
-    /// rest for the disk.
+    /// The longest rest after a scrub, for each store on the disk. It keeps the
+    /// time of a pass over a store bounded on any disk: for each part, this, the
+    /// beats to the next scrub of the storage, and the read. A larger value
+    /// leaves rot on a slow disk unread for longer. Floor: none; with zero a
+    /// node does not rest for the disk.
     pub scrub_rest_most: Duration,
     /// The rest of a node or a replica after a scrub ended a pass over its whole store and
     /// found no damage, unless the node owes another pass. An idle journal
@@ -351,12 +355,14 @@ pub struct Tunables {
 
 impl Tunables {
     /// The rest that a check of a store owes to the other work of its disk,
-    /// after the check waited `took` for that disk ([`Self::scrub_rest`],
+    /// after the check waited `took` for that disk, when `stores` stores of
+    /// the disk are checked in the same way ([`Self::scrub_rest`],
     /// [`Self::scrub_rest_most`]).
     #[must_use]
-    pub fn rest_after(&self, took: Duration) -> Duration {
+    pub fn rest_after(&self, took: Duration, stores: u32) -> Duration {
         took.saturating_mul(self.scrub_rest)
             .min(self.scrub_rest_most)
+            .saturating_mul(stores)
     }
 
     /// The default tunables: a beat every 50 ms, an election timeout of

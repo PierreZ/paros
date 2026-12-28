@@ -19,7 +19,7 @@ use paros_journal::ports::Storage;
 use paros_journal::shard;
 use paros_journal_moonpool::address::host;
 use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
-use paros_journal_moonpool::{MatchmakerStore, NodeStore, address};
+use paros_journal_moonpool::{MatchmakerStore, NodeStore, SharedDisk, address};
 
 const JOURNAL: JournalId = JournalId(1);
 
@@ -110,7 +110,13 @@ impl Process for Machine {
         let node = journal_id(JOURNAL, StoreKind::Node, id);
         let first = Config::new(NodeId(id), JOURNAL);
         NodeStore::format(disk.clone(), "node", node, store.clone(), first).await?;
-        let mut nodes = NodeStore::new(disk.clone(), "node", node, store.clone());
+        let mut nodes = NodeStore::new(
+            disk.clone(),
+            "node",
+            node,
+            store.clone(),
+            &SharedDisk::default(),
+        );
         nodes.load().await?;
         let matchmaker = journal_id(JOURNAL, StoreKind::Matchmaker, id);
         MatchmakerStore::format(disk, "matchmaker", matchmaker, store).await?;

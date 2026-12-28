@@ -386,6 +386,7 @@ impl<S: Storage<Image: Damaged, Write: Losable>> Storage for Lossy<S> {
         if self.hides() {
             return Ok(Scrub {
                 read: scrubbed.read,
+                stores: scrubbed.stores,
                 ..Scrub::UNCHECKED
             });
         }
