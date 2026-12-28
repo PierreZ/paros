@@ -8,9 +8,11 @@
 
 use super::*;
 use crate::contract::write::{RetireMark, WriteOp};
-use crate::matchmaker::{MatchPurpose, MatchRefusal, MatchmakerReconfigurer, ReconfigurerPhase};
+use crate::matchmaker::{
+    Bound, MatchPurpose, MatchRefusal, MatchmakerReconfigurer, ReconfigurerPhase,
+};
 use crate::membership::MatchmakerSet;
-use crate::node::OrderResult;
+use crate::node::{OrderResult, StoredConfig};
 
 /// Persist `n`'s ready batch into `storage`, as a driver does, and return
 /// the matchmaking requests it sends.
@@ -796,6 +798,47 @@ fn a_record_that_a_handover_dropped_blocks_no_configuration() {
     pump(&mut nodes, 0);
     assert!(nodes[0].is_leader(), "the move completes");
     assert_eq!(*nodes[0].acceptors(), named);
+}
+
+/// A matchmaker of the new set that refuses a released belief names the
+/// configuration that it keeps: the node stores it, also when the old set
+/// refused it.
+#[test]
+fn a_record_that_a_handover_dropped_blocks_no_kept_configuration() {
+    let (mut nodes, _, set, _) = refusals_that_a_handover_dropped();
+    assert!(nodes[0].learn_matchmakers(&set));
+    // A higher ballot ends the reign of node 0, so it campaigns again.
+    nodes[0].step(Message::Heartbeat {
+        from: NodeId(1),
+        ballot: ballot(20, 1),
+        commit: None,
+        config: Some(cfg(&[0, 1, 2])),
+        fence: None,
+        gc_floor: None,
+        floor: Slot(0),
+        beat: 1,
+    });
+    nodes[0].ready().advance();
+    assert!(!nodes[0].is_leader());
+    campaign(&mut nodes[0]);
+    let kept = ballot(90, 1);
+    let refusal = MatchRefusal::Released {
+        watermark: ballot(80, 1),
+        newest: Some((kept, cfg(&[0, 1, 4]))),
+    };
+    let reply = MatchReply {
+        generation: set.generation,
+        ..super::matchmaking::refused(1, nodes[0].ballot(), refusal)
+    };
+    let _ = nodes[0].on_match_reply(reply);
+    assert_eq!(
+        nodes[0].stored_config(),
+        Some(&StoredConfig {
+            bound: Bound::Heard(kept),
+            config: cfg(&[0, 1, 4]),
+        }),
+        "no matchmaker holds node 4 retired"
+    );
 }
 
 /// A refusal of the old set that arrives after the node learned the new one

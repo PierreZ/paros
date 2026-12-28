@@ -88,7 +88,7 @@ pub enum ReconfigureRefusal {
     /// The matchmakers that this node heard hold a node of the requested
     /// configuration retired leave no matchmaker quorum to register it
     /// (#1692 (no leader after a check of a named node)): its campaign
-    /// could never end.
+    /// could not end while that matchmaker set is in force.
     Retired,
     /// The requested configuration names a node outside the addressable
     /// pool, which this deployment can neither reach nor prepare.

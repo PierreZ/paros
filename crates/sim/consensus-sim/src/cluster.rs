@@ -1779,7 +1779,7 @@ impl Cluster {
         }
         self.leading.remove(&id);
         self.queued_beats.remove(&id);
-        self.forgets_the_refusals(id);
+        self.forgets_the_script(id);
         // What the crash left on the disk is what the restart reads.
         let index = self.node(id).disk.hard_state().chosen_index;
         self.ledger.crashed(&format!("node {}", id.0), index);

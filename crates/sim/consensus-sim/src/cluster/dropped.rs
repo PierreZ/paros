@@ -138,11 +138,13 @@ impl Cluster {
         }
     }
 
-    /// Node `id` crashed: it forgot the refusals.
-    pub(super) fn forgets_the_refusals(&mut self, id: NodeId) {
+    /// Node `id` crashed: it forgot the refusals, or its open check.
+    pub(super) fn forgets_the_script(&mut self, id: NodeId) {
         if matches!(
             &self.dropped,
-            Dropped::Refused { heard, .. } | Dropped::HandsOver { heard, .. } if *heard == id
+            Dropped::Checks { spare: node, .. }
+                | Dropped::Refused { heard: node, .. }
+                | Dropped::HandsOver { heard: node, .. } if *node == id
         ) {
             self.dropped = Dropped::Waits;
         }
@@ -205,6 +207,10 @@ impl Cluster {
         }
         // The first asks leave now: the network loses the one to `missed`.
         self.drain_node(spare, cx);
+        if self.node(spare).live.is_none() {
+            // The write before the asks crashed it.
+            return Dropped::Waits;
+        }
         Dropped::Checks { spare, missed, set }
     }
 
@@ -242,7 +248,8 @@ impl Cluster {
                 if request.from == spare && request.purpose.retire_watermark().is_some())
         });
         self.boot_node(spare, true, cx);
-        if !self.move_onto(heard, spare, cx) {
+        if !self.move_onto(heard, spare, cx) || self.node(heard).live.is_none() {
+            // No move started, or the write of the move crashed the leader.
             return Dropped::Waits;
         }
         Dropped::Refused {
@@ -266,7 +273,14 @@ impl Cluster {
         if self.set_in_force().as_ref() != Some(&set) {
             return Dropped::Waits;
         }
-        if refusals.len() < 2 || self.whole_set().is_none() {
+        let Some(node) = self.node(heard).live.as_ref() else {
+            return Dropped::Waits;
+        };
+        if refusals.len() < 2 && !node.matchmaking_pending() {
+            // The campaign ended before the second refusal came.
+            return Dropped::Waits;
+        }
+        if refusals.len() < 2 || self.whole_set().is_none() || self.idle_owner().is_none() {
             return Dropped::Refused {
                 spare,
                 heard,
