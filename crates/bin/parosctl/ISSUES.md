@@ -12,10 +12,11 @@ Each level of `status` has `issues`, the list of what is wrong. Each issue is on
 - `node` or `journals` says what the issue is about, and the table says which of the two a
   name has. `journals` lists every journal, also when the message names only the first ones.
 
-Read `state` before `issues`: an empty list does not say that all is well. When no node
-answers, `state` is `no_answer`, or `unknown` after a short `--timeout`, and nothing is known
-that an issue could name. `status node` of a node that is down says `"state":"down"`, and has no
-issue for it.
+Read `available` or `state` before `issues`: an empty list does not say that all is well.
+When no node answers, `state` is `no_answer`, or `unknown` after a short `--timeout`, and the
+only issue can be `node_in_other_cell`. `status universe` has the `state` of its cell in
+`cells`. `status node` has `state` and no `available`: for a node that is down it says
+`"state":"down"`, and has no issue for it.
 
 One name can be there more than one time, for example `node_down` for two nodes. The order of
 the issues means nothing. A new version can add a name or a key, so a script passes over the
@@ -26,7 +27,7 @@ ones that it does not know.
 
 | Name | About | Where | What it means |
 | --- | --- | --- | --- |
-| `node_down` | `node` | `cell`, `journal` | The node does not answer. Start it again, unless `message` says that another cell has its address. |
+| `node_down` | `node` | `cell`, `journal` | The node does not answer. Start it again, unless another cell has its address: then `message` of `cell` says it, and `journal` also has `node_in_other_cell`. |
 | `node_new` | `node` | `cell` | A new node answers at the address of a node that lost its disk. The cell did not take it yet. |
 | `node_lost_disk` | `node` | `cell`, `journal` | The node lost its disk. For `journal`: the tasks of the journal on it are gone. |
 | `node_unknown` | `node` | `cell`, `journal` | Nobody could say if the node is up. It can be only slow. |
@@ -47,7 +48,7 @@ ones that it does not know.
 | `roles_unknown` | `journals` | `node`, `journal` | Nobody could say which nodes have the roles of these journals. For `node`: which roles this node has in them. |
 | `no_controller` | | `cell` | The cell has no controller now. A create waits. |
 | `controller_unknown` | | `cell` | Nobody could say which node is the controller of the cell. |
-| `create_waits` | | `cell` | The controller hears too few nodes for a new journal. |
+| `create_waits` | | `cell` | Too few nodes are up for a new journal, or the controller hears too few. |
 | `nodes_not_listed` | | `cell` | Nobody could list the nodes of the cell. |
 | `journals_not_listed` | | `cell`, `node` | Nobody could list all the journals of the cell. |
 | `cell_has_issues` | | `universe` | The cell has issues, and `status cell` says which. |

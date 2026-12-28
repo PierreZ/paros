@@ -85,7 +85,7 @@ issue_names! {
     NoController: Cell = "no_controller",
     /// Nobody could say which node is the controller of the cell.
     ControllerUnknown: Cell = "controller_unknown",
-    /// The controller hears too few nodes for a new journal.
+    /// Too few nodes are up for a new journal, or the controller hears too few.
     CreateWaits: Cell = "create_waits",
     /// Nobody could list the nodes of the cell.
     NodesNotListed: Cell = "nodes_not_listed",
