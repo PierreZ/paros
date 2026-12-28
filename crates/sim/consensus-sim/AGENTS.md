@@ -12,8 +12,9 @@ Test only: `publish = false`, never a dependency of another crate.
   `crates/lib/paros/AGENTS.md`).
 - **Drive the core through its public API only.** The core is never buggified and never mutated.
   The cluster is a driver: it honors the driver contract (`ready`, persist the writes, send the
-  messages, `advance`) and crashes a party at the two points that the contract allows (before
-  the persist, and between the persist and the send). A crash may also lose a suffix of the
+  messages, `advance`) and crashes a party at the points that the contract allows: before
+  the persist, inside it (the disk keeps the records of the batch without its scalars, the third
+  image of the `WriteOp` doc; the relaxed writes that wait share it), and between the persist and the send. A crash may also lose a suffix of the
   writes that no fsync covers yet: the contract fsyncs only a batch that `MustSync::for_batch`
   marks `Sync`, so a relaxed `SetChosenIndex` may be lost, and a node may boot with a shorter
   chosen prefix than it learned. The traces follow it: a `restart` event carries `upto`, the
@@ -96,6 +97,7 @@ has its own; read them before you change the module.
 | the model of a deployment, its driver loop, the liveness judge (`Cluster::converged`) | `src/cluster.rs`, `src/cluster/sites.rs` |
 | what a flavor deploys, its steer, its limits, the planted bugs | `src/cluster/flavor.rs` |
 | a replica that loses its store; the former store of a replica that moved | `src/cluster/{seats,former}.rs` |
+| the disk of a party, and what a crash leaves of a batch | `src/cluster/disk.rs` |
 | disk faults; retirement and the pools; the controllers; the owners of the matchmaker set | `src/cluster/{faults,retire,control,handover}.rs` |
 | the many writers of a journal, their claims and releases; the client readers | `src/cluster/{writers,readers}.rs` |
 | a member that is cut off; a leader that its own move removes | `src/cluster/{cut_off,removed}.rs` |

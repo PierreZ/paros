@@ -82,14 +82,15 @@ impl Judge {
     }
 
     /// The model judges each argument of each step: at some step of a walk, another
-    /// value of that argument alone is refused.
-    pub fn judges_each_argument(self, flavors: &[Flavor], arguments: usize) {
+    /// value of that argument alone is refused. Each flavor comes with the count of its
+    /// walks.
+    pub fn judges_each_argument(self, flavors: &[(Flavor, u64)], arguments: usize) {
         let model = load(self.file);
         let mut model = model.borrow_mut();
         let mut judged: BTreeMap<(String, String), bool> = BTreeMap::new();
         for (flavor, seed) in flavors
             .iter()
-            .flat_map(|f| (1..=10).map(move |seed| (f, seed)))
+            .flat_map(|(flavor, seeds)| (1..=*seeds).map(move |seed| (flavor, seed)))
         {
             let (labels, _) = self
                 .walk(flavor, seed)

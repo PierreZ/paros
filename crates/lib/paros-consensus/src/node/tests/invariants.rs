@@ -713,6 +713,26 @@ fn a_won_ballot_above_the_promise_refuses_to_boot() {
     let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
 }
 
+/// The read half of the owner testimony pair: a node votes at a ballot of its own
+/// only after it won it, so a store that holds the vote and a lower testimony is
+/// broken.
+#[test]
+#[should_panic(expected = "the owner testimony covers every vote at a ballot of its own")]
+fn a_vote_of_a_leader_above_its_testimony_refuses_to_boot() {
+    let mut storage = MemStorage::for_node(1, &[0, 1, 2]);
+    storage.config.nodes = vec![NodeId(0), NodeId(1), NodeId(2)];
+    storage.config.matchmakers = vec![MatchmakerId(0)];
+    storage.apply(&[
+        WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(2, 1))),
+        WriteOp::Acceptor(AcceptorWrite::AppendAccepted {
+            slot: Slot(0),
+            ballot: ballot(2, 1),
+            value: ucmd(1, 0, 1),
+        }),
+    ]);
+    let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
+}
+
 /// The write half of the owner testimony pair: a persisted won ballot only
 /// rises.
 #[test]

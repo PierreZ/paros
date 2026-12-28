@@ -105,13 +105,15 @@ fn a_node_that_retires_with_no_check_is_refused() {
 
 #[test]
 fn each_argument_of_a_step_is_judged() {
+    // A node takes the state of another only after a compaction, which few short walks
+    // reach.
     let flavors = [
-        Flavor::multi_paxos(),
-        Flavor::compaction(),
-        Flavor::reconfiguring(),
-        Flavor::retiring(),
-        Flavor::seated_again_moved(),
-        Flavor::handover(),
+        (Flavor::multi_paxos(), 10),
+        (Flavor::compaction(), 60),
+        (Flavor::reconfiguring(), 10),
+        (Flavor::retiring(), 10),
+        (Flavor::seated_again_moved(), 10),
+        (Flavor::handover(), 10),
     ];
-    LOG.judges_each_argument(&flavors, 53);
+    LOG.judges_each_argument(&flavors, 54);
 }

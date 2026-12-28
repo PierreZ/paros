@@ -109,6 +109,7 @@ fn writes() -> Vec<NodeWrite> {
 fn image() -> NodeImage {
     NodeImage {
         identity: 0,
+        owner: Some(1),
         promise: ballot(1),
         acceptor_floor: 3,
         votes: vec![record(3, 1), record(4, 1)],
@@ -890,6 +891,7 @@ fn doubt() -> Vec<Event> {
                 jump: false,
             },
             NodeWrite::Fence(ballot(2)),
+            NodeWrite::Won(ballot(2)),
         ]),
     ]
 }
@@ -905,6 +907,7 @@ fn whole() -> NodeImage {
         learned: vec![record(4, 2)],
         chosen: Some(4),
         fence: ballot(2),
+        won: ballot(2),
         ..image()
     }
 }
@@ -977,6 +980,45 @@ fn a_promise_below_a_vote_is_red() {
         ..read
     };
     assert_red(doubt(below), "the promise reads");
+}
+
+/// A vote at a ballot of the node's own proves that the node won it: a boot
+/// that reads the records of a batch in doubt, and not its chosen index, holds
+/// the won ballot of that vote. The vote of another node proves nothing, and
+/// neither does a vote without matchmakers.
+#[test]
+fn a_won_ballot_below_a_vote_of_the_node_is_red() {
+    let doubt = |owner: Option<u64>, won: u64| {
+        let read = NodeImage {
+            owner,
+            promise: ballot(2),
+            won: ballot(won),
+            votes: vec![record(4, 2)],
+            learned: vec![record(0, 1)],
+            ..NodeImage::default()
+        };
+        vec![
+            persists(vec![
+                NodeWrite::Promise(ballot(1)),
+                NodeWrite::Won(ballot(1)),
+            ]),
+            PERSISTED,
+            persists(vec![
+                NodeWrite::Learned(record(0, 1)),
+                NodeWrite::ChosenIndex(0),
+                NodeWrite::Promise(ballot(2)),
+                NodeWrite::Won(ballot(2)),
+                NodeWrite::Vote(record(4, 2)),
+            ]),
+            boots(read),
+        ]
+    };
+    assert_eq!(last(doubt(Some(1), 2)), Verdict::Green);
+    assert_red(doubt(Some(1), 1), "the won ballot reads");
+    for other in [Some(2), None] {
+        assert_eq!(last(doubt(other, 1)), Verdict::Green);
+        assert_red(doubt(other, 2), "the won ballot reads");
+    }
 }
 
 /// A floor that only the metainfo of a batch in doubt holds did not move

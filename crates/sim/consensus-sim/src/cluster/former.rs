@@ -11,10 +11,10 @@
 //! other, and the former one serves the next one.
 
 use moonpool_walk::{Cx, sometimes};
-use paros_consensus::contract::mem_storage::MemStorage;
 use paros_consensus::contract::message::Audience;
 use paros_consensus::{Limits, Message, NodeId, ReplicaNode, Slot};
 
+use super::disk::Disk;
 use super::{Cluster, DRAIN_LIMIT, Envelope, Party, Wire, reach, replica_rank, window};
 
 /// The former store says what it holds one time in this many ticks.
@@ -22,16 +22,16 @@ const TELL_ODDS: u64 = 4;
 
 /// The former store of a place, and the replica that runs on it.
 pub(super) struct Former {
-    disk: MemStorage,
+    disk: Disk,
     core: ReplicaNode,
 }
 
 impl Former {
     /// Replica `id` starts again on `disk`, which has a new owner of its
     /// place.
-    pub(super) fn new(id: NodeId, mut disk: MemStorage, limits: Limits) -> Self {
+    pub(super) fn new(id: NodeId, mut disk: Disk, limits: Limits) -> Self {
         disk.keep_recent(limits.window_bytes);
-        let core = ReplicaNode::new(replica_rank(id), &disk, limits);
+        let core = ReplicaNode::new(replica_rank(id), &*disk, limits);
         Self { disk, core }
     }
 
@@ -112,7 +112,10 @@ impl Cluster {
             }
             let writes = ready.writes().to_vec();
             let messages = ready.messages().to_vec();
-            former.disk.apply(&writes);
+            for write in &writes {
+                former.disk.persist(write);
+            }
+            former.disk.sync();
             former.core.ready().advance();
             for (audience, msg) in messages {
                 assert!(
