@@ -292,8 +292,9 @@ pub struct ColocatedNode {
     /// refuses an owner's order, onto a configuration that no matchmaker
     /// quorum can take by them ([`RetiredHeard::blocks`]), and a candidate
     /// drops their registrations from `H_b` only as the abandoned-ballot
-    /// rule allows. Volatile: a restart learns it again from the next
-    /// refusals.
+    /// rule allows. Of the believed matchmaker set only
+    /// ([`ColocatedNode::learn_matchmakers`] empties it). Volatile: a restart
+    /// learns it again from the next refusals.
     retired_heard: RetiredHeard,
     /// The highest ballot at which a configuration this node **belonged to**
     /// was in force here, or at which this node **registered** one that
