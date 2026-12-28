@@ -233,7 +233,7 @@ impl Cluster {
         self.ledger.retired(&format!("node {}", id.0), f);
         self.crash_node(id, cx);
         cx.crashed(&super::Party::Node(id));
-        self.held_back_campaigns(cx);
+        self.held_back_campaigns(id, cx);
         // The slow learners of the configuration in force learn again, once
         // no member of an old side waits for its own retirement.
         if !self.retires_an_old_side() {

@@ -1002,6 +1002,21 @@ impl<'a, N: Network> Controller<'a, N> {
                         reachable,
                         "paros-journal: handover: a controller runs one on its rules"
                     );
+                    let members = || {
+                        let matchmakers = self.view.matchmakers().values();
+                        let reports = matchmakers.map(|aged| &aged.feedback);
+                        reports.filter(|feedback| feedback.set == set)
+                    };
+                    // Item M1 orders for a fresh member that is stopped and
+                    // knows no successor, item M2 for a set in force.
+                    if members().any(|member| member.successor.is_some())
+                        && !members().any(|member| member.stopped)
+                    {
+                        probe!(
+                            reachable,
+                            "paros-journal: handover: a chosen set gets its bootstrap again"
+                        );
+                    }
                 }
                 return;
             }

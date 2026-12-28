@@ -1,14 +1,16 @@
 //! The reads that a learner holds for the readers of the handles: a node
 //! (its colocated replica) or a replica of the tier. A `Read` names the
 //! page that each of its reads asks for; the learner holds the page and the
-//! address of the reader until the core serves the read, for one read
-//! window at most, then answers with the page of its log.
+//! address of the reader for one read window at most. Once the core serves the
+//! read, the learner answers with the page of its log: at once when memory holds
+//! the page, else when its turn to use the disk comes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 
 use paros_consensus::Message;
 use paros_consensus::contract::limits::READ_BATCH;
+use paros_consensus::journal::Seq;
 use paros_consensus::membership::ReaderId;
 use paros_consensus::replica::LogRead;
 
@@ -25,6 +27,16 @@ struct Reading {
     page: PageAsk,
     /// The tick of the learner when the `Read` came.
     since: u64,
+}
+
+/// A page to read from the disk, and the reads that it answers. One page answers
+/// them all: the learner reached the linearizable point of each one before it
+/// reads the page.
+pub(crate) struct Due {
+    pub(crate) from: Seq,
+    pub(crate) max: usize,
+    /// The address and the token of each read.
+    pub(crate) to: Vec<(Address, u64)>,
 }
 
 /// What a learner does with a read that it takes ([`Reads::take`]).
@@ -46,12 +58,16 @@ pub(crate) enum Taken {
 pub(crate) struct Reads {
     /// The address that each reader last sent from, and the tick of it.
     readers: BTreeMap<ReaderId, (Address, u64)>,
-    /// Each read that the core holds, by reader and token.
+    /// Each read that has no answer yet, by reader and token.
     reading: BTreeMap<(ReaderId, u64), Reading>,
+    /// The reads that the core served and whose page needs the disk
+    /// ([`Reads::next_page`]), oldest first. One that is not in `reading` waits no
+    /// more.
+    on_disk: VecDeque<(ReaderId, u64)>,
 }
 
 impl Reads {
-    /// How many reads wait.
+    /// How many reads wait, for the core or for the disk.
     pub(crate) fn held(&self) -> usize {
         self.reading.len()
     }
@@ -109,16 +125,56 @@ impl Reads {
         self.readers.get(&reader).map(|(address, _)| address)
     }
 
-    /// The read `read` that the core served: where its page goes, and the
-    /// page that it asks for.
-    pub(crate) fn served(&mut self, read: (ReaderId, u64)) -> Option<(Address, PageAsk)> {
-        self.reading
-            .remove(&read)
-            .map(|reading| (reading.reply_to, reading.page))
+    /// The core served `read`: where its answer goes, and the answer, when
+    /// `in_memory` gives the page that starts at a record and has at most a number
+    /// of them. A read whose page needs the disk waits for [`Self::next_page`].
+    pub(crate) fn serve(
+        &mut self,
+        read: (ReaderId, u64),
+        in_memory: impl FnOnce(Seq, usize) -> Option<ClientAnswer>,
+    ) -> Option<(Address, ClientAnswer)> {
+        let ask = self.reading.get(&read)?.page;
+        let Some(answer) = in_memory(ask.from, ask.max) else {
+            self.on_disk.push_back(read);
+            return None;
+        };
+        let reading = self.reading.remove(&read)?;
+        Some((reading.reply_to, answer))
     }
 
-    /// Forgets the reads and the readers older than `window` ticks at tick
-    /// `now`: the core holds a read for one read window.
+    /// The next page to read from the disk, for the read that waits longest and
+    /// for each other one that waits for the same page. `None` when no read waits
+    /// for the disk.
+    pub(crate) fn next_page(&mut self) -> Option<Due> {
+        let mut due: Option<Due> = None;
+        self.on_disk.retain(|read| {
+            let Some(reading) = self.reading.get(read) else {
+                return false;
+            };
+            let ask = reading.page;
+            let due = due.get_or_insert(Due {
+                from: ask.from,
+                max: ask.max,
+                to: Vec::new(),
+            });
+            if (due.from, due.max) != (ask.from, ask.max) {
+                return true;
+            }
+            due.to.push((reading.reply_to.clone(), ask.ctx));
+            self.reading.remove(read);
+            false
+        });
+        due
+    }
+
+    /// Whether a read may wait for the disk ([`Self::next_page`]).
+    pub(crate) fn has_page(&self) -> bool {
+        !self.on_disk.is_empty()
+    }
+
+    /// Forgets the reads, also those that wait for the disk, and the readers
+    /// older than `window` ticks at tick `now`: the core holds a read for one
+    /// read window.
     pub(crate) fn expire(&mut self, now: u64, window: u64) {
         let held = |since: u64| now.saturating_sub(since) <= window;
         self.reading.retain(|_, reading| held(reading.since));
@@ -126,23 +182,36 @@ impl Reads {
     }
 }
 
-/// The page of a read whose linearizable point the learner reached, from
-/// `read`, its learned log from `ask.from` (`read_log_with` of the core). Old
-/// records come from `storage`. The page
-/// carries at most the write limits, so it fits the frame that a write
-/// fits. A lone record above the byte limit cannot exist: every record came
-/// in a write inside the limits.
+/// The page of at most `max` records from `from`, a read whose linearizable point
+/// the learner reached, when memory holds it. `read` reads its learned log from
+/// `from` (`read_log_with` of the core). The page carries at most the write
+/// limits, so it fits the frame that a write fits. A lone record above the byte
+/// limit cannot exist: every record came in a write inside the limits.
+pub(crate) fn page_in_memory(
+    tunables: &Tunables,
+    (from, max): (Seq, usize),
+    read: impl Fn(&Records, usize, usize) -> LogRead,
+) -> Option<ClientAnswer> {
+    let max = max.min(tunables.write_records);
+    match read(&Records::new(), max, tunables.write_bytes) {
+        LogRead::OnDisk(_) => None,
+        found => Some(answer_of(from, found)),
+    }
+}
+
+/// The page of `due` as [`page_in_memory`], with the old records that it needs
+/// from `storage`.
 ///
 /// # Errors
 ///
 /// The storage did not read an old record.
 pub(crate) async fn page(
     tunables: &Tunables,
-    ask: PageAsk,
+    due: &Due,
     storage: &mut impl LearnedStorage,
     read: impl Fn(&Records, usize, usize) -> LogRead,
 ) -> io::Result<ClientAnswer> {
-    let max = ask.max.min(tunables.write_records);
+    let max = due.max.min(tunables.write_records);
     let bytes = tunables.write_bytes;
     let budget = u64::try_from(bytes).unwrap_or(u64::MAX);
     let mut recalled = Records::new();
@@ -159,21 +228,25 @@ pub(crate) async fn page(
         }
         recalled.extend(old);
     };
-    Ok(match found {
+    Ok(answer_of(due.from, found))
+}
+
+/// The answer to a read from `from` that found `found`.
+fn answer_of(from: Seq, found: LogRead) -> ClientAnswer {
+    match found {
         LogRead::Page(page) => ClientAnswer::Records {
-            from: ask.from,
+            from,
             records: page.records,
             view: page.state,
         },
         LogRead::Truncated(view) => ClientAnswer::Truncated(view),
         LogRead::OnDisk(_) | LogRead::NotHeld => ClientAnswer::NotServed,
-    })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use paros_consensus::contract::message::ReadAt;
-    use paros_consensus::journal::Seq;
 
     use super::*;
 
@@ -212,7 +285,7 @@ mod tests {
         assert_eq!(pages[0].ctx, 4);
         // Once it served them, it takes a read again.
         for ctx in 1..=3 {
-            assert!(reads.served((ReaderId(1), ctx)).is_some());
+            answer(&mut reads, 1, ctx);
         }
         assert!(matches!(take(&mut reads, 1, &[5], 2), Taken::Step(_)));
     }
@@ -221,9 +294,9 @@ mod tests {
     fn a_learner_at_its_reader_bound_refuses_a_new_reader() {
         let mut reads = Reads::default();
         assert!(matches!(take(&mut reads, 1, &[1], 2), Taken::Step(_)));
-        assert!(reads.served((ReaderId(1), 1)).is_some());
+        answer(&mut reads, 1, 1);
         assert!(matches!(take(&mut reads, 2, &[2], 2), Taken::Step(_)));
-        assert!(reads.served((ReaderId(2), 2)).is_some());
+        answer(&mut reads, 2, 2);
         // Two readers known: a third one is busy, a known one is not.
         assert!(matches!(take(&mut reads, 3, &[3], 2), Taken::Busy(_)));
         assert!(matches!(take(&mut reads, 1, &[4], 2), Taken::Step(_)));
@@ -234,5 +307,64 @@ mod tests {
         let mut reads = Reads::default();
         let ctxs: Vec<u64> = (0..=READ_BATCH as u64).collect();
         assert!(matches!(take(&mut reads, 1, &ctxs, 4096), Taken::Drop));
+    }
+
+    /// Takes one read of `reader` for the page at `from`, at tick `now`.
+    fn ask(reads: &mut Reads, reader: u64, from: u64, now: u64) {
+        let (message, mut pages) = read(reader, &[reader]);
+        pages[0].from = Seq(from);
+        let address = Address::from(format!("handle-{reader}").as_str());
+        let taken = reads.take(address, message, pages, now, 4096);
+        assert!(matches!(taken, Taken::Step(_)));
+    }
+
+    /// The core serves the read `ctx` of `reader`, whose page memory holds.
+    fn answer(reads: &mut Reads, reader: u64, ctx: u64) {
+        let page = |_, _| Some(ClientAnswer::NotServed);
+        assert!(reads.serve((ReaderId(reader), ctx), page).is_some());
+    }
+
+    /// The core serves the read of `reader`, whose page is on the disk.
+    fn wait(reads: &mut Reads, reader: u64) {
+        let answer = reads.serve((ReaderId(reader), reader), |_, _| None);
+        assert!(answer.is_none());
+    }
+
+    /// The first record of the next page, and the tokens that it answers.
+    fn next(reads: &mut Reads) -> Option<(u64, Vec<u64>)> {
+        let due = reads.next_page()?;
+        Some((due.from.0, due.to.iter().map(|(_, ctx)| *ctx).collect()))
+    }
+
+    #[test]
+    fn served_reads_of_the_same_page_share_one_answer() {
+        let mut reads = Reads::default();
+        for (reader, from) in [(1, 7), (2, 9), (3, 7), (4, 7)] {
+            ask(&mut reads, reader, from, 0);
+        }
+        // The core did not serve the read of reader 4 yet: its page waits.
+        for reader in 1..=3 {
+            wait(&mut reads, reader);
+        }
+        assert_eq!(next(&mut reads), Some((7, vec![1, 3])));
+        assert!(reads.has_page());
+        assert_eq!(next(&mut reads), Some((9, vec![2])));
+        assert!(!reads.has_page());
+        assert_eq!(next(&mut reads), None);
+        assert_eq!(reads.held(), 1);
+        wait(&mut reads, 4);
+        assert_eq!(next(&mut reads), Some((7, vec![4])));
+    }
+
+    #[test]
+    fn a_served_read_older_than_the_window_gets_no_page() {
+        let mut reads = Reads::default();
+        ask(&mut reads, 1, 7, 0);
+        ask(&mut reads, 2, 9, 5);
+        wait(&mut reads, 1);
+        wait(&mut reads, 2);
+        reads.expire(6, 5);
+        assert_eq!(next(&mut reads), Some((9, vec![2])));
+        assert_eq!(next(&mut reads), None);
     }
 }

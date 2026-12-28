@@ -27,7 +27,7 @@ use crate::ports::{Clock, LearnedStorage, Network, Records, ReplicaImage};
 use crate::race::{First, first};
 use crate::task::counted::Counted;
 use crate::task::pages::Pages;
-use crate::task::reads::{Reads, Taken, page};
+use crate::task::reads::{Reads, Taken, page, page_in_memory};
 use crate::task::relaxed::Relaxed;
 use crate::task::rests::Rests;
 use crate::task::underway::{self, Underway};
@@ -150,8 +150,8 @@ struct Replica<'a, S, N> {
     /// The learned slots that wait for the next sync.
     relaxed: Relaxed,
     network: N,
-    /// The readers that sent a `PreRead` or a `Read`, and the reads that
-    /// the core holds.
+    /// The readers that sent a `PreRead` or a `Read`, and the reads that wait,
+    /// for the core or for the disk.
     reads: Reads,
     /// The beats that counted since the task started.
     ticks: u64,
@@ -187,10 +187,14 @@ where
                 self.core.advance_recovery();
             }
             more |= self.recall().await?;
+            more |= self.answer_from_disk().await?;
             let wait = next_beat.saturating_sub(clock.now());
             if wait.is_zero() {
                 self.beat(&clock).await?;
                 next_beat = next_beat_after(next_beat, tick, clock.now());
+                // The packets that wait go before the next beat, also when each
+                // page takes longer than a beat.
+                self.take_waiting().await?;
                 continue;
             }
             let woken = if more {
@@ -393,9 +397,28 @@ where
         }
     }
 
-    /// Drains one batch of the core: persist, then send, answer the clients
-    /// of its slots and the reads that it served. Returns whether the batch
-    /// held anything: then the next page of an apply walk may open.
+    /// Reads one page from the disk for the readers that wait for it, and answers
+    /// them: as on a node, the packets that wait go before the next page. Returns
+    /// whether another page waits.
+    async fn answer_from_disk(&mut self) -> Result<bool, TaskError> {
+        let Some(due) = self.reads.next_page() else {
+            return Ok(false);
+        };
+        let core = &self.core;
+        let from_core = |old: &Records, max, bytes| core.read_log_with(old, due.from, max, bytes);
+        let page = page(&self.config.tunables, &due, &mut self.storage, from_core).await;
+        let answer = page.map_err(TaskError::Storage)?;
+        for (reply_to, id) in due.to {
+            let answer = answer.clone();
+            let packet = Packet::Answer { id, answer };
+            let _ = self.network.send(&reply_to, packet).await;
+        }
+        Ok(self.reads.has_page())
+    }
+
+    /// Drains one batch of the core: persist, then send, then answer the
+    /// clients of its slots and the reads that it served. Returns whether the
+    /// batch held anything: then the next page of an apply walk may open.
     async fn drain(&mut self, clock: &impl Clock) -> Result<bool, TaskError> {
         let ready = self.core.ready();
         if ready.is_empty() {
@@ -428,18 +451,19 @@ where
         for (audience, message) in messages {
             self.send(&audience, message).await;
         }
-        // 3. Answer the clients of its slots, and the reads it served.
+        // 3. Answer the clients of its slots, and the reads it served. A page
+        //    that is not in memory waits for [`Self::answer_from_disk`].
         for batch in results {
             send_results(&self.network, self.config, batch).await;
         }
         for read in served {
-            if let Some((reply_to, ask)) = self.reads.served(read) {
-                let core = &self.core;
-                let from_core =
-                    |old: &Records, max, bytes| core.read_log_with(old, ask.from, max, bytes);
-                let tunables = &self.config.tunables;
-                let answer = page(tunables, ask, &mut self.storage, from_core).await;
-                let answer = answer.map_err(TaskError::Storage)?;
+            let (core, tunables) = (&self.core, &self.config.tunables);
+            let in_memory = |from, max| {
+                page_in_memory(tunables, (from, max), |old, max, bytes| {
+                    core.read_log_with(old, from, max, bytes)
+                })
+            };
+            if let Some((reply_to, answer)) = self.reads.serve(read, in_memory) {
                 let packet = Packet::Answer { id: read.1, answer };
                 let _ = self.network.send(&reply_to, packet).await;
             }
@@ -859,6 +883,7 @@ mod tests {
         let settle = |replica: &mut Replica<'_, Disk, &Sent>| {
             while ended(replica.drain(&Stopped(START))).expect("the disk works")
                 || ended(replica.recall()).expect("the disk works")
+                || ended(replica.answer_from_disk()).expect("the disk works")
             {}
         };
         settle(&mut replica);
@@ -979,6 +1004,140 @@ mod tests {
         ) -> impl Future<Output = io::Result<Records>> {
             std::future::ready(Err(io::Error::other("this test reads no old record")))
         }
+    }
+
+    /// A disk whose every read of old records takes a second.
+    struct Slow<'a> {
+        disk: Disk,
+        now: &'a Cell<Duration>,
+    }
+
+    impl Storage for Slow<'_> {
+        type Image = ();
+        type Write = WriteOp;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<()>> {
+            self.disk.load()
+        }
+
+        fn persist(&mut self, writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
+            self.disk.persist(writes)
+        }
+
+        fn scrub(&mut self, soon: bool) -> impl Future<Output = io::Result<Scrub>> {
+            self.disk.scrub(soon)
+        }
+    }
+
+    impl LearnedStorage for Slow<'_> {
+        fn keep_recent(&mut self, bytes: u64) {
+            self.disk.keep_recent(bytes);
+        }
+
+        fn recall(
+            &mut self,
+            slots: &[Slot],
+            max_bytes: u64,
+        ) -> impl Future<Output = io::Result<Records>> {
+            self.now.set(self.now.get() + Duration::from_secs(1));
+            self.disk.recall(slots, max_bytes)
+        }
+    }
+
+    /// A network that gives `asks` at once, and `late` after the first page of
+    /// a reader left. It keeps every packet that leaves.
+    struct Inbox {
+        asks: RefCell<Vec<Packet>>,
+        late: RefCell<Option<Packet>>,
+        sent: RefCell<Vec<Packet>>,
+    }
+
+    impl Network for &Inbox {
+        fn send(&self, _to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            self.sent.borrow_mut().push(packet);
+            std::future::ready(Ok(()))
+        }
+
+        async fn receive(&self) -> io::Result<Packet> {
+            let ask = self.asks.borrow_mut().pop();
+            let answered = self.sent.borrow().iter().any(is_page);
+            match ask.or_else(|| self.late.borrow_mut().take_if(|_| answered)) {
+                Some(packet) => Ok(packet),
+                None => std::future::pending().await,
+            }
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
+        }
+    }
+
+    fn is_page(packet: &Packet) -> bool {
+        matches!(
+            packet,
+            Packet::Answer {
+                answer: ClientAnswer::Records { .. },
+                ..
+            }
+        )
+    }
+
+    /// Each page of a reader takes longer than a beat here: a packet that waits
+    /// still goes before the next page.
+    #[test]
+    fn a_packet_goes_between_two_slow_pages_of_readers() {
+        let mut config = journal([1, 2, 3]);
+        config.limits.window_bytes = 0;
+        let disk = Disk(Rc::new(RefCell::new(MemStorage::new(
+            config.replica_config(0),
+        ))));
+        let read = |ctx: u64| Packet::Read {
+            reply_to: Address::from("handle"),
+            message: Message::Read {
+                reply_to: ReaderId(ctx),
+                ctxs: vec![ctx],
+                at: ReadAt::AtLeast(None),
+            },
+            pages: vec![PageAsk {
+                ctx,
+                from: Seq(ctx),
+                max: 1,
+            }],
+        };
+        let network = Inbox {
+            asks: RefCell::new([0, 1, 2].map(read).into()),
+            late: RefCell::new(Some(Packet::AskFeedback {
+                reply_to: Address::from("controller"),
+                ask: 7,
+            })),
+            sent: RefCell::default(),
+        };
+        let now = Cell::new(START);
+        let image = disk.0.borrow().clone();
+        let storage = Slow { disk, now: &now };
+        let mut replica = booted(&config, &image, (storage, &network));
+        for slot in 0..4 {
+            replica.core.step(Message::Commit {
+                from: Party::Node(NodeId(1)),
+                ballot: BALLOT,
+                slot: Slot(slot),
+                command: command(slot),
+            });
+        }
+        replica.core.step(heartbeat(3, 1));
+        let mut run = pin!(replica.run(Time(&now)));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(run.as_mut().poll(&mut cx).is_pending(), "the replica runs");
+        let sent = network.sent.borrow();
+        assert_eq!(sent.iter().filter(|packet| is_page(packet)).count(), 3);
+        let is_feedback = |packet: &Packet| matches!(packet, Packet::Feedback { .. });
+        let told = sent.iter().position(is_feedback).expect("it answers");
+        let pages = sent.iter().take(told).filter(|packet| is_page(packet));
+        assert_eq!(pages.count(), 1, "the packet went after the first page");
     }
 
     /// A replica rests as a node does: after a scrub for `scrub_rest` times

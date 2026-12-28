@@ -26,17 +26,18 @@ use crate::types::{Ballot, NodeId, Slot};
 /// 1. **Persist** [`Ready::writes`] to stable storage, applying each
 ///    [`WriteOp`] in order; fsync the batch first if any op
 ///    [`needs_sync`](WriteOp::needs_sync) (the [`crate::contract::MustSync`] contract).
-///    **The batch is atomic**: a crash keeps all of its writes or none of
-///    them, never a prefix (for example, one checksummed record for each
-///    batch). The one exception is the relaxed
-///    [`Learned`](WriteOp::Learned) and
-///    [`SetChosenIndex`](WriteOp::SetChosenIndex): a crash may lose a
-///    suffix of the relaxed ops that no fsync covered yet, inside a batch or
-///    across batches, which only lowers the chosen index and drops learned
-///    records above it. A [`Report`](WriteOp::Report) needs an fsync: the
+///    **The batch is one unit**: a crash keeps all of its writes, none of
+///    them, or all its records with the scalars of the batch before, never a
+///    prefix. [`WriteOp`] says which scalars a record proves, so that the
+///    store raises them at the boot. A crash may also lose a
+///    suffix of the relaxed ops ([`Learned`](WriteOp::Learned) and
+///    [`SetChosenIndex`](WriteOp::SetChosenIndex)) that no fsync covered yet,
+///    inside a batch or across batches, which only lowers the chosen index
+///    and drops learned records above it. The ones that a store wrote with a
+///    later batch share the images of that batch. A [`Report`](WriteOp::Report) needs an fsync: the
 ///    batch that carries a learner's watermark makes every learned record
 ///    below it durable, because the floor point that the leader takes from
-///    the reports lets every acceptor drop its votes there. The core reads back what a whole batch made true: a
+///    the reports lets every acceptor drop its votes there. The core reads back what each of these images makes true: a
 ///    store that keeps a prefix of a batch can leave a node with a promise and
 ///    without the registration fence of the same campaign.
 /// 2. **Send** [`Ready::messages`] to peers — *only after* step 1 is durable. A

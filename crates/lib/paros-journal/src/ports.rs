@@ -101,8 +101,12 @@ pub trait Storage {
     /// holds the last batch whole, not at all, or all its records with the
     /// scalars of the batch before: no promise, vote or report of that batch
     /// left the task. What it learned may have left (a `Commit`, a page, an
-    /// answer): the votes of a quorum hold it. Its promise is at or above the
-    /// ballot of every vote it holds.
+    /// answer): the votes of a quorum hold it. A record proves some scalars, and
+    /// the storage raises them at the load: the promise is at or above the
+    /// ballot of every vote, and the owner testimony of a node with
+    /// matchmakers is at or above each of its votes at a ballot of its own
+    /// ([`paros_consensus::WriteOp`] has the whole list). The batch
+    /// of a matchmaker is one record: the image holds it whole or not at all.
     ///
     /// # Errors
     ///

@@ -125,6 +125,7 @@ pub(super) fn node_image(image: &storage::NodeImage, old: &Records) -> NodeImage
     let (hard_state, identity) = image.initial_state();
     NodeImage {
         identity: fingerprint(&identity),
+        owner: identity.has_matchmakers().then_some(identity.id.0),
         promise: ballot(hard_state.max_promised_ballot),
         acceptor_floor: image.first_slot().0,
         votes: records(image.first_slot(), image.last_slot(), |slot| {

@@ -246,7 +246,7 @@ struct Sealed {
 /// are raised to what it proves: the acceptor's floor as the batch had it,
 /// and every slot below the replica's floor is chosen. Its id
 /// holds the promise of its batch: a vote below the floor that proved the
-/// promise is no longer read ([`NodeImage::raise_promise`]).
+/// promise is no longer read ([`NodeImage::raise_to_the_votes`]).
 ///
 /// A damaged entry loses the base of the replica and nothing of the
 /// acceptor. The node boots from the interim state ([`INTERIM`]), if there is
@@ -461,13 +461,18 @@ impl NodeImage {
     /// so a crash can keep a vote and lose the promise that came with it; a
     /// vote at a ballot is a promise of it. The sealed state takes over from
     /// the votes that its floor drops.
-    fn raise_promise(&mut self) {
-        let votes = self
-            .log
-            .values()
-            .map(|(ballot, _)| *ballot)
-            .chain(self.faulty.iter().map(|(_, ballot)| *ballot));
-        let highest = votes.max().unwrap_or_default();
+    ///
+    /// The owner testimony too: a node votes at a ballot of its own only after it
+    /// won it, so a deployment with matchmakers raises the testimony to the
+    /// highest such vote.
+    fn raise_to_the_votes(&mut self) {
+        let votes = self.log.values().map(|(ballot, _)| *ballot);
+        let votes = votes.chain(self.faulty.iter().map(|(_, ballot)| *ballot));
+        let highest = votes.clone().max().unwrap_or_default();
+        if self.meta.config.has_matchmakers() {
+            let own = votes.filter(|ballot| ballot.node == self.meta.config.id);
+            self.meta.won = own.max().unwrap_or_default().max(self.meta.won);
+        }
         let promise = &mut self.meta.hard.max_promised_ballot;
         self.vote_ahead = highest > *promise;
         *promise = highest.max(*promise).max(self.sealed.promise);
@@ -869,7 +874,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             vote_ahead: false,
             outrun,
         };
-        image.raise_promise();
+        image.raise_to_the_votes();
         self.restates = encode_meta(&image.meta, image.sealed.lost)? != journal.meta();
         self.open = Some((journal, image.meta.clone()));
         self.cleared = Slot(0);

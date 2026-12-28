@@ -88,8 +88,10 @@ impl ColocatedNode {
         let retire_mark = read_retire_mark(storage, &config);
         let stored = read_stored_config(storage, &config);
 
-        let (first_slot, accepted, faulty) =
-            read_back_log(storage, config.id, hard_state.max_promised_ballot);
+        let (first_slot, accepted, faulty) = read_back_log(storage, config.id, ballot);
+        if config.has_matchmakers() {
+            assert_testimony_of_own_votes(config.id, phase2_opened, &accepted, &faulty);
+        }
         // The replica half reads its own learned log, apart from the
         // acceptor's records (Compartmentalized Paxos §3.3).
         let first_unchosen = hard_state.chosen_index.map_or(Slot(0), |ci| Slot(ci.0 + 1));
@@ -140,7 +142,7 @@ impl ColocatedNode {
             stored: None,
             gc_floor_heard: None,
             pool,
-            acceptor: Acceptor::new(hard_state.max_promised_ballot, accepted, first_slot, faulty),
+            acceptor: Acceptor::new(ballot, accepted, first_slot, faulty),
             learned,
             replica,
             pending_writes: Vec::new(),
@@ -287,6 +289,26 @@ fn read_phase2_opened<S: Storage>(storage: &S, config: &Config, promise: Ballot)
         config.id
     );
     won
+}
+
+/// A node votes at a ballot of its own only after it won it, so its testimony
+/// covers each vote that it holds at one, readable or faulty. With a lower
+/// testimony, a candidate would skip a configuration that holds the vote
+/// ([`WriteOp::Phase2Opened`](crate::contract::WriteOp::Phase2Opened)).
+fn assert_testimony_of_own_votes(
+    node: NodeId,
+    won: Ballot,
+    accepted: &BTreeMap<Slot, (Ballot, Command)>,
+    faulty: &BTreeMap<Slot, Ballot>,
+) {
+    let votes = accepted.values().map(|(ballot, _)| *ballot);
+    let votes = votes.chain(faulty.values().copied());
+    let own = votes.filter(|ballot| ballot.node == node).max();
+    assert!(
+        own.is_none_or(|own| own <= won),
+        "node {node}: the owner testimony covers every vote at a ballot of its own \
+         (it voted at {own:?}, the testimony is {won})"
+    );
 }
 
 /// Read half of the retire mark pair (#1002 (retire fence gaps)): a plain

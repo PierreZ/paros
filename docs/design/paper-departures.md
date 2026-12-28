@@ -500,7 +500,10 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   `WriteOp::Phase2Opened` before its first `Accept`). The candidate sends its `Prepare` to such
   owners too. A history page keeps each owner's lowest registration of each configuration, so the
   candidate sees every owner (PR #1064 (gone-node gap)). Why: a ballot that never won holds no vote,
-  and a stale campaign whose members are gone for good would stall every election. Check:
+  and a stale campaign whose members are gone for good would stall every election. So a vote on the
+  disk of its owner proves the testimony: when a crash keeps the vote of a half-written batch and
+  loses the testimony, the store raises it at the boot, and the core refuses to boot without it
+  (control: `Mutant::BareWin` in consensus-sim). Check:
   [`specs/tla/abandoned-ballot/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/abandoned-ballot/) (`phase2_two` and `phase2` pass; the controls `phase2_noguard`, with
   no promise guard on the win, and `page_owners`, a page that misses an owner, fail) and
   [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/) (`mm` passes with `Gone = "won"`; the control `mm_gone_any` fails).

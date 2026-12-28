@@ -13,7 +13,8 @@
 //! 4. ack what it applied, and answer the reads it served;
 //! 5. release the next bounded continuation (`advance_recovery`).
 //!
-//! A node may crash before step 2 or between steps 2 and 3, and restarts
+//! A node may crash before step 2, inside it (the disk keeps the records of
+//! the batch without its scalars) or between steps 2 and 3, and restarts
 //! from exactly what its disk holds. A proxy has no disk and restarts
 //! empty. A replica restarts from its disk.
 //!
@@ -23,6 +24,7 @@
 
 mod control;
 mod cut_off;
+mod disk;
 mod faults;
 mod flavor;
 mod handover;
@@ -69,6 +71,7 @@ use paros_consensus::{
     Ballot, ColocatedNode, Config, Message, NodeId, ProxyLeader, ReplicaNode, Slot, Value, WriteOp,
 };
 
+use crate::cluster::disk::{Disk, Kept};
 use crate::cluster::sites::{MatchmakerSite, NodeSite, ProxySite, ReplicaSite};
 use crate::oracle::ledger::{GC_HELD, Ledger};
 use crate::oracle::quorum::Phase2Rule;
@@ -125,6 +128,16 @@ pub mod reach {
     pub const CRASH_BEFORE_PERSIST: &str = "cluster: a node crashed before its batch was durable";
     /// A node crashed after its batch was durable, before it sent it.
     pub const CRASH_BEFORE_SEND: &str = "cluster: a node crashed between persist and send";
+    /// A crash inside a write kept a vote and lost a scalar of its batch.
+    pub const TORN_VOTE: &str = "cluster: a crash kept a vote, not the scalars beside it";
+    /// A crash inside an fsync kept the learned records that waited for it, and
+    /// lost their chosen index.
+    pub const TORN_LEARN: &str = "cluster: a crash kept a learned record, not its chosen index";
+    /// A crash inside a write kept a sealed state and lost a scalar of its
+    /// batch.
+    pub const TORN_SEAL: &str = "cluster: a crash kept a sealed state, not the scalars beside it";
+    /// [`TORN_LEARN`], or a crash inside another write, at a replica.
+    pub const REPLICA_TORN: &str = "cluster: a replica's crash kept records, not their scalars";
     /// A node restarted from a disk that held a promise.
     pub const REBOOT: &str = "cluster: a node restarted from a disk with a promise";
     /// A party applied a write that the journal accepted.
@@ -406,6 +419,44 @@ const CRASH_ODDS: u64 = 150;
 const CRASH_ODDS_DENSE: u64 = 5;
 /// One past the sparsest odds of a dense seed.
 const CRASH_ODDS_DENSE_MAX: u64 = 40;
+
+/// The campaigns that a node loses in a long cut
+/// ([`Cluster::held_back_campaigns`]): each one raises its round, and nobody
+/// hears it. More than a leader that hears nothing of them passes in a walk.
+const LOST_CAMPAIGNS: u64 = 100;
+
+/// The odds of the crashes of a driver, drawn per seed (swarm).
+#[derive(Clone, Copy)]
+struct CrashOdds {
+    /// One crash before a persist in this many drains. Half of the walks crash
+    /// more often.
+    before: u64,
+    /// Crashes also come inside a persist, after the records of the batch and
+    /// before its scalars: in half of the walks ([`Cluster::draw_tear`]).
+    inside: bool,
+}
+
+impl CrashOdds {
+    fn draw(cx: &mut Cx<'_, Cluster>) -> Self {
+        let before = if cx.rng().chance(1, 2) {
+            CRASH_ODDS
+        } else {
+            CRASH_ODDS_DENSE + cx.rng().below(CRASH_ODDS_DENSE_MAX - CRASH_ODDS_DENSE)
+        };
+        let inside = cx.rng().chance(1, 2);
+        Self { before, inside }
+    }
+}
+
+/// The crashes that hit one batch of a driver.
+#[derive(Clone, Copy)]
+struct Crashes {
+    /// Nothing of the batch is on the disk.
+    before: bool,
+    /// The batch is durable, and none of its messages left.
+    between: bool,
+}
+
 /// What the chaos does to the `Accepted`s bound for a proxy
 /// leader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -659,8 +710,7 @@ pub struct Cluster {
     /// Per node, whether it led at its last drain: with no replica tier,
     /// only a node that leads answers clients ([`REPLIER`]).
     leading: BTreeMap<NodeId, bool>,
-    /// One crash before a persist in this many drains: drawn per seed.
-    crash_odds: u64,
+    crash_odds: CrashOdds,
     /// What the chaos does to the answers bound for the proxy leaders:
     /// drawn per seed.
     proxy_answers: ProxyAnswers,
@@ -805,6 +855,9 @@ impl Model for Cluster {
             // before node 0 stops.
             Action::Propose
                 if self.flavor.steer == Steer::BehindReplicas && cx.phase() == Phase::Quiet => {}
+            Action::Propose if self.flavor.steer == Steer::BehindReplicas => {
+                self.write_claimed(cx);
+            }
             // A leader deposed while its followers lag: the next one starts
             // below its watermark ([`ProxyAnswers::Lost`]).
             Action::Propose
@@ -954,7 +1007,11 @@ impl Model for Cluster {
         match *party {
             // One leader hears the lost store and the new one.
             _ if self.a_loss_is_shielded() && self.is_up(party) => 0,
-            Party::Node(id) if self.node(id).live.is_some() && self.node(id).unsynced() > 0 => 3,
+            Party::Node(id)
+                if self.node(id).live.is_some() && self.node(id).disk.unsynced() > 0 =>
+            {
+                3
+            }
             Party::Matchmaker(id)
                 if self.flavor.steer == Steer::StarvedMember
                     && self.matchmaker(id).live.is_some()
@@ -999,17 +1056,7 @@ impl Model for Cluster {
                 self.wipe_replica(id);
             }
             Party::Replica(id) => {
-                let unsynced = self.replica(id).unsynced();
-                let keep = (unsynced > 0 && cx.rng().chance(1, 2))
-                    .then(|| Self::index(cx.rng().below(unsynced as u64)));
-                sometimes!(
-                    keep.is_some_and(|k| k < unsynced),
-                    reach::REPLICA_LOST_UNSYNCED
-                );
-                let who = format!("replica {}", id.0);
-                self.replica_mut(id).crash(keep);
-                let index = self.replica(id).disk.hard_state().chosen_index;
-                self.ledger.crashed(&who, index);
+                self.crash_replica(id, cx);
             }
             Party::Owner(index) => self.crash_owner(index),
             Party::Matchmaker(id) => {
@@ -1051,8 +1098,8 @@ impl Model for Cluster {
                     let limits = self.flavor.limits;
                     let admitted: Vec<NodeId> = self.admitted(id).into_iter().collect();
                     let site = self.replica_mut(id);
-                    site.keep_recent(limits.window_bytes);
-                    let mut replica = ReplicaNode::new(replica_rank(id), &site.disk, limits);
+                    site.disk.keep_recent(limits.window_bytes);
+                    let mut replica = ReplicaNode::new(replica_rank(id), &*site.disk, limits);
                     // The registry is durable: a replica that boots admits
                     // again the late nodes it admitted.
                     let _ = replica.extend_pool(&admitted);
@@ -1064,7 +1111,7 @@ impl Model for Cluster {
                         .hard_state()
                         .chosen_index
                         .map_or(Slot(0), |ci| Slot(ci.0 + 1))
-                        .max(paros_consensus::Storage::learned_first(&site.disk));
+                        .max(paros_consensus::Storage::learned_first(&*site.disk));
                     site.live = Some(replica);
                     cx.record(ClusterEvent::ReplicaBoot { replica: id, from });
                     self.drain_replica(id, cx);
@@ -1150,7 +1197,7 @@ impl Model for Cluster {
         for site in &self.nodes {
             let Some(node) = &site.live else { continue };
             window::judge_durable(node.replica(), node.healed(), &site.disk, |s| {
-                site.durable_learned(s)
+                site.disk.durable_learned(s)
             });
             for (slot, command) in window::old_records(node.replica(), &site.disk) {
                 self.ledger
@@ -1174,7 +1221,7 @@ impl Model for Cluster {
         for site in &self.replicas {
             let Some(replica) = &site.live else { continue };
             window::judge_durable(replica.replica(), replica.healed(), &site.disk, |s| {
-                site.durable_learned(s)
+                site.disk.durable_learned(s)
             });
             for (slot, command) in window::old_records(replica.replica(), &site.disk) {
                 self.ledger
@@ -1203,6 +1250,8 @@ impl Model for Cluster {
         self.steady_grid()?;
         let leaders = self.leaders();
         let [leader] = leaders.as_slice() else {
+            // The judge of the controllers names the state first.
+            self.healed()?;
             return Err(format!("{} leaders", leaders.len()));
         };
         let node = self.node(*leader).live.as_ref().expect("a leader is up");
@@ -1273,7 +1322,7 @@ impl Model for Cluster {
                 site.live.is_some(),
                 site.disk.hard_state().max_promised_ballot,
                 site.disk.hard_state().chosen_index,
-                paros_consensus::Storage::first_slot(&site.disk),
+                paros_consensus::Storage::first_slot(&*site.disk),
             );
             if let Some(node) = &site.live {
                 let _ = write!(
@@ -1326,10 +1375,11 @@ impl Cluster {
         let pool: Vec<NodeId> = (0..flavor.acceptors + flavor.spares).map(NodeId).collect();
         let config = AcceptorConfig::new(members.clone(), flavor.quorum);
         let rule = Phase2Rule::new(&members, flavor.quorum);
-        let crash_odds = Self::draw_crash_odds(cx);
+        let crash_odds = CrashOdds::draw(cx);
         let slow = match flavor.steer {
             Steer::SlowLearners => flavor.acceptors..flavor.acceptors + flavor.spares,
             Steer::BehindReplicas => 1..flavor.acceptors,
+            Steer::Compacting if cx.rng().chance(1, 2) => flavor.acceptors - 1..flavor.acceptors,
             _ => 0..0,
         };
         let slow_learners = slow.map(|id| (NodeId(id), None)).collect();
@@ -1422,12 +1472,45 @@ impl Cluster {
         cluster
     }
 
-    /// The odds of a crash in this walk: half of the walks crash more often.
-    fn draw_crash_odds(cx: &mut Cx<'_, Self>) -> u64 {
-        if cx.rng().chance(1, 2) {
-            CRASH_ODDS
-        } else {
-            CRASH_ODDS_DENSE + cx.rng().below(CRASH_ODDS_DENSE_MAX - CRASH_ODDS_DENSE)
+    /// Whether the driver of a party may crash now.
+    fn may_crash(&self, cx: &Cx<'_, Self>) -> bool {
+        cx.phase() == Phase::Chaos && !self.a_loss_is_shielded()
+    }
+
+    /// What a crash inside the write of `writes` leaves on `disk`, when one comes
+    /// there and leaves an image of its own ([`Disk::tear`]). It aims at the
+    /// batches that need an fsync, because they are few: in the walks that
+    /// [`CrashOdds::inside`] names, and at one in two of the batches that seal
+    /// a state in every walk. The relaxed writes tear in [`Self::draw_loss`].
+    fn draw_tear(
+        &self,
+        disk: &Disk,
+        writes: &[WriteOp],
+        cx: &mut Cx<'_, Self>,
+    ) -> Option<(Disk, Vec<WriteOp>)> {
+        let sealed = writes.iter().any(seals);
+        if !(self.crash_odds.inside || sealed)
+            || !self.may_crash(cx)
+            || MustSync::for_batch(writes) == MustSync::Relaxed
+        {
+            return None;
+        }
+        let odds = if sealed { 2 } else { CRASH_ODDS_DENSE };
+        let tears = cx.rng().chance(1, odds);
+        tears
+            .then(|| disk.tear(writes, self.flavor.mutant))
+            .flatten()
+    }
+
+    /// The crashes that hit the next batch of a party. A replica takes only the
+    /// one before its persist: after it, a crash is the loss of its messages, which
+    /// the network makes too.
+    fn draw_crashes(&self, cx: &mut Cx<'_, Self>) -> Crashes {
+        let chaos = self.may_crash(cx);
+        let odds = self.crash_odds;
+        Crashes {
+            before: chaos && cx.rng().chance(1, odds.before),
+            between: chaos && cx.rng().chance(1, CRASH_ODDS),
         }
     }
 
@@ -1668,16 +1751,27 @@ impl Cluster {
 
     // ---- lifecycle --------------------------------------------------------
 
-    /// Crash node `id`. When writes wait for an fsync, half the crashes
-    /// lose a suffix of them: the contract lets a relaxed batch
-    /// (`MustSync::Relaxed`) wait for the next fsync.
+    /// What a crash keeps of the `unsynced` writes of a party. Half the crashes
+    /// lose some of them: the contract lets a relaxed batch
+    /// (`MustSync::Relaxed`) wait for the next fsync. They lose a suffix of
+    /// them, or, when the crash comes inside that fsync, their chosen index.
+    fn draw_loss(unsynced: usize, cx: &mut Cx<'_, Self>) -> Kept {
+        if unsynced == 0 || !cx.rng().chance(1, 2) {
+            Kept::All
+        } else if cx.rng().chance(1, 3) {
+            Kept::Records
+        } else {
+            Kept::First(Self::index(cx.rng().below(unsynced as u64)))
+        }
+    }
+
+    /// Crash node `id`, and lose what [`Self::draw_loss`] says.
     fn crash_node(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
         let mutant = self.flavor.mutant;
-        let unsynced = self.node(id).unsynced();
-        let keep = (unsynced > 0 && cx.rng().chance(1, 2))
-            .then(|| Self::index(cx.rng().below(unsynced as u64)));
-        sometimes!(keep.is_some_and(|k| k < unsynced), reach::LOST_UNSYNCED);
-        if self.node_mut(id).crash(mutant, keep) {
+        let kept = Self::draw_loss(self.node(id).disk.unsynced(), cx);
+        sometimes!(matches!(kept, Kept::First(_)), reach::LOST_UNSYNCED);
+        sometimes!(kept == Kept::Records, reach::TORN_LEARN);
+        if self.node_mut(id).crash(mutant, kept) {
             cx.record(ClusterEvent::Planted);
         }
         self.leading.remove(&id);
@@ -1685,6 +1779,16 @@ impl Cluster {
         // What the crash left on the disk is what the restart reads.
         let index = self.node(id).disk.hard_state().chosen_index;
         self.ledger.crashed(&format!("node {}", id.0), index);
+    }
+
+    /// Crash replica `id`, and lose what [`Self::draw_loss`] says.
+    fn crash_replica(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
+        let kept = Self::draw_loss(self.replica(id).disk.unsynced(), cx);
+        sometimes!(matches!(kept, Kept::First(_)), reach::REPLICA_LOST_UNSYNCED);
+        sometimes!(kept == Kept::Records, reach::REPLICA_TORN);
+        self.replica_mut(id).crash(kept);
+        let index = self.replica(id).disk.hard_state().chosen_index;
+        self.ledger.crashed(&format!("replica {}", id.0), index);
     }
 
     /// Boot node `id` from its disk; `again` when it ran before.
@@ -1697,7 +1801,7 @@ impl Cluster {
                 .chosen_index
                 .map_or(Slot(0), |ci| Slot(ci.0 + 1));
             let crash_lost = self.node_mut(id).take_lost_learned();
-            let disk = &self.node(id).disk;
+            let disk = &*self.node(id).disk;
             let faulty = paros_consensus::Storage::faulty_entries(disk);
             let learned_faulty = paros_consensus::Storage::learned_faulty(disk);
             for event in self
@@ -1714,8 +1818,8 @@ impl Cluster {
             site.disk.hard_state().max_promised_ballot != paros_consensus::Ballot::zero(),
             reach::REBOOT
         );
-        site.keep_recent(limits.window_bytes);
-        let mut node = ColocatedNode::new(&site.disk, limits);
+        site.disk.keep_recent(limits.window_bytes);
+        let mut node = ColocatedNode::new(&*site.disk, limits);
         node.set_election_timeout(timeout + cx.rng().below(TIMEOUT_SPREAD));
         let admitted: Vec<NodeId> = self.admitted(id).into_iter().collect();
         if !admitted.is_empty() {
@@ -1773,9 +1877,7 @@ impl Cluster {
     fn drain_node(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
         let replicas = self.replica_ids();
         for _ in 0..DRAIN_LIMIT {
-            let chaos = cx.phase() == Phase::Chaos && !self.a_loss_is_shielded();
-            let crash_before = chaos && cx.rng().chance(1, self.crash_odds);
-            let crash_between = chaos && cx.rng().chance(1, CRASH_ODDS);
+            let crashes = self.draw_crashes(cx);
             let mutant = self.flavor.mutant;
             self.recall_node(id, cx);
             let site = self.node_mut(id);
@@ -1823,18 +1925,13 @@ impl Cluster {
                 return;
             }
             plant_out(mutant, &mut out, id, &pool, &replicas);
-            if crash_before && !writes.is_empty() {
+            if crashes.before && !writes.is_empty() {
                 sometimes!(true, reach::CRASH_BEFORE_PERSIST);
                 self.crash_node(id, cx);
                 cx.crashed(&Party::Node(id));
                 return;
             }
             let writes = self.fold_batch(id, writes, &committed, cx);
-            let before = self.node(id).disk.hard_state().chosen_index;
-            if mutant != Some(Mutant::SkipPersist) {
-                self.persist_node(id, &writes);
-            }
-            self.land(id, flight);
             let traced = Traced {
                 seen,
                 writes: &writes,
@@ -1843,21 +1940,21 @@ impl Cluster {
                 gc: &gc,
                 committed: &committed,
             };
+            if let Some(torn) = self.draw_tear(&self.node(id).disk, &writes, cx) {
+                self.tear_node(id, torn, traced, cx);
+                return;
+            }
+            let before = self.node(id).disk.hard_state().chosen_index;
+            if mutant != Some(Mutant::SkipPersist) {
+                self.persist_node(id, &writes);
+            }
+            self.land(id, flight);
             self.trace_batch(id, traced, before, cx);
             if !self.rot_at_compaction(id, &writes, cx) {
                 // A fault stopped it between the persist and the send.
                 return;
             }
-            // A persist that left writes no fsync covers opens a short window
-            // (the next synced batch closes it): the node crashes in it at the
-            // densest odds, and the crash may lose them
-            // ([`reach::LOST_UNSYNCED`]), as the contract allows.
-            let window =
-                chaos && self.node(id).unsynced() > 0 && cx.rng().chance(1, CRASH_ODDS_DENSE);
-            if crash_between || window {
-                sometimes!(true, reach::CRASH_BEFORE_SEND);
-                self.crash_node(id, cx);
-                cx.crashed(&Party::Node(id));
+            if self.crash_unsent(id, crashes.between, cx) {
                 return;
             }
             let who = format!("node {}", id.0);
@@ -1878,6 +1975,88 @@ impl Cluster {
                 return;
             }
         }
+    }
+
+    /// Whether node `id` crashes between its persist and its send: when
+    /// `drawn` says so, or in the window of its unsynced writes. A persist that
+    /// left writes no fsync covers opens that window, and the next synced
+    /// batch closes it: the node crashes in it at the densest odds, and the
+    /// crash may lose them ([`reach::LOST_UNSYNCED`]), as the contract allows.
+    fn crash_unsent(&mut self, id: NodeId, drawn: bool, cx: &mut Cx<'_, Self>) -> bool {
+        let window = self.may_crash(cx)
+            && self.node(id).disk.unsynced() > 0
+            && cx.rng().chance(1, CRASH_ODDS_DENSE);
+        if !drawn && !window {
+            return false;
+        }
+        sometimes!(true, reach::CRASH_BEFORE_SEND);
+        self.crash_node(id, cx);
+        cx.crashed(&Party::Node(id));
+        true
+    }
+
+    /// Node `id` crashes inside the write of its batch: the disk
+    /// keeps the records of the batch and loses its scalars ([`Disk::tear`]), and no
+    /// message of the batch leaves.
+    fn tear_node(
+        &mut self,
+        id: NodeId,
+        (disk, kept): (Disk, Vec<WriteOp>),
+        traced: Traced<'_>,
+        cx: &mut Cx<'_, Self>,
+    ) {
+        let site = self.node_mut(id);
+        let before = site.disk.hard_state().chosen_index;
+        site.disk = disk;
+        // The relaxed writes that waited for this fsync lost their chosen index.
+        let index = site.disk.hard_state().chosen_index;
+        self.ledger.crashed(&format!("node {}", id.0), index);
+        self.persist_node(id, &kept);
+        self.node_mut(id).disk.sync();
+        let vote =
+            |op: &WriteOp| matches!(op, WriteOp::Acceptor(AcceptorWrite::AppendAccepted { .. }));
+        sometimes!(kept.iter().any(vote), reach::TORN_VOTE);
+        sometimes!(kept.iter().any(seals), reach::TORN_SEAL);
+        // The node won a ballot of this batch only if its own vote says so: with
+        // no record of the ballot on the disk, it never opened it.
+        let opened: BTreeSet<Ballot> = kept
+            .iter()
+            .filter_map(|op| match op {
+                WriteOp::Acceptor(AcceptorWrite::AppendAccepted { ballot, .. }) => Some(*ballot),
+                _ => None,
+            })
+            .filter(|ballot| ballot.node == id)
+            .collect();
+        let mut seen = traced.seen;
+        if seen
+            .leading
+            .is_some_and(|(ballot, _)| !opened.contains(&ballot))
+        {
+            seen.leading = self.tracer.leading(id);
+            seen.fenced = true;
+        }
+        let messages: Vec<(Audience, Message)> = traced
+            .messages
+            .iter()
+            .filter(|(_, message)| match message {
+                Message::Prepare { ballot, .. } | Message::Accept { ballot, .. } => {
+                    opened.contains(ballot)
+                }
+                _ => false,
+            })
+            .cloned()
+            .collect();
+        let traced = Traced {
+            seen,
+            writes: &kept,
+            messages: &messages,
+            matchmaking: &[],
+            gc: &[],
+            committed: traced.committed,
+        };
+        self.trace_batch(id, traced, before, cx);
+        self.crash_node(id, cx);
+        cx.crashed(&Party::Node(id));
     }
 
     /// The planted bugs of the network in a message that reaches a node.
@@ -2152,14 +2331,14 @@ impl Cluster {
     fn persist_node(&mut self, id: NodeId, writes: &[WriteOp]) {
         let name = format!("node {}", id.0);
         let f = self.flavor.failures_of(self.config.members().len());
-        // The batch is atomic, so a report counts for a floor beside it.
+        // The whole batch is durable here, so a report counts for a floor beside it.
         for op in writes {
             if let WriteOp::Report(watermark) = op {
                 self.ledger.reported(&name, *watermark);
             }
         }
         for op in writes {
-            self.node_mut(id).persist(op);
+            self.node_mut(id).disk.persist(op);
             match op {
                 WriteOp::Acceptor(AcceptorWrite::AppendAccepted {
                     slot,
@@ -2187,7 +2366,7 @@ impl Cluster {
         }
         let synced = MustSync::for_batch(writes) == MustSync::Sync;
         if synced {
-            self.node_mut(id).sync();
+            self.node_mut(id).disk.sync();
         }
         let hard = self.node(id).disk.hard_state();
         self.ledger.promised(id, hard.max_promised_ballot);
@@ -2540,10 +2719,68 @@ impl Cluster {
         }
     }
 
+    /// Replica `id` crashes inside the write of its batch, as
+    /// [`Self::tear_node`] says for a node.
+    fn tear_replica(
+        &mut self,
+        id: NodeId,
+        (disk, kept): (Disk, Vec<WriteOp>),
+        cx: &mut Cx<'_, Self>,
+    ) {
+        let who = format!("replica {}", id.0);
+        let site = self.replica_mut(id);
+        site.disk = disk;
+        let index = site.disk.hard_state().chosen_index;
+        for op in &kept {
+            site.disk.persist(op);
+        }
+        site.disk.sync();
+        let after = site.disk.hard_state().chosen_index;
+        sometimes!(true, reach::REPLICA_TORN);
+        self.ledger.crashed(&who, index);
+        self.judge_replica_writes(id, &who, &kept);
+        self.ledger.disk_chosen(&who, after);
+        for before in [true, false] {
+            for event in trace::replica_writes(id, &kept, before) {
+                cx.record(event);
+            }
+        }
+        self.crash_replica(id, cx);
+        cx.crashed(&Party::Replica(id));
+    }
+
+    /// Replica `id` applied `committed`, and `results` answer the clients.
+    fn replica_answers(
+        &mut self,
+        id: NodeId,
+        committed: &[Committed],
+        mut results: Vec<ResultBatch>,
+    ) {
+        let who = format!("replica {}", id.0);
+        let rank = replica_rank(id);
+        if self.flavor.mutant == Some(Mutant::DropReplies) {
+            results.pop();
+        }
+        let replicas = self.flavor.replicas;
+        if self.flavor.mutant == Some(Mutant::SilentCopies) {
+            results.retain(|batch| batch.slot.0 % replicas == rank.0);
+        }
+        let owes = |slot: Slot| {
+            if slot.0 % replicas == rank.0 {
+                Owes::Every
+            } else {
+                Owes::Copies
+            }
+        };
+        Self::replier_answers(&who, owes, committed, &results);
+        self.answered(&who, Answerer::Replica(rank), results);
+    }
+
     fn drain_replica(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
         let pool = self.pool.clone();
         let who = format!("replica {}", id.0);
         for _ in 0..DRAIN_LIMIT {
+            let crashes = self.draw_crashes(cx);
             self.recall_replica(id, cx);
             let site = self.replica_mut(id);
             let Some(replica) = site.live.as_mut() else {
@@ -2560,7 +2797,7 @@ impl Cluster {
             let writes = ready.writes().to_vec();
             let out = route(ready.messages(), &pool, Some(id), &[]);
             let committed = ready.committed().to_vec();
-            let mut results = ready.results().to_vec();
+            let results = ready.results().to_vec();
             let read_states = ready.read_states().to_vec();
             if writes.is_empty()
                 && out.is_empty()
@@ -2572,16 +2809,28 @@ impl Cluster {
                 self.fold_digest(digest);
                 return;
             }
+            assert!(
+                !writes.iter().any(|op| matches!(op, WriteOp::Acceptor(_))),
+                "a replica never writes a vote"
+            );
+            if let Some(torn) = self.draw_tear(&self.replica(id).disk, &writes, cx) {
+                self.fold_digest(digest);
+                self.tear_replica(id, torn, cx);
+                return;
+            }
+            if crashes.before && !writes.is_empty() {
+                self.fold_digest(digest);
+                self.crash_replica(id, cx);
+                cx.crashed(&Party::Replica(id));
+                return;
+            }
+            let site = self.replica_mut(id);
             for op in &writes {
-                assert!(
-                    !matches!(op, WriteOp::Acceptor(_)),
-                    "a replica never writes a vote"
-                );
-                site.persist(op);
+                site.disk.persist(op);
             }
             let synced = MustSync::for_batch(&writes) == MustSync::Sync;
             if synced {
-                site.sync();
+                site.disk.sync();
             }
             // The core kept the batch: it lets go of old records only here, when
             // the report that covers them is durable.
@@ -2609,23 +2858,7 @@ impl Cluster {
                 });
                 self.applied(&who, c.slot, &c.command, &c.outcomes, cx);
             }
-            let rank = replica_rank(id);
-            if self.flavor.mutant == Some(Mutant::DropReplies) {
-                results.pop();
-            }
-            let replicas = self.flavor.replicas;
-            if self.flavor.mutant == Some(Mutant::SilentCopies) {
-                results.retain(|batch| batch.slot.0 % replicas == rank.0);
-            }
-            let owes = |slot: Slot| {
-                if slot.0 % replicas == rank.0 {
-                    Owes::Every
-                } else {
-                    Owes::Copies
-                }
-            };
-            Self::replier_answers(&who, owes, &committed, &results);
-            self.answered(&who, Answerer::Replica(rank), results);
+            self.replica_answers(id, &committed, results);
             for event in trace::replica_writes(id, &writes, false) {
                 cx.record(event);
             }
@@ -2771,10 +3004,18 @@ impl Cluster {
         cx.rng().pick(&self.leaders()).copied()
     }
 
-    /// The client of [`Steer::Compacting`]: it claims a journal that has
-    /// no leader uuid, else it writes, and truncates after one write in
-    /// two.
+    /// The client of [`Steer::Compacting`]: as [`Self::write_claimed`], and it
+    /// truncates after one write in two.
     fn write_and_truncate(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.write_claimed(cx) && cx.rng().chance(1, 2) {
+            self.truncate(cx);
+        }
+    }
+
+    /// A client that claims a journal that has no leader uuid, else writes.
+    /// Returns whether it wrote. The journal refuses each write before a claim,
+    /// so a walk whose clients stop early takes few writes without it.
+    fn write_claimed(&mut self, cx: &mut Cx<'_, Self>) -> bool {
         let unclaimed = self.leaders().iter().any(|id| {
             self.node(*id)
                 .live
@@ -2783,18 +3024,18 @@ impl Cluster {
         });
         if unclaimed {
             self.claim(cx);
-            return;
+        } else {
+            self.propose(cx);
         }
-        self.propose(cx);
-        if cx.rng().chance(1, 2) {
-            self.truncate(cx);
-        }
+        !unclaimed
     }
 
     /// The first leader that compacted in a [`Steer::Compacting`] walk
     /// steps down, once: the next campaign asks the acceptors that
-    /// compacted, over their floors. Compactions come late in a walk, when
-    /// the client's moves have stopped, so the clock makes this move.
+    /// compacted, over their floors. In half of the walks one node learned
+    /// nothing until here, so it takes the state of a peer. Compactions come
+    /// late in a walk, when the client's moves have stopped, so the clock makes
+    /// this move.
     fn step_down_after_compaction(&mut self, cx: &mut Cx<'_, Self>) {
         if self.flavor.steer != Steer::Compacting || self.stepped_after_compaction {
             return;
@@ -2803,10 +3044,11 @@ impl Cluster {
             self.node(*id)
                 .live
                 .as_ref()
-                .is_some_and(|node| node.acceptor().first_slot() > Slot(0))
+                .is_some_and(|node| node.learned_floor() > Slot(0))
         });
         if let Some(leader) = compacted {
             self.stepped_after_compaction = true;
+            self.slow_learners.clear();
             self.node_mut(leader)
                 .live
                 .as_mut()
@@ -3188,7 +3430,7 @@ impl Cluster {
                 self.removed
                     .extend(named.into_iter().filter(|id| !config.contains(*id)));
                 self.asked.push((ballot, config.members().to_vec()));
-                self.hold_back(leader, cx);
+                self.hold_back(leader, &config, cx);
                 for (_, left) in self
                     .slow_learners
                     .iter_mut()
@@ -3230,7 +3472,8 @@ impl Cluster {
 
     /// Whether the network loses `envelope`, which would teach a chosen
     /// slot to a slow learner ([`Steer::SlowLearners`],
-    /// [`Steer::BehindReplicas`], [`Steer::SeatedAgain`]).
+    /// [`Steer::BehindReplicas`], [`Steer::SeatedAgain`],
+    /// [`Steer::Compacting`]).
     fn learns_slowly(&self, envelope: &Envelope) -> bool {
         matches!(envelope.to, Party::Node(id) | Party::Replica(id) if self.slow_learners.contains_key(&id))
             && matches!(
@@ -3244,18 +3487,18 @@ impl Cluster {
     }
 
     /// [`Steer::Retiring`]: at half the operator's reconfigurations before
-    /// the settle rounds, the network loses every message to one node that
-    /// does not lead (it hears nothing; what it sends still goes out), so it
+    /// the settle rounds, the network loses every message to one member of
+    /// `config`, the new configuration, that does not lead (it hears nothing; what it sends still goes out), so it
     /// keeps the configuration it stores while the
     /// reconfiguration and the retirement of a node it left out go on.
-    /// Once the operator retires a node, the cut ends and the node
+    /// Once the operator retires a node that it still names, the cut ends and the node
     /// campaigns at once (`Cluster::held_back_campaigns`): its campaign
     /// names the retired node, and each matchmaker that holds the node
     /// retired refuses it. The journal controller's rule 1b then gives the
     /// node a registered configuration (`Order::Adopt`). A
     /// node otherwise hears the new configuration within a beat, and a
     /// retirement needs a floor and a check first.
-    fn hold_back(&mut self, leader: NodeId, cx: &mut Cx<'_, Self>) {
+    fn hold_back(&mut self, leader: NodeId, config: &AcceptorConfig, cx: &mut Cx<'_, Self>) {
         if self.flavor.steer != Steer::Retiring
             || cx.phase() == Phase::Settle
             || self.held_back.is_some()
@@ -3266,25 +3509,33 @@ impl Cluster {
         let others: Vec<NodeId> = self
             .nodes
             .iter()
-            .filter(|site| site.id != leader && site.live.is_some())
+            .filter(|site| site.id != leader && config.contains(site.id) && site.live.is_some())
             .map(|site| site.id)
             .collect();
         self.held_back = cx.rng().pick(&others).copied();
     }
 
-    /// The end of a [`Cluster::hold_back`] cut: the operator retired a
-    /// node, so the node held back hears again and campaigns at once.
-    pub(super) fn held_back_campaigns(&mut self, cx: &mut Cx<'_, Self>) {
-        let Some(id) = self.held_back.take() else {
+    /// The end of a [`Cluster::hold_back`] cut: the operator retired node
+    /// `retired`, which the configuration of the node held back still names, so
+    /// that node hears again and campaigns at once. The retirement of another
+    /// node ends no cut: the matchmakers would take the campaign. Its round is
+    /// [`LOST_CAMPAIGNS`] above each ballot of the cell, as after a long cut, so
+    /// no beat of a leader reaches it.
+    pub(super) fn held_back_campaigns(&mut self, retired: NodeId, cx: &mut Cx<'_, Self>) {
+        let held = self.held_back.filter(|id| {
+            let node = self.node(*id).live.as_ref();
+            node.is_some_and(|node| !node.is_leader() && node.feedback().campaign.contains(retired))
+        });
+        let Some(id) = held else {
             return;
         };
-        let Some(node) = self.node_mut(id).live.as_mut() else {
-            return;
-        };
-        if node.is_leader() {
-            return;
-        }
-        node.campaign();
+        self.held_back = None;
+        let nodes = self.nodes.iter().filter_map(|site| site.live.as_ref());
+        let highest = nodes.map(ColocatedNode::ballot).max();
+        let mut highest = highest.expect("the node held back runs");
+        highest.round += LOST_CAMPAIGNS;
+        let node = self.node_mut(id).live.as_mut().expect("a live node");
+        node.campaign_above(highest);
         self.drain_node(id, cx);
     }
 
@@ -3307,7 +3558,7 @@ impl Cluster {
             .copied()
             .filter(|id| *id != leader && self.node(*id).live.is_some())
             .filter(|id| {
-                let disk = &self.node(*id).disk;
+                let disk = &*self.node(*id).disk;
                 let chosen = disk.hard_state().chosen_index;
                 paros_consensus::Storage::last_slot(disk)
                     .is_some_and(|last| chosen.is_none_or(|c| last > c))
@@ -3584,6 +3835,11 @@ fn hide_floor(msg: &mut Message, proxy: &ProxyLeader) -> bool {
         _ => return false,
     }
     true
+}
+
+/// Whether `op` seals the state below a floor of the learned log.
+fn seals(op: &WriteOp) -> bool {
+    matches!(op, WriteOp::Truncate { .. } | WriteOp::TrimmedTo { .. })
 }
 
 /// What the driver reads of a node before its batch: the tracer's view of

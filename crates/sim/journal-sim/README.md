@@ -394,6 +394,7 @@ node).
 | mark | `paros-journal: a node reads old records from its disk` | the core of a node waits for records below its window (`Limits::window_bytes`) |
 | mark | `paros-journal: a replica reads old records from its disk` | the core of a replica waits for records below its window |
 | mark | `paros-journal: a page needs records on disk` | a reader asks for records that left the memory of its learner |
+| mark | `paros-journal: packets go between two pages of readers` | the votes and the commits of the writes do not wait for all readers of old records |
 | mark | `journal-sim: a reader reads the journal while a program writes` | the quiet tail reads old records from hard disks beside steady small writes |
 | mark | `journal-sim: a store writes a file of 1 MiB` | a store has the file sizes of parosd: the other stores start a new file after 64 KiB |
 | mark | `window: a fold waits for an old record` | a client writes again at an old position, and the verdict needs the record that is there |
@@ -411,7 +412,8 @@ node).
 | Kind | Name | Proves |
 |---|---|---|
 | mark | `paros-journal: handover: the operator starts one` | a controller runs the handover that the operator asks for |
-| mark | `paros-journal: handover: a controller runs one on its rules` | a controller runs a handover on item M1 or M2 of its rules (#1766) |
+| mark | `paros-journal: handover: a controller runs one on its rules` | a controller runs a handover on item M1, M1b or M2 of its rules (#1766) |
+| mark | `paros-journal: handover: a chosen set gets its bootstrap again` | item M1b: a chosen set that no majority serves gets its bootstrap, when no member of the set before reports a stop that did not end |
 | mark | `paros-journal: handover: a matchmaker stops` | a matchmaker of the old set freezes |
 | mark | `paros-journal: handover: the stop closes at a majority` | the stop closes at f + 1 answers |
 | mark | `paros-journal: handover: a stop answer comes in pages` | a frozen registry larger than `Limits::registry_page` comes in pages (M17) |
