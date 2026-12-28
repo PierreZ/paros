@@ -189,7 +189,8 @@ pub enum Steer {
     /// check. A lost matchmaker that a handover replaces is the case the
     /// check's contract names. The operator comes back for the node it
     /// asked a check for, as a [`Steer::Retiring`] one does, so a check that
-    /// ends is followed by the retirement.
+    /// ends is followed by the retirement. The walk also moves the journal
+    /// onto a spare whose record a handover dropped (`cluster/dropped.rs`).
     HeldCheck,
     /// Steered toward the proxy rounds that stall: the network loses the
     /// `Accepted`s of half the slots bound for a proxy during the chaos
@@ -1181,6 +1182,7 @@ impl Flavor {
                 reach::RETIRED,
                 reach::HANDED_OVER,
                 reach::CHECK_HELD,
+                reach::FREED_SPARE,
             ],
             // A check that ends, then the retirement it allows, comes in
             // about one seed in eighteen at the default length: the held
@@ -1625,6 +1627,11 @@ pub enum Mutant {
     /// [`HEALED`](crate::oracle::healed::HEALED) at the end of the settle
     /// rounds.
     NoAdopt,
+    /// The driver gives a node again, as answers of the set in force, the
+    /// refusals that matchmakers of the old set gave for a retired node: the
+    /// node keeps the records that a handover dropped. Caught by
+    /// [`REFUSED_BY_A_QUORUM`](crate::oracle::retired::REFUSED_BY_A_QUORUM).
+    KeepsRefusals,
     /// The driver feeds the fresh controller the rounds of the stale one:
     /// its view lags. Once the faults stop it replaces a member that the
     /// leader missed while it was down, and that runs again. Caught by

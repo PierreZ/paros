@@ -125,7 +125,9 @@ these rules updates this page.
   either (rule 6 of `paros-controller`). Two controllers can still do it: a check that fails
   at the one matchmaker that took a reconfiguration naming the node leaves the others holding
   it retired, while that matchmaker reports the reconfiguration as effective. So a node records
-  which matchmaker holds which node retired, from each `Retired` refusal (`RetiredHeard`). A
+  which matchmaker holds which node retired, from each `Retired` refusal of the generation in force
+  (`RetiredHeard`). It forgets them when it learns a later set, because a handover drops the record
+  of a check that did not complete (M2 of `paper-departures.md`). A
   campaign on a configuration that those matchmakers leave with no quorum ends on their
   refusals, and the node picks no other configuration itself. With no leader, or while rule 2
   holds on `LeadershipMoves`, the owner gives

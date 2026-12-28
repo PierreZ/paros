@@ -492,7 +492,8 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   agrees comes with a durable record (`node/tests/retire_fence.rs` pins the guard). A node
   records which matchmaker refused for which node (`RetiredHeard`). A leader refuses a move onto
   a configuration that those refusals leave with no matchmaker quorum, and a node refuses such an
-  order or adoption (`ReconfigureRefusal::Retired`): that configuration can never register. The
+  order or adoption (`ReconfigureRefusal::Retired`): that configuration can not register while this set of matchmakers
+  is in force. The
   node picks no other configuration from the refusal. With no leader, or while rule 2 holds on
   `LeadershipMoves`, the journal controller gives a node a configuration that a matchmaker keeps registered (rule 1b, `Order::Adopt`,
   `ColocatedNode::adopt_registered`; #1692 (no leader after a check of a named node), #1875 (the
@@ -503,7 +504,12 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   stop quorum holds it retired (`close_stop`), and a member that activates replaces its own records.
   Why: a check that did not complete leaves a record at some matchmakers, while a configuration in
   force can still name the node; a union would carry that record, and the successor would refuse
-  every candidate (PR #1820 (handover carries only completed retirements)). Check:
+  every candidate (PR #1820 (handover carries only completed retirements)). For the same reason, what
+  a node heard of these records (`RetiredHeard`, M1) lasts for one generation: a node that learns a
+  later set forgets it, and takes no refusal of another generation. Without that, a leader refuses
+  a move that every matchmaker takes. Check: consensus-sim `retiring-handover` moves the journal onto a
+  spare that a handover freed (`REFUSED_BY_A_QUORUM`), and the control `Mutant::KeepsRefusals` turns it
+  red. For the meet:
   [`specs/tla/handover-scalars/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-scalars/) (`named` passes; `named_union`, `named_keep` and `named_merge`
   fail).
 - **M3. A node that left is a spare again, unless a matchmaker holds it retired.** MMP reuses

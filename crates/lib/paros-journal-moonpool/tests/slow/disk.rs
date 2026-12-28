@@ -9,17 +9,18 @@
 //! that misses the answers of a member reports it silent, and the controller
 //! replaces it.
 //!
-//! The run has no fault: only the disks are slow. A program writes one record
-//! after the other for a minute. The judge stands at the network of each node:
-//! from its first beat at a ballot until it leaves that ballot, a leader must not
-//! be silent for half of the shortest election timeout. It leaves the ballot when
-//! it asks for a new round, or when it hears a ballot of another node: that last
-//! silence counts too, since it is the one that can cost the journal. The control
-//! is a leader that repeats no beat: the judge is red on every seed. A second
-//! judge stands there for the followers: between two answers at one ballot, a
-//! follower must not be silent for the shortest election timeout, which is the
-//! least window in which a leader counts the answers. Its control is a
-//! follower that repeats no answer.
+//! No disk and no connection fails: the disks are only slow. In some seeds a fault
+//! site of moonpool-rpc refuses requests, so some messages are lost. A program
+//! writes one record after the other for a minute. The judge stands at the network
+//! of each node: from its first beat at a ballot until it leaves that ballot, a
+//! leader must not be silent for half of the shortest election timeout. It leaves
+//! the ballot when it asks for a new round, or when it hears a ballot of another
+//! node: that last silence counts too, since it is the one that can cost the
+//! journal. The control is a leader that repeats no beat: the judge is red on
+//! every seed. A second judge stands there for the followers: between two answers
+//! at one ballot, a follower must not be silent for the shortest election
+//! timeout, which is the least window in which a leader counts the answers. Its
+//! control is a follower that repeats no answer.
 //!
 //! The judge does not count the leaders: a node that just won has no beat to
 //! repeat yet, and another node may win then (L37 of
