@@ -87,13 +87,23 @@ impl Cluster {
             && self.seats.healed_but(id)
     }
 
-    /// Replica `id` crashes and loses its disk.
-    pub(super) fn wipe_replica(&mut self, id: NodeId) {
+    /// Replica `id` crashes and loses its disk. Or its place moves, half the
+    /// time, and the old disk stays as the former store of the place
+    /// (`cluster/former.rs`). A leader sees the same in the two cases.
+    pub(super) fn wipe_replica(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
         assert!(self.may_wipe_replica(id), "a loss past the f of the walk");
-        sometimes!(true, reach::REPLICA_WIPED);
-        self.replica_mut(id).wipe();
+        let limits = self.flavor.limits;
+        let site = self.replica_mut(id);
+        if site.former.is_none() && cx.rng().chance(1, 2) {
+            sometimes!(true, reach::REPLICA_MOVED);
+            site.leave(limits);
+        } else {
+            sometimes!(true, reach::REPLICA_WIPED);
+            site.wipe();
+        }
         self.ledger.wiped(&format!("replica {}", id.0));
         self.seats.lose(id);
+        cx.record(ClusterEvent::ReplicaLost { replica: id });
     }
 
     /// Whether the steer makes or follows a loss that no crash disturbs: the
@@ -150,7 +160,7 @@ impl Cluster {
         let Some(leader) = led else {
             return;
         };
-        self.wipe_replica(loss.replica);
+        self.wipe_replica(loss.replica, cx);
         // On a walk that moves the members the other replica learns soon: the
         // GC of the move then goes while the empty store is still behind, and
         // before a later ballot moves the fence past what the lost one held.

@@ -98,8 +98,14 @@ module Log {
   var floors: int -> int
   /// node: the value of each slot that it learned
   var learned: int -> (int -> int)
-  /// node: it said that it holds each slot below this one, for good
+  /// node: it said that it holds each slot below this one, for good, or until
+  /// it loses its store
   var reported: int -> int
+  /// the stores that a learner lost: what each one said to a ballot that led
+  /// then. The leader of that ballot can still count it, and no later one does.
+  /// This allows more than the code: a ballot that led counts it here also when
+  /// the store never answered that ballot
+  var losses: Set[{ node: int, bal: int, upto: int }]
   /// the nodes that shut down for good
   var gone: Set[int]
   /// every ballot that a node opened
@@ -162,6 +168,7 @@ module Log {
     floors' = names.mapBy(_ => 0),
     learned' = names.mapBy(_ => Map()),
     reported' = names.mapBy(_ => 0),
+    losses' = Set(),
     gone' = Set(),
     ballots' = Map(),
     promises' = Map(),
@@ -170,7 +177,7 @@ module Log {
   }
 
   action keepAcceptors = all { prom' = prom, votes' = votes, floors' = floors }
-  action keepLearners = all { learned' = learned, reported' = reported, gone' = gone }
+  action keepLearners = all { learned' = learned, reported' = reported, losses' = losses, gone' = gone }
   action keepMatchmakers = all {
     fixed' = fixed, sets' = sets, stopped' = stopped, registry' = registry, forgot' = forgot,
     answers' = answers, collects' = collects,
@@ -481,7 +488,7 @@ module Log {
     chosen.contains({ slot: s, cmd: cmd }),
     not(gone.contains(n)),
     learned' = learned.setBy(n, mine => mine.put(s, cmd)),
-    reported' = reported, gone' = gone,
+    reported' = reported, losses' = losses, gone' = gone,
     ballots' = ballots, promises' = promises, rounds' = rounds,
     chosen' = chosen, keepAcceptors, keepMatchmakers,
   }
@@ -492,7 +499,7 @@ module Log {
     learned.keys().exists(m => 0.to(upto - 1).forall(s => learned.get(m).keys().contains(s))),
     learned' = learned.setBy(n, mine => mine.keys().union(0.to(upto - 1)).mapBy(s =>
       chosen.filter(c => c.slot == s).fold(NOOP, (_, c) => c.cmd))),
-    reported' = reported, gone' = gone, ballots' = ballots, promises' = promises, rounds' = rounds,
+    reported' = reported, losses' = losses, gone' = gone, ballots' = ballots, promises' = promises, rounds' = rounds,
     chosen' = chosen, keepAcceptors, keepMatchmakers,
   }
 
@@ -502,13 +509,21 @@ module Log {
     reported.get(n) <= upto,
     0.to(upto - 1).forall(s => learned.get(n).keys().contains(s)),
     reported' = reported.set(n, upto),
+    losses' = losses,
     learned' = learned, gone' = gone, ballots' = ballots, promises' = promises, rounds' = rounds,
     chosen' = chosen, keepAcceptors, keepMatchmakers,
   }
 
-  /// Enough learners of the group `g` said that they hold every slot below `slot`.
-  def heldBy(g: Group, slot: int): bool =
-    g.learners.filter(n => reported.get(n) >= slot).size() >= g.keep
+  /// A store that the learner `n` lost said to the ballot `b` that it held every slot
+  /// below `slot`.
+  def lostTo(b: int, n: int, slot: int): bool =
+    losses.exists(l => l.node == n and l.bal == b and l.upto >= slot)
+
+  /// Enough learners of the ballot `b` said that they hold every slot below `slot`.
+  def heldBy(b: int, slot: int): bool = {
+    val g = ballots.get(b).group
+    g.learners.filter(n => reported.get(n) >= slot or lostTo(b, n, slot)).size() >= g.keep
+  }
 
   /// Each slot below `slot` is chosen at the ballot `b` or below it.
   def chosenBy(b: int, slot: int): bool =
@@ -526,7 +541,7 @@ module Log {
     or {
       ballots.keys().exists(b => and {
         ballots.get(b).won,
-        heldBy(ballots.get(b).group, floor),
+        heldBy(b, floor),
         alone or chosenBy(b, floor),
       }),
       floors.keys().exists(o => floors.get(o) >= floor),
@@ -556,7 +571,7 @@ module Log {
       mine.stage == "leads",
       mine.covered,
       phase2(mine.group, floors.keys().filter(a => floors.get(a) >= mine.front)),
-      heldBy(mine.group, mine.front),
+      heldBy(b, mine.front),
     },
     not(collects.contains(b)),
     collects' = collects.union(Set(b)),
@@ -591,7 +606,7 @@ module Log {
         x < b or not(ballots.get(x).group.members.contains(n)))),
     }),
     gone' = gone.union(Set(n)),
-    learned' = learned, reported' = reported, ballots' = ended(n), promises' = promises,
+    learned' = learned, reported' = reported, losses' = losses, ballots' = ended(n), promises' = promises,
     rounds' = rounds, chosen' = chosen, keepAcceptors, keepMatchmakers,
   }
 
@@ -614,8 +629,30 @@ module Log {
       learned' = learned.set(n, mine.keys().exclude(lost).mapBy(s => mine.get(s))),
     },
     not(gone.contains(n)),
-    reported' = reported, gone' = gone, ballots' = ended(n),
+    reported' = reported, losses' = losses, gone' = gone, ballots' = ended(n),
     promises' = promises, rounds' = rounds, chosen' = chosen, keepAcceptors, keepMatchmakers,
+  }
+
+  /// The learners of the ballot `b` that miss what they said to it, once `n` loses its
+  /// store.
+  def missing(b: int, n: int): Set[int] =
+    ballots.get(b).group.learners.filter(o =>
+      o == n or lostTo(b, o, reported.get(o) + 1))
+
+  /// The learner `n` loses its store, and starts again with an empty one: its
+  /// place moved, or its disk is gone. It never promised: an acceptor that loses
+  /// its store forgets what it promised. And no ballot that led has `keep` learners
+  /// that miss what they said to it, so one that it counts still holds it.
+  action Lose(n: int): bool = all {
+    prom.get(n) == 0,
+    ballots.keys().filter(b => ballots.get(b).won).forall(b =>
+      missing(b, n).size() < ballots.get(b).group.keep),
+    losses' = losses.union(ballots.keys().filter(b => ballots.get(b).won).map(b =>
+      { node: n, bal: b, upto: reported.get(n) })),
+    learned' = learned.set(n, Map()),
+    reported' = reported.set(n, 0),
+    gone' = gone, ballots' = ballots, promises' = promises, rounds' = rounds,
+    chosen' = chosen, keepAcceptors, keepMatchmakers,
   }
 
   /// The node that leads `b`, for a view: whether `n` leads, and with what.
@@ -742,6 +779,11 @@ module Log {
       nondet n = prom.keys().oneOf()
       nondet upto = STARTS.oneOf()
       all { reported.get(n) < upto, Hold(n, upto) }
+    },
+    all {
+      COLLECTS,
+      nondet n = prom.keys().oneOf()
+      all { learned.get(n) != Map(), Lose(n) }
     },
     all {
       COLLECTS,

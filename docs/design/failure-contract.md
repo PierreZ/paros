@@ -47,7 +47,7 @@ a move to a new configuration.
 | Class | Roles | Rule of the class |
 |---|---|---|
 | A. The write generation | Leader, acceptors | A role that does not answer ends the generation: a new leader, or a new configuration without the silent member. The write path has no lasting degraded mode. A skip is only a bridge until the move. |
-| B. Outside the generation | Replicas | A loss loses no write and never triggers a move. One replica answers each slot, so the writes that a silent one should answer wait until the client sends again. The owner replaces the replica in the background, and the new one counts only once it caught up. |
+| B. Outside the generation | Replicas | A loss loses no write and never triggers a move. One replica answers each slot, so the writes that a silent one should answer wait until the client sends again. The owner replaces the replica in the background, and the new one counts for the slots that it holds. |
 | C. The base | Matchmakers | A loss within `f` changes nothing in the write path. The owner hands the set over in the background. |
 | D. The edge | Proxy leaders, batchers, unbatchers, journal controllers | No state. The caller goes around a silent one, but for an unbatcher: nobody skips it, and the writes whose answers it had wait until the client sends again. A replacement is a booking, never a move. A new machine at the address of a lost one runs its proxy leaders, batchers and unbatchers before the booking: for the journal it is a restart at the same address. |
 
@@ -74,7 +74,7 @@ that the journal still does all its work with less margin, and `status` says so.
 | Leader | A | Writes stop until the next leader. | No: a new ballot on the same configuration. | Nothing. | Yes |
 | Acceptor | A | The leader goes around it: another quorum on a majority, another column on a grid. Degraded. | Yes, on a majority as on a grid: after the short window, a move to a configuration with a spare in its place. | The old configuration is collected, then the old node retires. | Majority: yes. Grid: a reader skips a row (D5, judged by the walk `silent-grid-reads`), and a leader skips a column (D19, judged by the walk `lost-member`) |
 | Acceptor grid with several silent members | A | Each part of the work needs one whole line of the grid. Writes use any whole column. An election, a move and a linearizable read use any whole row; an election and a move also need one answer in each other row of an older configuration (the seal, D5 and M6 of `paper-departures.md`). No whole column: writes stop. No whole row: the leader in place goes on writing, with no election and no linearizable read. | Yes, from the first silent member, one move for all of them. The move needs one whole row of the old grid and one answer in each other row. With these it heals a grid with no whole column. With less, the journal holds. | As for one acceptor. | The move, the hold, the skip of a row by a reader and the skip of a column by a leader: yes |
-| Replica | B | Some writes wait: a slot has one replica that answers it, and when that one is silent, the client sends again and every replica answers the copy. No write is lost. Reads go to the other replicas. Degraded. | Never. | The owner books a new replica, it copies the log from a peer, and then it counts for the floor. | The wait and the answer to the copy: yes. A journal of parosd has three replicas. No handle reads from a replica. A replica that lost its store starts empty at the same place. No replacement of a lost machine in the core (L35, L36) |
+| Replica | B | Some writes wait: a slot has one replica that answers it, and when that one is silent, the client sends again and every replica answers the copy. No write is lost. Reads go to the other replicas. Degraded. | Never. | The owner books a new replica, it copies the log from a peer, and then it counts for the floor. | The wait and the answer to the copy: yes. A journal of parosd has three replicas. No handle reads from a replica. A replica that lost its store starts empty at the same place. A replica of a machine that is gone gets a new place, and copies the log (D15; `cell.md`, "The replica of a silent machine") |
 | Matchmaker | C | Nothing, while `f + 1` of `2f + 1` answer. Degraded. | Never for the acceptors. A handover of the matchmaker set by its owner. | The new member takes the bootstrap of the set. | Yes |
 | Proxy leader | D | The leader hands it no slot. Degraded. | Never. | The owner books a new one. | The skip: D14. The journal controller names the silent one and each running task takes a new place (D21). The cell books it on another machine (`cell.md`) |
 | Batcher | D | The client sends again to another one. | Never. | The owner books a new one. | As for a proxy leader (D20, D21) |
@@ -154,12 +154,10 @@ A change to the behaviour of a role on a failure must keep its row. Each row get
 judge, with a control without the rule that turns the judge red. A row whose judge does not
 exist yet is a gap of L36.
 
-Two points are open:
-
-- How the address of a new replica reaches the nodes and the clients. The place of a proxy leader, a
-  batcher or an unbatcher changes while the tasks run (`JournalConfig::move_helper`, D21 of
-  `paper-departures.md`); the list of the replicas is fixed.
-- The values of the windows. A role with no data is silent after 10 s
-  (`Tunables::helper_silence`) and a replica after 60 s (`Tunables::replica_silence`). These are
-  start values. For the acceptors, a walk where feedback arrives late must make the window matter
-  first (L15 of `known-limits.md`).
+One point is open: the values of the windows. A role with no data is silent after 10 s
+(`Tunables::helper_silence`) and a replica after 60 s (`Tunables::replica_silence`). FoundationDB
+also waits 60 s before it copies the data of a silent machine
+(`DATA_DISTRIBUTION_FAILURE_REACTION_TIME`). In parosd-sim, 24 seeds with about 200 s of faults
+each moved 10 replicas with a window of 20 s, 7 with 30 s and none with 60 s: with 60 s, a restart
+or a cut starts no copy of a log. For the acceptors, a walk where feedback arrives late must make
+the window matter first (L15 of `known-limits.md`).

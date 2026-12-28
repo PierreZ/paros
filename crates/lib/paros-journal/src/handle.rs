@@ -198,7 +198,7 @@ struct Inner<N, C> {
     /// The batchers that left a copy with no reply for a re-send period, with
     /// the end of the last such wait ([`Inner::batcher`]), by address: a
     /// batcher that moved to another machine
-    /// ([`JournalConfig::move_helper`]) is not the one that was silent.
+    /// ([`JournalConfig::move_task`]) is not the one that was silent.
     silent_batchers: Mutex<BTreeMap<Address, Duration>>,
     /// The state of the generator that draws a batcher for each copy of a
     /// request and the client id of each new pseudonym (splitmix64, seeded
@@ -712,7 +712,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             }
             members
                 .iter()
-                .filter_map(|id| Some((*id, book.get(*id)?.clone())))
+                .filter_map(|id| Some((*id, book.get(*id)?)))
                 .collect()
         };
         if shard::may_start(&inner.config, &members) && moonpool_buggify::shard::is_active() {
@@ -2119,7 +2119,7 @@ impl<N, C> Inner<N, C> {
 
     /// Where `node` is, if the handle knows it.
     fn address(&self, node: NodeId) -> Option<Address> {
-        self.book().get(node).cloned()
+        self.book().get(node)
     }
 
     /// The address of every node that the handle knows.
@@ -2880,7 +2880,7 @@ mod tests {
             generation: 2,
             address: Address::from("batcher-new"),
         };
-        assert!(program.move_helper(Role::Batcher(0), place));
+        assert!(program.move_task(Role::Batcher(0), place));
         handle.inner.clock.frozen.store(false, Ordering::Relaxed);
         let answer = write.as_mut().poll(&mut context);
         assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");

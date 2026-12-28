@@ -18,6 +18,7 @@ use std::net::SocketAddr;
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::IncomingRequest;
 use paros_client::{decided, load};
+use paros_consensus::Slot;
 use paros_consensus::journal::Seq;
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
@@ -192,18 +193,21 @@ pub fn map(newest: Option<&Map>) -> MapReply {
 }
 
 /// The answer to `report` of `machine`, with its `tasks`, what the controllers of
-/// journals among them `decided`, and its `load`.
+/// journals among them `decided`, what its replicas `copied`, and its `load`.
 #[must_use]
 pub fn report(
     machine: MachineId,
     cell: Option<&Cell>,
     tasks: &BTreeMap<Task, TaskHealth>,
     decided: &BTreeMap<Task, Decided>,
+    copied: &BTreeMap<Task, Slot>,
     load: &Load,
 ) -> ReportReply {
-    let tasks = tasks
-        .iter()
-        .map(|(task, health)| of_task(task.name(), *health, decided.get(task)));
+    let tasks = tasks.iter().map(|(task, health)| TaskReport {
+        decision: decided.get(task).map(decided::to_wire),
+        holds: copied.get(task).map(|slot| slot.0),
+        ..of_task(task.name(), *health)
+    });
     let mut tasks: Vec<TaskReport> = tasks.collect();
     tasks.sort_by(|one, other| one.name.cmp(&other.name));
     ReportReply {
@@ -215,12 +219,13 @@ pub fn report(
     }
 }
 
-/// The report of the task `name`.
-fn of_task(name: String, health: TaskHealth, decided: Option<&Decided>) -> TaskReport {
+/// The report of the task `name`, with nothing on what it does.
+fn of_task(name: String, health: TaskHealth) -> TaskReport {
     TaskReport {
         name,
         lost: health == TaskHealth::Lost,
-        decision: decided.map(decided::to_wire),
+        decision: None,
+        holds: None,
     }
 }
 
@@ -242,7 +247,7 @@ pub fn health(seen: Option<(&View, &BTreeMap<MachineId, SocketAddr>)>) -> Health
         let of_report = |report: &cell::Report| -> Vec<TaskReport> {
             let tasks = report.tasks.iter();
             tasks
-                .map(|(name, health)| of_task(name.clone(), *health, None))
+                .map(|(name, health)| of_task(name.clone(), *health))
                 .collect()
         };
         Some(MachineHealth {

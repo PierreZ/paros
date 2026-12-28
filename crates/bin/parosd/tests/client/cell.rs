@@ -308,6 +308,8 @@ impl<'a> Watch for Watched<'a> {
 
     fn opened(&self, _: MachineId, _: Found) {}
 
+    fn leaves(&self, _: Task) {}
+
     fn node<S>(&self, _: Task, store: S) -> S
     where
         S: LearnedStorage<Image = Option<NodeImage>>,

@@ -18,7 +18,8 @@
 //!
 //! - **In:** `Commit` (from a leader or a proxy leader, the two alike), the
 //!   `CatchUpResponse` its own requests draw, the `TrimmedTo` a node serves
-//!   when it asked below that node's trim point, `Heartbeat` — for the
+//!   when it asked below that node's trim point (both also from the former
+//!   store of its place, [`ReplicaNode::hear_former`]), `Heartbeat` — for the
 //!   commit watermark, the leader hint and, on a matchmaker deployment, the
 //!   configuration in force and the read basis, never the ballot — a
 //!   `CatchUpRequest` of a node or of a peer replica, and a reader's
@@ -342,8 +343,8 @@ impl ReplicaNode {
         match msg {
             // Wire hygiene, as on a node: a decision is taught by a pooled
             // node or by a proxy leader of the deployment, history only by a
-            // pooled node, and a page only up to the bound a correct server
-            // cuts it at.
+            // pooled node or by the former store of this place, and a page
+            // only up to the bound a correct server cuts it at.
             Message::Commit {
                 from,
                 ballot,
@@ -365,7 +366,7 @@ impl ReplicaNode {
                 entries,
                 ends,
             } => {
-                if self.in_pool(from) && entries.len() <= CATCHUP_BATCH {
+                if self.gives_history(from) && entries.len() <= CATCHUP_BATCH {
                     for (slot, (ballot, command)) in entries {
                         self.learn(slot, ballot, &command);
                     }
@@ -593,14 +594,12 @@ impl ReplicaNode {
 
     /// A learner's pull (D7 of `docs/design/paper-departures.md`: a replica heals from
     /// a peer replica below the leader's floor point): the page of this
-    /// replica's learned log from `from_slot`, or its trim point. Any
-    /// address but its own: a node of the pool, or another replica of the
-    /// tier, which the driver routes and this replica cannot tell apart.
+    /// replica's learned log from `from_slot`, or its trim point. The learner
+    /// is a node of the pool, another replica of the tier, or the replica that
+    /// has the place of this one now, under the same id
+    /// ([`ReplicaNode::hear_former`]). The driver routes the answer, and this
+    /// replica cannot tell them apart.
     fn on_catchup_request(&mut self, from: NodeId, from_slot: Slot, table_from: Option<ClientId>) {
-        if from == self.config.id {
-            self.counters.ignored += 1;
-            return;
-        }
         self.old_pulls.forget(from);
         if (self.old_pulls).defer(&self.replica, &self.log, (from, from_slot, table_from)) {
             return;
@@ -719,8 +718,50 @@ impl ReplicaNode {
         self.held_reads.serve(|index| replica.covers(index));
     }
 
+    /// The former store of this place holds every slot below `holds`: an
+    /// earlier machine had the place, and came back with its disk (Matchmaker
+    /// Paxos §5, where a new replica copies the state of another one). A
+    /// replica that misses one of these slots pulls it from there. The store
+    /// can hold the last copy: the acceptors dropped their votes on its
+    /// reports, and the nodes that learned the slots can be gone.
+    ///
+    /// The former store has the id of this replica, so the request names this
+    /// replica as its audience and its sender. The driver sends it to the
+    /// former store. That store is quiet: it hears no beat and reports
+    /// nothing, and tells what it holds again until this replica holds as much.
+    ///
+    /// # Panics
+    ///
+    /// If an internal invariant is broken.
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(replica = self.config.id.0, holds = holds.0)))]
+    pub fn hear_former(&mut self, holds: Slot) {
+        let marks = self.marks();
+        let need = self.catch_up_need();
+        // The slot of a fold that waits is held already.
+        if need < holds && !self.replica.fold_waits() {
+            let last = holds.0.checked_sub(1).map(Slot);
+            if self.catch_up.heard_beat(last) {
+                self.request_catch_up(self.config.id, need);
+                probe!(
+                    sometimes,
+                    true,
+                    "catch-up: a replica pulls from the former store of its place"
+                );
+            }
+        }
+        self.assert_marks_monotone(marks);
+        self.assert_invariants();
+    }
+
     fn in_pool(&self, id: NodeId) -> bool {
         self.config.pool().binary_search(&id).is_ok()
+    }
+
+    /// Whether `id` may give this replica a part of the chosen log: a pooled
+    /// node, or the former store of its place ([`ReplicaNode::hear_former`]),
+    /// which has the same id. Another replica of the tier gives it nothing.
+    fn gives_history(&self, id: NodeId) -> bool {
+        id == self.config.id || self.in_pool(id)
     }
 
     /// Whether `party` may teach a decision: a pooled node, or a proxy
@@ -733,8 +774,8 @@ impl ReplicaNode {
         }
     }
 
-    /// A peer's trim point: only a pooled node's, and only as the answer to
-    /// a request of this replica below the point. An unasked point (a peer
+    /// A trim point: only of a peer that [gives history](Self::gives_history),
+    /// and only as the answer to a request of this replica below the point. An unasked point (a peer
     /// that pushes its prefix) makes the replica ask that peer.
     fn on_trimmed_to(
         &mut self,
@@ -744,7 +785,10 @@ impl ReplicaNode {
         start: Option<ClientId>,
         next: Option<ClientId>,
     ) {
-        if !self.in_pool(from) || point <= self.log.floor() || state.clients.len() > TABLE_PAGE {
+        if !self.gives_history(from)
+            || point <= self.log.floor()
+            || state.clients.len() > TABLE_PAGE
+        {
             self.counters.ignored += 1;
             return;
         }
@@ -851,9 +895,10 @@ impl ReplicaNode {
     }
 
     fn request_catch_up(&mut self, to: NodeId, from_slot: Slot) {
-        // A pull goes to an acceptor, never to a replica (itself included).
-        assert!(to != self.config.id, "a replica never pulls from itself");
-        assert!(self.in_pool(to), "a replica pulls only from a pooled node");
+        assert!(
+            self.gives_history(to),
+            "a replica pulls only from a pooled node, or from the former store of its place"
+        );
         self.counters.catch_up_requests += 1;
         let need = self.catch_up_need();
         self.catch_up.ask(need, from_slot);

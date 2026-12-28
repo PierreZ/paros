@@ -31,12 +31,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use moonpool_sim::{
-    LocalStorageProvider, SimContext, SimStorageProvider, SimTimeProvider, StateHandle,
-};
+use moonpool_sim::{SimContext, SimStorageProvider, SimTimeProvider, StateHandle};
 use paros_consensus::Config;
 use paros_consensus::journal::JournalId;
-use paros_journal_moonpool::storage::{JournalConfig, StoreKind, journal_id};
+use paros_journal_moonpool::storage::{JournalConfig, StoreKind, clear, journal_id};
 use paros_journal_moonpool::{Bounded, MatchmakerStore, NodeStore};
 
 use crate::event::{JournalRef, of_journal};
@@ -223,7 +221,8 @@ impl Disks {
             // A crash before the new store is whole formats it again at
             // the next boot.
             self.lock().remove(&task);
-            paros_journal::shard::lose_replica(journal, index);
+            let host = paros_journal_moonpool::address::host(&journal.replicas[index]);
+            paros_journal::shard::lose_replica(journal, index, &host);
             self.clear_node(ctx, task).await?;
             let config = journal.replica_config(index);
             NodeStore::format(provider(ctx), &dir, id, self.files.clone(), config).await?;
@@ -236,6 +235,31 @@ impl Disks {
         ))
     }
 
+    /// Did a wipe take the store of replica `task`, at an old place of the replica?
+    #[must_use]
+    pub fn loses_replica(&self, ctx: &SimContext, task: TaskId) -> bool {
+        !self.formatted(task) || self.wiped(ctx, task, ctx.my_ip())
+    }
+
+    /// The store of replica `task` is lost, at an old place of replica `index`, where
+    /// `journal` has its address: nothing formats it again.
+    ///
+    /// # Errors
+    ///
+    /// The simulated disk failed.
+    pub async fn drop_replica(
+        &self,
+        ctx: &SimContext,
+        task: TaskId,
+        index: usize,
+        journal: &paros_journal::config::JournalConfig,
+    ) -> io::Result<()> {
+        self.lock().remove(&task);
+        let host = paros_journal_moonpool::address::host(&journal.replicas[index]);
+        paros_journal::shard::lose_replica(journal, index, &host);
+        self.clear_node(ctx, task).await
+    }
+
     /// Deletes the files of the lost store of `task`, as an operator
     /// clears a machine before it runs a new node there. moonpool reads the
     /// copies of a machine from every file on its disk: the damaged files
@@ -245,7 +269,7 @@ impl Disks {
     ///
     /// The error of the disk when a list, a delete or a sync fails.
     pub async fn clear_node(&self, ctx: &SimContext, task: TaskId) -> io::Result<()> {
-        clear_dir(ctx, &node_dir(self.journal, task)).await
+        clear(&provider(ctx), &node_dir(self.journal, task)).await
     }
 
     /// Deletes every file of the store of matchmaker `task`, whose store is
@@ -256,7 +280,7 @@ impl Disks {
     ///
     /// The error of the disk when a list, a delete or a sync fails.
     pub async fn clear_matchmaker(&self, ctx: &SimContext, task: TaskId) -> io::Result<()> {
-        clear_dir(ctx, &matchmaker_dir(self.journal, task)).await
+        clear(&provider(ctx), &matchmaker_dir(self.journal, task)).await
     }
 
     async fn format_node(&self, ctx: &SimContext, task: TaskId, node: Config) -> io::Result<()> {
@@ -404,18 +428,6 @@ impl Disks {
             self.files.clone(),
         ))
     }
-}
-
-/// Deletes every file of `dir`, if it exists, and syncs the directory.
-async fn clear_dir(ctx: &SimContext, dir: &str) -> io::Result<()> {
-    let provider = provider(ctx);
-    if provider.exists(dir).await? {
-        for name in provider.list_dir(dir).await? {
-            provider.delete(&format!("{dir}/{name}")).await?;
-        }
-        provider.sync_dir(dir).await?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

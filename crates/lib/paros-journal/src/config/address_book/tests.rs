@@ -5,7 +5,7 @@ use paros_consensus::membership::{
 };
 
 use super::{AddressBook, address_of, endpoint_of};
-use crate::config::{Address, JournalConfig};
+use crate::config::{Address, JournalConfig, Place, Role};
 
 fn journal() -> JournalConfig {
     let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
@@ -26,7 +26,7 @@ fn config(members: &[u64]) -> AcceptorConfig {
 #[test]
 fn a_book_learns_a_new_node_from_a_configuration() {
     let mut book = AddressBook::new(&journal());
-    assert_eq!(book.get(NodeId(2)), Some(&Address::from("node-2")));
+    assert_eq!(book.get(NodeId(2)), Some(Address::from("node-2")));
     assert!(!book.knows(NodeId(7)));
 
     let named = config(&[1, 2, 7]).with_endpoints(
@@ -35,10 +35,10 @@ fn a_book_learns_a_new_node_from_a_configuration() {
             .into(),
     );
     assert_eq!(book.learn(&named), vec![NodeId(7)]);
-    assert_eq!(book.get(NodeId(7)), Some(&Address::from("node-7")));
+    assert_eq!(book.get(NodeId(7)), Some(Address::from("node-7")));
     assert_eq!(
         book.get(NodeId(1)),
-        Some(&Address::from("node-1")),
+        Some(Address::from("node-1")),
         "a known node keeps its address"
     );
     assert_eq!(
@@ -115,4 +115,54 @@ fn a_book_learns_a_new_matchmaker_from_a_set() {
     // A set with no endpoints teaches nothing.
     let bare = MatchmakerSet::new(MatchmakerGeneration(2), vec![MatchmakerId(8)]);
     assert_eq!(book.learn_matchmakers(&bare), Vec::<MatchmakerId>::new());
+}
+
+/// A replica that moves is at its new address in each book that was made from
+/// a clone of the configuration, also before the move.
+#[test]
+fn a_book_finds_a_replica_at_its_place_of_now() {
+    let config = JournalConfig::new(
+        JournalId(1),
+        [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}")))),
+        [(MatchmakerId(0), Address::from("mm-0"))],
+    )
+    .with_replicas(["replica-0", "replica-1"].map(Address::from));
+    let book = AddressBook::new(&config.clone());
+    let replica = crate::config::replica_node_id;
+    assert_eq!(book.get(replica(1)), Some(Address::from("replica-1")));
+    let place = Place {
+        generation: 2,
+        address: Address::from("new"),
+    };
+    assert!(config.move_task(Role::Replica(1), place));
+    assert_eq!(book.get(replica(1)), Some(Address::from("new")));
+    assert_eq!(book.get(replica(0)), Some(Address::from("replica-0")));
+    assert_eq!(book.get(replica(2)), None);
+    assert_eq!(book.replicas().count(), 2);
+}
+
+/// The place that a replica announces is news for this book alone, and the
+/// highest generation wins.
+#[test]
+fn a_book_learns_a_place_that_the_replica_announces() {
+    let config = JournalConfig::new(
+        JournalId(1),
+        [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}")))),
+        [(MatchmakerId(0), Address::from("mm-0"))],
+    )
+    .with_replicas(["replica-0", "replica-1"].map(Address::from));
+    let mut book = AddressBook::new(&config);
+    let replica = crate::config::replica_node_id(0);
+    let place = |generation, address| Place {
+        generation,
+        address: Address::from(address),
+    };
+    assert!(!book.move_replica(0, place(1, "elsewhere")));
+    assert!(!book.move_replica(2, place(2, "no such replica")));
+    assert!(book.move_replica(0, place(3, "third")));
+    assert!(!book.move_replica(0, place(2, "second")));
+    assert_eq!(book.get(replica), Some(Address::from("third")));
+    assert_eq!(config.place(Role::Replica(0)), Some(place(1, "replica-0")));
+    assert!(config.move_task(Role::Replica(0), place(4, "fourth")));
+    assert_eq!(book.get(replica), Some(Address::from("fourth")));
 }

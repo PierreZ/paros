@@ -71,7 +71,9 @@ pub struct Flavor {
     pub matchmaker_wipes: bool,
     /// A crash of a replica of the tier may wipe its disk while the faults
     /// are on, once each replica wiped before holds the log again. The
-    /// replica is seated again, empty, under its id (`cluster/seats.rs`).
+    /// replica is seated again, empty, under its id (`cluster/seats.rs`). Half
+    /// the time its place moves instead, and the old store stays beside the new
+    /// one (`cluster/former.rs`).
     pub replica_wipes: bool,
     /// Who writes the journal.
     pub clients: Clients,
@@ -608,6 +610,8 @@ impl Flavor {
             reach: &[
                 reach::REPLICA_APPLIED,
                 reach::REPLICA_WIPED,
+                reach::REPLICA_MOVED,
+                reach::FORMER_GONE,
                 reach::SEATED_REPORTS_LESS,
                 reach::SEATED_UNHEARD,
                 reach::TORN_VOTE,
@@ -642,6 +646,8 @@ impl Flavor {
                 reach::RECONFIGURED,
                 reach::GC_ACKED,
                 reach::REPLICA_WIPED,
+                reach::REPLICA_MOVED,
+                reach::FORMER_GONE,
                 reach::SEATED_REPORTS_LESS,
                 reach::SEATED_UNHEARD,
                 reach::GC_PAST_A_LOSS,

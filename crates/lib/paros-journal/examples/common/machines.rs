@@ -155,7 +155,7 @@ impl Machines {
         let network = self.counted_wire(Role::Replica(index), &config.replicas[index]);
         let clock = self.clock.clone();
         executor.spawn(async move {
-            let stopped = run_replica(&config, index, disk, network, clock).await;
+            let stopped = run_replica(&config, index, disk, network, clock, |_| {}).await;
             panic!("replica {index} stopped: {stopped:?}");
         });
     }

@@ -404,7 +404,7 @@ impl Cell {
             any
         };
         let places = booking.places.iter();
-        // Another machine can have the place of a helper, and then it misses nothing.
+        // Another machine can have the place, and then it misses nothing.
         let places = places.filter(|(_, seats)| misses(&mut seats.last().copied().into_iter()));
         Missing {
             tenant: booking.tenant,
@@ -484,8 +484,11 @@ impl Cell {
     /// When `booking` is not one of this cell: a programmer error.
     #[must_use]
     pub fn describe(&self, booking: &Booking) -> Description {
-        let tasks = booking.tasks();
-        let sockets = tasks.map(|(_, on)| (on, self.machines[&on].socket));
+        // A former machine of a replica that lost its disk has no store of it.
+        let formers = booking.formers().map(|(_, on)| on);
+        let formers = formers.filter(|on| self.machines[on].in_service);
+        let machines = booking.tasks().map(|(_, on)| on).chain(formers);
+        let sockets = machines.map(|on| (on, self.machines[&on].socket));
         let gone = booking.tasks().map(|(_, on)| on);
         let gone = gone.filter(|on| !self.machines[on].in_service);
         Description::new(booking.clone(), sockets.collect(), self.limits)
@@ -671,7 +674,7 @@ impl Cell {
         Ok(Done::Seated)
     }
 
-    /// Gives the helpers `places` and the `controller` of `gone` in `journal` of
+    /// Gives the tasks with an index `places` and the `controller` of `gone` in `journal` of
     /// `tenant` to other machines.
     fn take_places(
         &mut self,
@@ -684,8 +687,7 @@ impl Cell {
         let booking = booking.ok_or(Refusal::UnknownJournal)?;
         // The machine that replaced it takes its seats.
         self.in_service(gone)?;
-        let has_no_store = places.keys().all(|seat| seat.role.keeps_nothing());
-        if !has_no_store || (places.is_empty() && controller.is_none()) {
+        if places.is_empty() && controller.is_none() {
             return Err(Refusal::BadBooking(Fault::WrongCount));
         }
         let held = |seat: &IndexSeat| booking.places.get(seat).and_then(|on| on.last());
@@ -720,7 +722,7 @@ impl Cell {
     /// Whether the addresses of `booking` keep the rules of the placement: one
     /// for each first member, for each controller and for each task with an index,
     /// and at most [`Shape::SPARES`] more for the spares. A seat that comes later
-    /// adds no address. A replica stays at its address, and a helper can leave it.
+    /// adds no address.
     fn on_its_addresses(&self, booking: &Booking) -> bool {
         let count = |seats: &mut dyn Iterator<Item = MachineId>| {
             let sockets: BTreeSet<SocketAddr> = seats
@@ -736,10 +738,6 @@ impl Cell {
             && count(&mut booking.matchmakers.all().map(|(_, on)| on))
                 <= matchmakers + Shape::SPARES
             && count(&mut booking.controllers.values().copied()) == controllers
-            && booking
-                .places
-                .iter()
-                .all(|(seat, on)| seat.role.keeps_nothing() || count(&mut on.iter().copied()) == 1)
             && shape.counts().all(|(role, tasks)| {
                 let of_role = booking.holders().filter(|(seat, ..)| seat.role == role);
                 u32::try_from(count(&mut of_role.map(|(_, on, _)| on))) == Ok(tasks)
@@ -807,6 +805,10 @@ impl Cell {
         let mut tasks = BTreeSet::new();
         for booking in self.bookings() {
             booking.check(|machine| self.machines.contains_key(&machine))?;
+            let mut formers = booking.formers().map(|(_, on)| on);
+            if let Some(on) = formers.find(|on| !self.machines.contains_key(on)) {
+                return Err(Fault::NotInService(on));
+            }
             if !self.on_its_addresses(booking) {
                 return Err(Fault::WrongCount);
             }
