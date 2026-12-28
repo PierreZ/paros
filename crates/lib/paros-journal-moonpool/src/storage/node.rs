@@ -1139,7 +1139,7 @@ impl<P: LocalStorageProvider> LearnedStorage for NodeStore<P> {
 /// What [`LearnedStorage::recall`] reads from `journal`.
 ///
 /// The records of consecutive slots lie close together on the disk, so one read
-/// takes many of them. With one read for each record, a page of old records
+/// takes many of them. With one read for each record, an answer of old records
 /// takes seconds on a disk that is slow on each call: the reader no longer waits
 /// for it then, and the next readers wait behind it.
 async fn recalled<P: LocalStorageProvider>(

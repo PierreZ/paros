@@ -153,14 +153,15 @@ pub use node::{NodeImage, NodeRecord, NodeStore};
 pub use shared_disk::SharedDisk;
 
 /// The bytes that one merge call may copy, or the bytes of the commit before
-/// it when they are more.
+/// it when they are more. The merge of a spare that owes a pass may copy more
+/// ([`SCRUB_EVERY`]).
 pub const MERGE_BUDGET: u64 = moonpool_journal::MERGE_BATCH;
 
 /// A node store scrubs its journal once every this many calls of its node, one
 /// at each beat at which the node does not rest from the scrub.
 /// The store of a spare that still owes a pass scrubs at every beat, this
-/// many times [`SCRUB_BUDGET`], and it merges as many times [`MERGE_BUDGET`]
-/// while it holds repaired damage: it serves no traffic, and a move may name it
+/// many times [`SCRUB_BUDGET`], and a merge that is due copies as many times
+/// [`MERGE_BUDGET`]: it serves no traffic, and a move may name it
 /// only once a pass read its whole store.
 pub const SCRUB_EVERY: u64 = 8;
 

@@ -224,7 +224,9 @@ impl Limits {
     /// for old records
     /// ([`ColocatedNode::recalls`](crate::ColocatedNode::recalls)): with the
     /// bytes of one page, an answer has one page, and with small pages the
-    /// learner pays a round trip and a disk read for each of them.
+    /// learner pays a round trip and a disk read for each of them. The fold
+    /// after a restart and a truncation wait for old records in the same way,
+    /// and get as many bytes.
     #[must_use]
     pub fn answer_bytes(&self) -> u64 {
         let pages = self.page_bytes.saturating_mul(CATCHUP_ANSWER as u64);

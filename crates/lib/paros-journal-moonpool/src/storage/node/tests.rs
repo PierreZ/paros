@@ -1243,11 +1243,10 @@ fn a_store_that_waits_for_a_write_scrubs_at_the_pace_of_a_member() {
 }
 
 /// Damage in the padding after the last entry of a batch has no repair but a
-/// merge: a scrub reports a whole store only once the merge is done. The merge of
-/// a spare has the pace of its scrub, because a move waits for both.
-#[test]
-fn a_store_with_damage_for_a_merge_is_not_whole_before_the_merge() {
-    let dir = Dir::new("node-stale-damage-not-whole");
+/// merge: a scrub reports a whole store only once the merge is done. Answers how
+/// many scrubs that read said "damage" before that, each called with `soon`.
+fn scrubs_until_the_merge_ends(name: &str, soon: bool) -> usize {
+    let dir = Dir::new(name);
     run(async {
         let mut store = formatted(&dir, JournalConfig::default()).await;
         store.load().await.expect("load");
@@ -1286,23 +1285,35 @@ fn a_store_with_damage_for_a_merge_is_not_whole_before_the_merge() {
         let mut scrubs = 0;
         let mut damaged = 0;
         loop {
-            match store.scrub(true).await.expect("a scrub").found {
+            let scrub = store.scrub(soon).await.expect("a scrub");
+            match scrub.found {
                 Scrubbed::Pass => break,
-                Scrubbed::Damage => damaged += 1,
+                Scrubbed::Damage => damaged += usize::from(scrub.read),
                 Scrubbed::Part => {}
             }
             scrubs += 1;
-            assert!(scrubs < 100, "the merge ends");
+            assert!(scrubs < 1000, "the merge ends");
         }
         assert!(damaged > 0, "the store says that it waits for a merge");
-        assert!(damaged <= 3, "a slow merge: {damaged} scrubs found damage");
         // The last read of the damaged pair was before the whole report.
         let bytes = std::fs::read(&path).unwrap_or_default();
         assert!(
             bytes.get(at).is_none_or(|byte| *byte == 0),
             "whole over damaged padding, after {scrubs} scrubs"
         );
-    });
+        damaged
+    })
+}
+
+/// A move waits for the merge of a spare that owes a pass, so the merge has the
+/// pace of its scrub. The votes wait behind the merge of a member, so that one
+/// copies a small part at a time.
+#[test]
+fn a_store_with_damage_for_a_merge_is_not_whole_before_the_merge() {
+    let spare = scrubs_until_the_merge_ends("node-merge-spare", true);
+    assert!(spare <= 3, "a slow merge of a spare: {spare} scrubs");
+    let member = scrubs_until_the_merge_ends("node-merge-member", false);
+    assert!(member >= 8, "a large merge of a member: {member} scrubs");
 }
 
 /// A scrub skips the hints and the paddings of a batch while an entry of it is
