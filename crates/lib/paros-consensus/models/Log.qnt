@@ -102,7 +102,9 @@ module Log {
   /// it loses its store
   var reported: int -> int
   /// the stores that a learner lost: what each one said to a ballot that led
-  /// then. The leader of that ballot can still count it, and no later one does
+  /// then. The leader of that ballot can still count it, and no later one does.
+  /// This allows more than the code: a ballot that led counts it here also when
+  /// the store never answered that ballot
   var losses: Set[{ node: int, bal: int, upto: int }]
   /// the nodes that shut down for good
   var gone: Set[int]

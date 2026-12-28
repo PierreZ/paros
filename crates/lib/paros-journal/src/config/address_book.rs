@@ -19,13 +19,14 @@ use std::collections::BTreeMap;
 use paros_consensus::NodeId;
 use paros_consensus::membership::{AcceptorConfig, Endpoint, MatchmakerId, MatchmakerSet};
 
-use super::{Address, JournalConfig, Places, Role};
+use super::{Address, JournalConfig, Place, Places, Role};
 
 /// Where each known node and matchmaker is: those of a [`JournalConfig`],
 /// and every one learned since. It only grows: a task never changes its
 /// address, and the first address known for a task stays. It also knows
 /// where each replica of the tier is now, as its [`JournalConfig`] does
-/// ([`JournalConfig::place`]), and where each controller was when the task started
+/// ([`JournalConfig::place`]), or as the replica itself said
+/// ([`AddressBook::move_replica`]), and where each controller was when the task started
 /// ([`JournalConfig::controllers`]). A controller that moves to another machine
 /// gets a new id, and this book does not learn it (L36 of
 /// `docs/design/known-limits.md`).
@@ -37,6 +38,8 @@ pub struct AddressBook {
     replicas: Vec<Address>,
     /// Where the replicas moved, shared with the configuration.
     places: Places,
+    /// The places that the replicas announced to this task alone.
+    announced: BTreeMap<usize, Place>,
     controllers: Vec<Address>,
 }
 
@@ -49,6 +52,7 @@ impl AddressBook {
             matchmakers: config.matchmakers.clone(),
             replicas: config.replicas.clone(),
             places: config.places.clone(),
+            announced: BTreeMap::new(),
             controllers: config.controllers.values().cloned().collect(),
         }
     }
@@ -110,9 +114,30 @@ impl AddressBook {
         let Some(index) = super::replica_index(node) else {
             return self.nodes.get(&node).cloned();
         };
-        let first = self.replicas.get(index)?;
-        let moved = self.places.get(Role::Replica(index));
-        Some(moved.map_or_else(|| first.clone(), |place| place.address))
+        self.place_of(index).map(|place| place.address)
+    }
+
+    /// The place of the replica `index`: the one of the highest generation.
+    fn place_of(&self, index: usize) -> Option<Place> {
+        let first = Place::first(self.replicas.get(index)?.clone());
+        let known = [
+            self.places.get(Role::Replica(index)),
+            self.announced.get(&index).cloned(),
+        ];
+        let known = known.into_iter().flatten().chain([first]);
+        known.max_by_key(|place| place.generation)
+    }
+
+    /// Learns that the replica `index` runs at `place`, which it said itself.
+    /// Returns whether that is news. Only this book learns it: the program of
+    /// this machine reads the move later, and decides then what its own tasks do.
+    pub fn move_replica(&mut self, index: usize, place: Place) -> bool {
+        let known = self.place_of(index);
+        if known.is_none_or(|known| place.generation <= known.generation) {
+            return false;
+        }
+        self.announced.insert(index, place);
+        true
     }
 
     /// The id of each replica of the tier, in index order: the learners that

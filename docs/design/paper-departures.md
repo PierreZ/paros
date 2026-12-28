@@ -307,7 +307,14 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   until then the old one gives the new one the slots that no other learner has
   (`Packet::FormerHolds`, `Packet::ReplicaHolds`, `ReplicaNode::hear_former`). Why: `f + 1` learners
   reported a slot before the acceptors dropped their votes on it, and an old store can be the
-  last that holds it. Check: parosd-sim stops the machines of one or two replicas until the cell moved
+  last that holds it. The machine of the leader can learn of a move late, or not at all while its
+  reads get no answer. The leader then beats to the old place, hears too few replicas, and never ends
+  a change of members. So a replica that moved and hears no leader for two controller beats tells
+  each node where it is (`Feedback::ReplicaAnnounce`), as a new node does. The node keeps it in its
+  own address book, where the highest generation wins; the tasks of its machine still end only when
+  the machine itself reads the move. Check: the client tests of parosd move the replicas while the
+  first machine is stale (`an_open_journal_goes_on_when_its_first_machine_is_stale`).
+  Check of the two stores: parosd-sim stops the machines of one or two replicas until the cell moved
   them, and gives them back before the new ones copied the log; its judge "former store" is red with
   the control `Break::DeletesFormerStores`. Half of the seeds of journal-sim move a silent replica
   while the faults run. In half of the losses of `seated_again` and `seated_again_moved`

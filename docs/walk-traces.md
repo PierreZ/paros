@@ -142,6 +142,7 @@ What no size judges:
   acceptors judge it.
 - `Log.qnt`: two slots with matchmakers and ballots of more than one node, groups of three nodes with more than one matchmaker,
   and a ballot that opens above a slot that is not chosen (it is safe, and it leaves a hole).
+- `Log.qnt`: a learner that loses its store (`Lose`). The script and the walks judge it.
 - `Log.qnt`: a leader that proposes below its floor a vote that it heard before it had the floor. A run
   that breaks agreement needs five acceptors, or a grid of four, and three ballots: too large for TLC.
   The script judges it.

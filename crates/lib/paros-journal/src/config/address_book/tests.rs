@@ -140,3 +140,29 @@ fn a_book_finds_a_replica_at_its_place_of_now() {
     assert_eq!(book.get(replica(2)), None);
     assert_eq!(book.replicas().count(), 2);
 }
+
+/// The place that a replica announces is news for this book alone, and the
+/// highest generation wins.
+#[test]
+fn a_book_learns_a_place_that_the_replica_announces() {
+    let config = JournalConfig::new(
+        JournalId(1),
+        [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}")))),
+        [(MatchmakerId(0), Address::from("mm-0"))],
+    )
+    .with_replicas(["replica-0", "replica-1"].map(Address::from));
+    let mut book = AddressBook::new(&config);
+    let replica = crate::config::replica_node_id(0);
+    let place = |generation, address| Place {
+        generation,
+        address: Address::from(address),
+    };
+    assert!(!book.move_replica(0, place(1, "elsewhere")));
+    assert!(!book.move_replica(2, place(2, "no such replica")));
+    assert!(book.move_replica(0, place(3, "third")));
+    assert!(!book.move_replica(0, place(2, "second")));
+    assert_eq!(book.get(replica), Some(Address::from("third")));
+    assert_eq!(config.place(Role::Replica(0)), Some(place(1, "replica-0")));
+    assert!(config.move_task(Role::Replica(0), place(4, "fourth")));
+    assert_eq!(book.get(replica), Some(Address::from("fourth")));
+}

@@ -572,6 +572,17 @@ where
                 feedback: Feedback::Announce { node, at, relayed },
                 ..
             } => self.admit(node, at, relayed).await,
+            Packet::Feedback {
+                feedback: Feedback::ReplicaAnnounce { index, place },
+                ..
+            } => {
+                if self.book.move_replica(index, place) {
+                    probe!(
+                        reachable,
+                        "paros-journal: a node learns from a replica that it moved"
+                    );
+                }
+            }
             // The answer to a node that knew no leader and asked.
             Packet::Feedback {
                 feedback: Feedback::Matchmaker(feedback),

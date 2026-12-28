@@ -267,6 +267,17 @@ pub enum Feedback {
         /// Its address.
         at: Address,
     },
+    /// A replica that moved, and that hears no leader for
+    /// [`Tunables::announce_ticks`](crate::config::Tunables::announce_ticks)
+    /// ticks, tells each node where it is: the program of a node can be late to
+    /// learn of the move ([`JournalConfig::move_task`](crate::config::JournalConfig::move_task)),
+    /// and a leader there beats to the machine before. It answers no ask.
+    ReplicaAnnounce {
+        /// The index of the replica.
+        index: usize,
+        /// Its place.
+        place: Place,
+    },
     /// The feedback of a proxy leader. It tells that the proxy leader is
     /// alive too, as [`Feedback::Alive`] does.
     Proxy {

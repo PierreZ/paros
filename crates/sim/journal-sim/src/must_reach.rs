@@ -289,6 +289,14 @@ pub const MUST_REACH: &[Must] = &[
         "the store of an old place goes only when the new one holds as much",
     ),
     mark(
+        "paros-journal: a replica that moved tells the nodes where it is",
+        "a replica at a new place that hears no leader for two controller beats says where it is",
+    ),
+    mark(
+        "paros-journal: a node learns from a replica that it moved",
+        "a node hears the new place of a replica from the replica, before its program reads it",
+    ),
+    mark(
         "catch-up: a replica pulls from the former store of its place",
         "a new replica pulls the slots that it misses from the store of its old place",
     ),

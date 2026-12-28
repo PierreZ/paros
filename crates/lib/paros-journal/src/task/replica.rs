@@ -29,6 +29,11 @@
 //!    (`ReplicaNode::hear_former`). [`run_replica`] ends when the new one says
 //!    that it holds as much ([`Packet::ReplicaHolds`]), and the program then
 //!    deletes the store.
+//!
+//! The program of a node can learn of the move late, or not at all while its
+//! machine cannot read it. A leader there goes on with the former place, so the
+//! new replica hears no beat. It then tells the nodes where it is
+//! ([`Feedback::ReplicaAnnounce`]).
 
 use std::time::Duration;
 
@@ -46,7 +51,7 @@ use crate::task::reads::{Reads, Taken, page};
 use crate::task::relaxed::Relaxed;
 use crate::task::rests::Rests;
 use crate::task::{TAKE_AT_ONCE, TaskError, next_beat_after, send_alive, send_results};
-use crate::wire::{ClientAnswer, Packet};
+use crate::wire::{ClientAnswer, Feedback, Packet};
 
 /// Runs replica `index` of the journal ([`JournalConfig::replicas`]) on
 /// `storage` until its network or its storage fails.
@@ -132,6 +137,7 @@ where
         network,
         reads: Reads::default(),
         ticks: 0,
+        heard: 0,
         rests: Rests::default(),
         id,
         me,
@@ -194,6 +200,8 @@ struct Replica<'a, S, N, F> {
     reads: Reads,
     /// The beats since the task started.
     ticks: u64,
+    /// The beat at which it last heard a leader, or told the nodes where it is.
+    heard: u64,
     /// The rests of the scrub.
     rests: Rests,
     /// The id of this replica in the messages of the core
@@ -293,6 +301,7 @@ where
             self.core.tick();
         }
         self.ticks = self.ticks.saturating_add(1);
+        self.announce().await;
         let window = self
             .config
             .tunables
@@ -303,6 +312,34 @@ where
         let waited = self.relaxed.beat(clock.now(), wait);
         self.persist(&waited).await?;
         self.scrub(clock).await
+    }
+
+    /// Tells each node where this replica is, when it moved and hears no leader
+    /// ([`Feedback::ReplicaAnnounce`]).
+    async fn announce(&mut self) {
+        let every = self.config.tunables.announce_ticks();
+        if self.ticks.saturating_sub(self.heard) < every {
+            return;
+        }
+        let moved = |place: &Place| place.generation > 1 && place.address == *self.me;
+        let Some(place) = self.place().filter(moved) else {
+            return;
+        };
+        self.heard = self.ticks;
+        probe!(
+            reachable,
+            "paros-journal: a replica that moved tells the nodes where it is"
+        );
+        let packet = Packet::Feedback {
+            ask: 0,
+            feedback: Feedback::ReplicaAnnounce {
+                index: self.index,
+                place,
+            },
+        };
+        for address in self.book.nodes().values() {
+            let _ = self.network.send(address, packet.clone()).await;
+        }
     }
 
     /// Checks a part of the store ([`Storage::scrub`]), with the rests of a
@@ -375,6 +412,9 @@ where
             Packet::Peer { message, .. } | Packet::FromProxy { message, .. } => {
                 if let Some(config) = message.config() {
                     self.learn_members(config);
+                }
+                if matches!(message, Message::Heartbeat { .. }) {
+                    self.heard = self.ticks;
                 }
                 self.core.step(message);
             }
@@ -713,6 +753,7 @@ mod tests {
             network,
             reads: Reads::default(),
             ticks: 0,
+            heard: 0,
             rests: Rests::default(),
             id: replica_node_id(0),
             me: &config.replicas[0],
@@ -1144,6 +1185,42 @@ mod tests {
         assert!(old.move_task(role, later));
         let ended = former.replaced_by().map(|place| place.generation);
         assert_ne!(former.former.covered, ended);
+    }
+
+    /// A replica that moved and hears no leader tells each node where it is. One
+    /// that hears a leader says nothing, and so does one that never moved.
+    #[test]
+    fn a_replica_that_moved_and_hears_no_leader_tells_the_nodes() {
+        let config = journal([1, 2, 3]);
+        let mut new = config.clone();
+        new.replicas[0] = Address::from("new");
+        let image = MemStorage::new(config.replica_config(0));
+        let told = |config: &JournalConfig, beats: bool| {
+            let sent = Sent(RefCell::default());
+            let disk = Disk(Rc::new(RefCell::new(image.clone())));
+            let mut replica = booted(config, &image, (disk, &sent));
+            for _ in 0..config.tunables.announce_ticks() {
+                if beats {
+                    let from = NodeId(1);
+                    let message = heartbeat(3, 1);
+                    ended(replica.take(Packet::Peer { from, message }));
+                }
+                assert!(ended(replica.beat(&Stopped(START))).is_ok());
+            }
+            sent.0.take()
+        };
+        assert_eq!(told(&new, false), [], "it is at its first place");
+        let place = Place {
+            generation: 2,
+            address: Address::from("new"),
+        };
+        assert!(new.move_task(Role::Replica(0), place.clone()));
+        assert_eq!(told(&new, true), []);
+        let announce = Packet::Feedback {
+            ask: 0,
+            feedback: Feedback::ReplicaAnnounce { index: 0, place },
+        };
+        assert_eq!(told(&new, false), vec![announce; 3]);
     }
 
     /// A time that each scrub of [`Whole`] moves by 10 ms.
