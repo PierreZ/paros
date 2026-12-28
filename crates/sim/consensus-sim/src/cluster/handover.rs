@@ -320,15 +320,19 @@ impl Cluster {
         target: Vec<MatchmakerId>,
         cx: &mut Cx<'_, Self>,
     ) {
-        let idle = (0..OWNERS).find(|&index| {
+        if let Some(index) = self.idle_owner() {
+            let _ = self.start_owner(index, set, target, cx);
+        }
+    }
+
+    /// The first owner that runs and runs no handover.
+    pub(super) fn idle_owner(&self) -> Option<u64> {
+        (0..OWNERS).find(|&index| {
             self.owners[Self::index(index)]
                 .live
                 .as_ref()
                 .is_some_and(|owner| !owner.reconfigurer.is_busy())
-        });
-        if let Some(index) = idle {
-            let _ = self.start_owner(index, set, target, cx);
-        }
+        })
     }
 
     /// Send the reconfigurer's batch of owner `index`. Nothing goes to disk:

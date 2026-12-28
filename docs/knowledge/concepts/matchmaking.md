@@ -137,7 +137,8 @@ Two facts paros asserts make this hold:
   (no leader after a check of a named node)). [MMP §3.2] has no retirement record, so a
   proposer takes the configuration it chose. In paros a matchmaker that holds a node retired
   refuses each registration that names it (`MatchRefusal::Retired`). A node records which
-  matchmaker refused for which node (`RetiredHeard`), and its campaign ends once no matchmaker
+  matchmaker of the set in force refused for which node (`RetiredHeard`, empty again when it learns
+  a later set), and its campaign ends once no matchmaker
   quorum can take its configuration. The node picks no other configuration itself, as in [MMP
   §4.2] the owner chooses: with no leader, or while rule 2 holds on `LeadershipMoves`, the journal controller gives the lowest blocked node
   the newest registration that a voter of the set in force keeps and that no quorum refuses
