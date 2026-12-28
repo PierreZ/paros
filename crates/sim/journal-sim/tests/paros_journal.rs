@@ -928,6 +928,27 @@ fn a_replica_that_never_learns_the_log_turns_red() {
     }
 }
 
+/// The planted break of a replica tier that never has its clean copies: it
+/// names a machine that holds no replica. Each rule of the judge holds, so only
+/// the wait of the quiet tail for the copies names it.
+#[test]
+fn a_replica_tier_that_never_has_its_copies_turns_red() {
+    let red = red_until(
+        ParosJournal::planted(Break::EmptyReplica),
+        Level::Calm,
+        (BATCH, BATCH),
+        "the journal did not settle and stay settled",
+    );
+    let named = |red: &RedSeed| {
+        red.cause.contains("shard `journal 1 replicas` keeps")
+            && red.cause.contains("liveness: the journal did not settle")
+    };
+    assert!(
+        red.iter().any(named),
+        "no seed turned red for a replica tier with a copy missing: {red:?}"
+    );
+}
+
 /// The seeds of the control of the aimed loss and of its green twin, and the
 /// seeds of one batch. 18 of 80 seeds named a lost block when measured, so 60
 /// seeds miss it about one run in four million. In 80 seeds of the twin, 38

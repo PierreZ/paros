@@ -109,6 +109,10 @@ rule.
   declared names no next or older configuration (#1746, item 6): a shard
   that stays keeps hosts from the faults that nothing needs any more.
   Registrations and bookings are not judged yet (#1853).
+  The quiet tail also waits until every shard keeps the clean copies that its
+  rule needs, which moonpool asserts at the end of the run. A move to nodes that
+  tolerate fewer failures asks more copies of the replicas, and then damage that
+  the faults were allowed to do must be repaired first.
 - **answered**: once the quiet tail finds the journal settled in one
   leadership, every write and every read sent while it stays in that
   leadership is answered within the call timeout of its handle. One that

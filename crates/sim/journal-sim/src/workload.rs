@@ -2747,6 +2747,13 @@ fn down_processes(ctx: &SimContext) -> Vec<String> {
 /// asked to retire is no spare: the tail asks it again until it retires.
 /// While a spare is not whole, the tail also tries one write per poll, as a
 /// client does ([`Settle::spares_not_whole`] says why).
+/// The tail waits until every shard keeps the clean copies that its rule needs
+/// (`Shards::below_rule` of moonpool), which moonpool asserts at the end of the
+/// run. A leader that declares nodes which tolerate fewer failures asks more
+/// clean copies of the replicas ([`paros_journal::shard::replicas`]), so damage
+/// that the faults were allowed to do leaves the tier below its rule until the
+/// scrub of the replicas finds each damaged record and they learn it again. The
+/// judge does not see it: a damaged record is learned.
 /// The tail waits until every process that moonpool took down is up again
 /// ([`down_processes`]) and every failed disk is replaced
 /// ([`failed_disks`](crate::runner::failed_disks)): the faults stopped
@@ -2780,6 +2787,10 @@ pub async fn settle(
                     "a view beyond the configuration in force: {stale:?}"
                 ));
             }
+        }
+        if open.is_empty() {
+            let below = ctx.shards().below_rule();
+            open.extend(below.iter().map(ToString::to_string));
         }
         let down = down_processes(ctx);
         if !down.is_empty() {

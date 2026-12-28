@@ -8,7 +8,8 @@
 //! ([`crate::judge::settle`]) names it. [`Break::TwoLearners`] changes the
 //! floor point of a beat, and [`Break::FloorIsLearned`] the watermark of the
 //! answer to one: the journal loses slots. The break of a fault
-//! rule ([`past_the_edge`]) changes only what the fault engine protects.
+//! rule ([`past_the_edge`]), and [`Break::EmptyReplica`], change only what the
+//! fault engine protects.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -52,6 +53,10 @@ pub enum Break {
     /// slot, from the leader or from a peer. The other replicas answer every
     /// client that sends again.
     ReplicaLag,
+    /// The replica tier names one machine more, which holds no replica, and
+    /// needs a clean copy on each ([`names_no_replica`]): the tier never has
+    /// the copies that its rule needs.
+    EmptyReplica,
     /// The floor point asks for two learners, whatever the size of the
     /// configuration: a leader of five members lets them drop their votes
     /// below a slot that two disks hold (#1968 (the floor point uses
@@ -258,8 +263,8 @@ impl<N: Network> Network for Planted<N> {
 /// The rule of [`Edge::NoCopy`]: a shard needs none of its copies.
 pub const NO_COPY: Keep = Keep::AtLeast(0);
 
-/// How often [`past_the_edge`] reads the shards. Each read copies the whole
-/// log of the declarations, so it is not short.
+/// How often [`past_the_edge`] and [`names_no_replica`] read the shards. Each
+/// read copies the whole log of the declarations, so it is not short.
 const PAST_THE_EDGE_POLL: Duration = Duration::from_millis(250);
 
 /// How far past the edge of its fault rules a planted break of a fault
@@ -362,6 +367,29 @@ pub async fn past_the_edge(ctx: &SimContext, journal: JournalId, edge: Edge) {
             let keep = edge.rule(declared(&name).expect("the call of the journal"), members);
             if state.keep != keep {
                 shard!(name, keep = keep, sets = state.sets);
+            }
+        }
+        if ctx.time().sleep(PAST_THE_EDGE_POLL).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// The planted break [`Break::EmptyReplica`]: declares the shard of the replica
+/// tier of `journal` with this machine as one member more, again after each call
+/// of the journal. A controller runs it, whose machine holds no store. The
+/// journal does not change, and each replica of it learns the log.
+pub async fn names_no_replica(ctx: &SimContext, journal: JournalId) {
+    let name = paros_journal::shard::replicas(journal);
+    let here = ctx.my_ip().to_string();
+    loop {
+        // A journal without replicas has no such shard.
+        if let Some(state) = ctx.shards().get(&name) {
+            let mut members: Vec<String> =
+                state.members().iter().map(ToString::to_string).collect();
+            if !members.contains(&here) {
+                members.push(here.clone());
+                shard!(name.clone(), keep = Keep::All, members = members);
             }
         }
         if ctx.time().sleep(PAST_THE_EDGE_POLL).await.is_err() {
