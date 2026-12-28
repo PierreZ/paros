@@ -195,7 +195,7 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 | The cover check | `paros-consensus/src/replica.rs`: `Replica::covers` |
 | On a replica | `paros-consensus/src/replica_node.rs`: `ReplicaNode` on a `Message::Read` |
 | The reader's name | `paros-consensus/src/membership/ids.rs`: `ReaderId`; `contract/message.rs`: `Party::Reader`, `Audience::Reader` |
-| In the journal | `paros-journal/src/handle.rs`: `Handle::read` runs the `Reader`; `task/node.rs`: `take_read` and the answers of `drain` |
+| In the journal | `paros-journal/src/handle.rs`: `Handle::read` runs the `Reader`; `task/node.rs`: `take_read`, the answers of `drain`, and `answer_from_disk` for a page that is not in memory |
 | The decision | [`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2.5 |
 
 **Judges today:**

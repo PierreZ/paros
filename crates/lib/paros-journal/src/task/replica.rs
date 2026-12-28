@@ -143,8 +143,8 @@ struct Replica<'a, S, N> {
     /// The learned slots that wait for the next sync.
     relaxed: Relaxed,
     network: N,
-    /// The readers that sent a `PreRead` or a `Read`, and the reads that
-    /// the core holds.
+    /// The readers that sent a `PreRead` or a `Read`, and the reads that wait,
+    /// for the core or for the disk.
     reads: Reads,
     /// The beats since the task started.
     ticks: u64,
@@ -387,8 +387,8 @@ where
     }
 
     /// Drains one batch of the core: persist, then send, then answer the
-    /// clients of its slots and the reads that it served. Returns whether the batch held anything: then the
-    /// next page of an apply walk may open.
+    /// clients of its slots and the reads that it served. Returns whether the
+    /// batch held anything: then the next page of an apply walk may open.
     async fn drain(&mut self, clock: &impl Clock) -> Result<bool, TaskError> {
         let ready = self.core.ready();
         if ready.is_empty() {

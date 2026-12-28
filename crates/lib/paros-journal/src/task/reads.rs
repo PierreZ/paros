@@ -1,8 +1,9 @@
 //! The reads that a learner holds for the readers of the handles: a node
 //! (its colocated replica) or a replica of the tier. A `Read` names the
 //! page that each of its reads asks for; the learner holds the page and the
-//! address of the reader until the core serves the read, for one read
-//! window at most, then answers with the page of its log.
+//! address of the reader for one read window at most. Once the core serves the
+//! read, the learner answers with the page of its log: at once when memory holds
+//! the page, else when its turn to use the disk comes.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;

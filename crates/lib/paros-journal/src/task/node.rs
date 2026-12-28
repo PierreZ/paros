@@ -178,9 +178,9 @@ struct Node<'a, S, N, C, M: Metrics> {
     /// the tick when each came ([`Node::take_once`]).
     taken: BTreeMap<(Address, u64), u64>,
     /// The readers (Compartmentalized Paxos §3.4) that sent this node a
-    /// `PreRead` or a `Read`, and the reads that the core holds: the core
-    /// answers a reader by its name, and the node sends the answer to the
-    /// address the reader last sent from.
+    /// `PreRead` or a `Read`, and the reads that wait, for the core or for the
+    /// disk: the core answers a reader by its name, and the node sends the
+    /// answer to the address the reader last sent from.
     reads: Reads,
     /// The moves whose answer waits on their registration.
     moving: Vec<Moving>,
@@ -235,8 +235,10 @@ struct Node<'a, S, N, C, M: Metrics> {
     /// its garbage collection, the draw, and the tick of the draw; `None`
     /// before the first.
     gc_hold: Option<(Ballot, bool, u64)>,
-    /// Whether the node drained a batch since it last opened a page
-    /// ([`Node::drain_and_open_page`]): the core may have one more.
+    /// Whether there may be more to do with no packet and no beat
+    /// ([`Node::drain_and_open_page`]): the node drained a batch or read old
+    /// records since it last opened a page, so the core may have one more, or a
+    /// reader waits for a page from the disk.
     drained: bool,
     numbers: NodeNumbers<M>,
     /// The round of the last campaign in `numbers`.
@@ -1734,9 +1736,9 @@ where
                 }
                 continue;
             }
-            // A long recovery runs over many pages: between two of them the node
-            // takes the packets that already wait, and it sleeps only once no
-            // page is left.
+            // A long recovery runs over many pages, and so do the readers of old
+            // records: between two pages the node takes the packets that already
+            // wait, and it sleeps only once no page is left.
             let more = self.drained;
             let woken = if more {
                 first(self.network.receive(), std::future::ready(())).await
@@ -2044,9 +2046,10 @@ fn mark_answer(answer: &ClientAnswer) {
         // quorum), and a read after a reboot has an index past every chosen
         // slot. `NotServed` needs a trim-point jump that carries a lagging
         // replica past the index of a read it holds, while a `Truncate`
-        // chosen after the `PreRead` sits unfolded above the jump point: a
-        // race inside one read window that no steer of the walk aims at. It
-        // has no mark. The two places that refuse a call or a read past
+        // chosen after the `PreRead` sits unfolded above the jump point, or
+        // one that comes while a served read waits for the disk: races
+        // inside one read window that no steer of the walk aims at. It has
+        // no mark. The two places that refuse a call or a read past
         // the bound of a node mark `Busy` themselves. consensus-sim judges
         // an adoption (`retiring`): no journal walk builds a
         // matchmaker that holds a named node retired.
@@ -3579,6 +3582,19 @@ mod tests {
         }
     }
 
+    /// The decision of `op` in `slot`, from node 2 at round 1.
+    fn decided_op(slot: u64, op: Op) -> Packet {
+        let mut packet = decided(slot);
+        if let Packet::Peer {
+            message: Message::Commit { command, .. },
+            ..
+        } = &mut packet
+        {
+            *command = Command::single(Request::anonymous(op));
+        }
+        packet
+    }
+
     /// The ballot that node 2 leads at.
     const LED: Ballot = Ballot {
         round: 1,
@@ -3732,17 +3748,7 @@ mod tests {
                 records: vec![Value::from(vec![1]), Value::from(vec![2])],
             }),
         ];
-        let learned = (0..).zip(ops).map(|(slot, op)| {
-            let mut packet = decided(slot);
-            if let Packet::Peer {
-                message: Message::Commit { command, .. },
-                ..
-            } = &mut packet
-            {
-                *command = Command::single(Request::anonymous(op));
-            }
-            (0, packet)
-        });
+        let learned = (0..).zip(ops).map(|(slot, op)| (0, decided_op(slot, op)));
         // The leader says that both slots are decided and that every member may
         // drop its votes there: then the node keeps their records on the disk
         // only.
@@ -3810,6 +3816,33 @@ mod tests {
         let told = sent.iter().position(is_feedback).expect("it answers");
         let last = pages(&sent).last().expect("the pages go").0;
         assert!(told < last, "the packet waited for each page");
+    }
+
+    /// A truncate that comes while a read waits for the disk: the read gets no
+    /// record that is gone, and its answer says so.
+    #[test]
+    fn a_read_that_waits_for_the_disk_sees_a_truncate() {
+        let truncate = Op::Control(Control::Truncate {
+            leader: LeaderUuid(7),
+            up_to: Seq(2),
+            seen: Seq(2),
+        });
+        let answers = |late| {
+            let sent = three_readers(late);
+            let answer = |(_, packet, calls): &Sent| match packet {
+                Packet::Answer { id, answer } => Some((*id, answer.clone(), *calls)),
+                _ => None,
+            };
+            sent.iter().filter_map(answer).collect::<Vec<_>>()
+        };
+        let first = answers(None)[0].2;
+        let answers = answers(Some((first, decided_op(2, truncate))));
+        let [(1, one, _), (3, three, _), (2, two, _)] = &answers[..] else {
+            panic!("the answers went as {answers:?}");
+        };
+        assert_eq!(one, three);
+        assert!(matches!(one, ClientAnswer::Records { records, .. } if records.len() == 1));
+        assert!(matches!(two, ClientAnswer::Truncated(view) if view.first_seq == Seq(2)));
     }
 
     /// A persist that takes longer than a beat makes a beat due after each
