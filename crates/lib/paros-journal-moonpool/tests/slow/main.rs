@@ -1,9 +1,10 @@
-//! The journal on slow machines, under moonpool-sim, with no fault: each run has
-//! three machines and a program that writes.
+//! The journal on slow machines, under moonpool-sim: each run has three machines
+//! and a program that writes.
 //!
 //! - [`disk`]: a leader and its followers are never silent while they wait for a
 //!   hard disk.
-//! - [`link`]: a leader stays while large records cross slow links.
+//! - [`link`]: a leader stays while large records cross slow links. One of its
+//!   runs has a fault: it loses messages, and the writes go on.
 
 mod disk;
 mod link;
@@ -15,7 +16,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::future::{self, Either};
-use moonpool_rpc::{RpcConfig, RpcDriver};
+use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
 use moonpool_sim::{
     Process, SimContext, SimProviders, SimulationError, SimulationReport, SimulationResult,
     TimeProvider, Workload,
@@ -63,6 +64,9 @@ enum Judges {
     Links,
     /// As [`Self::Links`], and no node hears that data moves.
     DeafLinks,
+    /// Slow links that also lose messages: the leader may change, and the
+    /// program judges that the writes go on.
+    LossyLinks,
 }
 
 /// The key of the count of the records that the journal took.
@@ -142,6 +146,7 @@ impl Machine {
     async fn tasks(
         &self,
         ctx: &SimContext,
+        transport: &RpcHandle<SimProviders>,
         rpc: &JournalRpc<SimProviders>,
         n: u64,
     ) -> io::Result<()> {
@@ -161,7 +166,7 @@ impl Machine {
             Watched {
                 network: rpc.network(&config, &config.nodes[&NodeId(n)])?,
                 beats: disk::Beats::new(self.0.judges, ctx, config.tunables.tick * shortest / 2),
-                leader: link::Leader::new(self.0.judges, ctx),
+                leader: link::Leader::new(self.0.judges, ctx, transport),
             },
             clock(),
             MoonpoolRandom(ctx.random().clone()),
@@ -197,11 +202,12 @@ impl Process for Machine {
         let at = socket(n).to_string();
         let listening = RpcDriver::listen(ctx.providers().clone(), &at, runtime.clone());
         let (driver, rpc) = listening.await.map_err(failed)?;
+        let transport = rpc.clone();
         let rpc = JournalRpc::register(&rpc, &runtime).map_err(failed)?;
         moonpool_sim::select! {
             () = ctx.shutdown().cancelled() => Ok(()),
             error = driver.run() => panic!("the runtime of machine {n} stopped: {error}"),
-            stopped = self.tasks(ctx, &rpc, n) => panic!("machine {n} stopped: {stopped:?}"),
+            stopped = self.tasks(ctx, &transport, &rpc, n) => panic!("machine {n} stopped: {stopped:?}"),
         }
     }
 }
@@ -280,6 +286,7 @@ impl Workload for Program {
             error = self.writes(ctx, &rpc, &written) => return Err(failed(error)),
             error = driver.run() => return Err(failed(error)),
         }
+        link::check_lost(self.0.judges, ctx)?;
         let written = written.into_inner();
         if written < self.0.written {
             return Err(failed(format!("only {written} records in {WRITES:?}")));
