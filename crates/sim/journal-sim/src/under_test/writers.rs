@@ -205,6 +205,7 @@ impl<N> Writers<N> {
             batchers,
             resend: self.resend,
             at: self.time.now(),
+            quiet: self.progress.quiet(),
             waits: self.waits.load(Ordering::Relaxed),
         });
         at.address

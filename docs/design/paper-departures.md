@@ -362,7 +362,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   change the answer.
 - **D20. A handle passes over a silent batcher.** SRSM §4.1: clients "send commands to a random
   batcher". The paper does not say what a client does when that batcher is down. paros: a batcher is
-  silent when a copy of a request that it got has no reply after a re-send period (or after the last wait of
+  silent when a copy of a request that it got has no reply after a re-send period of silence (D22; or after the last wait of
   the call, when that is half a period or more), and for ten periods after that (`SILENT_RESENDS`, `paros-journal/src/handle.rs`). The handle draws each
   batcher at random among the ones that are not silent. A reply to the last copy of a request ends
   the silence of its batcher. When two waits on one ticket send copies, a reply wakes one of them, and

@@ -164,6 +164,20 @@ fn a_link_of_a_proxy_leader_that_rests_between_two_values_passes_no_share() {
 }
 
 #[test]
+fn a_round_behind_two_links_waits_for_what_both_can_hold() {
+    let mut leader = leader_with_proxies();
+    // 400 bytes can wait on each link, so a share is 200 bytes.
+    let mut tick = |carried| {
+        answer(&mut leader, &[(1, carried)]);
+        tick_with(&mut leader, Party::Proxy(ProxyId(1)), carried);
+        leader.stands()
+    };
+    assert!(tick(0));
+    assert!(tick(100), "half a share");
+    assert!(!tick(200), "each link carried its share");
+}
+
+#[test]
 fn the_word_of_a_proxy_leader_holds_the_clocks_of_the_leader() {
     let leader = &mut leader_with_proxies();
     for _ in 0..20 {

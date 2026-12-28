@@ -5109,6 +5109,28 @@ impl History {
 
     /// [`History::copy`], after `waits` waits on a ticket again.
     fn copy_of_wait(&mut self, time_ms: u64, request: u64, batcher: usize, waits: u64) -> u64 {
+        self.copy_event(time_ms, request, batcher, waits, 0)
+    }
+
+    /// [`History::copy`], on a connection whose data moved for `moved_ms`.
+    fn copy_after_moves(
+        &mut self,
+        time_ms: u64,
+        request: u64,
+        batcher: usize,
+        moved_ms: u64,
+    ) -> u64 {
+        self.copy_event(time_ms, request, batcher, 0, moved_ms)
+    }
+
+    fn copy_event(
+        &mut self,
+        time_ms: u64,
+        request: u64,
+        batcher: usize,
+        waits: u64,
+        moved_ms: u64,
+    ) -> u64 {
         self.push_at(
             time_ms,
             Event::Copy {
@@ -5119,6 +5141,7 @@ impl History {
                 batchers: 2,
                 resend: Duration::from_millis(RESEND_MS),
                 at: Duration::from_millis(time_ms),
+                quiet: Duration::from_millis(time_ms - moved_ms),
                 waits,
             },
         )
@@ -5154,18 +5177,19 @@ fn a_silent_batcher_gets_a_copy_again_after_its_silence() {
     h.assert_green();
 }
 
-/// Data of request 1 moves for three periods, so its wait at batcher 1 ends
-/// late, and batcher 0 answers. Then, `periods` after that end, batcher 0 is
-/// silent too.
+/// The wait of request 1 at batcher 1 lasts four periods, because data moves
+/// for three of them, and batcher 0 answers. Then, `periods` after the end of that
+/// wait, batcher 0 is silent too.
 fn silent_after_a_long_wait(periods: u64) -> (History, u64) {
     let mut h = History::default();
+    let moved = 3 * RESEND_MS;
     h.copy(1000, 1, 1);
-    let end = 1000 + 4 * RESEND_MS;
-    h.copy(end, 1, 0);
+    let end = 1000 + RESEND_MS + moved;
+    h.copy_after_moves(end, 1, 0, moved);
     h.replied(end + 10, 1);
     let next = end + periods * RESEND_MS;
-    h.copy(next - RESEND_MS, 2, 0);
-    let at = h.copy(next, 2, 0);
+    h.copy_after_moves(next - RESEND_MS, 2, 0, moved);
+    let at = h.copy_after_moves(next, 2, 0, moved);
     (h, at)
 }
 
@@ -5178,24 +5202,14 @@ fn a_batcher_is_silent_from_the_end_of_a_long_wait() {
 }
 
 #[test]
-fn a_batcher_is_live_some_time_after_a_call_with_no_reply() {
+fn a_call_with_no_reply_makes_its_batcher_silent_for_a_time_only() {
     let mut h = History::default();
+    // The call ends unknown, and its client asks nothing more.
     h.copy(1000, 1, 1);
-    // The call ends unknown, and the client goes on with its next request.
-    let copy = |id, time_ms, batcher| Event::Copy {
-        connection: 0,
-        wire: (1, id),
-        batcher,
-        generation: 1,
-        batchers: 2,
-        resend: Duration::from_millis(RESEND_MS),
-        at: Duration::from_millis(time_ms),
-        waits: 0,
-    };
-    h.push_at(1500, copy(1, 1500, 0));
-    h.push_at(1510, Event::Replied { wire: (1, 1) });
-    h.push_at(7100, copy(2, 7100, 0));
-    let at = h.push_at(7600, copy(2, 7600, 0));
+    h.copy(61_000, 2, 0);
+    h.copy(61_500, 2, 1);
+    h.replied(61_510, 2);
+    let at = h.copy(61_600, 3, 0);
     h.assert_red("silent batchers", at, "had no reply, and batcher 1 answers");
 }
 
@@ -5405,6 +5419,7 @@ fn a_copy_to_the_new_place_of_a_silent_batcher_is_green() {
             batchers: 2,
             resend: Duration::from_millis(RESEND_MS),
             at: Duration::from_millis(1600),
+            quiet: Duration::from_millis(1600),
             waits: 0,
         },
     );
@@ -5423,6 +5438,7 @@ fn a_reply_from_the_old_place_does_not_end_the_silence_of_the_new_one() {
         batchers: 2,
         resend: Duration::from_millis(RESEND_MS),
         at: Duration::from_millis(time_ms),
+        quiet: Duration::from_millis(time_ms),
         waits: 0,
     };
     let mut h = History::default();

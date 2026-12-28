@@ -59,7 +59,9 @@ rule.
 - **silent batchers**: a handle sends no copy of a request to a batcher that
   just left one with no reply for a re-send period, while another batcher
   left no copy with no reply whose wait ended in the last periods (departure
-  D20). A wait counts only silence (D22), so it can outlast a period.
+  D20). A wait counts only silence (D22), so it can outlast a period: the
+  client measures the silence below the handle
+  (`src/under_test/silence.rs`).
 - **places**: a batcher, an unbatcher or a proxy leader that answers no
   controller for a whole window gets a new place, as a cell gives it another
   machine (`src/under_test/helpers.rs`). A task that knows the new place sends
