@@ -493,7 +493,8 @@ pub enum Event {
     Replicas(Vec<crate::topology::TaskId>),
     /// A replica of the tier starts, and holds nothing until its store opens;
     /// or its store opened; or a batch is durable on it, and what it holds
-    /// changed.
+    /// changed. In a cell, where a replica moves between machines, the program
+    /// records what the store in force holds at each look of the quiet tail.
     ReplicaHolds {
         /// The replica.
         replica: crate::topology::TaskId,
