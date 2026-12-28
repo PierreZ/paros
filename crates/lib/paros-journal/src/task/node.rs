@@ -2895,7 +2895,11 @@ mod tests {
                 0..3 => Scrubbed::Part,
                 _ => Scrubbed::Pass,
             };
-            std::future::ready(Ok(Scrub { read: true, found }))
+            std::future::ready(Ok(Scrub {
+                read: true,
+                found,
+                stores: 1,
+            }))
         }
     }
 
@@ -3517,6 +3521,9 @@ mod tests {
         }
     }
 
+    /// The stores on the disk of [`SlowScrub`].
+    const STORES: u32 = 4;
+
     /// A node storage that scrubs at each eighth call, or at once for a spare
     /// that owes a pass. Each of its scrubs takes `takes`, and it keeps when
     /// each one began. A call that reads nothing takes `idle`, as when a
@@ -3551,7 +3558,12 @@ mod tests {
                 self.elapsed.pass(self.idle);
                 return std::future::ready(Ok(Scrub {
                     read: false,
-                    found: Scrubbed::Part,
+                    found: if self.waits {
+                        Scrubbed::Damage
+                    } else {
+                        Scrubbed::Part
+                    },
+                    stores: STORES,
                 }));
             }
             let start = self.elapsed.now();
@@ -3560,12 +3572,18 @@ mod tests {
             // owes its pass for the whole test.
             let mut began = self.began.lock().unwrap();
             began.push(start);
-            let found = if !self.waits && !soon && began.len().is_multiple_of(2) {
+            let found = if self.waits {
+                Scrubbed::Damage
+            } else if !soon && began.len().is_multiple_of(2) {
                 Scrubbed::Pass
             } else {
                 Scrubbed::Part
             };
-            std::future::ready(Ok(Scrub { read: true, found }))
+            std::future::ready(Ok(Scrub {
+                read: true,
+                found,
+                stores: STORES,
+            }))
         }
     }
 
@@ -3615,12 +3633,14 @@ mod tests {
         } = journal(1).tunables;
         let ms = Duration::from_millis;
         let rests = |takes: Duration, idle: Duration, rest: Duration| {
-            // A spare whose store waits for a write rests as a member does.
+            // A member rests for each store on its disk. A spare whose store
+            // waits for a write rests for itself: a move can wait for it.
             let member = between_scrubs(2, takes, idle, false);
             let waits = between_scrubs(1, takes, idle, true);
             // Each second scrub of the member ends a pass: the node reads
             // its store again after the rest of a pass, or the longer one.
-            let after = [rest, rest.max(scrub_pass_rest)];
+            let shared = rest * STORES;
+            let after = [shared, shared.max(scrub_pass_rest)];
             let member = member.into_iter().zip(after.into_iter().cycle());
             let waits = waits.into_iter().map(|between| (between, rest));
             for (between, rest) in member.chain(waits) {

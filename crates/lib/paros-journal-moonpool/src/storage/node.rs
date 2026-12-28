@@ -21,6 +21,7 @@ use super::files::{
     PART_BYTES, clear, commit, commit_failed, damaged_keys, device_failed, merge, open_failed,
     read_failed, refused, scrub,
 };
+use super::shared_disk::{OnDisk, SharedDisk};
 use super::{SCRUB_BUDGET, SCRUB_EVERY};
 use recent::Recent;
 
@@ -670,6 +671,8 @@ pub struct NodeStore<P: LocalStorageProvider> {
     /// state held, or a lost floor below learned records that are cleared.
     restates: bool,
     scrubbing: Scrubbing,
+    /// The disk that this store shares with others.
+    disk: OnDisk,
 }
 
 /// Where the scrub of a [`NodeStore`] is.
@@ -688,9 +691,16 @@ impl<P: LocalStorageProvider> NodeStore<P> {
     /// The store in `dir`, with the moonpool journal `id`. It reads nothing
     /// before [`Storage::load`]. The store puts no time limit on an I/O:
     /// give it a provider in [`Bounded`](crate::Bounded), else a hung device
-    /// hangs the task ([`Storage`]'s time limit).
+    /// hangs the task ([`Storage`]'s time limit). `disk` is the disk that holds
+    /// `dir`: the task of the store rests from a scrub for every store there.
     #[must_use]
-    pub fn new(provider: P, dir: &str, id: JournalId, config: JournalConfig) -> Self {
+    pub fn new(
+        provider: P,
+        dir: &str,
+        id: JournalId,
+        config: JournalConfig,
+        disk: &SharedDisk,
+    ) -> Self {
         Self {
             provider,
             dir: dir.to_string(),
@@ -707,6 +717,7 @@ impl<P: LocalStorageProvider> NodeStore<P> {
                 waits: false,
                 calls: 0,
             },
+            disk: disk.place(),
         }
     }
 
@@ -1006,7 +1017,11 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             } else {
                 Scrubbed::Part
             };
-            return Ok(Scrub { read: false, found });
+            return Ok(Scrub {
+                read: false,
+                found,
+                stores: self.disk.stores(),
+            });
         }
         let budget = if soon {
             SCRUB_BUDGET * SCRUB_EVERY
@@ -1017,6 +1032,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             return Ok(Scrub {
                 read: false,
                 found: Scrubbed::Part,
+                stores: self.disk.stores(),
             });
         };
         // The keys below the durable floors are dead before the scrub reads
@@ -1087,7 +1103,11 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                     (false, true) => Scrubbed::Pass,
                     (false, false) => Scrubbed::Part,
                 };
-                Scrub { read: true, found }
+                Scrub {
+                    read: true,
+                    found,
+                    stores: self.disk.stores(),
+                }
             }),
             Err(failed) => Err(failed),
         };

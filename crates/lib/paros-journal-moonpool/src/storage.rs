@@ -122,7 +122,9 @@
 //! scrub, so that a slow disk keeps time for the journal
 //! (`paros_journal::config::Tunables::scrub_rest`), nor while it waits after
 //! a whole pass that found no damage (`Tunables::scrub_pass_rest`), so that
-//! an idle journal does not read its small store without end. A damaged entry that no
+//! an idle journal does not read its small store without end. The stores that
+//! a program opens on one [`SharedDisk`] each rest from a scrub for all of
+//! them, unless they know of damage. A damaged entry that no
 //! key points at any more has no twin and nothing to fetch, but the open
 //! still reads its batch: the store then merges until its file pair is gone
 //! ([`Journal::holds_stale_damage`]).
@@ -142,11 +144,13 @@ mod files;
 mod list;
 mod matchmaker;
 mod node;
+mod shared_disk;
 
 pub use files::{StoreKind, clear, is_damage, is_gone, journal_id, refuses};
 pub use list::EntryList;
 pub use matchmaker::{MatchmakerStore, SCALARS};
 pub use node::{NodeImage, NodeRecord, NodeStore};
+pub use shared_disk::SharedDisk;
 
 /// The bytes that one merge call may copy, or the bytes of the commit before
 /// it when they are more.
