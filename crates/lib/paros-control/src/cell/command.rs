@@ -1,8 +1,9 @@
 //! The commands of a cell: the records of the control journal.
 //!
 //! Only the controller writes one. The fold judges each command again
-//! where it lands, and refuses it as data: a record of the control journal
-//! is never a reason to stop a machine.
+//! where it lands, and refuses it as data: a command is never a reason to stop
+//! a machine. A record that holds no command that this version reads is one
+//! (`READS_ALL` of [`Cell`](super::Cell)).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

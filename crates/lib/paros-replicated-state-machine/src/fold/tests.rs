@@ -4,7 +4,7 @@ use paros_consensus::journal::Seq;
 
 use super::{Fold, FoldError, Folded, OPEN_RUNS};
 use crate::machine::StateMachine;
-use crate::record::{Record, crc32c, rest, run};
+use crate::record::{MAGIC, Record, VERSION, crc32c, rest, run};
 
 /// A sum of the numbers that the commands add.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -536,4 +536,92 @@ fn folds_from_the_start_and_from_a_floor_take_the_same_runs() {
         }
     }
     assert!(taken > 1_000, "only {taken} runs");
+}
+
+/// A [`Sum`] that counts only when it holds every record.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Whole(Sum);
+
+impl StateMachine for Whole {
+    type Command = u8;
+    type Outcome = u64;
+
+    const READS_ALL: bool = true;
+
+    fn encode(command: &u8) -> Vec<u8> {
+        Sum::encode(command)
+    }
+
+    fn decode(bytes: &[u8]) -> Option<u8> {
+        Sum::decode(bytes)
+    }
+
+    fn apply(&mut self, at: Seq, command: u8) -> u64 {
+        self.0.apply(at, command)
+    }
+
+    fn checkpoint(&self) -> Vec<u8> {
+        self.0.checkpoint()
+    }
+
+    fn restore(bytes: &[u8]) -> Option<Self> {
+        Sum::restore(bytes).map(Self)
+    }
+}
+
+/// Folds `records` from `fold` on: the last one stops it, each time.
+fn stops_at_the_last(mut fold: Fold<Whole>, records: &[Vec<u8>]) {
+    let (last, before) = records.split_last().expect("a record");
+    for record in before {
+        let folded = fold.apply(fold.next(), record);
+        assert!(folded.is_ok(), "{folded:?}");
+    }
+    let (at, state) = (fold.next(), fold.state().cloned());
+    for _ in 0..2 {
+        assert_eq!(fold.apply(at, last), Err(FoldError::Unreadable { at }));
+        assert_eq!((fold.next(), fold.state()), (at, state.as_ref()));
+    }
+}
+
+#[test]
+fn a_fold_that_reads_all_stops_at_a_record_that_it_cannot_read() {
+    let mut newer = add(1);
+    newer[MAGIC.len()] = VERSION + 1;
+    let unknown = Record::Command(vec![1, 2]).encode().to_vec();
+    for record in [b"junk".to_vec(), newer, unknown] {
+        let records = [add(2), record];
+        stops_at_the_last(Fold::new(Whole::default()), &records);
+        // A fold with no state yet stops there too.
+        stops_at_the_last(Fold::from_floor(Seq(1), Seq(100)), &records);
+    }
+}
+
+#[test]
+fn a_fold_that_reads_all_stops_at_a_whole_checkpoint_of_no_state() {
+    let checkpoint = run(Seq(1), b"a newer state", 4);
+    let mut records = vec![add(2)];
+    records.extend(checkpoint.iter().map(|one| one.encode().to_vec()));
+    stops_at_the_last(Fold::new(Whole::default()), &records);
+    stops_at_the_last(Fold::from_floor(Seq(1), Seq(100)), &records[1..]);
+}
+
+#[test]
+fn a_fold_that_reads_all_passes_over_a_run_with_a_wrong_checksum() {
+    let mut records = vec![add(2)];
+    records.extend(run_of(1, 2));
+    let end = Record::End {
+        covers_up_to: Seq(1),
+        length: 8,
+        checksum: 0,
+    };
+    *records.last_mut().expect("an end") = end.encode().to_vec();
+    records.push(add(3));
+    let mut fold = Fold::new(Whole::default());
+    for record in &records {
+        assert!(fold.apply(fold.next(), record).is_ok());
+    }
+    assert_eq!(
+        (fold.state(), fold.checkpoint()),
+        (Some(&Whole(Sum(5))), None)
+    );
 }

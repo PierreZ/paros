@@ -21,6 +21,7 @@ use paros_journal_moonpool::storage::{JournalConfig, clear};
 use parosd::{MachineError, Settings};
 
 use crate::neighbour;
+use crate::newer;
 use crate::numbers::{Keeps, Numbers};
 use crate::one_universe;
 use crate::planted::Break;
@@ -293,6 +294,12 @@ impl Process for Machine {
                 ctx.crash_self(RebootKind::Crash, Some(restart_delay(ctx)))
                     .expect("a machine crashes itself");
                 // The kill lands at the next tick of the scheduler.
+                ctx.shutdown().cancelled().await;
+                Ok(())
+            }
+            // Another start would read the same record.
+            Err(MachineError::Broken(why)) if record.newer(|newer| newer.stops(me, &why)) => {
+                record.count(newer::STOPPED);
                 ctx.shutdown().cancelled().await;
                 Ok(())
             }

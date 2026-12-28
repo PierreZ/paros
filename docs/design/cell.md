@@ -468,6 +468,12 @@ library in its own machine, and the journal of the election is the only server.
   journals of the cell from the first machine that answers. It can be one that did not
   read the last seats yet. Then `status` shows an older cell, and `init` can
   refuse a cell that healed.
+- With no whole column of the acceptors of the control journal left, a write of the
+  controller never ends, and a linearizable read waits for it (Compartmentalized Paxos
+  §3.4). So two machines that hold a whole row of five can stop listing the journals:
+  the controller writes that the machines are gone. `parosctl status cell` then says
+  "Nobody could list all the journals of the cell". It lists them again when enough
+  machines are back.
 - While the machine of one replica is down, a client waits for its own re-send,
   0.5 s or more, on about every second write. No write is lost
   (#2090 (a silent replica slows writes)). `parosctl status cell` says that some
@@ -532,3 +538,10 @@ library in its own machine, and the journal of the election is the only server.
   client reads every tenant. There is no quota either.
 - The cell deletes and moves no journal and no tenant.
 - The format of the bytes is version 3. It is not frozen.
+- **A newer version stops the older machines of its cell.** A machine that meets a
+  record of the control journal that it cannot read stops, and names its position
+  (`Cell::READS_ALL`). So after the first such record of a newer controller, the older
+  machines stop, until too few are left to read the control journal. The ones that still
+  run know nothing of the record, and decide nothing. The journals wait until enough
+  machines run the newer version. No record is lost. Anything else that writes such a
+  record there stops the cell in the same way.

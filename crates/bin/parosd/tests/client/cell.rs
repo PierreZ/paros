@@ -107,6 +107,8 @@ pub struct Faults {
     /// A planted break: no record that puts other registers of the election in force
     /// reaches its journal.
     pub keeps_registers: bool,
+    /// How long each write of the control journal waits first, as on a slow disk.
+    pub writes_wait: Duration,
     /// A machine whose reads of the journal of the election have no answer.
     pub blind: Option<String>,
     /// A machine whose reads of the two journals of the cell have no answer. It does
@@ -446,6 +448,11 @@ impl<J: Journal> Journal for Watching<'_, J> {
         let keeps = !self.control && self.machines.lock().keeps_registers;
         if keeps && records.iter().any(moves_registers) {
             return Err(CallError::Unknown);
+        }
+        let writes_wait = self.machines.lock().writes_wait;
+        if self.control && !writes_wait.is_zero() {
+            // It fails only when the run ends.
+            let _ = self.time.sleep(writes_wait).await;
         }
         let creates: Vec<_> = records.iter().filter_map(creates).collect();
         let written = self.inner.write(leader, seq, records).await?;
