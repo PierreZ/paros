@@ -672,8 +672,8 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   controller sends against the reports that it took, and a controller that counts the report of a
   member turns it red (`a_member_taken_for_a_spare_turns_red`). Settle rule 5 asks every
   spare to report a whole store. A spare that still owes this pass scrubs at every beat with a
-  larger budget (`SCRUB_EVERY` in `paros-journal-moonpool`), since it serves no traffic: at the
-  pace of a member, a pass over a busy store took longer than the quiet tail of journal-sim. After
+  larger budget (`SCRUB_EVERY` in `paros-journal-moonpool`), and merges with a larger one too, since
+  it serves no traffic: at the pace of a member, a pass over a busy store took longer than the quiet tail of journal-sim. After
   the pass it scrubs at the pace of a member: an idle spare does not read its disk at every beat
   for ever. A spare that waits for the write of a damaged record keeps that pace too, since no pass
   can count before it. So rot that strikes a spare after its pass is found as late as rot that strikes a
