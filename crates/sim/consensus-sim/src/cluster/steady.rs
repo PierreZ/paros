@@ -217,7 +217,10 @@ impl Cluster {
     /// The network brings `wire` to a node: the walk notes the newest beat that
     /// each proxy leader answered.
     pub(super) fn note_answer(&mut self, wire: &Wire) {
-        if let Wire::Paxos(Message::ProxyHeartbeatAck { from, ballot, beat }) = wire {
+        if let Wire::Paxos(Message::ProxyHeartbeatAck {
+            from, ballot, beat, ..
+        }) = wire
+        {
             let newest = self.proxy_beats.entry(*from).or_default();
             *newest = (*newest).max((*ballot, *beat));
         }

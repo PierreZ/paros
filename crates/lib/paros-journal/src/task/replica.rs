@@ -17,16 +17,20 @@
 //! those reports (D15 of `docs/design/paper-departures.md`).
 
 use moonpool_buggify::hint;
+use paros_consensus::contract::limits::READ_TTL_TICKS;
+use paros_consensus::links::{Links, Moving};
 use paros_consensus::membership::{ReaderId, ReplicaId};
 use paros_consensus::{Message, ReplicaNode, WriteOp};
 
-use crate::config::{AddressBook, JournalConfig, Role, replica_node_id};
+use crate::config::{Address, AddressBook, JournalConfig, Role, replica_node_id};
 use crate::ports::{Clock, LearnedStorage, Network, Records, ReplicaImage};
 use crate::race::{First, first};
 use crate::task::counted::Counted;
+use crate::task::pages::Pages;
 use crate::task::reads::{Reads, Taken, page, page_in_memory};
 use crate::task::relaxed::Relaxed;
 use crate::task::rests::Rests;
+use crate::task::underway::{self, Underway};
 use crate::task::{TAKE_AT_ONCE, TaskError, next_beat_after, send_alive, send_results};
 use crate::wire::{ClientAnswer, Packet};
 
@@ -102,6 +106,9 @@ where
         network,
         reads: Reads::default(),
         ticks: 0,
+        links: Links::default(),
+        pages: Pages::default(),
+        underway: Underway::default(),
         rests: Rests::default(),
         id,
     };
@@ -146,8 +153,14 @@ struct Replica<'a, S, N> {
     /// The readers that sent a `PreRead` or a `Read`, and the reads that wait,
     /// for the core or for the disk.
     reads: Reads,
-    /// The beats since the task started.
+    /// The beats that counted since the task started.
     ticks: u64,
+    /// The links that carry the slots that the replica waits for.
+    links: Links<Address>,
+    /// The pages of the chosen log on their way to each peer.
+    pages: Pages,
+    /// The word to the readers while those slots move.
+    underway: Underway,
     /// The rests of the scrub.
     rests: Rests,
     /// The id of this replica in the messages of the core
@@ -223,16 +236,33 @@ where
         Ok(())
     }
 
+    /// Whether the clocks of the replica go on by this beat: they stand while
+    /// the slots that it waits for still move, from the nodes and the proxy
+    /// leaders ([`paros_consensus::links`]).
+    fn tick_counts(&mut self) -> bool {
+        let proxies = (0..self.config.proxy_leaders.len())
+            .filter_map(|index| self.config.place(Role::ProxyLeader(index)))
+            .map(|place| place.address);
+        let nodes = self.book.nodes().values().cloned();
+        let moving: Vec<(Address, Moving)> = nodes
+            .chain(proxies)
+            .filter_map(|address| Some((address.clone(), self.network.moving(&address)?)))
+            .collect();
+        let pace = self.links.pace(moving, READ_TTL_TICKS);
+        pace.counts()
+    }
+
     /// One beat: a tick of the core, the end of the reads that waited one
     /// read window, and a check of a part of the store.
     async fn beat(&mut self, clock: &impl Clock) -> Result<(), TaskError> {
-        self.core.tick();
-        self.ticks = self.ticks.saturating_add(1);
-        let window = self
-            .config
-            .tunables
-            .pending_ticks
-            .max(paros_consensus::contract::limits::READ_TTL_TICKS);
+        if self.tick_counts() {
+            self.core.tick();
+            self.ticks = self.ticks.saturating_add(1);
+        } else if self.underway.is_due(clock.now(), &self.config.tunables) {
+            let held: Vec<_> = self.reads.waiting().collect();
+            underway::tell(&self.network, held).await;
+        }
+        let window = self.config.tunables.pending_ticks.max(READ_TTL_TICKS);
         self.reads.expire(self.core_ticks(), window);
         let wait = self.config.tunables.learned_wait;
         let waited = self.relaxed.beat(clock.now(), wait);
@@ -444,7 +474,7 @@ where
     /// Sends `message` of the core to `audience`: a reader at the address
     /// that it last sent from, and a node or a replica by its id. A replica
     /// sends to no other audience.
-    async fn send(&self, audience: &paros_consensus::contract::Audience, message: Message) {
+    async fn send(&mut self, audience: &paros_consensus::contract::Audience, message: Message) {
         let address = match audience.reader() {
             Some(reader) => self.reads.address(reader),
             None => match audience {
@@ -453,6 +483,10 @@ where
             },
         };
         if let Some(address) = address {
+            let moving = self.network.moving(address);
+            if !self.pages.goes(address, &message, moving) {
+                return;
+            }
             let packet = Packet::Peer {
                 from: self.id,
                 message,
@@ -536,6 +570,10 @@ mod tests {
         fn host(&self, address: &Address) -> String {
             address.0.clone()
         }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
+        }
     }
 
     /// A journal whose nodes are `nodes`: the first three are its members.
@@ -564,6 +602,9 @@ mod tests {
             network,
             reads: Reads::default(),
             ticks: 0,
+            links: super::Links::default(),
+            pages: super::Pages::default(),
+            underway: super::Underway::default(),
             rests: Rests::default(),
             id: replica_node_id(0),
         }
@@ -665,6 +706,10 @@ mod tests {
 
         fn host(&self, address: &Address) -> String {
             address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
         }
     }
 
@@ -790,6 +835,10 @@ mod tests {
 
         fn host(&self, address: &Address) -> String {
             address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
         }
     }
 
@@ -1020,6 +1069,10 @@ mod tests {
 
         fn host(&self, address: &Address) -> String {
             address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
         }
     }
 

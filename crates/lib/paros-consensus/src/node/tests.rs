@@ -369,6 +369,7 @@ mod election;
 mod gc;
 mod gc_tier;
 mod invariants;
+mod links;
 mod matchmaking;
 mod phase2;
 mod pool;

@@ -15,6 +15,7 @@ use super::{
 use crate::belief::Belief;
 use crate::contract::limits::Limits;
 use crate::contract::write::{RetireMark, StoredConfig};
+use crate::links::{Links, Pace};
 use crate::matchmaking::RetiredHeard;
 use crate::membership::{MatchmakerGeneration, MatchmakerSet};
 use crate::quorum_read::HeldReads;
@@ -87,8 +88,7 @@ impl ColocatedNode {
         let retire_mark = read_retire_mark(storage, &config);
         let stored = read_stored_config(storage, &config);
 
-        let (first_slot, accepted, faulty) =
-            read_back_log(storage, config.id, hard_state.max_promised_ballot);
+        let (first_slot, accepted, faulty) = read_back_log(storage, config.id, ballot);
         if config.has_matchmakers() {
             assert_testimony_of_own_votes(config.id, phase2_opened, &accepted, &faulty);
         }
@@ -142,7 +142,7 @@ impl ColocatedNode {
             stored: None,
             gc_floor_heard: None,
             pool,
-            acceptor: Acceptor::new(hard_state.max_promised_ballot, accepted, first_slot, faulty),
+            acceptor: Acceptor::new(ballot, accepted, first_slot, faulty),
             learned,
             replica,
             pending_writes: Vec::new(),
@@ -153,6 +153,8 @@ impl ColocatedNode {
             pending_recovery_batch: None,
             limits,
             tick_count: 0,
+            links: Links::default(),
+            pace: Pace::default(),
             role: NodeRole::Follower,
             leader: None,
             ballot,
@@ -162,6 +164,7 @@ impl ColocatedNode {
             pull_index: None,
             pull_beats: 0,
             answered: super::proxies::Answered::default(),
+            relays: super::proxies::Relays::default(),
             heard: super::columns::Heard::default(),
             recover: RecoverClock::default(),
             catch_up: CatchUp::default(),

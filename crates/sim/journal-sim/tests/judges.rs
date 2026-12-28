@@ -4326,7 +4326,7 @@ fn a_write_with_no_answer_is_red_once_every_replica_learned_the_log() {
     assert_eq!(h.verdict("answered"), Verdict::Green);
     let mut h = with_replicas(|h| holds(h, 31, 7));
     let at = h.call(WRITER, fifth_write(), Answer::Unknown);
-    h.assert_red("answered", at, "got no answer within the call timeout");
+    h.assert_red("answered", at, "got no answer before the call timeout");
 }
 
 #[test]
@@ -4345,7 +4345,7 @@ fn a_replica_behind_the_last_write_excuses_no_other_call() {
     h.push(Event::Poll);
     h.assert_unsettled("replicas [(31, 7)]");
     let at = h.answer(WRITER, lost, fifth_write(), Answer::Unknown);
-    h.assert_red("answered", at, "got no answer within the call timeout");
+    h.assert_red("answered", at, "got no answer before the call timeout");
 }
 
 #[test]
@@ -4408,7 +4408,7 @@ fn a_write_with_no_answer_while_every_batcher_is_down_is_green() {
 fn a_write_with_no_answer_while_the_journal_is_settled_is_red() {
     let mut h = settled_with(&Journal::new());
     let at = h.call(WRITER, fifth_write(), Answer::Unknown);
-    h.assert_red("answered", at, "got no answer within the call timeout");
+    h.assert_red("answered", at, "got no answer before the call timeout");
 }
 
 fn first_read() -> Operation {
@@ -4422,7 +4422,7 @@ fn first_read() -> Operation {
 fn a_read_with_no_answer_while_the_journal_is_settled_is_red() {
     let mut h = settled_with(&Journal::new());
     let at = h.call(WRITER, first_read(), Answer::Unknown);
-    h.assert_red("answered", at, "got no answer within the call timeout");
+    h.assert_red("answered", at, "got no answer before the call timeout");
 }
 
 #[test]
@@ -4467,7 +4467,7 @@ fn a_write_sent_again_while_the_journal_is_settled_with_no_answer_is_red() {
         op: fifth_write(),
     });
     let at = h.answer(WRITER, call, fifth_write(), Answer::Unknown);
-    h.assert_red("answered", at, "got no answer within the call timeout");
+    h.assert_red("answered", at, "got no answer before the call timeout");
 }
 
 #[test]
@@ -5109,6 +5109,28 @@ impl History {
 
     /// [`History::copy`], after `waits` waits on a ticket again.
     fn copy_of_wait(&mut self, time_ms: u64, request: u64, batcher: usize, waits: u64) -> u64 {
+        self.copy_event(time_ms, request, batcher, waits, 0)
+    }
+
+    /// [`History::copy`], on a connection whose data moved for `moved_ms`.
+    fn copy_after_moves(
+        &mut self,
+        time_ms: u64,
+        request: u64,
+        batcher: usize,
+        moved_ms: u64,
+    ) -> u64 {
+        self.copy_event(time_ms, request, batcher, 0, moved_ms)
+    }
+
+    fn copy_event(
+        &mut self,
+        time_ms: u64,
+        request: u64,
+        batcher: usize,
+        waits: u64,
+        moved_ms: u64,
+    ) -> u64 {
         self.push_at(
             time_ms,
             Event::Copy {
@@ -5119,6 +5141,7 @@ impl History {
                 batchers: 2,
                 resend: Duration::from_millis(RESEND_MS),
                 at: Duration::from_millis(time_ms),
+                quiet: Duration::from_millis(time_ms - moved_ms),
                 waits,
             },
         )
@@ -5152,6 +5175,42 @@ fn a_silent_batcher_gets_a_copy_again_after_its_silence() {
     let mut h = silent_batcher();
     h.copy(1500 + 5 * RESEND_MS, 2, 0);
     h.assert_green();
+}
+
+/// The wait of request 1 at batcher 1 lasts four periods, because data moves
+/// for three of them, and batcher 0 answers. Then, `periods` after the end of that
+/// wait, batcher 0 is silent too.
+fn silent_after_a_long_wait(periods: u64) -> (History, u64) {
+    let mut h = History::default();
+    let moved = 3 * RESEND_MS;
+    h.copy(1000, 1, 1);
+    let end = 1000 + RESEND_MS + moved;
+    h.copy_after_moves(end, 1, 0, moved);
+    h.replied(end + 10, 1);
+    let next = end + periods * RESEND_MS;
+    h.copy_after_moves(next - RESEND_MS, 2, 0, moved);
+    let at = h.copy_after_moves(next, 2, 0, moved);
+    (h, at)
+}
+
+#[test]
+fn a_batcher_is_silent_from_the_end_of_a_long_wait() {
+    let (h, _) = silent_after_a_long_wait(10);
+    h.assert_green();
+    let (h, at) = silent_after_a_long_wait(12);
+    h.assert_red("silent batchers", at, "had no reply, and batcher 1 answers");
+}
+
+#[test]
+fn a_call_with_no_reply_makes_its_batcher_silent_for_a_time_only() {
+    let mut h = History::default();
+    // The call ends unknown, and its client asks nothing more.
+    h.copy(1000, 1, 1);
+    h.copy(61_000, 2, 0);
+    h.copy(61_500, 2, 1);
+    h.replied(61_510, 2);
+    let at = h.copy(61_600, 3, 0);
+    h.assert_red("silent batchers", at, "had no reply, and batcher 1 answers");
 }
 
 #[test]
@@ -5360,6 +5419,7 @@ fn a_copy_to_the_new_place_of_a_silent_batcher_is_green() {
             batchers: 2,
             resend: Duration::from_millis(RESEND_MS),
             at: Duration::from_millis(1600),
+            quiet: Duration::from_millis(1600),
             waits: 0,
         },
     );
@@ -5378,6 +5438,7 @@ fn a_reply_from_the_old_place_does_not_end_the_silence_of_the_new_one() {
         batchers: 2,
         resend: Duration::from_millis(RESEND_MS),
         at: Duration::from_millis(time_ms),
+        quiet: Duration::from_millis(time_ms),
         waits: 0,
     };
     let mut h = History::default();

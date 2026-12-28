@@ -599,6 +599,10 @@ impl<N: Network> Network for RecordedNetwork<N> {
     fn host(&self, address: &Address) -> String {
         self.inner.host(address)
     }
+
+    fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+        self.inner.moving(address)
+    }
 }
 
 /// The network of a journal controller, with a coverage mark for each kind
@@ -634,6 +638,10 @@ impl<N: Network> Network for Ordered<N> {
     fn host(&self, address: &Address) -> String {
         self.inner.host(address)
     }
+
+    fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+        self.inner.moving(address)
+    }
 }
 
 /// The network of a task or a client, checked: a packet larger than one
@@ -668,5 +676,9 @@ impl<N: Network> Network for Framed<N> {
 
     fn host(&self, address: &Address) -> String {
         self.inner.host(address)
+    }
+
+    fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+        self.inner.moving(address)
     }
 }
