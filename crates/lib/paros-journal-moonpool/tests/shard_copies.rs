@@ -25,10 +25,10 @@ use paros_consensus::journal::{Command, Entry, JournalId, LeaderUuid, Op, Reques
 use paros_consensus::{Ballot, Config, NodeId, Slot, Value, WriteOp};
 use paros_journal::ports::{Scrubbed, Storage};
 use paros_journal::shard::replicas;
-use paros_journal_moonpool::NodeStore;
 use paros_journal_moonpool::storage::{
     JournalConfig as StoreConfig, NodeRecord, StoreKind, journal_id,
 };
+use paros_journal_moonpool::{NodeStore, SharedDisk};
 
 const DIR: &str = "replica";
 const JOURNAL: JournalId = JournalId(1);
@@ -123,7 +123,7 @@ impl Process for Replica {
         let disk = ctx.storage().clone();
         let config = Config::new(NodeId(1), JOURNAL);
         NodeStore::format(disk.clone(), DIR, id, store.clone(), config).await?;
-        let mut store = NodeStore::new(disk, DIR, id, store);
+        let mut store = NodeStore::new(disk, DIR, id, store, &SharedDisk::default());
         store.load().await?;
         // Every store holds the slot above the others.
         let first = if rank == LATE { SLOTS } else { 0 };

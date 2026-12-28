@@ -19,7 +19,7 @@ use paros_journal::task::{
 };
 use paros_journal_moonpool::storage::{self, JournalConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
-    JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore,
+    JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, SharedDisk,
 };
 
 use crate::copied::Copied;
@@ -54,6 +54,8 @@ pub(crate) struct Runner<'a, P: RpcProviders, S, W> {
     /// The socket of the machine, as the simulation names its host.
     pub(crate) here: String,
     pub(crate) store: JournalConfig,
+    /// The disk that the stores of the nodes and the replicas share.
+    pub(crate) disk: SharedDisk,
     pub(crate) policy: Policy,
     pub(crate) watch: &'a W,
     /// Gets what each controller of a journal decides.
@@ -127,7 +129,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
             Role::Node(id) => {
                 let of = journal_id(task.journal, StoreKind::Node, id.0);
                 if !lost {
-                    let kept = NodeStore::new(storage, &dir, of, store);
+                    let kept = NodeStore::new(storage, &dir, of, store, &self.disk);
                     let kept = self.watch.node(task, self.measures(task, kept));
                     let node = run_node(
                         &config,
@@ -210,7 +212,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
         let of = journal_id(task.journal, StoreKind::Replica, index as u64);
         loop {
             let (storage, store) = (self.storage.clone(), self.store.clone());
-            let kept = NodeStore::new(storage.clone(), &dir, of, store.clone());
+            let kept = NodeStore::new(storage.clone(), &dir, of, store.clone(), &self.disk);
             let kept = self.watch.replica(task, self.measures(task, kept));
             // It takes the place of the network of the run before.
             let network = self.journals.network(config, me)?;

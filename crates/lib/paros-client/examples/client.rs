@@ -33,7 +33,7 @@ use paros_journal::task::{
 use paros_journal_moonpool::address::host;
 use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
-    Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore,
+    Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, SharedDisk,
 };
 use paros_protocol::{
     Catalog, CatalogServer, CellController, CellControllerServer, CreateNamespaceRequest,
@@ -300,7 +300,9 @@ async fn run_tasks(
     let first = journal.node_config(*node);
     let formatted = NodeStore::format(disk.clone(), "node", id, files.clone(), first);
     formatted.await.map_err(failed)?;
-    let node_store = NodeStore::new(disk.clone(), "node", id, files.clone());
+    // The stores of the node and of the replica share the disk of the machine.
+    let shared = SharedDisk::default();
+    let node_store = NodeStore::new(disk.clone(), "node", id, files.clone(), &shared);
     let id = journal_id(journal.journal, StoreKind::Matchmaker, matchmaker.0);
     let formatted = MatchmakerStore::format(disk.clone(), "matchmaker", id, files.clone());
     formatted.await.map_err(failed)?;
@@ -335,7 +337,7 @@ async fn run_tasks(
         let first = journal.replica_config(index);
         let formatted = NodeStore::format(disk.clone(), "replica", id, files.clone(), first);
         formatted.await.map_err(failed)?;
-        let store = NodeStore::new(disk.clone(), "replica", id, files.clone());
+        let store = NodeStore::new(disk.clone(), "replica", id, files.clone(), &shared);
         others.push(run_replica(journal, index, store, to(&at)?, clock.clone(), |_| {}).boxed());
     }
     for (index, at) in here(&journal.proxy_leaders) {

@@ -28,7 +28,9 @@ impl Rests {
     }
 
     /// The scrub from `start` to `end` answered `scrub`. A call that read
-    /// nothing says nothing about the disk.
+    /// nothing says nothing about the disk. A store that knows of damage rests
+    /// for itself alone: only a later scrub learns that the damage is repaired,
+    /// and a move can wait for it.
     pub(super) fn end(
         &mut self,
         (start, end): (Duration, Duration),
@@ -38,7 +40,11 @@ impl Rests {
         if !scrub.read {
             return;
         }
-        let rest = tunables.rest_after(end.saturating_sub(start));
+        let stores = match scrub.found {
+            Scrubbed::Damage => 1,
+            Scrubbed::Part | Scrubbed::Pass => scrub.stores,
+        };
+        let rest = tunables.rest_after(end.saturating_sub(start), stores);
         self.until = end.saturating_add(rest);
         if scrub.found == Scrubbed::Pass {
             self.next_pass = end.saturating_add(tunables.scrub_pass_rest);
