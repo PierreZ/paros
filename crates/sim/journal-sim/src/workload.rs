@@ -2699,6 +2699,16 @@ fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judg
     }
 }
 
+/// The shards of `journal` that keep fewer clean copies than their rule needs
+/// now, and how many. The name of a shard of a journal starts with the journal,
+/// so a journal does not wait for the shards of another one on its machines.
+fn below_rule(ctx: &SimContext, journal: JournalRef) -> Vec<String> {
+    let own = format!("journal {} ", journal.0);
+    let below = ctx.shards().below_rule();
+    let below = below.iter().filter(|below| below.shard.starts_with(&own));
+    below.map(ToString::to_string).collect()
+}
+
 /// The processes that moonpool's faults took down and did not start again:
 /// a process is down from its shutdown or kill until its next restart. A
 /// process that moonpool retires never comes back, and nothing waits for it.
@@ -2745,6 +2755,13 @@ fn down_processes(ctx: &SimContext) -> Vec<String> {
 /// asked to retire is no spare: the tail asks it again until it retires.
 /// While a spare is not whole, the tail also tries one write per poll, as a
 /// client does ([`Settle::spares_not_whole`] says why).
+/// The tail waits until every shard of the journal keeps the clean copies that
+/// its rule needs ([`below_rule`]), which moonpool asserts for each
+/// shard at the end of the run. A leader that declares nodes which tolerate
+/// fewer failures asks more clean copies of the replicas, so damage that the
+/// faults were allowed to do leaves the tier below its rule until the scrub of
+/// the replicas finds each damaged record and they learn it again. The judge
+/// does not see it: a damaged record is learned.
 /// The tail waits until every process that moonpool took down is up again
 /// ([`down_processes`]) and every failed disk is replaced
 /// ([`failed_disks`](crate::runner::failed_disks)): the faults stopped
@@ -2778,6 +2795,9 @@ pub async fn settle(
                     "a view beyond the configuration in force: {stale:?}"
                 ));
             }
+        }
+        if open.is_empty() {
+            open.extend(below_rule(ctx, system.journal()));
         }
         let down = down_processes(ctx);
         if !down.is_empty() {

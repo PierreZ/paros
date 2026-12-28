@@ -2077,12 +2077,19 @@ impl Tasks for ParosJournal {
         ctx: &SimContext,
         recorder: Recorder,
     ) -> Result<(), Stop> {
-        if self.edge == Edge::Within || task.role != CONTROLLER {
+        let empty = self.planted == Some(Break::EmptyReplica);
+        if task.role != CONTROLLER || (self.edge == Edge::Within && !empty) {
             return self.run_task(task, topology, ctx, recorder).await;
         }
         let served = pin!(self.run_task(task, topology, ctx, recorder));
-        let past_the_edge = pin!(planted::past_the_edge(ctx, self.id(), self.edge));
-        match future::select(served, past_the_edge).await {
+        let declares = pin!(async {
+            if empty {
+                planted::names_no_replica(ctx, self.id()).await;
+            } else {
+                planted::past_the_edge(ctx, self.id(), self.edge).await;
+            }
+        });
+        match future::select(served, declares).await {
             Either::Left((ended, _)) => ended,
             Either::Right(((), served)) => served.await,
         }
