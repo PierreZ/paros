@@ -313,8 +313,24 @@ impl Reigns {
         inner.cell.clone()
     }
 
-    /// Each description that the control journal gave of `journal`, the oldest
-    /// first, with the position of the record that made it.
+    /// Where the tasks of `journal` run now, after every record that somebody read:
+    /// also for the two journals of the cell itself, which
+    /// [`described`](Self::described) leaves out. `None` before the plan of the
+    /// cell is known.
+    ///
+    /// # Panics
+    ///
+    /// When no record books `journal`: a machine runs only a task that it read.
+    #[must_use]
+    pub fn booked(&self, journal: JournalId) -> Option<Description> {
+        let cell = self.cell()?;
+        let booking = cell.bookings().find(|one| one.journal == journal);
+        Some(cell.describe(booking.expect("a booking of each journal that runs")))
+    }
+
+    /// Each description that the control journal gave of `journal`, which a
+    /// person created, the oldest first, with the position of the record that
+    /// made it.
     #[must_use]
     pub fn described(&self, journal: JournalId) -> Vec<(Seq, Description)> {
         let mut inner = self.lock();
@@ -884,7 +900,7 @@ impl Reigns {
     }
 }
 
-fn encoded(command: &Command) -> Vec<u8> {
+pub(crate) fn encoded(command: &Command) -> Vec<u8> {
     let record = Record::Command(Cell::encode(command)).encode();
     record.as_bytes().to_vec()
 }

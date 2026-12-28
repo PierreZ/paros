@@ -896,11 +896,11 @@ impl Record {
     }
 
     /// Whether the newest booking that the record knows gives `task` to the machine at
-    /// `ip`.
+    /// `ip`. Before the plan of the cell is known, no task moved: each machine has the
+    /// tasks that it runs.
     pub(crate) fn has_place(&self, task: Task, ip: &str) -> bool {
-        let described = self.reigns().described(task.journal);
-        let now = described.last().map(|(_, journal)| journal);
-        now.is_none_or(|now| shape::is_on(now, task.role, socket(ip)))
+        let now = self.reigns().booked(task.journal);
+        now.is_none_or(|now| shape::is_on(&now, task.role, socket(ip)))
     }
 
     /// The recorder of `task`.
@@ -1671,10 +1671,13 @@ impl Record {
 
 #[cfg(test)]
 mod tests {
+    use crate::reigns::encoded;
     use paros_consensus::matchmaker::MatchmakerHardState;
     use paros_consensus::membership::MatchmakerId;
     use paros_consensus::{Ballot, NodeId};
-    use paros_control::cell::{CellId, CellIds, UniverseId, WriteLimits};
+    use paros_control::cell::{
+        CellId, CellIds, Command, IndexRole, IndexSeat, MachineId, Plan, UniverseId, WriteLimits,
+    };
 
     use super::*;
 
@@ -1711,6 +1714,62 @@ mod tests {
         record.reports(REPLICA, Slot(5), "m");
         assert!(!behind());
         assert_eq!(reds_of(&record), Vec::<String>::new());
+    }
+
+    /// A replica of each journal of the cell itself moves: only the new machine has the
+    /// place, although the old one still runs with its store.
+    #[test]
+    fn the_new_machine_has_the_place_of_a_replica_of_the_cell() {
+        let machine = |n: u8| {
+            (
+                MachineId(u64::from(n)),
+                SocketAddr::from(([10, 0, 0, n], 4500)),
+            )
+        };
+        let ids = CellIds {
+            universe: UniverseId(0x0A11),
+            cell: CellId(0xCE),
+            tenant: TenantId(1),
+            control: JournalId(2),
+            election: JournalId(3),
+        };
+        let plan = Plan::new(ids, (1..=5).map(machine), WriteLimits::DEFAULT).expect("a plan");
+        for journal in [ids.control, ids.election] {
+            let record = Record::default();
+            record.reigns().formed(&plan);
+            let task = Task { journal, ..REPLICA };
+            let has_it = || {
+                let ips = (1..=5).map(|n| format!("10.0.0.{n}"));
+                ips.map(|ip| record.has_place(task, &ip))
+                    .collect::<Vec<_>>()
+            };
+            let before = has_it();
+            let gone = before
+                .iter()
+                .position(|has| *has)
+                .expect("a machine has it");
+            let free = before
+                .iter()
+                .position(|has| !*has)
+                .expect("a machine is free");
+            let id = |at: usize| MachineId(at as u64 + 1);
+            let seat = IndexSeat {
+                role: IndexRole::Replica,
+                index: 1,
+            };
+            let moves = Command::Replace {
+                tenant: ids.tenant,
+                journal,
+                gone: id(gone),
+                places: BTreeMap::from([(seat, id(free))]),
+                controller: None,
+            };
+            let moves = [Value::from(encoded(&moves))];
+            assert_eq!(record.reigns().control(Seq(0), &moves), Ok(()));
+            let mut after = vec![false; 5];
+            after[free] = true;
+            assert_eq!(has_it(), after);
+        }
     }
 
     #[test]
