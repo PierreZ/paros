@@ -2209,6 +2209,7 @@ impl ParosJournal {
         let network = Planted::new(network, planted);
         let _serving = recorder.serves();
         let newest = || booked.generation(role) == generation;
+        let opened = || booked.runs(role, generation);
         let replica = async {
             let mut lost = false;
             loop {
@@ -2225,15 +2226,13 @@ impl ParosJournal {
                     .replica(ctx, here.id, index, &config, lost)
                     .await
                     .map_err(disk)?;
-                // A slow disk opens the store late, and the next place would be on the
-                // same disk: until then no other place is booked.
-                booked.runs(role, generation);
                 let store = Relearned {
                     inner,
                     again,
                     held: held.clone(),
                     recorder: recorder.clone(),
                     newest: &newest,
+                    opened: &opened,
                 };
                 let store = HeldBack::new(store, self.late());
                 let clock = MoonpoolClock(ctx.time().clone());

@@ -64,7 +64,8 @@ rule.
   (`src/under_test/silence.rs`).
 - **places**: a batcher, an unbatcher, a proxy leader or a replica that answers no
   controller for a whole window gets a new place, as a cell gives it another
-  machine (`src/under_test/helpers.rs`). A task that knows the new place sends
+  machine (`src/under_test/helpers.rs`). A replica that never opened its store at its
+  place keeps it. A task that knows the new place sends
   no work and no ask to an old one (an answer goes to the task that asked), and each move goes up by one generation (#2286
   (replace dead roles)).
 - **writers**: on a journal with many writers, each write lands once and

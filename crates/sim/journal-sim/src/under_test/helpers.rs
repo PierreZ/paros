@@ -122,7 +122,8 @@ impl Booked {
     /// machine, and moves nothing from a machine that answers, however slow
     /// (`paros_control::cell::replace`). Here each place of a task is on one process: a
     /// place that never ran is not replaced, because the process is down, or its disk
-    /// still opens the store, and the next place would be on it too.
+    /// still opens the store, and the next place would be on it too. A task that ran
+    /// moves also when its process is only slow, which is harder than in a cell.
     pub(super) fn replace(
         &self,
         silent: &Silent,
