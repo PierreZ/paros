@@ -896,8 +896,8 @@ impl Record {
     }
 
     /// Whether the newest booking that the record knows gives `task` to the machine at
-    /// `ip`. Before the plan of the cell is known, no task moved: each machine has the
-    /// tasks that it runs.
+    /// `ip`. Before the plan of the cell is known the record cannot tell, so each
+    /// machine counts.
     pub(crate) fn has_place(&self, task: Task, ip: &str) -> bool {
         let now = self.reigns().booked(task.journal);
         now.is_none_or(|now| shape::is_on(&now, task.role, socket(ip)))
@@ -1717,7 +1717,7 @@ mod tests {
     }
 
     /// A replica of each journal of the cell itself moves: only the new machine has the
-    /// place, although the old one still runs with its store.
+    /// place then.
     #[test]
     fn the_new_machine_has_the_place_of_a_replica_of_the_cell() {
         let machine = |n: u8| {

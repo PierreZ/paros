@@ -323,7 +323,9 @@ impl Reigns {
     /// When no record books `journal`: a machine runs only a task that it read.
     #[must_use]
     pub fn booked(&self, journal: JournalId) -> Option<Description> {
-        let cell = self.cell()?;
+        let mut inner = self.lock();
+        inner.fold();
+        let cell = inner.cell.as_ref()?;
         let booking = cell.bookings().find(|one| one.journal == journal);
         Some(cell.describe(booking.expect("a booking of each journal that runs")))
     }
