@@ -1058,10 +1058,10 @@ fn the_rules_end_a_handover_that_every_frozen_member_knows() {
 /// The handover from {0, 1, 2} to {2, 3, 4} chose its set. Only 0 recorded
 /// it, 3 and 4 hold its bootstrap, no member serves it, and 1 and 2 are
 /// lost. Each `Chosen` of the next controller is lost for longer than the
-/// install wait of its rules. They then stop {0, 1, 2} again, which can
-/// never close: the owner still tells 3 and 4 the set that 0 recorded.
+/// install wait of its rules. No frozen majority is left, so the rules start
+/// no handover, and go on telling 3 and 4 the set that 0 recorded.
 #[test]
-fn an_owner_whose_stop_cannot_close_tells_the_set_that_a_frozen_member_recorded() {
+fn the_rules_tell_a_chosen_set_when_no_frozen_majority_is_left() {
     let config = journal();
     let mut world = World::recorded(&config);
     world.lose = |to, packet| to.0 != "mm-0" && is_chosen(packet);
@@ -1074,18 +1074,39 @@ fn an_owner_whose_stop_cannot_close_tells_the_set_that_a_frozen_member_recorded(
     for beat in 0..2 * POLICY.install_ticks {
         world.beat(beat);
     }
-    let controller = &world.controllers[&NodeId(101)];
-    assert!(controller.handover.is_busy(), "the stop waits");
-    assert!(
-        world.matchmakers.values().all(|core| {
-            core.phase() != MatchmakerPhase::Active || core.set().generation.0 == 0
-        }),
-        "no member serves the set"
-    );
     world.lose = |_, _| false;
     let set = handed_over(1, [2, 3, 4]);
     let chosen = world.beat_until_a_set_past(&set, MatchmakerId(3));
     assert!(!chosen.contains(MatchmakerId(2)), "a spare replaces 2");
+}
+
+/// Matchmaker 2 got no bootstrap of {1, 2, 3}, holds the one of the next set
+/// {1, 2, 4}, and missed its `Chosen`. Only 1 serves the next set, 4 is lost,
+/// and 2 comes back after the install wait of the rules. Only 3 is frozen,
+/// so a stop of {1, 2, 3} can never close: 2 needs the `Chosen` alone.
+#[test]
+fn the_rules_tell_a_chosen_set_to_a_member_that_never_served_the_set_before() {
+    let config = journal();
+    let mut world = World::recorded(&config);
+    world.lose = |to, packet| to.0 == "mm-2" && is_bootstrap(packet);
+    world.boot(100, 1);
+    world.run(100, &first_set(), [1, 2, 3]);
+    while world.deliver(false) {}
+    world.stop(100);
+    world.lose = |to, packet| to.0 == "mm-2" && is_chosen(packet);
+    world.boot(100, 500);
+    world.run(100, &handed_over(1, [1, 2, 3]), [1, 2, 4]);
+    while world.deliver(false) {}
+    world.stop(100);
+    world.down.extend([2, 4].map(MatchmakerId));
+    world.lose = |_, _| false;
+    world.boot(101, 1_000);
+    for beat in 0..2 * POLICY.install_ticks {
+        world.beat(beat);
+    }
+    world.down.retain(|id| *id != MatchmakerId(2));
+    let chosen = world.beat_until_a_set_past(&handed_over(2, [1, 2, 4]), MatchmakerId(2));
+    assert!(!chosen.contains(MatchmakerId(4)), "a spare replaces 4");
 }
 
 /// Matchmaker 2 missed the `Chosen` of {1, 2, 3}, and holds only the

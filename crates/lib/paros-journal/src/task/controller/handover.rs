@@ -6,8 +6,9 @@
 //! A controller runs a handover in two cases, and in no other:
 //!
 //! - the rules order one ([`Order::RunHandover`]): a set that a stop froze
-//!   (item M1 of `paros_controller::rules`), or a member of the set in
-//!   force that stays stuck (item M2);
+//!   (item M1 of `paros_controller::rules`), a chosen set that no majority
+//!   serves (item M1b), or a member of the set in force that stays stuck
+//!   (item M2);
 //! - an operator asks for one ([`ClientCall::HandOver`]).
 //!
 //! It runs one handover at a time. It keeps nothing on disk: each run of
@@ -369,11 +370,10 @@ impl<N: Network> Controller<'_, N> {
 
     /// Tells the chosen set to its members while a stop waits, once a member
     /// of the stopped set refused the stop because it serves that set, or
-    /// once a feedback names it: a member of the target serves it, or a member
-    /// of the stopped set recorded it. A member that is new in the target gets
-    /// no stop, so only its feedback tells: when each member of the stopped
-    /// set that moved on is lost, no refusal ever comes. And when no member
-    /// serves the set yet, only the recorded successor tells.
+    /// once the feedback of a member of the target says that it serves it. A
+    /// member that is new in the target gets no stop, so only its feedback
+    /// tells: when each member of the stopped set that moved on is lost, no
+    /// refusal ever comes.
     ///
     /// The owner that chose the set can be gone before its `Chosen` reached
     /// the other members. When too few frozen members of the stopped set are
@@ -401,23 +401,20 @@ impl<N: Network> Controller<'_, N> {
         };
         // A member that moved on made the run take the set it serves as its
         // target (`MatchmakerReconfigurer::on_reply`): one generation above
-        // `old`, with the endpoint of each member. A member serves a set, or
-        // records it as its successor, only once a decree chose it, so its
-        // feedback is proof at any age.
+        // `old`, with the endpoint of each member. A member serves a set only
+        // once a decree chose it, so its feedback is proof at any age.
         let reported = self
             .view
             .matchmakers()
             .values()
             .map(|aged| &aged.feedback)
-            .filter(|feedback| feedback.set.contains(feedback.id))
-            .filter_map(|feedback| {
-                if feedback.active {
-                    Some(&feedback.set)
-                } else {
-                    feedback.successor.as_ref()
-                }
+            .find(|feedback| {
+                feedback.active
+                    && feedback.set.contains(feedback.id)
+                    && feedback.set.generation == target.generation
+                    && feedback.set.members() == target.members()
             })
-            .find(|set| set.generation == target.generation && set.members() == target.members());
+            .map(|feedback| &feedback.set);
         let by_feedback = activated.is_empty();
         let chosen = match reported {
             _ if !by_feedback => target.clone(),
