@@ -20,7 +20,7 @@
 //! (`301b57d:specs/tla/retire-fence`, `Rebook = FALSE`).
 
 use moonpool_walk::{Cx, sometimes};
-use paros_consensus::membership::MatchmakerId;
+use paros_consensus::membership::{AcceptorConfig, MatchmakerId};
 use paros_consensus::{Ballot, NodeId};
 
 use super::{Cluster, ClusterEvent, Mutant, Steer, reach};
@@ -138,6 +138,33 @@ impl Cluster {
             return;
         }
         self.drain_node(id, cx);
+    }
+
+    /// Give the judge of the refusals the nodes that matchmaker `id` holds
+    /// retired, once it stepped a request.
+    pub(super) fn note_retired(&mut self, id: MatchmakerId) {
+        let Some(matchmaker) = self.matchmaker(id).live.as_ref() else {
+            return;
+        };
+        let feedback = matchmaker.feedback();
+        if feedback.active {
+            self.held_retired
+                .holds(feedback.set.generation, id, feedback.retired);
+        }
+    }
+
+    /// Node `id` got `config` from the operator or a controller: when it
+    /// `refused` it for a retired node, judge the refusal
+    /// ([`REFUSED_BY_A_QUORUM`](crate::oracle::retired::REFUSED_BY_A_QUORUM)).
+    pub(super) fn judge_refused(&self, id: NodeId, config: &AcceptorConfig, refused: bool) {
+        if !refused {
+            return;
+        }
+        let node = self.node(id).live.as_ref();
+        let node = node.expect("a node that answered runs");
+        let set = node.matchmaker_set();
+        let set = set.expect("only a deployment with matchmakers holds a node retired");
+        self.held_retired.refused(id, set, config.members());
     }
 
     /// A walk move of the [`Steer::Retiring`] and [`Steer::HeldCheck`]
