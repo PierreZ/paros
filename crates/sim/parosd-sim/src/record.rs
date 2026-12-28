@@ -785,6 +785,12 @@ impl Record {
         self.lock().held.contains(ip)
     }
 
+    /// Whether the machine at `ip` runs now.
+    #[must_use]
+    pub fn is_up(&self, ip: &str) -> bool {
+        self.lock().up.contains(ip)
+    }
+
     /// Whether a machine is held down now.
     #[must_use]
     pub fn holds_one(&self) -> bool {

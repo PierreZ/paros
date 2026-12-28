@@ -120,6 +120,9 @@ struct Ids {
     wire: BTreeMap<(ClientId, RequestId), (ClientId, RequestId)>,
     /// The request of the handle for each wire id.
     back: BTreeMap<(ClientId, RequestId), (ClientId, RequestId)>,
+    /// For each request on the wire, whether one proxy leader ran alone at its first
+    /// copy ([`Booked::one_proxy_leader`]).
+    alone: BTreeMap<(ClientId, RequestId), Option<u64>>,
     /// The next fresh number.
     next: u64,
 }
@@ -240,6 +243,7 @@ impl<N> Writers<N> {
         };
         ids.wire.entry(key).or_insert(wire);
         if ids.back.insert(wire, key).is_none() {
+            ids.alone.insert(wire, self.booked.one_proxy_leader());
             self.record(Event::Sent {
                 handle: (key.0.0, key.1.0),
                 wire: (wire.0.0, wire.1.0),
@@ -247,6 +251,15 @@ impl<N> Writers<N> {
         }
         (request.client, request.id) = wire;
         request
+    }
+
+    /// Did one proxy leader of three run alone from the first copy of the request `wire`
+    /// until now?
+    fn had_one_proxy_leader(&self, wire: (ClientId, RequestId)) -> bool {
+        let ids = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
+        let sent = ids.alone.get(&wire).copied().flatten();
+        let three = self.config.proxy_leaders.len() == 3;
+        three && sent.is_some() && sent == self.booked.one_proxy_leader()
     }
 
     /// The request of the handle for `client` and `id` on the wire.
@@ -293,6 +306,10 @@ impl<N: Network> Network for Writers<N> {
                 assert_sometimes!(
                     accepted && !self.registry.quiet() && self.booked.any(),
                     "journal-sim: a write lands under faults after a helper moved"
+                );
+                assert_sometimes!(
+                    accepted && self.had_one_proxy_leader((reply.client, reply.id)),
+                    "journal-sim: a write lands with one proxy leader of three"
                 );
                 self.record(Event::Replied {
                     wire: (reply.client.0, reply.id.0),

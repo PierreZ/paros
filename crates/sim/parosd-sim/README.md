@@ -308,7 +308,9 @@ that runs, runs there, and runs on no other machine. Only then the next machine 
 
 Before that, in a cell of more than five machines where machines restart, two machines
 stop at one time (`two_stop_at_one_time`). Both have a proxy leader of one created journal,
-and they stay away until a client wrote to it: a journal that takes no write is red. Then
+and they stay away until a client wrote to it: a journal that takes no write is red. The
+cell can give their tasks to other machines before that write, so this step does not claim
+that one proxy leader is enough: journal-sim proves that. Then
 both start again, and the cell must be whole again.
 
 At the levels with rot, `src/rot.rs` also damages every copy of one record of

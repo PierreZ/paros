@@ -216,7 +216,7 @@ const WANTED: [Wanted; 12] = [
             "machine lost its disk",
             "journals went on without two machines",
             "one more machine held down after the journals healed",
-            "journal went on with one proxy leader",
+            "journal took a write while two machines with its proxy leaders were away",
             "health showed a replaced machine and one that is down",
             "status showed a replaced machine and one that is down",
             "machine registered",
