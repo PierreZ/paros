@@ -851,8 +851,8 @@ fn a_handover_whose_pages_are_lost_turns_red() {
 /// red when measured, so 60 seeds miss it about once in a hundred million runs.
 const OLD_LIST_SEEDS: usize = 5 * BATCH;
 
-/// The seeds of a leader that keeps the old replicas, at most: 26 of 150 seeds were
-/// red when measured, so 120 seeds miss it about once in a billion runs.
+/// The seeds of a leader that keeps the old replicas, at most: 19 of 240 seeds were
+/// red when measured, so 120 seeds miss it about once in 20 000 runs.
 const OLD_REPLICAS_SEEDS: usize = 10 * BATCH;
 
 /// Runs the journal with `planted`, a node that knows a new place and goes on with
