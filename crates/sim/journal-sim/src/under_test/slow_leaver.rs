@@ -151,6 +151,10 @@ impl<N: Network> Network for Slowed<N> {
     fn host(&self, address: &Address) -> String {
         self.inner.host(address)
     }
+
+    fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+        self.inner.moving(address)
+    }
 }
 
 /// The slow link of a strike. It ends when the strike does.

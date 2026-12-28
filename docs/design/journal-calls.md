@@ -11,12 +11,13 @@ makes every call and asserts its answer. The limits of this version are in `know
 A write, an append, a set leader and a truncate are requests of the client table
 (Compartmentalized Paxos §3.3). The handle sends each one to a batcher, or to the node that
 leads as far as it knows, and sends the same request again, under the same client and request
-id, after `Tunables::resend` with no reply. The client table runs a request once and answers
-each copy with the outcome of the first run. With no reply within `Tunables::call_timeout`, the
+id, after `Tunables::resend` of silence. The client table runs a request once and answers
+each copy with the outcome of the first run. After `Tunables::call_timeout` of silence, the
 request ends as `CallError::Unknown`. The rest of this part tells how an operator call travels.
 
 A handle sends a call to one node and waits for the answer, up to `Tunables::call_timeout`
-(3 s by default) for the whole call. It first asks the node that applied its last call, the
+(3 s by default) of silence for the whole call. Silence is the time in which no data moves
+for the call: a large value on a slow link does not end it (D22 of `paper-departures.md`). It first asks the node that applied its last call, the
 node that a hint named, or the node after one that did not answer.
 
 - A node that does not lead answers `NotLeader`, with the node that it believes leads, if it

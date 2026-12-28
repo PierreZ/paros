@@ -1,16 +1,17 @@
 //! The protocol of the journal on moonpool-rpc: one protobuf envelope, and
 //! one one-way method for each kind of packet.
 //!
-//! The packets of [`paros_journal::wire`] are fifteen methods: a message
+//! The packets of [`paros_journal::wire`] are sixteen methods: a message
 //! between nodes (from a node or from a proxy leader), the three requests to a matchmaker (match, clean up,
 //! reconfigure), the read of a handle, one for the calls of an operator
 //! or a controller (read the members, reconfigure, retire, hand over the
 //! matchmakers, step down, publish a matchmaker set), the
 //! two kinds of answers (of a matchmaker, of a node to a handle), the two
 //! packets between a task and a journal controller (the question and the
-//! feedback), and the five packets of the request path (a request to a
+//! feedback), and the six packets of the request path (a request to a
 //! batcher, a batch to the leader, a batch given back, the results of a
-//! slot to an unbatcher, the reply to a client). Each
+//! slot to an unbatcher, the reply to a client, the word that a call is on
+//! its way). Each
 //! method is one-way: the journal answers with a packet of its own, sent
 //! when the batch that decides it is durable, never as the reply of the
 //! RPC.
@@ -76,11 +77,13 @@ pub enum Kind {
     Results,
     /// The result of one request, to its client.
     Reply,
+    /// The word to a handle that its calls are on their way.
+    Underway,
 }
 
 impl Kind {
     /// Every kind, in the order of the method ids.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Peer,
         Self::Match,
         Self::CleanUp,
@@ -96,6 +99,7 @@ impl Kind {
         Self::NotLeader,
         Self::Results,
         Self::Reply,
+        Self::Underway,
     ];
 
     /// The kind of `packet`.
@@ -136,6 +140,7 @@ impl Kind {
             Packet::NotLeader { .. } => Self::NotLeader,
             Packet::Results(_) => Self::Results,
             Packet::Reply(_) => Self::Reply,
+            Packet::Underway { .. } => Self::Underway,
         }
     }
 
@@ -264,6 +269,12 @@ method!(
     Kind::Reply,
     "journal.reply"
 );
+method!(
+    /// The word to a handle that its calls are on their way.
+    UnderwayMethod,
+    Kind::Underway,
+    "journal.underway"
+);
 
 /// The bytes of `packet` in the encoding of the core.
 ///
@@ -389,6 +400,10 @@ mod tests {
                 })],
             }),
             Packet::Reply(reply(Outcome::Refused(view))),
+            Packet::Underway {
+                requests: vec![(ClientId(3), RequestId(9))],
+                calls: vec![12, 13],
+            },
             Packet::Call {
                 reply_to: Address::from("10.0.0.1:6000/operator"),
                 id: 12,

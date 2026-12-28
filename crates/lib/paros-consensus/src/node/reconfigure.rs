@@ -71,6 +71,7 @@
 
 use super::{ColocatedNode, NodeId, NodeRole, Slot};
 use crate::contract::write::{Bound, StoredConfig};
+use crate::links::Pace;
 use crate::matchmaker::RegistrationKind;
 use crate::matchmaking::Matchmaking;
 use crate::membership::AcceptorConfig;
@@ -523,7 +524,9 @@ impl ColocatedNode {
         }
         self.move_elapsed = self.move_elapsed.saturating_add(1);
         if self.election_timeout == 0 || self.move_elapsed < self.election_timeout {
-            self.send_fence_prepare();
+            if self.pace == Pace::Silent {
+                self.send_fence_prepare();
+            }
             return;
         }
         probe!(

@@ -44,9 +44,9 @@ rule.
   slot that it owes.
 - **whole**: a node reports its store whole only after a scrub read, or the
   node wrote again, each record that the simulated disk surely reads wrong
-  (departure M12): a record under a misdirected, torn or lost write is not
-  among them. It judges inside the process of the node, at each report
-  (`src/under_test/whole.rs`).
+  (departure M12): a record where a lost or a misdirected write left another
+  value is among them, one under a torn write is not. It judges inside the
+  process of the node, at each report (`src/under_test/whole.rs`).
 - **offers**: a journal controller moves the journal only onto a node whose
   newest report says, as a spare, that its store is whole (departure M12). It
   judges inside the process of the controller, at each move that leaves
@@ -58,7 +58,10 @@ rule.
   (`src/under_test/held.rs`).
 - **silent batchers**: a handle sends no copy of a request to a batcher that
   just left one with no reply for a re-send period, while another batcher
-  left no copy of the last periods with no reply (departure D20).
+  left no copy with no reply whose wait ended in the last periods (departure
+  D20). A wait counts only silence (D22), so it can outlast a period: the
+  client measures the silence below the handle
+  (`src/under_test/silence.rs`).
 - **places**: a batcher, an unbatcher or a proxy leader that answers no
   controller for a whole window gets a new place, as a cell gives it another
   machine (`src/under_test/helpers.rs`). A task that knows the new place sends
@@ -109,10 +112,17 @@ rule.
   declared names no next or older configuration (#1746, item 6): a shard
   that stays keeps hosts from the faults that nothing needs any more.
   Registrations and bookings are not judged yet (#1853).
+  The quiet tail also waits until every shard of the journal keeps the clean
+  copies that its rule needs, which moonpool asserts for each shard at the end of
+  the run. A move to nodes that tolerate fewer failures asks more copies of the
+  replicas, and then damage that the faults were allowed to do must be repaired
+  first.
 - **answered**: once the quiet tail finds the journal settled in one
   leadership, every write and every read sent while it stays in that
-  leadership is answered within the call timeout of its handle. One that
-  ends `Unknown` then is red, also while a replica learns a later write (#1844 (batcher walks through dead nodes),
+  leadership is answered before the call timeout of its handle: 3 s in which
+  nothing of the call moves (#2331 (large writes on a slow link)). One that
+  ends `Unknown` then is red, also while a replica learns a later write
+  (#1844 (batcher walks through dead nodes),
   #2043 (a read asks spares before members)).
   One walk makes every acceptor answer the readers after the read window
   (`under_test/slow_watermarks.rs`), and its control, a handle that forgets the
@@ -561,6 +571,10 @@ node).
 
 | Kind | Name | Proves |
 |---|---|---|
+| mark | `links: the clocks of a node stand still while its data moves` | a node waits for a peer while large data moves on the link: it counts no tick, and sends nothing again (#2331 (large writes on a slow link)) |
+| mark | `paros-journal: a wait does not count the time while data moves` | a call, a batch or a read waits while its data moves, and that time is no silence |
+| mark | `paros-journal: no second copy of a page while the first moves` | a peer asks again for a page that is still on its way, and gets no second copy |
+| mark | `paros-journal: a client hears that its call is on its way` | the task that holds a call tells the client that its data moves, so that the client does not give up |
 | count | `store batch durable` | the store of a node returns for a batch |
 | count | `store read` | a node reads its store back at a boot |
 | count | `matchmaker store batch durable` | the store of a matchmaker returns for a batch |

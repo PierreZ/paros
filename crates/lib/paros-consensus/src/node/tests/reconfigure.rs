@@ -622,6 +622,37 @@ fn a_second_move_waits_for_the_fence_of_the_first() {
     assert!(nodes[0].may_bypass_phase1(), "the fence is covered");
 }
 
+/// An open fence sends its `Prepare`s again in silence, and not while data of
+/// a member still moves: the promise can be behind that data.
+#[test]
+fn a_fence_goes_again_only_in_silence() {
+    let (mut nodes, mut mms) = deployed_cluster();
+    assert!(matches!(
+        nodes[0].reconfigure(&cfg(&[0, 1, 3])),
+        ReconfigureResult::Started(_)
+    ));
+    let requests = drain_match_requests(&mut nodes[0]);
+    for reply in matchmake(&mut mms, requests) {
+        nodes[0].on_match_reply(reply);
+    }
+    drain(&mut nodes[0]);
+    let prepares = |node: &mut ColocatedNode| {
+        let sent = drain(node);
+        sent.iter().filter(|(_, m)| m.kind() == "Prepare").count()
+    };
+    nodes[0].set_election_timeout(4);
+    let link = |carried| crate::links::Moving { carried, most: 400 };
+    // The data stands, then it passes its share: also a tick that counts
+    // sends nothing again.
+    for carried in [7, 7 + 100] {
+        nodes[0].tick_over(|party| (party == Party::Node(NodeId(1))).then(|| link(carried)));
+        assert!(nodes[0].proposer().fence().is_some());
+        assert_eq!(prepares(&mut nodes[0]), 0, "the data still moves");
+    }
+    nodes[0].tick();
+    assert_ne!(prepares(&mut nodes[0]), 0, "nothing moves");
+}
+
 /// A leader whose log lost a round it allocated (neither chosen nor open)
 /// does not move: the switch would fill that slot with a `Noop`, and the
 /// slot may hold a value chosen at its ballot. It campaigns instead, and a

@@ -216,11 +216,6 @@ async fn small_set(
     Ok(())
 }
 
-/// The time of the world, in milliseconds: a workload has no other clock.
-fn now_ms(ctx: &SimContext) -> u64 {
-    u64::try_from(ctx.time().now().as_millis()).unwrap_or(u64::MAX)
-}
-
 /// The write that the journal asks for while it settles ([`OneWrite`]): a
 /// block of journal-sim. It is a foreign record for the election.
 struct OneBlock<'a> {
@@ -232,8 +227,7 @@ struct OneBlock<'a> {
 
 #[async_trait]
 impl OneWrite for OneBlock<'_> {
-    async fn try_write(&mut self, end: u64) {
-        let timeout = Duration::from_millis(end.saturating_sub(now_ms(self.ctx)));
+    async fn try_write(&mut self, _end: u64) {
         let block = Block {
             n: 1,
             prev: Digest::EMPTY,
@@ -247,7 +241,7 @@ impl OneWrite for OneBlock<'_> {
         };
         self.calls += 1;
         let call = CallId(self.calls);
-        self.journal.call(call, &write, timeout).await;
+        self.journal.call(call, &write).await;
     }
 }
 

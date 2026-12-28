@@ -13,7 +13,7 @@ use std::time::Duration;
 use moonpool_buggify::{buggify_fault_with_prob, buggify_with_prob, hint};
 use paros_consensus::contract::feedback::MatchmakerFeedback;
 use paros_consensus::contract::limits::READ_TTL_TICKS;
-use paros_consensus::contract::message::Audience;
+use paros_consensus::contract::message::{Audience, Party};
 use paros_consensus::contract::write::Bound;
 use paros_consensus::journal::{ClientId, Command, Op, Request, RequestId};
 use paros_consensus::matchmaker::ToMatchmaker;
@@ -31,9 +31,11 @@ use crate::ports::{Clock, LearnedStorage, Network, Random};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::counted::Counted;
+use crate::task::pages::Pages;
 use crate::task::reads::{Reads, Taken, page, page_in_memory};
 use crate::task::relaxed::Relaxed;
 use crate::task::rests::Rests;
+use crate::task::underway::{self, Underway, Wanted};
 use crate::task::{
     TAKE_AT_ONCE, TaskError, announce_to, ask_for_members, next_beat_after, send_results,
 };
@@ -184,6 +186,10 @@ struct Node<'a, S, N, C, M: Metrics> {
     reads: Reads,
     /// The moves whose answer waits on their registration.
     moving: Vec<Moving>,
+    /// The pages of the chosen log on their way to each peer.
+    pages: Pages,
+    /// The word to the handles while the data that this node waits for moves.
+    underway: Underway,
     /// The configurations that this node last declared to a simulation as
     /// the leader ([`Declared`]).
     declared: Option<Declared>,
@@ -368,6 +374,8 @@ where
         taken: BTreeMap::new(),
         reads: Reads::default(),
         moving: Vec::new(),
+        pages: Pages::default(),
+        underway: Underway::default(),
         declared: None,
         grid_columns: BTreeSet::new(),
         retiring: BTreeSet::new(),
@@ -591,7 +599,8 @@ where
             | Packet::Submit { .. }
             | Packet::NotLeader { .. }
             | Packet::Results(_)
-            | Packet::Reply(_) => {}
+            | Packet::Reply(_)
+            | Packet::Underway { .. } => {}
         }
         Ok(Flow::Go)
     }
@@ -995,6 +1004,7 @@ where
     /// What each beat does, and whether the node retired at it.
     async fn beat_and_scrub(&mut self) -> Result<Flow, TaskError> {
         self.beat();
+        self.tell_underway().await;
         self.announce().await;
         // The beat leaves before the node waits for its disk.
         self.drain().await?;
@@ -1279,6 +1289,29 @@ where
             && !moonpool_buggify::buggify_is_recovering()
     }
 
+    /// Tells the handles whose calls this node holds that they are on their
+    /// way, while the data that the node waits for moves
+    /// ([`ColocatedNode::stands`]): the batches that it proposed at its
+    /// ballot, the reads that wait for its log, and the moves.
+    async fn tell_underway(&mut self) {
+        let now = self.clock.now();
+        if !self.core.stands() || !self.underway.is_due(now, &self.config.tunables) {
+            return;
+        }
+        let ballot = self.core.ballot();
+        let leads = self.core.is_leader();
+        let proposed = self
+            .proposed
+            .values()
+            .filter(|proposed| leads && proposed.ballot == ballot)
+            .flat_map(|proposed| proposed.command.requests())
+            .filter_map(underway::asked);
+        let moves = self.moving.iter();
+        let moves = moves.map(|moving| (moving.reply_to.clone(), Wanted::Call(moving.id)));
+        let held: Vec<_> = proposed.chain(moves).chain(self.reads.waiting()).collect();
+        underway::tell(&self.network, held).await;
+    }
+
     /// The beat: one tick of the core, with the re-sends around it (the
     /// contract of a driver in paros-consensus), and the end of the calls
     /// that waited too long.
@@ -1286,7 +1319,15 @@ where
         self.core.resend_matchmaking();
         self.core.resend_gc();
         self.last_beat.age(&self.core);
-        self.core.tick();
+        let (network, book, config) = (&self.network, &self.book, self.config);
+        self.core.tick_over(|peer| match peer {
+            Party::Node(node) => network.moving(book.get(node)?),
+            Party::Proxy(proxy) => {
+                let index = usize::try_from(proxy.0).ok()?;
+                network.moving(&config.place(Role::ProxyLeader(index))?.address)
+            }
+            Party::Reader(_) => None,
+        });
         let now = self.core.ticks();
         let keep = self.config.tunables.pending_ticks;
         let fresh = |since: u64| now.saturating_sub(since) <= keep;
@@ -1647,7 +1688,10 @@ where
         for (audience, message) in messages {
             let packets = self.addressed(pool, &audience, &message);
             for (to, packet) in &packets {
-                let _ = self.network.send(to, packet.clone()).await;
+                let moving = self.network.moving(to);
+                if self.pages.goes(to, &message, moving) {
+                    let _ = self.network.send(to, packet.clone()).await;
+                }
             }
             match (message, audience) {
                 (Message::Heartbeat { ballot, .. }, Audience::Learners) => {
@@ -2255,6 +2299,10 @@ mod tests {
         fn host(&self, address: &Address) -> String {
             address.0.clone()
         }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
+        }
     }
 
     impl Clock for Unused {
@@ -2383,6 +2431,10 @@ mod tests {
 
         fn host(&self, address: &Address) -> String {
             address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
         }
     }
 
@@ -2573,6 +2625,10 @@ mod tests {
 
         fn host(&self, address: &Address) -> String {
             address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
         }
     }
 
@@ -2966,6 +3022,10 @@ mod tests {
         fn host(&self, address: &Address) -> String {
             address.0.clone()
         }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
+        }
     }
 
     /// The matchmakers of [`journal`] hold two configurations below each
@@ -3051,6 +3111,10 @@ mod tests {
 
         fn host(&self, address: &Address) -> String {
             address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
         }
     }
 
@@ -3261,6 +3325,10 @@ mod tests {
         fn host(&self, address: &Address) -> String {
             address.0.clone()
         }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
+        }
     }
 
     /// A node reports its store whole only once a scrub ended a pass over all
@@ -3341,6 +3409,10 @@ mod tests {
 
         fn host(&self, address: &Address) -> String {
             address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
         }
     }
 
@@ -4122,6 +4194,10 @@ mod tests {
 
         fn host(&self, address: &Address) -> String {
             address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
         }
     }
 

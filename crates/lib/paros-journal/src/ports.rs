@@ -21,6 +21,7 @@ use std::io;
 use std::time::Duration;
 
 use paros_consensus::journal::Command;
+use paros_consensus::links::Moving;
 use paros_consensus::{Ballot, Slot, WriteOp};
 
 use crate::config::Address;
@@ -265,6 +266,18 @@ pub trait Network {
     /// must forward it, or the simulation does not know the holders and
     /// protects nothing.
     fn host(&self, address: &Address) -> String;
+
+    /// The link with the process of `address`, while a message on it is under
+    /// way: a part of it passed, and the rest still comes. `None` when nothing
+    /// moves: the link is idle, or silent.
+    ///
+    /// A wait on that process counts only silence
+    /// ([`paros_consensus::links`]): on a slow link its answer comes after the
+    /// large values that go before it.
+    ///
+    /// The method has no default on purpose: a wrapper around a network
+    /// must forward it, or the tasks take a slow link for a dead one.
+    fn moving(&self, address: &Address) -> Option<Moving>;
 }
 
 /// The time of a task or a handle.

@@ -247,7 +247,9 @@ mod tests {
     };
     use paros_consensus::{Ballot, Message, NodeId, Slot, Value};
     use paros_journal::config::{Address, Place, Tunables, endpoint_of};
-    use paros_journal::wire::{ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk};
+    use paros_journal::wire::{
+        ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk, UNDERWAY_IDS,
+    };
     use prost::Message as _;
 
     use super::*;
@@ -452,6 +454,10 @@ mod tests {
             },
             Packet::Results(results(tunables)),
             Packet::Reply(results(tunables).replies.swap_remove(0)),
+            Packet::Underway {
+                requests: vec![(ClientId(u64::MAX), RequestId(u64::MAX)); UNDERWAY_IDS],
+                calls: Vec::new(),
+            },
             Packet::Answer {
                 id: u64::MAX,
                 answer: ClientAnswer::Records {

@@ -247,6 +247,10 @@ pub enum Steer {
     /// Steered toward a member of a grid that stays down or slow after the
     /// faults, while a client keeps writing (`cluster/lost_member.rs`).
     LostMember,
+    /// Data moves on some links at some ticks while the faults are on, as large
+    /// values on slow links do: the clocks of a node stand still while the
+    /// peers that it waits for send (`cluster/slow_links.rs`).
+    SlowLinks,
 }
 
 /// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
@@ -268,6 +272,7 @@ macro_rules! for_each_flavor {
             grid,
             proxies,
             lost_proxy,
+            slow_links,
             lost_member,
             lost_member_direct,
             compartments,
@@ -419,6 +424,24 @@ impl Flavor {
                 reach::PROXY_TOO_SLOW,
                 reach::PROXY_CUT,
                 reach::PROXY_FIRST,
+            ],
+            ..Self::multi_paxos()
+        }
+    }
+
+    /// Two proxy leaders over a majority of three, on links that carry large
+    /// values for many ticks while the faults are on
+    /// ([`Steer::SlowLinks`]).
+    #[must_use]
+    pub fn slow_links() -> Self {
+        Self {
+            name: "slow-links",
+            proxies: 2,
+            steer: Steer::SlowLinks,
+            reach: &[
+                reach::PROXY_COMMIT,
+                reach::CLOCKS_STOOD,
+                reach::CLOCKS_PASSED,
             ],
             ..Self::multi_paxos()
         }

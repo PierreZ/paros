@@ -36,7 +36,7 @@ use journal_sim::under_test::slow_watermarks::Watermarks;
 use journal_sim::under_test::writers::WriterBreak;
 use journal_sim::under_test::{Aim, ParosJournal};
 use journal_sim::workload::JournalWorkload;
-use moonpool_sim::{SimContext, SimulationError, SimulationResult, Workload, select};
+use moonpool_sim::{SimContext, SimulationError, SimulationResult, TimeProvider, Workload, select};
 
 /// The seeds of the calm level and of the cuts. The rarest answer is
 /// "retired": about one seed in four has one at both (122 of 464 when
@@ -928,6 +928,44 @@ fn a_replica_that_never_learns_the_log_turns_red() {
     }
 }
 
+/// The seeds of the control of a replica tier that never has its copies. The
+/// wait of the quiet tail named it in 23 of 48 seeds when measured, so 60 seeds
+/// miss it about one run in 10^17. The others have no replica tier, or the tail
+/// looked just after the journal declared its true replicas.
+const EMPTY_REPLICA_SEEDS: usize = 60;
+
+/// The planted break of a replica tier that never has its clean copies: it
+/// also names machines that hold no replica. Each rule of the judge holds, so
+/// only the wait of the quiet tail for the copies names it, before the check of
+/// moonpool at the end of the run.
+#[test]
+fn a_replica_tier_that_never_has_its_copies_turns_red() {
+    let short = "shard `journal 1 replicas` keeps";
+    let red = red_until(
+        ParosJournal::planted(Break::EmptyReplica),
+        Level::Calm,
+        (EMPTY_REPLICA_SEEDS, BATCH),
+        short,
+    );
+    let named = |red: &RedSeed| {
+        red.cause.contains(short) && red.cause.contains("liveness: the journal did not settle")
+    };
+    assert!(
+        red.iter().any(named),
+        "no seed turned red for a replica tier with a copy missing: {red:?}"
+    );
+    for red in &red {
+        // The journal can declare its true replicas just before the check of
+        // moonpool, which then passes on a seed that the tail named.
+        assert!(
+            named(red) || red.cause.contains("every shard is back within its rule"),
+            "red for another cause than the missing copies, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
 /// The seeds of the control of the aimed loss and of its green twin, and the
 /// seeds of one batch. 18 of 80 seeds named a lost block when measured, so 60
 /// seeds miss it about one run in four million. In 80 seeds of the twin, 38
@@ -1241,6 +1279,25 @@ fn a_handle_that_forgets_a_silent_batcher_turns_red() {
     }
 }
 
+/// The planted break of a handle that never gives up: it believes that data moves
+/// for ever, and its replies are lost once the faults stopped. The client counts
+/// the silence by itself, so the judge of prompt answers turns red.
+#[test]
+fn a_handle_that_waits_for_ever_turns_red() {
+    let report = Campaign::new(
+        ParosJournal::writer_break(WriterBreak::WaitsForEver),
+        Level::Calm,
+    )
+    .seeds(CERTAIN_SEEDS)
+    .run();
+    let rule = "judge answered:";
+    assert!(
+        report.red.iter().any(|red| red.cause.contains(rule)),
+        "no seed turned red on a call that never ends: {:?}",
+        report.red
+    );
+}
+
 /// The seeds of a control where the break turns almost every seed red (24 of
 /// 24 measured for two requests in flight, 22 of 24 for the stale accepts), so
 /// all of these are green in less than one run of 10,000.
@@ -1465,13 +1522,13 @@ impl EqualWrites {
             seq: Seq(0),
             blocks: Vec::new(),
         };
-        let first = client
-            .call(CallId(1), &empty, Duration::from_micros(1))
-            .await;
-        assert_eq!(first, Answer::Unknown, "no journal answers so fast");
+        // The caller gives up at once.
+        let first = client.call(CallId(1), &empty);
+        let first = ctx.time().timeout(Duration::from_micros(1), first).await;
+        assert!(first.is_err(), "no journal answers so fast");
         // The second call is a new request, and the first one stays the same.
         for call in [CallId(2), CallId(1)] {
-            while client.call(call, &empty, Duration::from_secs(5)).await == Answer::Unknown {}
+            while client.call(call, &empty).await == Answer::Unknown {}
             assert_eq!(self.requests(ctx), 2, "one request for each call");
         }
     }

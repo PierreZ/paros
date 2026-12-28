@@ -152,6 +152,11 @@ impl Config {
     /// 2. A pause of at most two times `poll`, and the call whose answer is lost.
     /// 3. A pause, and the call that renews the lease.
     ///
+    /// A call timeout is a time of silence: a call whose data moves, or that shares
+    /// its link with other large data, can take longer (D22 of
+    /// `docs/design/paper-departures.md`). The lease does not cover that: a leader
+    /// on such a link can lose its turn, and never leads beside another one.
+    ///
     /// The calls that end the session of a silent candidate, write a
     /// checkpoint and truncate are not in it: they stand between two reads. A leader
     /// can still lose its turn when each call takes all of `call`.
