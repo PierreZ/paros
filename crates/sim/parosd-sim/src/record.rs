@@ -210,6 +210,11 @@ struct Copies {
     whole: BTreeSet<String>,
     /// What the store of each machine holds, by its ip.
     holds: BTreeMap<String, Slot>,
+    /// The first slot that the store of each machine lacks, by its ip, as the store last
+    /// told: it can hold more than it reported. A store that is lost while its machine has
+    /// the place keeps its last word until the machine makes a new one, because the harness
+    /// also counts a store as lost when it holds the machine down, with the disk whole.
+    ends: BTreeMap<String, u64>,
     /// What each former replica heard, since it started, that the new one holds.
     heard: BTreeMap<String, Slot>,
     /// The last of these stores is lost, and no other one holds as much yet.
@@ -254,6 +259,7 @@ impl Copies {
     fn leave(&mut self, ip: &str) -> bool {
         self.left.insert(ip.to_owned());
         self.behind |= self.whole.remove(ip) && self.whole.is_empty();
+        self.ends.remove(ip);
         let held = self.holds.remove(ip);
         held.is_some() && self.heard.get(ip).copied() < held
     }
@@ -903,6 +909,32 @@ impl Record {
         now.is_none_or(|now| shape::is_on(&now, task.role, socket(ip)))
     }
 
+    /// The store of the replica `task` on the machine at `ip` holds each slot below `end`.
+    pub(crate) fn learns(&self, task: Task, ip: &str, end: u64) {
+        let mut inner = self.lock();
+        let copies = inner.replicas.entry(task).or_default();
+        copies.ends.insert(ip.to_owned(), end);
+    }
+
+    /// The first slot that the replica `role` of `journal` lacks, in the store of the
+    /// machine that has the place now. A place can come back to a machine that had it
+    /// before, and whose store learns nothing new then. So no machine tells this: who asks
+    /// reads it.
+    pub(crate) fn learned(&self, journal: JournalId, role: Role) -> u64 {
+        let known = |task: &Task| task.journal == journal && task.role == role;
+        let copies = self
+            .lock()
+            .replicas
+            .iter()
+            .find(|(task, _)| known(task))
+            .map(|(task, copies)| (*task, copies.ends.clone()));
+        let Some((task, ends)) = copies else {
+            return 0;
+        };
+        let mut in_force = ends.iter().filter(|(ip, _)| self.has_place(task, ip));
+        in_force.next().map_or(0, |(_, end)| *end)
+    }
+
     /// The recorder of `task`.
     #[must_use]
     pub fn recorder(&self, task: Task, ctx: &SimContext) -> Recorder {
@@ -1192,9 +1224,15 @@ impl Record {
     /// The store of `task` on the machine at `ip` is lost now. `false` when it was lost
     /// before.
     fn takes(&self, task: Task, ip: &str) -> bool {
+        let is_replica = matches!(task.role, Role::Replica(_));
+        let is_former = is_replica && !self.has_place(task, ip);
         let mut inner = self.lock();
-        if matches!(task.role, Role::Replica(_)) {
-            inner.replicas.entry(task).or_default().lose(ip)
+        if is_replica {
+            let copies = inner.replicas.entry(task).or_default();
+            if is_former {
+                copies.ends.remove(ip);
+            }
+            copies.lose(ip)
         } else {
             inner.lost.insert(task)
         }
@@ -1692,6 +1730,49 @@ mod tests {
         ..TASK
     };
 
+    /// The ids of the cell of [`five_machines`].
+    const IDS: CellIds = CellIds {
+        universe: UniverseId(0x0A11),
+        cell: CellId(0xCE),
+        tenant: TenantId(1),
+        control: JournalId(2),
+        election: JournalId(3),
+    };
+
+    /// A cell of the machines 1 to 5, at 10.0.0.1 to 10.0.0.5.
+    fn five_machines() -> Plan {
+        let machine = |n: u8| {
+            (
+                MachineId(u64::from(n)),
+                SocketAddr::from(([10, 0, 0, n], 4500)),
+            )
+        };
+        Plan::new(IDS, (1..=5).map(machine), WriteLimits::DEFAULT).expect("a plan")
+    }
+
+    /// The control record `seq` moves the replica [`REPLICA`] of `journal` from the
+    /// machine `gone` to the machine `to`.
+    fn move_replica(record: &Record, journal: JournalId, seq: u64, (gone, to): (u64, u64)) {
+        let seat = IndexSeat {
+            role: IndexRole::Replica,
+            index: 1,
+        };
+        let moves = Command::Replace {
+            tenant: IDS.tenant,
+            journal,
+            gone: MachineId(gone),
+            places: BTreeMap::from([(seat, MachineId(to))]),
+            controller: None,
+        };
+        let moves = [Value::from(encoded(&moves))];
+        assert_eq!(record.reigns().control(Seq(seq), &moves), Ok(()));
+    }
+
+    /// The machines 1 to 5 that have the place of `task`, and the others.
+    fn with_and_without(record: &Record, task: Task) -> (Vec<u64>, Vec<u64>) {
+        (1..=5).partition(|n| record.has_place(task, &format!("10.0.0.{n}")))
+    }
+
     /// The reds of `record` so far.
     fn reds_of(record: &Record) -> Vec<String> {
         record.lock().reds.clone()
@@ -1720,56 +1801,51 @@ mod tests {
     /// place then.
     #[test]
     fn the_new_machine_has_the_place_of_a_replica_of_the_cell() {
-        let machine = |n: u8| {
-            (
-                MachineId(u64::from(n)),
-                SocketAddr::from(([10, 0, 0, n], 4500)),
-            )
-        };
-        let ids = CellIds {
-            universe: UniverseId(0x0A11),
-            cell: CellId(0xCE),
-            tenant: TenantId(1),
-            control: JournalId(2),
-            election: JournalId(3),
-        };
-        let plan = Plan::new(ids, (1..=5).map(machine), WriteLimits::DEFAULT).expect("a plan");
-        for journal in [ids.control, ids.election] {
+        for journal in [IDS.control, IDS.election] {
             let record = Record::default();
-            record.reigns().formed(&plan);
+            record.reigns().formed(&five_machines());
             let task = Task { journal, ..REPLICA };
-            let has_it = || {
-                let ips = (1..=5).map(|n| format!("10.0.0.{n}"));
-                ips.map(|ip| record.has_place(task, &ip))
-                    .collect::<Vec<_>>()
-            };
-            let before = has_it();
-            let gone = before
-                .iter()
-                .position(|has| *has)
-                .expect("a machine has it");
-            let free = before
-                .iter()
-                .position(|has| !*has)
-                .expect("a machine is free");
-            let id = |at: usize| MachineId(at as u64 + 1);
-            let seat = IndexSeat {
-                role: IndexRole::Replica,
-                index: 1,
-            };
-            let moves = Command::Replace {
-                tenant: ids.tenant,
-                journal,
-                gone: id(gone),
-                places: BTreeMap::from([(seat, id(free))]),
-                controller: None,
-            };
-            let moves = [Value::from(encoded(&moves))];
-            assert_eq!(record.reigns().control(Seq(0), &moves), Ok(()));
-            let mut after = vec![false; 5];
-            after[free] = true;
-            assert_eq!(has_it(), after);
+            let (with, without) = with_and_without(&record, task);
+            assert_eq!(with.len(), 1);
+            move_replica(&record, journal, 0, (with[0], without[0]));
+            assert_eq!(with_and_without(&record, task).0, [without[0]]);
         }
+    }
+
+    /// A replica of the control journal moves to a machine that learns a part of the log,
+    /// and comes back to the first one, which learns nothing more.
+    #[test]
+    fn the_store_in_force_tells_what_a_replica_learned() {
+        let journal = IDS.control;
+        let record = Record::default();
+        record.reigns().formed(&five_machines());
+        let task = Task { journal, ..REPLICA };
+        let ip = |n: u64| format!("10.0.0.{n}");
+        let (with, without) = with_and_without(&record, task);
+        let (first, second) = (with[0], without[0]);
+        assert_eq!(record.learned(journal, task.role), 0);
+        record.learns(task, &ip(first), 111);
+        assert_eq!(record.learned(journal, task.role), 111);
+
+        move_replica(&record, journal, 0, (first, second));
+        assert_eq!(record.learned(journal, task.role), 0);
+        record.learns(task, &ip(second), 5);
+        // The former one hears nothing of it, and what it holds counts for nobody.
+        record.learns(task, &ip(first), 112);
+        assert_eq!(record.learned(journal, task.role), 5);
+
+        move_replica(&record, journal, 1, (second, first));
+        assert_eq!(record.learned(journal, task.role), 112);
+        // The harness holds the machine down, and then its disk is new.
+        assert!(record.takes(task, &ip(first)));
+        assert_eq!(record.learned(journal, task.role), 112);
+        record.learns(task, &ip(first), 0);
+        assert_eq!(record.learned(journal, task.role), 0);
+
+        // The second machine lost its store while the first one had the place.
+        assert!(record.takes(task, &ip(second)));
+        move_replica(&record, journal, 2, (first, second));
+        assert_eq!(record.learned(journal, task.role), 0);
     }
 
     #[test]
