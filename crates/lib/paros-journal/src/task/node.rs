@@ -1814,7 +1814,7 @@ where
         if self.reads.has_page() {
             probe!(
                 reachable,
-                "paros-journal: a node takes packets between two pages of readers"
+                "paros-journal: packets go between two pages of readers"
             );
             self.drained = true;
         }
@@ -2047,7 +2047,7 @@ fn mark_answer(answer: &ClientAnswer) {
         // slot. `NotServed` needs a trim-point jump that carries a lagging
         // replica past the index of a read it holds, while a `Truncate`
         // chosen after the `PreRead` sits unfolded above the jump point, or
-        // one that comes while a served read waits for the disk: races
+        // a jump that comes while a served read waits for the disk: races
         // inside one read window that no steer of the walk aims at. It has
         // no mark. The two places that refuse a call or a read past
         // the bound of a node mark `Busy` themselves. consensus-sim judges
