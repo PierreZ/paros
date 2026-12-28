@@ -2344,13 +2344,13 @@ impl ParosJournal {
                 let ran = if self.early == Some(Early::StaleAccept) {
                     let storage = SharedStorage::new(storage);
                     let network = StaleAccepts::new(network, storage.clone(), id, &config);
-                    let network = program.hears(network);
+                    let network = program.hears(network, self.planted);
                     Box::pin(run_node(
                         &config, id, storage, network, clock, random, NoMetrics,
                     ))
                     .await
                 } else {
-                    let network = program.hears(network);
+                    let network = program.hears(network, self.planted);
                     Box::pin(run_node(
                         &config, id, storage, network, clock, random, NoMetrics,
                     ))

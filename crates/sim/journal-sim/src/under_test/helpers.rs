@@ -19,7 +19,7 @@
 //!   new task runs at a port of its own of the same process
 //!   ([`super::incarnation`]), as the later nodes of a machine do;
 //! - **the news** ([`Program`]): each program (a task with its runtime, or a
-//!   client) reads the bookings at drawn times, and tells its tasks with
+//!   client) reads the bookings at drawn times, one in four of them seldom while the faults run, and tells its tasks with
 //!   `JournalConfig::move_task`. No task restarts for it. An old task stops
 //!   when its own program reads the booking.
 //!
@@ -37,14 +37,17 @@ use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use moonpool_sim::{RandomProvider, SimContext, StateHandle, TimeProvider, assert_sometimes};
+use moonpool_sim::{
+    RandomProvider, SimContext, StateHandle, TimeProvider, assert_sometimes, chaos_ended_at,
+};
 use paros_consensus::Message;
 use paros_consensus::membership::ProxyId;
-use paros_journal::config::{Address, JournalConfig, Place, Role};
+use paros_journal::config::{Address, JournalConfig, Place, Role, replica_node_id};
 use paros_journal::ports::Network;
 use paros_journal::task::Silent;
-use paros_journal::wire::Packet;
+use paros_journal::wire::{Feedback, Packet};
 
+use super::planted::Break;
 use super::{
     BATCHER, INCARNATIONS, PROXY_LEADER, REPLICA, incarnation, stateless_index, task_address,
 };
@@ -57,6 +60,15 @@ const BOOKED: &str = "journal-sim helpers";
 /// The longest time between two reads of the bookings by one program, in
 /// milliseconds: a machine reads its control journal every half second.
 const NEWS_MS: u64 = 500;
+
+/// One program in this many runs on a machine that gets few answers from its control
+/// journal while the faults run. A leader there learns from the others where the tasks of
+/// its journal are, or beats to old places for as long.
+const LATE_ONE_IN: u64 = 4;
+
+/// Such a program reads the bookings at one in this many of its tries: about once in
+/// 5 seconds.
+const LATE_READS_ONE_IN: u64 = 20;
 
 /// How often a helper looks whether it must stop, and its machine whether it
 /// must start a new one, in milliseconds.
@@ -127,9 +139,9 @@ impl Booked {
             places.push(place(task, booked + 1));
             drop(ledger);
             let generation = booked + 1;
-            if let Some(helper) = helper_ref(*role) {
-                registry.record(now, Event::HelperMoved { helper, generation });
-            } else {
+            let helper = helper_ref(*role);
+            registry.record(now, Event::HelperMoved { helper, generation });
+            if let Role::Replica(_) = role {
                 assert_sometimes!(true, "journal-sim: a replica gets a new place");
             }
         }
@@ -211,14 +223,33 @@ pub(super) fn helper_role(topology: &Topology, task: &Task) -> Option<Role> {
 }
 
 /// `role`, as the judges name it.
-fn helper_ref(role: Role) -> Option<HelperRef> {
-    let (Role::Batcher(index) | Role::Unbatcher(index) | Role::ProxyLeader(index)) = role else {
-        return None;
+fn helper_ref(role: Role) -> HelperRef {
+    let (Role::Batcher(index)
+    | Role::Unbatcher(index)
+    | Role::ProxyLeader(index)
+    | Role::Replica(index)) = role
+    else {
+        panic!("{role:?} keeps its place");
     };
-    Some(HelperRef {
+    HelperRef {
         role: role.name(),
         index,
-    })
+    }
+}
+
+/// Whether `packet` is the pull of the new replica at `role` from the former
+/// store of its place: it goes to the old place on purpose.
+fn pulls_from_former(role: Role, packet: &Packet) -> bool {
+    matches!(
+        (role, packet),
+        (
+            Role::Replica(index),
+            Packet::Peer {
+                from,
+                message: Message::CatchUpRequest { .. },
+            },
+        ) if *from == replica_node_id(index)
+    )
 }
 
 /// The task that runs helper `task` at its place of `generation`: a later one
@@ -373,10 +404,10 @@ impl Program {
             *told = generation.max(*told);
             news
         };
-        if let Some(helper) = helper_ref(role).filter(|_| news) {
+        if news {
             self.record(Event::HelperTold {
                 program: self.number,
-                helper,
+                helper: helper_ref(role),
                 generation,
             });
         }
@@ -384,10 +415,17 @@ impl Program {
 
     /// Reads the bookings at drawn times, for ever.
     pub(super) async fn run(self) -> Infallible {
+        let late = self.ctx.random().random_range(0..LATE_ONE_IN) == 0;
         loop {
             let wait = self.ctx.random().random_range(1..NEWS_MS + 1);
             if (self.ctx.time().sleep(Duration::from_millis(wait)).await).is_err() {
                 match std::future::pending::<Infallible>().await {}
+            }
+            if late
+                && chaos_ended_at().is_none()
+                && self.ctx.random().random_range(0..LATE_READS_ONE_IN) != 0
+            {
+                continue;
             }
             for (role, place) in self.booked.newest() {
                 let generation = place.generation;
@@ -405,36 +443,42 @@ impl Program {
         if is_answer(packet) {
             return;
         }
-        let at = self.booked.at(to);
-        if at.is_some_and(|(_, generation)| generation > 1) {
+        let Some((role, generation)) = self.booked.at(to) else {
+            return;
+        };
+        if generation > 1 {
             mark_work(packet);
         }
-        if let Some((helper, generation)) =
-            at.and_then(|(role, generation)| Some((helper_ref(role)?, generation)))
-        {
+        if !pulls_from_former(role, packet) {
             self.record(Event::ToHelper {
                 program: self.number,
-                helper,
+                helper: helper_ref(role),
                 generation,
             });
         }
     }
 
     /// `network` of a node of the program: the node learns where a proxy leader
-    /// is when it takes its message. No wrapper goes around this one: a wrapper
+    /// is when it takes its message, and where a replica is when that one says
+    /// so. With [`Break::KeepsOldReplicas`] the node hears nothing of the
+    /// latter. No wrapper goes around this one: a wrapper
     /// can hold a message back, as a slow link does
     /// ([`Slowed`](super::slow_leaver::Slowed)), and the node knows nothing of
     /// it meanwhile.
-    pub(super) fn hears<N>(self, network: N) -> Hears<N> {
+    pub(super) fn hears<N>(self, network: N, planted: Option<Break>) -> Hears<N> {
         Hears {
             inner: network,
             program: self,
+            deaf: planted == Some(Break::KeepsOldReplicas),
         }
     }
 
     /// A node of the program takes `packet`: the message of a proxy leader tells
-    /// it where that one runs.
+    /// it where that one runs, and so does the announcement of a replica.
     fn received(&self, packet: &Packet) {
+        if let Some((index, place)) = announced(packet) {
+            self.tells(Role::Replica(index), place.generation);
+        }
         if let Packet::FromProxy {
             from: ProxyId(index),
             at,
@@ -452,6 +496,19 @@ impl Program {
 pub struct Hears<N> {
     inner: N,
     program: Program,
+    /// The node does not hear where a replica says that it is.
+    deaf: bool,
+}
+
+/// The replica that says in `packet` where it is, and the place.
+fn announced(packet: &Packet) -> Option<(usize, &Place)> {
+    match packet {
+        Packet::Feedback {
+            feedback: Feedback::ReplicaAnnounce { index, place },
+            ..
+        } => Some((*index, place)),
+        _ => None,
+    }
 }
 
 impl<N: Network> Network for Hears<N> {
@@ -460,9 +517,13 @@ impl<N: Network> Network for Hears<N> {
     }
 
     async fn receive(&self) -> io::Result<Packet> {
-        let packet = self.inner.receive().await?;
-        self.program.received(&packet);
-        Ok(packet)
+        loop {
+            let packet = self.inner.receive().await?;
+            self.program.received(&packet);
+            if !(self.deaf && announced(&packet).is_some()) {
+                return Ok(packet);
+            }
+        }
     }
 
     fn host(&self, address: &Address) -> String {

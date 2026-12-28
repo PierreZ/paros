@@ -120,11 +120,12 @@ pub struct DamagedRecord {
     pub ballot: Ballot,
 }
 
-/// One helper of the system under test: a task of the write path that holds
-/// no data, by its role and its index among those of the role.
+/// One helper or replica of the system under test, a task that moves to another
+/// machine under its index, by its role and its index among those of the role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HelperRef {
-    /// The name of the role: "batcher", "unbatcher" or "proxy leader".
+    /// The name of the role: "batcher", "unbatcher", "proxy leader" or
+    /// "replica".
     pub role: &'static str,
     /// The index.
     pub index: usize,
@@ -557,7 +558,7 @@ pub enum Event {
         /// The client and id of the request on the wire.
         wire: (u64, u64),
     },
-    /// A batcher, an unbatcher or a proxy leader that did not answer gets a
+    /// A batcher, an unbatcher, a proxy leader or a replica that did not answer gets a
     /// place on another machine ([`crate::judge::places`]).
     HelperMoved {
         /// The helper.

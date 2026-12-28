@@ -633,7 +633,7 @@ where
         let scrub = self
             .last_beat
             .repeated_in(
-                &self.core,
+                (&self.core, &self.book),
                 (&self.network, &self.clock),
                 self.config.tunables.repeats(),
                 self.storage.scrub(soon),
@@ -990,7 +990,7 @@ where
         }
         self.last_beat
             .repeated_in(
-                &self.core,
+                (&self.core, &self.book),
                 (&self.network, &self.clock),
                 self.config.tunables.repeats(),
                 self.storage.persist(writes),
@@ -1652,32 +1652,32 @@ where
     /// among them: the node repeats it while it waits for its disk ([`repeat`]).
     async fn send(&mut self, pool: &[NodeId], messages: Vec<(Audience, Message)>) {
         for (audience, message) in messages {
-            let packets = self.addressed(pool, &audience, &message);
-            for (to, packet) in &packets {
-                let _ = self.network.send(to, packet.clone()).await;
+            let packet = Packet::Peer {
+                from: self.id,
+                message: message.clone(),
+            };
+            for to in self.addresses(pool, &audience) {
+                let _ = self.network.send(&to, packet.clone()).await;
             }
-            match (message, audience) {
+            match (message, &audience) {
                 (Message::Heartbeat { ballot, .. }, Audience::Learners) => {
-                    self.last_beat = LastBeat::new(ballot, packets, self.clock.now());
+                    let said = (self.receivers(pool, &audience), packet);
+                    self.last_beat = LastBeat::new(ballot, said, self.clock.now());
                 }
                 (Message::HeartbeatAck { ballot, .. }, _) => {
-                    self.last_beat = LastBeat::answer(ballot, packets, self.clock.now());
+                    let said = (self.receivers(pool, &audience), packet);
+                    self.last_beat = LastBeat::answer(ballot, said, self.clock.now());
                 }
                 _ => {}
             }
         }
     }
 
-    /// The packets that bring `message` of the core to `audience`: to a reader
-    /// at the address it last sent from, to a proxy leader by its id, and to
-    /// the nodes of `pool` that the audience names.
-    fn addressed(
-        &self,
-        pool: &[NodeId],
-        audience: &Audience,
-        message: &Message,
-    ) -> Vec<(Address, Packet)> {
-        let addresses: Vec<Address> = if let Some(reader) = audience.reader() {
+    /// Where a message of the core to `audience` goes: to a reader at the
+    /// address it last sent from, to a proxy leader by its id, and else to the
+    /// [`receivers`](Self::receivers).
+    fn addresses(&self, pool: &[NodeId], audience: &Audience) -> Vec<Address> {
+        if let Some(reader) = audience.reader() {
             // An answer to a reader goes to the address it last sent from.
             self.reads.address(reader).cloned().into_iter().collect()
         } else if let Some(proxy) = audience.proxy() {
@@ -1687,24 +1687,17 @@ where
             let place = self.config.place(Role::ProxyLeader(index));
             place.into_iter().map(|place| place.address).collect()
         } else {
-            // The learners are the nodes of the pool and the replicas of the
-            // tier, which no pool names.
-            let replicas = (*audience == Audience::Learners).then(|| self.book.replicas());
-            let replicas = replicas.into_iter().flatten();
-            let nodes = audience.resolve(pool, self.id).into_iter().chain(replicas);
-            nodes.filter_map(|to| self.book.get(to)).collect()
-        };
-        let packet = |to: Address| {
-            let message = message.clone();
-            (
-                to,
-                Packet::Peer {
-                    from: self.id,
-                    message,
-                },
-            )
-        };
-        addresses.into_iter().map(packet).collect()
+            let to = self.receivers(pool, audience).into_iter();
+            to.filter_map(|to| self.book.get(to)).collect()
+        }
+    }
+
+    /// The nodes of `pool` that `audience` names, and the replicas of the tier when it
+    /// is the learners: no pool names them.
+    fn receivers(&self, pool: &[NodeId], audience: &Audience) -> Vec<NodeId> {
+        let replicas = (*audience == Audience::Learners).then(|| self.book.replicas());
+        let nodes = audience.resolve(pool, self.id).into_iter();
+        nodes.chain(replicas.into_iter().flatten()).collect()
     }
 
     /// The main loop of [`run_node`]: drain the core, then a beat when one is
@@ -1809,7 +1802,7 @@ where
         let records = self
             .last_beat
             .repeated_in(
-                &self.core,
+                (&self.core, &self.book),
                 (&self.network, &self.clock),
                 self.config.tunables.repeats(),
                 self.storage.recall(&slots, budget),
@@ -1899,13 +1892,19 @@ where
             let mut answers = Vec::new();
             for read in served {
                 if let Some((reply_to, ask)) = self.reads.served(read) {
-                    let (core, tunables) = (&self.core, &self.config.tunables);
+                    let tunables = &self.config.tunables;
+                    let core = &self.core;
                     let page = page(tunables, ask, &mut self.storage, |old, max, bytes| {
                         core.read_log_with(old, ask.from, max, bytes)
                     });
                     let answer = self
                         .last_beat
-                        .repeated_in(core, (&self.network, &self.clock), tunables.repeats(), page)
+                        .repeated_in(
+                            (core, &self.book),
+                            (&self.network, &self.clock),
+                            tunables.repeats(),
+                            page,
+                        )
                         .await
                         .map_err(TaskError::Storage)?;
                     answers.push((reply_to, read.1, answer));

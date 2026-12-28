@@ -312,7 +312,9 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   a change of members. So a replica that moved and hears no leader for two controller beats tells
   each node where it is (`Feedback::ReplicaAnnounce`), as a new node does. The node keeps it in its
   own address book, where the highest generation wins; the tasks of its machine still end only when
-  the machine itself reads the move. Check: the client tests of parosd move the replicas while the
+  the machine itself reads the move. Check: in journal-sim one program in four reads the moves only
+  about once in 5 seconds while the faults run, and the judge `places` is red when a leader that heard the new place goes on with the
+  old one (control: `Break::KeepsOldReplicas`). The client tests of parosd move the replicas while the
   first machine is stale (`an_open_journal_goes_on_when_its_first_machine_is_stale`).
   Check of the two stores: parosd-sim stops the machines of one or two replicas until the cell moved
   them, and gives them back before the new ones copied the log; its judge "former store" is red with
