@@ -55,6 +55,8 @@ pub struct Relearned<'a, S> {
     pub recorder: Recorder,
     /// Whether the replica runs at its newest place: the judge reads that store.
     pub newest: &'a (dyn Fn() -> bool + Sync),
+    /// Says that the store is open.
+    pub opened: &'a (dyn Fn() + Sync),
 }
 
 impl<S> Relearned<'_, S> {
@@ -76,6 +78,7 @@ where
     async fn load(&mut self) -> io::Result<Self::Image> {
         let image = self.inner.load().await?;
         if let Some(image) = &image {
+            (self.opened)();
             self.held.opened(image);
             self.holds();
         }
