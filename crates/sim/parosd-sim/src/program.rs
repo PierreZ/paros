@@ -1047,7 +1047,8 @@ impl Runtime {
         Settle::of(&events)
     }
 
-    /// The members of each journal of `cell` in force now, and its spares.
+    /// The members of each journal of `cell` in force now, and its spares. A node or a
+    /// matchmaker whose seat another machine has is a spare only while its machine runs.
     fn in_force(&self, cell: &Cell) -> Vec<InForce> {
         let in_force = |name: String, booking: &Booking| {
             // The judge names a node by the number of its task.
@@ -1061,16 +1062,32 @@ impl Runtime {
             let leader = settle.leads().and_then(|id| nodes.get(&id.0).copied());
             let now: BTreeSet<u64> = settle.members().iter().map(|id| id.0).collect();
             let set: BTreeSet<u64> = settle.matchmakers().iter().map(|id| id.0).collect();
-            let split = |all: BTreeMap<u64, MachineId>, now: &BTreeSet<u64>| {
-                let (now, spares): (Vec<_>, Vec<_>) =
-                    all.into_iter().partition(|(id, _)| now.contains(id));
-                let on = |some: Vec<(u64, MachineId)>| -> Vec<MachineId> {
-                    some.into_iter().map(|(_, on)| on).collect()
-                };
-                (on(now), on(spares))
+            let is_gone = |role: Role, on: MachineId| {
+                let runs = cell.machines()[&on].in_service
+                    && !self.is_held(cell, on)
+                    && !self.is_on_the_departed(cell, on);
+                booking.was_left(role) && !runs
             };
-            let (matchmakers, spare_matchmakers) = split(matchmakers, &set);
-            let (nodes, spare_nodes) = split(nodes, &now);
+            let gone_nodes: BTreeSet<u64> = (booking.nodes.all())
+                .filter(|(id, on)| is_gone(Role::Node(*id), *on))
+                .map(|(id, _)| u64::from(node_task(id).0))
+                .collect();
+            let gone_matchmakers: BTreeSet<u64> = (booking.matchmakers.all())
+                .filter(|(id, on)| is_gone(Role::Matchmaker(*id), *on))
+                .map(|(id, _)| u64::from(matchmaker_task(id).0))
+                .collect();
+            let split =
+                |all: BTreeMap<u64, MachineId>, now: &BTreeSet<u64>, gone: &BTreeSet<u64>| {
+                    let (now, mut spares): (Vec<_>, Vec<_>) =
+                        all.into_iter().partition(|(id, _)| now.contains(id));
+                    spares.retain(|(id, _)| !gone.contains(id));
+                    let on = |some: Vec<(u64, MachineId)>| -> Vec<MachineId> {
+                        some.into_iter().map(|(_, on)| on).collect()
+                    };
+                    (on(now), on(spares))
+                };
+            let (matchmakers, spare_matchmakers) = split(matchmakers, &set, &gone_matchmakers);
+            let (nodes, spare_nodes) = split(nodes, &now, &gone_nodes);
             let lost = |tasks: &mut dyn Iterator<Item = (Role, MachineId)>| {
                 let lost = tasks.filter(|(role, on)| self.record.is_lost(booking, *role, *on));
                 lost.map(|(_, on)| on).collect()
@@ -3200,7 +3217,8 @@ impl Runtime {
                 && self.record.replicas_without(booking, &gone) > 0
                 && self.keeps_set_without(cell, booking, &gone)
         };
-        let registers = cell.describe(cell.election()).team();
+        let formed = Cell::formed(&self.record.plan().expect("the cell is formed"));
+        let registers = formed.describe(formed.election()).team();
         let is_left = |at: &SocketAddr| !gone.iter().any(|on| cell.machines()[on].socket == *at);
         let left: Vec<bool> = registers.iter().map(is_left).collect();
         up >= on.len() + REPLICAS
@@ -3685,10 +3703,30 @@ impl Runtime {
     fn declare(&self, config: &JournalConfig, registry: &Registry) {
         let window = config.tunables.tick
             * u32::try_from(config.tunables.election_ticks.1).unwrap_or(u32::MAX);
-        let pool = config.nodes.keys().map(|id| node_task(*id)).collect();
+        // A machine that came back still runs a node or a matchmaker whose seat another
+        // one has, and the journal can have it in force. The configuration does not
+        // name it.
+        let cell = self.cell();
+        let mut bookings = cell.bookings();
+        let booking = bookings.find(|one| one.journal == config.journal);
+        let left = booking.into_iter().flat_map(|booking| {
+            let left = booking.tasks().filter(|(role, _)| booking.was_left(*role));
+            left.filter(|(_, on)| cell.machines()[on].in_service)
+        });
+        let left: Vec<Role> = left.map(|(role, _)| role).collect();
+        let left_nodes = left.iter().filter_map(|role| match role {
+            Role::Node(id) => Some(id),
+            _ => None,
+        });
+        let left_matchmakers = left.iter().filter_map(|role| match role {
+            Role::Matchmaker(id) => Some(id),
+            _ => None,
+        });
+        let nodes = config.nodes.keys().chain(left_nodes);
+        let pool = nodes.map(|id| node_task(*id)).collect();
         let replicas = 0..config.replicas.len();
         let replicas = replicas.map(|index| record::task_id(Role::Replica(index)));
-        let matchmakers = config.matchmakers.keys();
+        let matchmakers = config.matchmakers.keys().chain(left_matchmakers);
         let matchmakers = matchmakers.map(|id| matchmaker_task(*id)).collect();
         let now = self.now_ms();
         registry.record(now, Event::Pool(pool));
