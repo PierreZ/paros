@@ -51,5 +51,6 @@ pub mod numbers;
 pub mod ports;
 mod race;
 pub mod shard;
+mod silence;
 pub mod task;
 pub mod wire;

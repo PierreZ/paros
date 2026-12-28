@@ -280,6 +280,10 @@ mod tests {
         fn host(&self, address: &Address) -> String {
             address.0.clone()
         }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
+        }
     }
 
     impl Clock for Idle {
@@ -308,6 +312,10 @@ mod tests {
 
         fn host(&self, address: &Address) -> String {
             address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
         }
     }
 
@@ -414,6 +422,10 @@ mod tests {
         fn host(&self, address: &Address) -> String {
             address.0.clone()
         }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
+        }
     }
 
     impl Network for &Queued {
@@ -427,6 +439,10 @@ mod tests {
 
         fn host(&self, address: &Address) -> String {
             (*self).host(address)
+        }
+
+        fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+            (*self).moving(address)
         }
     }
 

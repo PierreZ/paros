@@ -133,6 +133,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::contract::config::Config;
 use crate::contract::message::{Audience, Message, Party};
 use crate::journal::{Command, command_fingerprint};
+use crate::links::Moving;
 use crate::membership::{AcceptorConfig, ProxyId};
 use crate::proposer::Rounds;
 use crate::types::{Ballot, NodeId, Slot};
@@ -210,6 +211,9 @@ pub struct ProxyLeader {
     /// was not forgotten: a new leader that does not know the slot chosen
     /// yet runs it, and its round opens.
     forgot_at: Ballot,
+    /// See [`Message::ProxyHeartbeatAck::moving`], as of the last
+    /// [`ProxyLeader::hear_links`].
+    moving: BTreeMap<NodeId, Moving>,
     /// Outbound messages this batch, drained by [`ProxyReady`].
     pending_messages: Vec<(Audience, Message)>,
     counters: ProxyCounters,
@@ -236,11 +240,30 @@ impl ProxyLeader {
             highest: Ballot::zero(),
             watermark: Slot(0),
             forgot_at: Ballot::zero(),
+            moving: BTreeMap::new(),
             pending_messages: Vec::new(),
             counters: ProxyCounters::default(),
         };
         proxy.assert_invariants();
         proxy
+    }
+
+    /// Learns if the data of the open rounds still moves, for the next answer
+    /// to a beat: `moving` gives the link to an acceptor while data moves on
+    /// it, and `None` while nothing does. Call it before each step of a beat ([`crate::links`]). A
+    /// proxy leader has no clock: the clocks of the leader stand still for it.
+    pub fn hear_links(&mut self, moving: impl Fn(NodeId) -> Option<Moving>) {
+        let open = self
+            .ballots
+            .values()
+            .filter(|rounds| !rounds.pending.is_empty());
+        let acceptors: BTreeSet<NodeId> = open
+            .flat_map(|rounds| rounds.config.members().iter().copied())
+            .collect();
+        self.moving = acceptors
+            .into_iter()
+            .filter_map(|acceptor| Some((acceptor, moving(acceptor)?)))
+            .collect();
     }
 
     /// The single wire entry point: a delegated `Accept`, an `Accepted` and
@@ -307,6 +330,7 @@ impl ProxyLeader {
                             from: self.id,
                             ballot,
                             beat,
+                            moving: self.moving.clone(),
                         },
                     ));
                 }

@@ -45,7 +45,7 @@ use std::collections::BTreeMap;
 use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback, ProxyFeedback};
 use paros_consensus::contract::reply::{Reply, ResultBatch};
 use paros_consensus::contract::write::Bound;
-use paros_consensus::journal::{JournalView, Request, Seq};
+use paros_consensus::journal::{ClientId, JournalView, Request, RequestId, Seq};
 use paros_consensus::matchmaker::{FromMatchmaker, ToMatchmaker};
 use paros_consensus::membership::{
     AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, ProxyId,
@@ -185,7 +185,21 @@ pub enum Packet {
         /// not know it decodes the message all the same.
         at: Place,
     },
+    /// A task tells a handle that it still works on these: it holds them, and
+    /// the data that they wait for moves ([`paros_consensus::links`]). The
+    /// handle does not see those links, and its calls end after a time with
+    /// no progress. It promises nothing: a lost one costs the handle a copy
+    /// of its request.
+    Underway {
+        /// Requests of the handle, at most [`UNDERWAY_IDS`] with `calls`.
+        requests: Vec<(ClientId, RequestId)>,
+        /// Calls and reads of the handle, by the id of their answer.
+        calls: Vec<u64>,
+    },
 }
+
+/// The most requests and calls that one [`Packet::Underway`] names.
+pub const UNDERWAY_IDS: usize = 32;
 
 /// What a task reports to a journal controller: the feedback of its role,
 /// as paros-consensus gives it, and for a node whether its store is whole.

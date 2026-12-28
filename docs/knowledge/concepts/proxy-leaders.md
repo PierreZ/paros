@@ -89,7 +89,9 @@ leader of paros handles three as proposer and learner, and its node also votes (
   and a stalled log asks for a new round. Liveness is the leader's, never a proxy's. The next
   slots skip that proxy: a proxy answers each beat of the leader (`ProxyHeartbeatAck`), and the
   leader hands no round to one while another one answered a newer beat. It gets slots again once
-  it answers the newest beat too. The leader skips in every other round, so
+  it answers the newest beat too. The answer also says if the links of the proxy carry data, so that
+  the leader does not open a new round while a large value is on its way from the proxy to the
+  acceptors (D22). The leader skips in every other round, so
   that a slot also gets past a proxy that answers first and reaches no acceptor (`node/proxies.rs`, D14 of [`paper-departures.md`](../../design/paper-departures.md)).
 - **A proxy whose machine is gone for good.** The journal gives its index to another machine, with
   a higher generation (D21 of [`paper-departures.md`](../../design/paper-departures.md)). The new

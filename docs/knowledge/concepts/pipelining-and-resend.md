@@ -44,7 +44,9 @@ closes when a Phase-2 quorum accepts it, whoever is in that quorum.
 3. Nothing is sent again. On each `tick`, a node whose log stalls (a gap in its chosen log, or a
    leader with an open round) counts the ticks at the same first unchosen slot. The count
    starts again with each leadership of the node, so the rounds of a new leader get a full
-   timeout.
+   timeout. A tick counts only when no data moves on the links to the peers that the node waits
+   for: an `Accept` that a slow link still carries is late, not lost (`node/links.rs`, D22 of
+   [`paper-departures.md`](../../design/paper-departures.md)).
 4. After one election timeout at the same slot, a follower sends `Message::Recover` to its
    leader, and a leader opens a new round at a fresh ballot (`recover_by_new_round`).
 5. The new round's Phase 1 reports the vote of the open slot, and the leader proposes it again.
@@ -125,6 +127,7 @@ that names a slot the leader knows chosen.
 | What | Where |
 |---|---|
 | The recovery clock, `Recover`, the new round | `paros-consensus/src/node/recover.rs` |
+| The clock that stands while data moves | `paros-consensus/src/links.rs`, `paros-consensus/src/node/links.rs` |
 | The pair of a slot at a round | `paros-consensus/src/membership/acceptor_config.rs`: `column_of`, `proxy_of` |
 | The open rounds | `paros-consensus/src/proposer/rounds.rs` |
 | The message | `paros-consensus/src/contract/message.rs`: `Message::Recover` |
@@ -144,6 +147,7 @@ that names a slot the leader knows chosen.
 
 - The pair of a slot is `slot + round`, not a counter per `Phase2a` (§7). The paper is silent on
   the choice; `grid-recover/` checks it.
+- The clock of a new round counts only silence, where frankenpaxos has a fixed timer: D22.
 - A leader opens a new round on its own clock when one of its rounds stalls, not only on a
   replica's `Recover`, so a lone write with no replica behind it heals too.
 - [PMS §3] bounds the pipeline by `α`. paros has no `α`: a reconfiguration is a round change
@@ -155,6 +159,9 @@ that names a slot the leader knows chosen.
   one. The gap fill closes it.
 - **A new round on the same pair.** A pair rule that does not move with the round would send the
   slot back to the dead column or proxy at every round.
+- **A new round while the old one is on its way.** On a slow link a large value outlasts an
+  election timeout. A new round then puts one more copy of it behind the first, ends before its own
+  copy arrives, and the link carries old rounds for ever. So the clock stands while data moves.
 - **A `Recover` below the leader's chosen slot.** A new round there finds nothing to propose;
   the follower must learn the slot from a peer, so the leader ignores it.
 

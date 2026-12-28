@@ -21,7 +21,7 @@
 //! | [`views::Views`] | an answer does not agree with the view that it carries: a truncate that trimmed nothing, a refusal with no reason, a refused write that lands, a journal that forgot that it has a leader |
 //! | [`places::Places`] | a task sends work or an ask to an old place of a batcher, an unbatcher or a proxy leader, once it knows the new one |
 //! | [`silent_batchers::SilentBatchers`] | a handle sends a copy to a batcher that just left one with no reply, while another batcher answers |
-//! | [`answered::Answered`] | a write or a read sent while the journal is settled in one leadership gets no answer within the call timeout |
+//! | [`answered::Answered`] | a write or a read sent while the journal is settled in one leadership gets no answer before the call timeout, or before the run ends |
 //!
 //! Each judge has tests on hand-written histories (`tests/judges.rs`, `tests/stores.rs`): a
 //! correct history stays green, and each planted break turns its judge red

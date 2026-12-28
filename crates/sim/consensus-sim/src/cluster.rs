@@ -36,6 +36,7 @@ mod retire;
 mod seats;
 mod silent;
 mod sites;
+mod slow_links;
 mod steady;
 pub mod trace;
 mod window;
@@ -255,6 +256,11 @@ pub mod reach {
     pub const DEAF_LEADER: &str = "cluster: a leader missed a message that would depose it";
     /// A leader opened a new round on a stalled log (`node/recover.rs`).
     pub const RECOVER_ROUND: &str = "cluster: a leader opened a new round on a stalled log";
+    /// The clocks of a node stood still, because data moved on its links.
+    pub const CLOCKS_STOOD: &str = "cluster: the clocks of a node stood still while data moved";
+    /// The clocks of a node went on while data moved: its links carried their
+    /// share.
+    pub const CLOCKS_PASSED: &str = "cluster: the clocks of a node went on while data moved";
     /// A client sent a write again at a position it wrote before.
     pub const RETRY: &str = "cluster: a client retried a write";
     /// A client sent one of its requests again, with the same id.
@@ -665,6 +671,8 @@ pub struct Cluster {
     silence: silent::Silence,
     /// The move of a [`Steer::RemovedLeader`] walk.
     removed_leader: removed::RemovedLeader,
+    /// The links of a [`Steer::SlowLinks`] walk.
+    slow_links: slow_links::SlowLinks,
     /// The writes of a [`Steer::LostProxy`] walk.
     steady: steady::Steady,
     /// The slow proxy leaders of a [`Steer::LostProxy`] walk.
@@ -1395,6 +1403,7 @@ impl Cluster {
             silence: silent::Silence::default(),
             removed_leader: removed::RemovedLeader::default(),
             steady: steady::Steady::default(),
+            slow_links: slow_links::SlowLinks::new(flavor.steer == Steer::SlowLinks),
             slow_proxies: Vec::new(),
             cut_proxy: None,
             lost_member: lost_member::LostMember::default(),
@@ -2903,6 +2912,7 @@ impl Cluster {
                 self.drain_proxy(id, cx);
             }
         }
+        self.hear_slow_links(cx);
         let no_recover = self.flavor.mutant == Some(Mutant::NoRecover);
         let matchmaking = self.flavor.matchmakers > 0;
         let timeout = TIMEOUT_MIN + self.old_side_patience();
@@ -2911,6 +2921,7 @@ impl Cluster {
                 continue;
             }
             let timeout = timeout + self.patience_of_the_slow(id);
+            let moving = self.slow_links_of(id, cx);
             let Some(node) = self.node_mut(id).live.as_mut() else {
                 continue;
             };
@@ -2919,7 +2930,9 @@ impl Cluster {
                 node.set_election_timeout(0);
             }
             let recovered = node.counters().recover_rounds;
-            node.tick();
+            node.tick_over(|peer| moving.get(&peer).copied());
+            sometimes!(node.stands(), reach::CLOCKS_STOOD);
+            sometimes!(!moving.is_empty() && !node.stands(), reach::CLOCKS_PASSED);
             sometimes!(
                 node.counters().recover_rounds > recovered,
                 reach::RECOVER_ROUND

@@ -177,7 +177,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   from an older copy that the network brought late, whatever the delays of the network. A
   handle with no batcher sends its resend to every node itself, as a frankenpaxos client sends
   to every leader on a timeout (`paros-journal/src/handle.rs`). A request that ends with no
-  reply (its call timeout, or a caller that drops the call) counts as silence too: the first
+  reply (its call timeout of silence, D22, or a caller that drops the call) counts as silence too: the first
   copy of one later request of that handle goes to every node, and a batcher sees it as copy 2;
   a batcher also asks every node with a copy above 1 whose request it did not see before. Else a
   caller that gives up before a resend would leave a batcher with a leader that is gone. After
@@ -196,7 +196,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   red on a slow disk with three writers without it). Check: [`specs/tla/batcher/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/batcher/)
   (`batch` passes; the control `table_none`, with no client table, fails), the judge `once` of
   journal-sim, and its judge `answered`: a write sent while the journal is settled in one
-  leadership gets its answer within the call timeout of its handle.
+  leadership gets its answer within the call timeout of its handle. The time in which data moves for the
+  write does not count (D22).
 - **D10. Some rounds run on the leader.** SRSM §3.1 sends every `Phase2a` through a proxy
   leader. paros runs a round colocated on the leader, whatever proxy the driver named, in two
   cases (`ColocatedNode::proxy_for`):
@@ -235,7 +236,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   fill only from the beat acks. A held read (`HeldReads`, `quorum_read.rs`) and a reader's read
   (`reader.rs`) also expire, where the paper's replica waits: a memory bound like D3, with no
   control, since the driver owns the client's timeout and asks again. A held read expires after
-  `READ_TTL_TICKS` ticks. A reader's read expires after the window that its driver gives
+  `READ_TTL_TICKS` ticks that count (D22). A reader's read expires after the window that its driver gives
   (`Reader::with_window`): the journal gives the length of a call, so an acceptor on a slow disk
   can answer late.
 
@@ -255,7 +256,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
 - **D14. A leader skips a proxy leader that is behind.** SRSM §3.1 sends each `Phase2a` to "a
   randomly selected proxy leader" and says nothing of one that is down; frankenpaxos counts them
   round robin and skips none. paros: a proxy leader answers each beat of the leader
-  (`ProxyHeartbeatAck`) with the number of the beat, and a leader hands no round to one while
+  (`ProxyHeartbeatAck`) with the number of the beat and with what its links carry (D22), and a leader hands no round to one while
   another one answered a newer beat. The slots of the one it skips go round the others, and it gets
   them again once it answers the newest beat too. With none ahead of the others, the pair rule (D1)
   stands (`node/proxies.rs`). Why: with one proxy leader of `p` down or slow, one slot in `p`
@@ -366,7 +367,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   change the answer.
 - **D20. A handle passes over a silent batcher.** SRSM §4.1: clients "send commands to a random
   batcher". The paper does not say what a client does when that batcher is down. paros: a batcher is
-  silent when a copy of a request that it got has no reply after a re-send period (or after the last wait of
+  silent when a copy of a request that it got has no reply after a re-send period of silence (D22; or after the last wait of
   the call, when that is half a period or more), and for ten periods after that (`SILENT_RESENDS`, `paros-journal/src/handle.rs`). The handle draws each
   batcher at random among the ones that are not silent. A reply to the last copy of a request ends
   the silence of its batcher. When two waits on one ticket send copies, a reply wakes one of them, and
@@ -397,6 +398,28 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   control `Break::KeepsOldList`. In a cell, the control journal books the new place (`cell.md`, "The
   tasks of a silent machine"): parosd-sim stops machines one after the other, and its judge "whole
   again" is red with the control `Break::NeverReplaces`.
+- **D22. A wait counts only silence.** Both papers say nothing of the length of a wait or of a slow
+  link. frankenpaxos has fixed timers, and draws the one of `Recover` at random and long. FoundationDB
+  fails a connection only when no byte came within its timeout (`connectionMonitor`,
+  `FlowTransport.actor.cpp`), and we take that rule. paros: a tick of a node counts only when no
+  data moves on the links to the peers that it waits for (`ColocatedNode::waits_for`,
+  `paros-consensus/src/links.rs`). While data moves, the clocks of the election, of the new round
+  and of the repair stand still, the beats go on, and no value goes a second time. The network
+  tells what moves (`Network::moving` of paros-journal), and a proxy leader tells the leader of its
+  own links in its answer to a beat (D14). The rule holds also for a request of a handle, a
+  batcher, a read and a page of the chosen log that a peer pulls. The task that holds a request tells the handle with a
+  small packet that it is on its way (`Packet::Underway`). A lost message must still end a wait:
+  messages arrive in order, so once a link carried all that can wait on it in both directions, the
+  message or its answer is lost. So the clocks also go on by one tick for each share of
+  that amount. Why: two machines share one connection. On a link of 640 KB/s a value of 1 MiB takes
+  longer than an election timeout, so each round ended before its copy arrived and put one more copy
+  of every open value on the link, and no leader stayed (#2331 (large writes on a slow link)). The
+  rule changes no ballot, no quorum and no vote: it moves only the time at which a node acts. Check:
+  `paros-journal-moonpool/tests/slow/link.rs`, a journal over slow links with records of 1 MiB, where
+  no node may campaign once the journal took a record, and the control `Judges::DeafLinks`, nodes that do not
+  hear that data moves, which is red. The walk `slow-links` of `consensus-sim` puts the safety oracles
+  over clocks that stand and go on. No model checked it: the question is on #1949 (questions for
+  a model check).
 
 ## Matchmaker Paxos
 

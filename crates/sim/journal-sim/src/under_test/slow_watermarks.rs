@@ -128,4 +128,8 @@ impl<N: Network> Network for SlowWatermarks<N> {
     fn host(&self, address: &Address) -> String {
         self.inner.host(address)
     }
+
+    fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+        self.inner.moving(address)
+    }
 }
