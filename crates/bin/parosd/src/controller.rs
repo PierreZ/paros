@@ -52,7 +52,7 @@ use moonpool_rpc::{AccessClass, RpcHandle, RpcProviders};
 use paros_client::election::{Error as ElectionError, Leader, Lost, Registers, RpcRegisters};
 use paros_client::{Calls, Election, forming};
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq};
-use paros_control::cell::{Answer, Cell, CellId, Description, Reign, Step};
+use paros_control::cell::{Answer, Cell, CellId, Description, Plan, Reign, Step};
 use paros_journal_moonpool::JournalRpc;
 use paros_protocol::{
     CellControllerRequest, CellControllerServer, CreateReply, HealthReply, RegisterReply,
@@ -110,8 +110,7 @@ impl<'a, P: RpcProviders, W: Watch> Machinery<'a, P, W> {
 }
 
 /// Runs the candidate of this machine, and the controller while it has the
-/// turn, until the machine must stop. `formed` is the cell of the plan, which
-/// read nothing yet. `journals` are the newest descriptions of the control
+/// turn, until the machine must stop. `plan` is the plan of the cell. `journals` are the newest descriptions of the control
 /// journal and of the journal of the election that this machine has. `leaders`
 /// gets each change of the leader: its data are the bytes of a
 /// `CellControllerRef`.
@@ -125,7 +124,7 @@ impl<'a, P: RpcProviders, W: Watch> Machinery<'a, P, W> {
 /// cell: a programmer error.
 pub async fn run_cell_controller<P: RpcProviders, W: Watch>(
     on: &Machinery<'_, P, W>,
-    formed: Cell,
+    plan: &Plan,
     journals: [Description; 2],
     leaders: UnboundedSender<Option<Leader>>,
 ) -> MachineError {
@@ -147,11 +146,10 @@ pub async fn run_cell_controller<P: RpcProviders, W: Watch>(
     };
     let cell = on.calls.cell().expect("a controller has a cell");
     let patience = on.settings.limits.tunables().call_timeout;
-    // The same machines in each candidate, whatever description it has: the ones of the
-    // plan. A machine that takes the seat of a silent one is no register.
-    let machines = formed.describe(formed.election()).team();
+    // The state of a copy that read nothing yet.
+    let formed = Cell::formed(plan);
     let named = (cell, booked.booking().journal);
-    let registers = RpcRegisters::new(on.rpc.clone(), named, machines, patience);
+    let registers = RpcRegisters::new(on.rpc.clone(), named, plan.registers(), patience);
     let registers = on.watch.registers(registers);
     let candidate = Candidate {
         on,

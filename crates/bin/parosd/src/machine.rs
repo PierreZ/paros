@@ -399,9 +399,8 @@ async fn life<P: RpcProviders, W: Watch>(
     }
 }
 
-/// What a candidate starts from: the cell of the plan, which read nothing yet,
-/// and the newest descriptions of the two journals of the cell.
-type Formed = (Cell, [Description; 2]);
+/// What a candidate starts from: the plan, and the newest descriptions of the two journals of the cell.
+type Formed = (Plan, [Description; 2]);
 
 /// The candidate of the machine, from the moment that the machine has a plan and
 /// started the tasks that it knew then. After that it awaits nothing of the disk of
@@ -411,11 +410,11 @@ async fn candidate<P: RpcProviders, W: Watch>(
     formed: oneshot::Receiver<Formed>,
     leaders: UnboundedSender<Option<Leader>>,
 ) -> MachineError {
-    let Ok((cell, journals)) = formed.await else {
+    let Ok((plan, journals)) = formed.await else {
         // The loop of the machine ended, and says why.
         return pending().await;
     };
-    run_cell_controller(on, cell, journals, leaders).await
+    run_cell_controller(on, &plan, journals, leaders).await
 }
 
 /// How the loop of a machine meets what runs beside it.
@@ -520,17 +519,16 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             {
                 here.cell = Some(plan.cell().0);
                 on.maps.begin(plan);
-                let cell = Cell::formed(plan);
                 let follow = follow(
                     on,
-                    cell.clone(),
+                    Cell::formed(plan),
                     journals[0].clone(),
                     tell.clone(),
                     requests,
                 );
                 following = Box::pin(follow).fuse();
                 // The candidate runs as long as the machine.
-                let _ = begin.send((cell, journals));
+                let _ = begin.send((plan.clone(), journals));
             }
             if self.disk.manifest().plan().is_none() && learning.is_empty() {
                 learning.push(learn(self.new_calls(on), self.ticket));

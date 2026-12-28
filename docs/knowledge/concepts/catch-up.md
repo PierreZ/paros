@@ -133,7 +133,9 @@ leadership (the `on_heartbeat` comment).
   (`tick_recover`, `node/recover.rs`), and a leader ignores a `Recover` below its floor.
 - **Records that are only on disk.** A server keeps only its recent records in memory
   ([truncation](truncation.md) §4, the window). For a request below its window it notes the request,
-  one for each peer and 64 at most (`OldPulls`), and answers when its driver has read the records. An answer
+  one for each peer and 64 at most (`OldPulls`), and answers when its driver has read the records.
+  The driver reads as many bytes as one whole answer holds (`Limits::answer_bytes`): with the bytes of
+  one page, the learner would pay a disk read and a round trip for each small page. An answer
   that starts on disk ends before the first record that is not in memory, and the learner asks for the rest.
 - **A server with a hole.** A server whose own chosen record is faulty stops its page **at** the
   hole, never past it: a page with a silent gap would claim a range it does not cover. Another

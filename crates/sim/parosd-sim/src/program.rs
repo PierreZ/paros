@@ -279,6 +279,19 @@ fn silent(cell: &Cell, truth: &BTreeMap<u64, Health>) -> BTreeSet<MachineId> {
         .collect()
 }
 
+/// Whether each of the `registers` of the election of `cell`, in their order, runs
+/// while the machines of `gone` are down. A register is in memory and belongs to its
+/// address: the machine that is in service there has it, also after it replaced one of `gone`.
+fn registers_without(
+    cell: &Cell,
+    registers: &BTreeSet<SocketAddr>,
+    gone: &BTreeSet<MachineId>,
+) -> Vec<bool> {
+    let up = (cell.machines().iter()).filter(|(id, one)| one.in_service && !gone.contains(id));
+    let up: BTreeSet<SocketAddr> = up.map(|(_, one)| one.socket).collect();
+    registers.iter().map(|at| up.contains(at)).collect()
+}
+
 /// The machines of the replicas of `booking`.
 fn replicas(booking: &Booking) -> BTreeSet<MachineId> {
     let replicas = shape::now(booking).filter(|(role, _)| matches!(role, Role::Replica(_)));
@@ -3220,13 +3233,17 @@ impl Runtime {
                 && self.record.replicas_without(booking, &gone) > 0
                 && self.keeps_set_without(cell, booking, &gone)
         };
-        let formed = Cell::formed(&self.record.plan().expect("the cell is formed"));
-        let registers = formed.describe(formed.election()).team();
-        let is_left = |at: &SocketAddr| !gone.iter().any(|on| cell.machines()[on].socket == *at);
-        let left: Vec<bool> = registers.iter().map(is_left).collect();
         up >= on.len() + REPLICAS
             && cell.bookings().all(goes_on)
-            && self.record.reigns().keeps_registers(&left)
+            && self.keeps_registers_without(cell, &gone)
+    }
+
+    /// Whether the election keeps most of its registers in force while the machines of
+    /// `gone` are down. With fewer, the cell gets no new controller.
+    fn keeps_registers_without(&self, cell: &Cell, gone: &BTreeSet<MachineId>) -> bool {
+        let plan = self.record.plan().expect("the cell is formed");
+        let runs = registers_without(cell, &plan.registers(), gone);
+        self.record.reigns().keeps_registers(&runs)
     }
 
     /// A journal of `cell`, and two machines of its replicas that can stop at one time,
@@ -3260,7 +3277,8 @@ impl Runtime {
     }
 
     /// Stops one machine that every journal can heal without, or, short of a
-    /// spare node, go on without. It stops one on half of the calls while no
+    /// spare node, go on without, and that leaves the election most of its registers
+    /// in force. It stops one on half of the calls while no
     /// machine was replaced, and always when one was, or when some journals heal
     /// without a machine and others do not. Half of the time it is the machine
     /// that leaves some journal with the fewest proxy leaders or replicas. Else it
@@ -3283,7 +3301,9 @@ impl Runtime {
                         || self.goes_on_without(cell, booking, &gone);
                     heals && self.keeps_set_without(cell, booking, &gone)
                 };
-                **health == Health::Answers && bookings.iter().all(heals)
+                **health == Health::Answers
+                    && bookings.iter().all(heals)
+                    && self.keeps_registers_without(cell, &gone)
             })
             .map(|(id, _)| *id)
             .collect();
@@ -3882,14 +3902,15 @@ fn refused(error: &CallError) -> SimulationError {
 #[cfg(test)]
 mod tests {
     use moonpool_sim::{buggify_init, buggify_reset};
-    use paros_control::cell::{CellId, TenantId, UniverseId, WriteLimits};
+    use paros_control::cell::{CellId, Command, TenantId, UniverseId, WriteLimits};
+    use paros_replicated_state_machine::StateMachine;
 
     use super::*;
 
     #[test]
     fn a_journal_waits_for_no_machine_that_left_before_its_format() {
         buggify_init(0.0);
-        let cell = five_machines();
+        let (_, cell) = five_machines();
         let config = cell.describe(cell.control()).config();
         let journal = config.journal;
         let record = Record::default();
@@ -3917,7 +3938,7 @@ mod tests {
     }
 
     /// A cell of five machines, at 10.0.0.1 to 10.0.0.5.
-    fn five_machines() -> Cell {
+    fn five_machines() -> (Plan, Cell) {
         let ids = CellIds {
             universe: UniverseId(0x0A11),
             cell: CellId(0xCE),
@@ -3930,12 +3951,37 @@ mod tests {
             (MachineId(n), SocketAddr::from((ip, 4500)))
         });
         let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
-        Cell::formed(&plan)
+        let cell = Cell::formed(&plan);
+        (plan, cell)
+    }
+
+    #[test]
+    fn a_machine_that_replaced_another_one_has_its_register() {
+        let (plan, mut cell) = five_machines();
+        let registers = plan.registers();
+        let gone = BTreeSet::from([MachineId(1), MachineId(3)]);
+        let without = [false, true, false, true, true];
+        assert_eq!(registers_without(&cell, &registers, &gone), without);
+
+        // Another machine is now at the address of the first one, and the third is held.
+        let socket = cell.machines()[&MachineId(1)].socket;
+        let replaces = Some(MachineId(1));
+        let register = Command::Register {
+            machine: MachineId(6),
+            socket,
+            replaces,
+        };
+        cell.apply(Seq(0), register).expect("registered");
+        let without = [true, true, false, true, true];
+        assert_eq!(registers_without(&cell, &registers, &gone), without);
+        let gone = BTreeSet::from([MachineId(1), MachineId(6)]);
+        let without = [false, true, true, true, true];
+        assert_eq!(registers_without(&cell, &registers, &gone), without);
     }
 
     #[test]
     fn a_matchmaker_is_down_while_its_machine_is_kept_off() {
-        let cell = five_machines();
+        let (_, cell) = five_machines();
         let booking = cell.control();
         let none = |_| false;
         assert_eq!(kept_off(booking, none, none), Vec::new());

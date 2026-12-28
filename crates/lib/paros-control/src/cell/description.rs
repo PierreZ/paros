@@ -68,14 +68,6 @@ impl Description {
         &self.sockets
     }
 
-    /// The addresses of the nodes, the spares included. A machine that takes the seat
-    /// of a silent one adds its own.
-    #[must_use]
-    pub fn team(&self) -> BTreeSet<SocketAddr> {
-        let nodes = self.booking.nodes.all();
-        nodes.map(|(_, on)| self.sockets[&on]).collect()
-    }
-
     /// The configuration of the journal. This is the one place that builds
     /// a configuration from the state of a cell.
     ///
