@@ -342,7 +342,7 @@ number of groups, the **teams**, as the shards of FoundationDB do
 ([Copysets](https://files.usenix.org/s3fs-public/cdn/atc13-cidon.pdf), Cidon
 et al., USENIX ATC 2013).
 
-- One journal is on one team: four members and up to two spares. Its matchmakers
+- A new journal is on one team: four members and up to two spares. Its matchmakers
   are on machines of the team too.
 - The cell wants 5 teams for each machine, the default of FoundationDB
   (`DESIRED_TEAMS_PER_SERVER`). Two teams share at most one machine in
@@ -358,7 +358,8 @@ et al., USENIX ATC 2013).
 - When the cell has its teams, a new journal takes the team with the least
   load. A machine that is in fewer than two teams gets a new team first.
 - A team is the set of the addresses of the nodes: the replacement of a lost machine is in the
-  same teams.
+  same teams. A machine at another address that takes the seat of a silent one is not:
+  see "Limits".
 - A team gets no new journal while it has a silent member, a silent spare that
   another machine can replace, or too few spares. The cell builds another team,
   so it can have more teams after some machines were silent.
@@ -517,6 +518,12 @@ library in its own machine, and the journal of the election is the only server.
   same address, that takes one election at most, then one record for each journal, then
   the time that a journal needs to move. With no such machine, the 60 seconds of silence
   come before.
+- The new spares of a silent machine scatter the journals of its teams. Each journal
+  gets the machine with the fewest tasks, so the journals of one team can get different
+  ones, and move there after the next loss. Then more groups of four carry a journal, and two
+  machines that fail together lose one more often. And when the silent machine was a member and comes back,
+  its team has three spares and gets no new journal. A cell of eight machines or fewer
+  has few groups, so it hardly changes there.
 - The registers of the election stay on the machines of the plan, six at most, and three at
   least are in force. So a cell of more machines can lose any number of the others for good,
   one after the other, but only four of these. After a fifth one the cell has no
@@ -592,7 +599,7 @@ library in its own machine, and the journal of the election is the only server.
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.
 - The cell deletes and moves no journal and no tenant.
-- The format of the bytes is version 3. It is not frozen.
+- The format of the bytes is version 4. It is not frozen.
 - **A newer version stops the older machines of its cell.** A machine that meets a
   record of the control journal that it cannot read stops, and names its position
   (`Cell::READS_ALL`). So after the first such record of a newer controller, the older

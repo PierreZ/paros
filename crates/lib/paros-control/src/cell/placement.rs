@@ -412,7 +412,8 @@ pub(super) fn place<'a>(
 
 /// A new task on each of `machines`. The spares keep the order of the team:
 /// the controller of a journal takes the first spare first, so the journals
-/// of a team heal on the same machine and stay one copyset.
+/// of a team heal on the same machine and stay one copyset. The new spares after that
+/// can be on different machines ([`Command::Replace`](super::Command::Replace)).
 fn seats<'a, I: Ord>(
     machines: impl IntoIterator<Item = &'a MachineId>,
     mut id: impl FnMut() -> I,

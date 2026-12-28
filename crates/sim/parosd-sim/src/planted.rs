@@ -197,7 +197,8 @@ pub enum Break {
     /// silent machine to other ones.
     NeverReplaces,
     /// The controller of the cell gives no new node and no new matchmaker in place of the
-    /// ones of a silent machine. Its other tasks move.
+    /// ones of a silent machine. It tries this record again and again, so the tasks of later
+    /// journals can stay too.
     GivesNoSpare,
     /// A machine passes over a record of the control journal that it cannot read.
     PassesOverARecord,

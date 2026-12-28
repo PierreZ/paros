@@ -26,7 +26,8 @@
 //!
 //! A team is a set of **addresses**. When a machine loses its disk, the
 //! machine that replaces it at the same address takes its seats, so the team
-//! stays the same one. A journal that healed on a spare does not move back: its
+//! stays the same one. When another machine takes the seat of a silent one, that journal has
+//! other spares, so it is a team of its own from then on. A journal that healed on a spare does not move back: its
 //! members in force can then differ from the ones of its team.
 //!
 //! A team has as many members as the shape of its journals asks for

@@ -1,5 +1,5 @@
 //! The campaigns of the cell: five machines, level by level, some
-//! levels also with four and with six, and the machines that break a rule.
+//! levels also with four, with six and with eight, and the machines that break a rule.
 //!
 //! The seeds are new at each run. A level draws them in rounds of
 //! [`ROUND`], until its runs did what the level is for, at most [`ROUNDS`]
@@ -526,7 +526,12 @@ fn a_controller_that_replaces_no_silent_task_turns_red() {
 
 #[test]
 fn a_controller_that_gives_no_new_spare_turns_red() {
-    turns_red_with(8, Level::Calm, Break::GivesNoSpare, &["that run, and"]);
+    turns_red_with(
+        8,
+        Level::Calm,
+        Break::GivesNoSpare,
+        &["on machines that run, and"],
+    );
 }
 
 /// The program of a newer version writes a record at the end of each run.

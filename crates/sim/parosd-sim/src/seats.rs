@@ -94,7 +94,8 @@ pub fn short(cell: &Cell, runs: impl Fn(MachineId) -> bool) -> Vec<String> {
         kinds.map(|(name, members, on)| {
             let on = on.into_iter().filter(|on| runs(*on)).count();
             let wanted = up.min(members + Shape::SPARES);
-            (on < wanted).then(|| format!("{id:x} has {on} {name} that run, and {wanted} can"))
+            (on < wanted)
+                .then(|| format!("{id:x} has {on} {name} on machines that run, and {wanted} can"))
         })
     });
     journals.flatten().collect()

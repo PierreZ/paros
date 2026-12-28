@@ -331,11 +331,12 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   - A machine that answers, and that no longer reads the control journal, can get the place of a
     helper or of a replica. It never starts it, and the cell controller finds the machine well, so
     nothing moves the task again. The other two do its work.
-  - Only six rules have a simulation judge tied to their row. In journal-sim: the new place of a
+  - Only seven rules have a simulation judge tied to their row. In journal-sim: the new place of a
     helper or of a replica (the judge `places`, with the controls `Break::KeepsOldList`, D21, and
     `Break::KeepsOldReplicas`, D15). In parosd-sim: the
     booking of a new helper and of a new journal controller (the judge "whole again", with the
-    control `Break::NeverReplaces`), and the store of a former replica (the judge "former store",
+    control `Break::NeverReplaces`), the new spare of a silent machine (the judges "whole again"
+    and "seats", with the control `Break::GivesNoSpare`), and the store of a former replica (the judge "former store",
     with the control `Break::DeletesFormerStores`, D15). In consensus-sim: the skip of a
     proxy leader (the walk `lost-proxy`, D14), the skip of a column by a leader (the walk
     `lost-member`, with the controls `AnswersForTheLost`, `PairColumn`,
