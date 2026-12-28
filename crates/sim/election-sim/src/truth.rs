@@ -32,7 +32,6 @@ pub struct Session {
 }
 
 /// Who has the turn at each position, and what the records did.
-#[derive(Default)]
 pub struct Truth {
     /// The turn after the records below each position: `turns[p]` holds
     /// those below `p`.
@@ -45,6 +44,18 @@ pub struct Truth {
     pub counts: BTreeMap<&'static str, u64>,
 }
 
+/// The truth of no record.
+impl Default for Truth {
+    fn default() -> Self {
+        Self {
+            turns: vec![None],
+            sessions: Vec::new(),
+            set: None,
+            counts: BTreeMap::new(),
+        }
+    }
+}
+
 impl Truth {
     /// The truth of `records`.
     ///
@@ -53,10 +64,24 @@ impl Truth {
     /// A position has no record: the journal let go a record that nobody
     /// read.
     pub fn of(records: &BTreeMap<u64, Act>) -> Result<Self, String> {
-        let mut truth = Self {
-            turns: vec![None],
-            ..Self::default()
-        };
+        let truth = Self::below_a_gap(records);
+        let end = truth.end();
+        if records.range(end..).next().is_some() {
+            return Err(format!("nobody read the record at position {end}"));
+        }
+        Ok(truth)
+    }
+
+    /// The position after the last record of this truth.
+    #[must_use]
+    pub fn end(&self) -> u64 {
+        self.turns.len() as u64 - 1
+    }
+
+    /// The truth of `records` below the first position that has no record.
+    #[must_use]
+    pub fn below_a_gap(records: &BTreeMap<u64, Act>) -> Self {
+        let mut truth = Self::default();
         // In the order of the joins: a vector, where the fold under test
         // has a map.
         let mut open: Vec<Open> = Vec::new();
@@ -66,7 +91,7 @@ impl Truth {
         let mut taken = None;
         for (expected, (&at, act)) in (0..).zip(records) {
             if at != expected {
-                return Err(format!("nobody read the record at position {expected}"));
+                break;
             }
             let before = truth.turns.last().copied().flatten();
             match *act {
@@ -125,7 +150,7 @@ impl Truth {
             });
             truth.turns.push(turn);
         }
-        Ok(truth)
+        truth
     }
 }
 
