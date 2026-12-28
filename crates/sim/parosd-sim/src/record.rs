@@ -211,9 +211,9 @@ struct Copies {
     /// What the store of each machine holds, by its ip.
     holds: BTreeMap<String, Slot>,
     /// The first slot that the store of each machine lacks, by its ip, as the store last
-    /// told: it can hold more than it reported. A lost store keeps its last word until its
-    /// machine makes a new one, because the harness also counts a store as lost when it
-    /// holds the machine down, with the disk whole.
+    /// told: it can hold more than it reported. A store that is lost while its machine has
+    /// the place keeps its last word until the machine makes a new one, because the harness
+    /// also counts a store as lost when it holds the machine down, with the disk whole.
     ends: BTreeMap<String, u64>,
     /// What each former replica heard, since it started, that the new one holds.
     heard: BTreeMap<String, Slot>,
@@ -1224,9 +1224,15 @@ impl Record {
     /// The store of `task` on the machine at `ip` is lost now. `false` when it was lost
     /// before.
     fn takes(&self, task: Task, ip: &str) -> bool {
+        let is_replica = matches!(task.role, Role::Replica(_));
+        let is_former = is_replica && !self.has_place(task, ip);
         let mut inner = self.lock();
-        if matches!(task.role, Role::Replica(_)) {
-            inner.replicas.entry(task).or_default().lose(ip)
+        if is_replica {
+            let copies = inner.replicas.entry(task).or_default();
+            if is_former {
+                copies.ends.remove(ip);
+            }
+            copies.lose(ip)
         } else {
             inner.lost.insert(task)
         }
@@ -1834,6 +1840,11 @@ mod tests {
         assert!(record.takes(task, &ip(first)));
         assert_eq!(record.learned(journal, task.role), 112);
         record.learns(task, &ip(first), 0);
+        assert_eq!(record.learned(journal, task.role), 0);
+
+        // The second machine lost its store while the first one had the place.
+        assert!(record.takes(task, &ip(second)));
+        move_replica(&record, journal, 2, (first, second));
         assert_eq!(record.learned(journal, task.role), 0);
     }
 
