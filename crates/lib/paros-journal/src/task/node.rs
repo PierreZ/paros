@@ -462,7 +462,9 @@ where
     /// A peer message and a batch only step the core, and what the core
     /// sends leaves after the persist. (A node that does not lead gives a
     /// batch back at once, with its hint of the leader, which it keeps only
-    /// in memory: it never waits for a persist.) Any other packet answers
+    /// in memory: it never waits for a persist.) The word of a replica that
+    /// moved gets no answer, and what the persist sends must go to the new
+    /// place, so the node reads it first. Any other packet answers
     /// at once from the state of the node (a read, a call, a feedback), so
     /// the node first persists what it took before it (its learned slots can
     /// wait, [`Relaxed`]: what they hold is chosen, and stays so).
@@ -475,7 +477,13 @@ where
             let packet = packet.map_err(TaskError::Network)?;
             if matches!(
                 packet,
-                Packet::Peer { .. } | Packet::FromProxy { .. } | Packet::Propose { .. }
+                Packet::Peer { .. }
+                    | Packet::FromProxy { .. }
+                    | Packet::Propose { .. }
+                    | Packet::Feedback {
+                        feedback: Feedback::ReplicaAnnounce { .. },
+                        ..
+                    }
             ) {
                 probe!(
                     reachable,
@@ -2838,6 +2846,24 @@ mod tests {
             .map(|(_, _, done)| *done)
             .collect();
         assert_eq!(promises, [1, 1, 1]);
+    }
+
+    /// The word of a replica that moved is read before the persist: what leaves
+    /// after it goes to the new place.
+    #[test]
+    fn a_node_reads_where_a_replica_moved_before_its_persist() {
+        let moved = Packet::Feedback {
+            ask: 0,
+            feedback: Feedback::ReplicaAnnounce {
+                index: 0,
+                place: Place {
+                    generation: 2,
+                    address: Address::from("new"),
+                },
+            },
+        };
+        let packets = vec![prepare(1), moved, prepare(2)];
+        assert_eq!(run_on(&journal(1), packets).0, 1);
     }
 
     /// A node storage that ends its first pass at the third scrub, then one at
