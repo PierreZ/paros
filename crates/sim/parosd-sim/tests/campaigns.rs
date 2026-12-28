@@ -955,10 +955,15 @@ fn parted(level: Level, planted: Option<Break>) -> Vec<String> {
 
 #[test]
 fn a_machine_does_the_same_with_its_numbers_and_without() {
-    for level in [Level::Calm, Level::Top] {
-        let parted = parted(level, None);
-        assert!(parted.is_empty(), "{parted:?}");
-    }
+    let parted = parted(Level::Calm, None);
+    assert!(parted.is_empty(), "{parted:?}");
+}
+
+/// Apart from the test above, so that the two can run at one time.
+#[test]
+fn a_machine_does_the_same_with_its_numbers_and_without_under_every_fault() {
+    let parted = parted(Level::Top, None);
+    assert!(parted.is_empty(), "{parted:?}");
 }
 
 #[test]

@@ -321,7 +321,7 @@ jobs:
       - name: Follow the walks with the Quint models
         run: nix develop --command cargo nextest run --profile ci -E "$MODELS"
 
-  # The campaigns (`CAMPAIGNS`): one build, ten shards and a job for the waves, in
+  # The campaigns (`CAMPAIGNS`): one build, twelve shards and a job for the waves, in
   # `campaigns.yml`. Their inputs are those of `test` (every crate the journal
   # builds on, the consensus core included), so they run when `test` runs.
   #
