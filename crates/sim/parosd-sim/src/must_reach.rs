@@ -20,7 +20,7 @@ use crate::neighbour;
 use crate::newer;
 use crate::numbers::{OF_A_CELL, OF_A_LIFE, OF_A_WAIT, OF_THE_JOURNALS};
 use crate::program::DONE_UNDER_FAULTS;
-use crate::record::MOVED;
+use crate::record::{FORMER_STORE, MOVED, NEW_STOPS, ONE_REPLICA, TWO_REPLICAS};
 use crate::status::OF_A_STUCK_JOURNAL;
 use crate::whole::Part;
 
@@ -122,7 +122,7 @@ const WANTED: [Wanted; 12] = [
     Wanted {
         level: Level::Calm,
         machines: MACHINES,
-        counts: &[OF_THE_SPACE],
+        counts: &[OF_THE_SPACE, FORMER_STORE, ONE_REPLICA, NEW_STOPS],
     },
     Wanted {
         level: Level::Calm,
@@ -212,6 +212,7 @@ const WANTED: [Wanted; 12] = [
         level: Level::Wipe,
         machines: 6,
         counts: &[
+            TWO_REPLICAS,
             "machine lost its disk",
             "journals went on without two machines",
             "one more machine held down after the journals healed",

@@ -37,7 +37,9 @@ impl ReplicaReady<'_> {
         writes
     }
 
-    /// Outbound messages: catch-up requests, each to one pooled node, the
+    /// Outbound messages: catch-up requests, each to one pooled node or to the
+    /// former store of its place, which its own id names
+    /// ([`ReplicaNode::hear_former`](super::ReplicaNode::hear_former)), the
     /// answers to a peer's catch-up request, the report to the leader whose
     /// beat it heard, and read refusals, each to one reader.
     ///
@@ -50,7 +52,7 @@ impl ReplicaReady<'_> {
         let me = self.node.config.id;
         let messages = &self.node.pending_messages;
         // A replica speaks only in its own name and never fans out; a
-        // catch-up request asks one pooled node.
+        // catch-up request asks one peer.
         for (audience, message) in messages {
             assert!(
                 match message {
@@ -74,8 +76,8 @@ impl ReplicaReady<'_> {
             );
             if matches!(message, Message::CatchUpRequest { .. }) {
                 assert!(
-                    matches!(audience, Audience::Node(to) if *to != me && self.node.in_pool(*to)),
-                    "a replica's catch-up request asks one pooled node"
+                    matches!(audience, Audience::Node(to) if self.node.gives_history(*to)),
+                    "a replica's catch-up request asks one peer that gives history"
                 );
             }
         }

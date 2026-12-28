@@ -132,7 +132,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   of a new ballot, and GC with it (`gc_covered`), until that replica answers again; a tier
   of 2f + 1 avoids it. Check of this part: the walks `seated_again` and `seated_again_moved` of
   consensus-sim. The oracle `FLOOR_SEATED` turns red when the leader keeps the highest report, and
-  when it counts a report to an earlier ballot. No model checked it.
+  when it counts a report to an earlier ballot. `Log.qnt` has the loss as a step (`Lose`) and
+  follows both walks.
   On a matchmaker deployment the floor point never passes the leader's own chosen prefix
   (`ColocatedNode::floor_point`), and a leader that jumps past its prefix and past its acceptor
   floor stops leading (`end_past_floor`), because a trim point names no ballot. A member then
@@ -275,11 +276,11 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   with the controls `DeafToProxies` (the leader hears no answer), `PromptBeats` (an answer hides
   that the proxy leader is slow), `DeafToReturned` (a proxy leader that comes back gets no
   slot) and `FirstTakesAll` (the leader skips in every round). No model checked it yet (#1949 (questions for a model check)).
-- **D15. The replica tier of a journal is a fixed list, a lost replica starts again empty under
-  its index, and the nodes still learn.** SRSM §3.3 has a fixed set of replicas and no disk
-  fault; frankenpaxos never replaces a replica. paros-journal: `JournalConfig::replicas` is fixed
-  for the life of a journal, and every configuration names that many replicas (L35 of
-  `known-limits.md`). A replica whose store is lost is formatted again under the same index
+- **D15. The replica tier of a journal keeps its size, a lost replica starts again empty under
+  its index, here or on another machine, and the nodes still learn.** SRSM §3.3 has a fixed set of
+  replicas and no disk fault; frankenpaxos never replaces a replica. MMP §5 lets one add or remove a
+  replica at any time, and a new one copies its state from another. paros-journal: every
+  configuration names as many replicas for the life of a journal (L35 of `known-limits.md`). A replica whose store is lost is formatted again under the same index
   (`JournalConfig::replica_config`) and catches up from the nodes of its pool; it holds no
   promise and no vote. The leader may count the lost store until the replica answers a later
   beat (D7). The shard of the tier (`shard::replicas`) keeps all its replicas but `f`. A lost
@@ -300,6 +301,29 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   mark `journal-sim: a replica with a lost store learned again` shows a lost replica that learns
   from the nodes, and the mark `paros-journal: a lost replica holds again what it reported` one
   that is a whole copy again. The example `replicas` of paros-journal runs a tier with no fault.
+  **A replica moves under its index**, with a generation, as a helper does (D21). Two stores of one
+  index exist then, and two rules keep the slots behind the floor point. The task of the old place
+  answers nothing more from the moment when it knows of the new one, so the leader counts one of them
+  in each ballot. And its machine deletes the old store only when the new one durably holds as much:
+  until then the old one gives the new one the slots that no other learner has
+  (`Packet::FormerHolds`, `Packet::ReplicaHolds`, `ReplicaNode::hear_former`). Why: `f + 1` learners
+  reported a slot before the acceptors dropped their votes on it, and an old store can be the
+  last that holds it. The machine of the leader can learn of a move late, or not at all while its
+  reads get no answer. The leader then beats to the old place, hears too few replicas, and never ends
+  a change of members. So a replica that moved and hears no leader for two controller beats tells
+  each node where it is (`Feedback::ReplicaAnnounce`), as a new node does. Only silence counts in
+  that wait (D22): it is longer while data moves to the replica. The node keeps the place in its
+  own address book, where the highest generation wins; the tasks of its machine still end only when
+  the machine itself reads the move. Check: in journal-sim one program in four reads the moves only
+  about once in 5 seconds while the faults run, and the judge `places` is red when a leader that heard the new place goes on with the
+  old one (control: `Break::KeepsOldReplicas`). The client tests of parosd move the replicas while the
+  first machine is stale (`an_open_journal_goes_on_when_its_first_machine_is_stale`).
+  Check of the two stores: parosd-sim stops the machines of one or two replicas until the cell moved
+  them, and gives them back before the new ones copied the log; its judge "former store" is red with
+  the control `Break::DeletesFormerStores`. Half of the seeds of journal-sim move a silent replica
+  while the faults run. In half of the losses of `seated_again` and `seated_again_moved`
+  (consensus-sim) the old store stays and gives its slots back. No model has the two stores
+  (#1949).
 - **D19. A leader skips a late grid column.** SRSM §3.2 makes every column a write
   quorum and needs one whole column to be left; it does not say how the work reaches that column.
   frankenpaxos draws the column at random for each `Phase2a` and avoids none. paros: a member
@@ -386,12 +410,12 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   machines that had it, and the highest one wins (`config/places.rs`). The journal controller
   names a helper that answered no ask for `Tunables::helper_silence`. The program that runs the
   journal starts the next one elsewhere and tells its tasks and its handles, which change the
-  address while they run (`JournalConfig::move_helper`). A message of a proxy leader also carries
+  address while they run (`JournalConfig::move_task`). A message of a proxy leader also carries
   its place (`Packet::FromProxy`), so that an acceptor answers the sender, as in the paper, also when
   its own list is old. Why: with no replacement, the lost machines add up until no batcher is
   left. The number of helpers, the pair rule (D1) and the ballots do not change. The choice
   changes no safety rule: a helper holds no state that survives a crash, so a new one is a restart at another
-  address. Two that run under one index are safe: each decides a round only on a Phase-2 quorum
+  address. A replica holds a store, and D15 gives its rules. Two that run under one index are safe: each decides a round only on a Phase-2 quorum
   of votes that it got itself, and the client table runs each request once (D9). A task with an old list
   loses time, since its packets go to a machine that is gone. Check: journal-sim loses these
   tasks for good and moves them while the clients write; its judge `places` is red with the

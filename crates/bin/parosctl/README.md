@@ -60,7 +60,7 @@ Cell:
   Fault tolerance        - 0 nodes
 
 Data:
-  Journal health         - SHORT: a role that has no spare is down
+  Journal health         - SHORT: a role is short of a task, until another node runs it
   Tenants                - 1, and paros
   Journals               - 1, and 2 of paros
   Records                - 3

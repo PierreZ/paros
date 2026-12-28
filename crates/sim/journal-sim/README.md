@@ -44,9 +44,9 @@ rule.
   slot that it owes.
 - **whole**: a node reports its store whole only after a scrub read, or the
   node wrote again, each record that the simulated disk surely reads wrong
-  (departure M12): a record under a misdirected, torn or lost write is not
-  among them. It judges inside the process of the node, at each report
-  (`src/under_test/whole.rs`).
+  (departure M12): a record where a lost or a misdirected write left another
+  value is among them, one under a torn write is not. It judges inside the
+  process of the node, at each report (`src/under_test/whole.rs`).
 - **offers**: a journal controller moves the journal only onto a node whose
   newest report says, as a spare, that its store is whole (departure M12). It
   judges inside the process of the controller, at each move that leaves
@@ -62,7 +62,7 @@ rule.
   D20). A wait counts only silence (D22), so it can outlast a period: the
   client measures the silence below the handle
   (`src/under_test/silence.rs`).
-- **places**: a batcher, an unbatcher or a proxy leader that answers no
+- **places**: a batcher, an unbatcher, a proxy leader or a replica that answers no
   controller for a whole window gets a new place, as a cell gives it another
   machine (`src/under_test/helpers.rs`). A task that knows the new place sends
   no work and no ask to an old one (an answer goes to the task that asked), and each move goes up by one generation (#2286
@@ -112,6 +112,11 @@ rule.
   declared names no next or older configuration (#1746, item 6): a shard
   that stays keeps hosts from the faults that nothing needs any more.
   Registrations and bookings are not judged yet (#1853).
+  The quiet tail also waits until every shard of the journal keeps the clean
+  copies that its rule needs, which moonpool asserts for each shard at the end of
+  the run. A move to nodes that tolerate fewer failures asks more copies of the
+  replicas, and then damage that the faults were allowed to do must be repaired
+  first.
 - **answered**: once the quiet tail finds the journal settled in one
   leadership, every write and every read sent while it stays in that
   leadership is answered before the call timeout of its handle: 3 s in which
@@ -320,6 +325,12 @@ node).
 | mark | `paros-journal: an unbatcher scatters the results of a slot` | an unbatcher sends each result of a slot to its client (§4.2) |
 | mark | `paros-journal: a client sends a request again` | a client with no reply sends the same request again, to another batcher or node |
 | mark | `paros-journal: a client passes over a silent batcher` | a client sends no copy to a batcher that left one with no reply, while another one is not silent |
+| mark | `journal-sim: a replica gets a new place` | a replica that is silent gets a place with an empty store (#2286 (replace dead roles)) |
+| mark | `paros-journal: a replica that moved holds the whole copy` | the store at the new place takes the place of the old one in the tier (`shard::replicas`) |
+| mark | `paros-journal: a former replica ends, the new one holds it all` | the store of an old place goes only when the new one holds as much |
+| mark | `paros-journal: a replica that moved tells the nodes where it is` | a replica at a new place that hears no leader for two controller beats says where it is |
+| mark | `paros-journal: a node learns from a replica that it moved` | a node hears the new place of a replica from the replica, before its program reads it |
+| mark | `catch-up: a replica pulls from the former store of its place` | a new replica pulls the slots that it misses from the store of its old place |
 | mark | `paros-journal: controller: finds a helper or a replica silent` | a controller names a batcher, an unbatcher, a proxy leader or a replica that answered none of its asks for a whole window (#2286 (replace dead roles)) |
 | mark | `paros-journal: a proxy leader tells a node its new place` | an acceptor whose list is old answers a proxy leader at the place that its message names |
 | count | `batcher moved` | a batcher that is silent gets a place on another machine |

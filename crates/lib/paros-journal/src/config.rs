@@ -34,10 +34,13 @@
 //! configuration, and each task learns where a new node is from the
 //! configurations it sees ([`AddressBook`]).
 //!
-//! **A helper moves** (#2286 (replace dead roles)). A batcher, an unbatcher
-//! or a proxy leader keeps nothing, so another machine takes its place under
-//! the same index. The program tells its running tasks and handles with
-//! [`JournalConfig::move_helper`], and no task restarts ([`Places`]).
+//! **A task with an index moves** (#2286 (replace dead roles)). A batcher, an
+//! unbatcher, a proxy leader or a replica has no vote, so another machine takes
+//! its place under the same index. The program tells its running tasks and
+//! handles with [`JournalConfig::move_task`], and no task restarts ([`Places`]).
+//! A replica has a store: the replica at the new place starts empty and
+//! catches up, and the one at the old place gives back what only it holds
+//! before it ends ([`crate::task::run_replica`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -593,9 +596,9 @@ pub struct JournalConfig {
     pub limits: Limits,
     /// The tunables of the loops.
     pub tunables: Tunables,
-    /// The later places of the batchers, the unbatchers and the proxy
-    /// leaders ([`JournalConfig::move_helper`]); the lists above are where
-    /// they start. The clones of a configuration share it.
+    /// The later places of the batchers, the unbatchers, the proxy leaders
+    /// and the replicas ([`JournalConfig::move_task`]); the lists above are
+    /// where they start. The clones of a configuration share it.
     pub places: Places,
 }
 
@@ -791,7 +794,7 @@ impl JournalConfig {
     /// carries it, and the controller orders a move with the count of the
     /// configuration in force, so a restart with another number is refused
     /// by the controller's check on each order. A proxy leader keeps its
-    /// index when it moves ([`JournalConfig::move_helper`]).
+    /// index when it moves ([`JournalConfig::move_task`]).
     ///
     /// # Panics
     ///
@@ -810,8 +813,9 @@ impl JournalConfig {
     /// The same journal, with the replica tier `replicas`
     /// ([`JournalConfig::replicas`]): none, or two or more, and more than
     /// the failures that the first configuration tolerates (each slot below
-    /// the floor point is held by `f + 1` replicas). The list is fixed for
-    /// the life of the journal, as the list of proxy leaders is. Call it
+    /// the floor point is held by `f + 1` replicas). The number of replicas is
+    /// fixed for the life of the journal, as the one of the proxy leaders is,
+    /// and each can move ([`JournalConfig::move_task`]). Call it
     /// after [`JournalConfig::with_members`] and
     /// [`JournalConfig::with_quorum`].
     ///
@@ -925,18 +929,19 @@ impl JournalConfig {
     /// Tells every task and every handle that got a clone of this
     /// configuration that `role` runs at `place`. Returns whether that is
     /// news: a place of a generation that is not above the known one changes
-    /// nothing, and so does a role that is not a batcher, an unbatcher or a
-    /// proxy leader of the journal. A node or a matchmaker moves with a
-    /// change of members, and a replica holds data that a move must not
-    /// lose.
+    /// nothing, and so does a role that has no index in the journal. A node
+    /// or a matchmaker moves with a change of members.
+    ///
+    /// A replica that learns that another machine has its place goes on until
+    /// the one there holds as much ([`crate::task::run_replica`]).
     ///
     /// The tasks do not restart: each reads the place again when it next
     /// sends to the role.
     #[must_use]
-    pub fn move_helper(&self, role: Role, place: Place) -> bool {
+    pub fn move_task(&self, role: Role, place: Place) -> bool {
         let moves = matches!(
             role,
-            Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_)
+            Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) | Role::Replica(_)
         );
         let known = self.place(role).filter(|_| moves);
         if known.is_none_or(|known| place.generation <= known.generation) {
@@ -948,7 +953,7 @@ impl JournalConfig {
 
     /// Where `role` runs, as far as this configuration knows, if the journal
     /// has it: the place of the highest generation
-    /// ([`JournalConfig::move_helper`]), or its first address.
+    /// ([`JournalConfig::move_task`]), or its first address.
     #[must_use]
     pub fn place(&self, role: Role) -> Option<Place> {
         let first = self.address(role)?;

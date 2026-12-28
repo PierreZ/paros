@@ -201,6 +201,9 @@ pub enum Break {
     /// A machine never stops a task that keeps nothing on disk, also when another
     /// machine has its place.
     KeepsMovedTasks,
+    /// A machine with a store of a replica that moved deletes it at once, also when the new
+    /// one does not hold as much.
+    DeletesFormerStores,
     /// No record that creates a journal lands, and the controller gets no answer.
     NeverBooks,
     /// Once the faults stopped, no record of a controller lands, and the
@@ -358,6 +361,7 @@ impl Break {
             | Self::NeverSeats
             | Self::NeverReplaces
             | Self::KeepsMovedTasks
+            | Self::DeletesFormerStores
             | Self::PassesOverARecord
             | Self::NeverBooks
             | Self::StopsAfterTheFaults

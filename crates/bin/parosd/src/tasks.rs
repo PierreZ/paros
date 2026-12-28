@@ -8,7 +8,7 @@ use futures::future::{AbortRegistration, Abortable};
 use futures::stream::{FuturesUnordered, StreamExt};
 use moonpool_core::{LocalStorageProvider, LocalTimeProvider};
 use moonpool_rpc::RpcProviders;
-use paros_control::cell::{Description, Task};
+use paros_control::cell::{Description, MachineId, Task};
 use paros_journal::config::{JournalConfig as ConfigOfJournal, Role};
 use paros_journal::measured::{MeasuredNetwork, MeasuredStorage};
 use paros_journal::ports::{Network, Storage};
@@ -22,6 +22,7 @@ use paros_journal_moonpool::{
     JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, SharedDisk,
 };
 
+use crate::copied::Copied;
 use crate::copies;
 use crate::decisions::Decisions;
 use crate::disk::{format_replica, store_dir};
@@ -37,6 +38,8 @@ pub(crate) struct Job {
     pub(crate) journal: Description,
     /// The store of the node is lost with an earlier life of the machine.
     pub(crate) lost: bool,
+    /// The machine that runs it.
+    pub(crate) on: MachineId,
     /// Ends the task: the machine does it only to a task that keeps nothing on
     /// disk.
     pub(crate) stop: AbortRegistration,
@@ -48,6 +51,8 @@ pub(crate) struct Runner<'a, P: RpcProviders, S, W> {
     pub(crate) journals: JournalRpc<P>,
     pub(crate) storage: S,
     pub(crate) dir: String,
+    /// The socket of the machine, as the simulation names its host.
+    pub(crate) here: String,
     pub(crate) store: JournalConfig,
     /// The disk that the stores of the nodes and the replicas share.
     pub(crate) disk: SharedDisk,
@@ -55,7 +60,9 @@ pub(crate) struct Runner<'a, P: RpcProviders, S, W> {
     pub(crate) watch: &'a W,
     /// Gets what each controller of a journal decides.
     pub(crate) decisions: &'a Decisions,
-    /// Where the helpers of each journal are.
+    /// Gets how much of the log each replica holds.
+    pub(crate) copied: &'a Copied,
+    /// Where the tasks with an index of each journal are.
     pub(crate) helpers: &'a Helpers,
     /// Gets each task that ended, and why.
     pub(crate) ended: UnboundedSender<(Task, Ended)>,
@@ -82,8 +89,8 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
     }
 
     /// Runs one task. It returns when the task has nothing more to do: a
-    /// node that retired, or a matchmaker whose store is lost. A replica whose
-    /// store is lost runs again.
+    /// node that retired, a matchmaker whose store is lost, or a replica that has
+    /// another machine now. A replica whose store is lost runs again.
     fn one(
         &self,
         job: Job,
@@ -91,11 +98,20 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
         impl Future<Output = Result<(), MachineError>>,
         AbortRegistration,
     ) {
-        (self.task(job.task, job.journal, job.lost), job.stop)
+        (self.task(job.task, job.journal, job.lost, job.on), job.stop)
     }
 
-    async fn task(&self, task: Task, journal: Description, lost: bool) -> Result<(), MachineError> {
-        let config = self.helpers.config_of(&journal, task.role);
+    async fn task(
+        &self,
+        task: Task,
+        journal: Description,
+        lost: bool,
+        on: MachineId,
+    ) -> Result<(), MachineError> {
+        let config = match task.role {
+            Role::Replica(index) => self.helpers.config_of_replica(&journal, index, on),
+            role => self.helpers.config_of(&journal, role),
+        };
         let config = config.expect("a task of its journal");
         let me = config.address(task.role).expect("a task of its journal");
         // The next network of a task takes the place of the one before.
@@ -183,7 +199,8 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
 
     /// Runs the replica `task`, which has `index` in the journal of `config`. It
     /// holds no promise and no vote: when its store is lost, it starts again
-    /// with an empty one, under the same index.
+    /// with an empty one, under the same index. When another machine has its place, the
+    /// task ends: the new one holds as much, or this store is lost.
     async fn replica(
         &self,
         task: Task,
@@ -201,12 +218,23 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
             let network = self.journals.network(config, me)?;
             let network = self.watch.network(task, self.counts(task, network));
             let clock = MoonpoolClock(self.providers.time().clone());
-            let ended = run_replica(config, index, kept, network, clock).await;
+            self.copied.forget(task);
+            let holds = |slot| self.copied.take(task, slot);
+            let ended = run_replica(config, index, kept, network, clock, holds).await;
             if lost(&ended).is_none() {
-                return Ok(ended?);
+                ended?;
+                self.tell(task, Ended::Left { lost: false });
+                return Ok(());
             }
             // First: what is left of the store is no copy of the log.
-            shard::lose_replica(config, index);
+            shard::lose_replica(config, index, &self.here);
+            if config
+                .place(task.role)
+                .is_some_and(|now| now.address != *me)
+            {
+                self.tell(task, Ended::Left { lost: true });
+                return Ok(());
+            }
             let why = self.loss(&dir, &ended).await?;
             let damaged = matches!(why, Some(Ended::Damaged));
             self.tell(task, Ended::StartsEmpty { damaged });
@@ -245,7 +273,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
     ) -> Result<bool, MachineError> {
         let why = self.loss(dir, ended).await?;
         if let Some(why) = why {
-            copies::lost(task, journal);
+            copies::lost(task, journal, &self.here);
             self.tell(task, why);
         }
         Ok(why.is_some())

@@ -359,13 +359,13 @@ fn batch_delay(ctx: &SimContext, default: Duration, beat: Duration) -> Duration 
     delay
 }
 
-/// The key of the silence window of the helpers of a seed in its state.
+/// The key of the silence window of the tasks with an index of a seed in its state.
 const HELPER_SILENCE: &str = "journal-sim helper silence";
 
-/// For how long a batcher, an unbatcher or a proxy leader of this seed answers
-/// no controller before another one takes its place, drawn on the first call:
-/// half of the seeds keep the window of the tunables, and the others draw one
-/// from a second up, so that a cut or a pause moves a helper that runs still.
+/// For how long a batcher, an unbatcher, a proxy leader or a replica of this seed
+/// answers no controller before another one takes its place, drawn on the first call:
+/// half of the seeds keep the windows of the tunables, and the others draw one
+/// from a second up, so that a cut or a pause moves a task that runs still.
 fn helper_silence(ctx: &SimContext, default: Duration) -> Duration {
     if let Some(silence) = ctx.state().get::<Duration>(HELPER_SILENCE) {
         return silence;
@@ -638,7 +638,7 @@ impl ParosJournal {
             address: address.clone(),
         };
         // The first place is no news.
-        let _news = config.move_helper(role, here_now);
+        let _news = config.move_task(role, here_now);
         let (runtime, network) = runtime(ctx, &config, &here.address, &address).await?;
         let serves = pin!(beside(
             runtime,
@@ -1538,7 +1538,12 @@ fn journal_config(ctx: &SimContext, journal: JournalId, topology: &Topology) -> 
     config.tunables.held_calls = held_calls(ctx, config.tunables.held_calls);
     config.tunables.batch_delay =
         batch_delay(ctx, config.tunables.batch_delay, config.tunables.tick);
-    config.tunables.helper_silence = helper_silence(ctx, config.tunables.helper_silence);
+    let helper = config.tunables.helper_silence;
+    config.tunables.helper_silence = helper_silence(ctx, helper);
+    // The other half also moves its replicas while the faults run.
+    if config.tunables.helper_silence != helper {
+        config.tunables.replica_silence = config.tunables.helper_silence;
+    }
     config.limits = core_limits(ctx);
     config
 }
@@ -2077,12 +2082,19 @@ impl Tasks for ParosJournal {
         ctx: &SimContext,
         recorder: Recorder,
     ) -> Result<(), Stop> {
-        if self.edge == Edge::Within || task.role != CONTROLLER {
+        let empty = self.planted == Some(Break::EmptyReplica);
+        if task.role != CONTROLLER || (self.edge == Edge::Within && !empty) {
             return self.run_task(task, topology, ctx, recorder).await;
         }
         let served = pin!(self.run_task(task, topology, ctx, recorder));
-        let past_the_edge = pin!(planted::past_the_edge(ctx, self.id(), self.edge));
-        match future::select(served, past_the_edge).await {
+        let declares = pin!(async {
+            if empty {
+                planted::names_no_replica(ctx, self.id()).await;
+            } else {
+                planted::past_the_edge(ctx, self.id(), self.edge).await;
+            }
+        });
+        match future::select(served, declares).await {
             Either::Left((ended, _)) => ended,
             Either::Right(((), served)) => served.await,
         }
@@ -2123,13 +2135,10 @@ impl ParosJournal {
 }
 
 impl ParosJournal {
-    /// Runs replica `task` of the replica tier until the iteration ends.
-    /// A replica whose store refused on damage, at a level that damages
-    /// disks, runs again at once on a new store under the same index, on
-    /// the same runtime, as a replica whose disk a wipe emptied does at its
-    /// next boot ([`Disks::replica`]): it holds no promise and no vote, and
-    /// catches up from the nodes. At a level with honest disks, damage is
-    /// a finding ([`task_stopped`]).
+    /// Runs replica `task` of the replica tier at each place that it gets
+    /// ([`helpers`]), until a runtime stops. The store of an old place stays until the
+    /// new replica holds as much, so each place whose store is there runs, also
+    /// after the process starts again.
     async fn run_replica(
         &self,
         task: &Task,
@@ -2137,11 +2146,62 @@ impl ParosJournal {
         ctx: &SimContext,
         recorder: &Recorder,
     ) -> Result<(), Stop> {
-        let config = self.config(ctx, topology);
+        let role = Role::Replica(stateless_index(topology, task));
+        let booked = Booked::of(ctx.state(), self.journal);
+        let serve =
+            |generation| self.serve_replica((role, generation), task, topology, ctx, recorder);
+        let mut newest = 0;
+        let mut running = FuturesUnordered::new();
+        loop {
+            let now = booked.generation(role);
+            let places = newest + 1..=now;
+            running.extend(
+                places
+                    .filter(|generation| !booked.has_left(role, *generation))
+                    .map(serve),
+            );
+            newest = now;
+            let look = ctx.time().sleep(Duration::from_millis(helpers::LOOK_MS));
+            match future::select(running.next(), pin!(look)).await {
+                Either::Left((Some(ended), _)) => ended?,
+                Either::Left((None, look)) => look.await.map_err(stopped)?,
+                Either::Right(_) => {}
+            }
+        }
+    }
+
+    /// Runs the replica `role` at its place of `generation`, until the program may
+    /// delete its store: the replica at a newer place holds as much. A replica whose
+    /// store refused on damage, at a level that damages disks, runs again at once
+    /// on a new store under the same index, on the same runtime, as a replica whose
+    /// disk a wipe emptied does at its next boot ([`Disks::replica`]): it holds no
+    /// promise and no vote, and catches up from the nodes. A former replica that
+    /// lost its store has nothing to give, and ends. At a level with honest disks,
+    /// damage is a finding ([`task_stopped`]).
+    async fn serve_replica(
+        &self,
+        (role, generation): (Role, u64),
+        task: &Task,
+        topology: &Topology,
+        ctx: &SimContext,
+        recorder: &Recorder,
+    ) -> Result<(), Stop> {
+        let booked = Booked::of(ctx.state(), self.journal);
+        booked.runs(role, generation);
         let index = stateless_index(topology, task);
+        let here = helpers::helper_at(task, generation);
+        let address = task_address(&here);
+        let mut config = self.config(ctx, topology);
+        config.replicas[index] = address.clone();
+        let here_now = Place {
+            generation,
+            address: address.clone(),
+        };
+        // The first place is no news.
+        let _news = config.move_task(role, here_now);
         let disks = self.disks(ctx);
-        let (driver, network) = runtime(ctx, &config, &task.address, &task_address(task)).await?;
-        let held = Learners::of(ctx.state(), self.journal).judge(task.id);
+        let (driver, network) = runtime(ctx, &config, &here.address, &address).await?;
+        let held = Learners::of(ctx.state(), self.journal).judge(here.id);
         let network =
             RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {})).holding(held.clone());
         let planted = self
@@ -2149,13 +2209,21 @@ impl ParosJournal {
             .filter(|planted| *planted == Break::ReplicaLag && index == 0);
         let network = Planted::new(network, planted);
         let _serving = recorder.serves();
+        let newest = || booked.generation(role) == generation;
         let replica = async {
             let mut lost = false;
             loop {
                 // Until the store loads, the replica holds nothing.
-                recorder.replica_holds(0);
+                if newest() {
+                    recorder.replica_holds(0);
+                } else if lost || disks.loses_replica(ctx, here.id) {
+                    let dropped = disks.drop_replica(ctx, here.id, index, &config).await;
+                    dropped.map_err(disk)?;
+                    booked.leaves(role, generation);
+                    return Ok(());
+                }
                 let (inner, again) = disks
-                    .replica(ctx, task.id, index, &config, lost)
+                    .replica(ctx, here.id, index, &config, lost)
                     .await
                     .map_err(disk)?;
                 let store = Relearned {
@@ -2163,10 +2231,12 @@ impl ParosJournal {
                     again,
                     held: held.clone(),
                     recorder: recorder.clone(),
+                    newest: &newest,
                 };
                 let store = HeldBack::new(store, self.late());
                 let clock = MoonpoolClock(ctx.time().clone());
-                let run = run_replica(&config, index, store, Borrowed(&network), clock);
+                let network = Borrowed(&network);
+                let run = run_replica(&config, index, store, network, clock, |_| {});
                 match Box::pin(run).await {
                     Err(TaskError::Storage(error))
                         if storage::is_damage(&error) && self.level.damages_disks() =>
@@ -2175,7 +2245,15 @@ impl ParosJournal {
                         // unlike a node): it starts again empty.
                         lost = true;
                     }
-                    ran => return ran.map_err(task_stopped),
+                    Err(error) => return Err(task_stopped(error)),
+                    Ok(()) => {
+                        // The new one holds as much. A crash in the delete leaves
+                        // files, so the next start of the process deletes them.
+                        let dropped = disks.drop_replica(ctx, here.id, index, &config).await;
+                        dropped.map_err(disk)?;
+                        booked.leaves(role, generation);
+                        return Ok(());
+                    }
                 }
             }
         };
@@ -2281,13 +2359,13 @@ impl ParosJournal {
                 let ran = if self.early == Some(Early::StaleAccept) {
                     let storage = SharedStorage::new(storage);
                     let network = StaleAccepts::new(network, storage.clone(), id, &config);
-                    let network = program.hears(network);
+                    let network = program.hears(network, self.planted);
                     Box::pin(run_node(
                         &config, id, storage, network, clock, random, NoMetrics,
                     ))
                     .await
                 } else {
-                    let network = program.hears(network);
+                    let network = program.hears(network, self.planted);
                     Box::pin(run_node(
                         &config, id, storage, network, clock, random, NoMetrics,
                     ))

@@ -568,7 +568,7 @@ const CHECKS: &[Check] = &[
             ),
             (
                 "a collection that no learner of the group covers",
-                &[("      heldBy(mine.group, mine.front),\n", "")],
+                &[("      heldBy(b, mine.front),\n", "")],
             ),
             (
                 "a floor above what the leader chose",

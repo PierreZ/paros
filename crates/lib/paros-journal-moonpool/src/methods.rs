@@ -106,7 +106,10 @@ impl Kind {
     #[must_use]
     pub fn of(packet: &Packet) -> Self {
         match packet {
-            Packet::Peer { .. } | Packet::FromProxy { .. } => Self::Peer,
+            Packet::Peer { .. }
+            | Packet::FromProxy { .. }
+            | Packet::FormerHolds { .. }
+            | Packet::ReplicaHolds { .. } => Self::Peer,
             Packet::ToMatchmaker {
                 request: ToMatchmaker::Match(_),
                 ..
@@ -336,6 +339,15 @@ mod tests {
                     slot: Slot(4),
                     command: paros_consensus::journal::Command::Noop,
                 },
+            },
+            Packet::FormerHolds {
+                reply_to: Address::from("10.0.0.1:6000/replica-1"),
+                generation: 2,
+                holds: Slot(9),
+            },
+            Packet::ReplicaHolds {
+                generation: 2,
+                holds: Slot(9),
             },
             Packet::Read {
                 reply_to: Address::from("10.0.0.1:6000/client"),

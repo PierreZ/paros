@@ -1,15 +1,15 @@
-//! Where the helpers of each journal are now, for everything in the machine that
+//! Where the tasks with an index of each journal are now, for everything in the machine that
 //! runs a part of a journal or calls one.
 //!
-//! A batcher, an unbatcher and a proxy leader move to another machine while the
-//! journal runs. Every configuration that the machine makes of one journal shares
+//! A batcher, an unbatcher, a proxy leader and a replica move to another machine while
+//! the journal runs. Every configuration that the machine makes of one journal shares
 //! its places, so one call of [`Helpers::tell`] tells them all.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use paros_consensus::journal::JournalId;
-use paros_control::cell::{Description, TenantId};
+use paros_control::cell::{Description, MachineId, TenantId};
 use paros_journal::config::{JournalConfig, Places, Role};
 
 /// The places of each journal of a machine ([module docs](self)).
@@ -36,6 +36,17 @@ impl Helpers {
     /// when `journal` has no such task.
     pub(crate) fn config_of(&self, journal: &Description, role: Role) -> Option<JournalConfig> {
         Some(self.share(journal, journal.config_of(role)?))
+    }
+
+    /// The configuration that the replica `index` of `journal` runs with on `machine`,
+    /// or `None` when that machine never had it.
+    pub(crate) fn config_of_replica(
+        &self,
+        journal: &Description,
+        index: usize,
+        machine: MachineId,
+    ) -> Option<JournalConfig> {
+        Some(self.share(journal, journal.replica_config(index, machine)?))
     }
 
     /// Tells everything that runs of `journal`, a new description.

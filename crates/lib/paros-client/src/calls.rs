@@ -16,6 +16,7 @@ use moonpool_rpc::{
     AccessClass, BootstrapAddress, ErrorReason, RpcHandle, RpcMethod, RpcProviders, ServiceClient,
     WellKnownRef,
 };
+use paros_consensus::Slot;
 use paros_consensus::journal::Seq;
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{CellId, MachineId, Report};
@@ -445,6 +446,8 @@ impl<P: RpcProviders> Calls<P> {
             let decided = decided::from_wire(task.decision.as_ref()?)?;
             Some((task.name.clone(), decided))
         });
+        let holds = tasks.clone();
+        let holds = holds.filter_map(|task| Some((task.name.clone(), Slot(task.holds?))));
         Some(Report {
             machine: MachineId(reply.machine),
             position: reply.position.map(Seq),
@@ -452,6 +455,7 @@ impl<P: RpcProviders> Calls<P> {
                 .map(|task| (task.name.clone(), health(task)))
                 .collect(),
             decided: decided.collect(),
+            holds: holds.collect(),
             load: load::from_wire(reply.load.as_ref()),
         })
     }

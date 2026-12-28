@@ -13,6 +13,7 @@ use paros_consensus::{ColocatedNode, Config, Limits, NodeId, ProxyLeader, Replic
 
 use super::Mutant;
 use super::disk::{Disk, Kept};
+use super::former::Former;
 
 /// An acceptor: its disk, and the node when it is up.
 pub(super) struct NodeSite {
@@ -84,6 +85,8 @@ pub(super) struct ReplicaSite {
     pub(super) id: NodeId,
     pub(super) disk: Disk,
     pub(super) live: Option<ReplicaNode>,
+    /// The former store of its place, until this one holds as much.
+    pub(super) former: Option<Former>,
     config: Config,
 }
 
@@ -95,6 +98,7 @@ impl ReplicaSite {
             id,
             disk,
             live,
+            former: None,
             config,
         }
     }
@@ -105,6 +109,14 @@ impl ReplicaSite {
     pub(super) fn crash(&mut self, kept: Kept) {
         self.live = None;
         self.disk.crash(kept);
+    }
+
+    /// The replica crashes, and its place moves to an empty store. The old
+    /// one keeps what an fsync covers, and stays as the former store.
+    pub(super) fn leave(&mut self, limits: Limits) {
+        self.crash(Kept::First(0));
+        self.former = Some(Former::new(self.id, self.disk.clone(), limits));
+        self.wipe();
     }
 
     /// The replica crashes and loses its disk: an empty one takes its place.
