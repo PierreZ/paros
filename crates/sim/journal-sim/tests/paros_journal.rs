@@ -586,8 +586,8 @@ fn a_node_that_loses_its_learned_records_turns_red() {
 const RELEARNED: &str = "is relearned with the same value";
 
 /// The planted break of a store that gives old records back with other bytes. A
-/// reader of the chain gets them, or a learner that holds the slot gets them
-/// first from a peer: the core then stops it. The seeds with a small window
+/// reader of the chain gets them, or a learner gets them first from a peer, and
+/// the right bytes before or after them: the core then stops it. The seeds with a small window
 /// read them.
 #[test]
 fn a_store_that_gives_old_records_back_with_other_bytes_turns_red() {
