@@ -19,8 +19,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # The campaigns of faults in waves: the job `journal-sim-waves` runs them.
-  WAVES: package(journal-sim) & binary(paros_journal) & test(/^(the_journal_settles_between_waves_of_faults|a_move_that_never_ends_turns_red_in_a_quiet_gap)$/)
+  # The campaigns that the job `journal-sim-waves` runs, and no shard.
+  APART: (package(parosd-sim) & binary(campaigns) & test(=two_cells_live_beside_each_other)) | (package(journal-sim) & binary(paros_journal) & test(/^(the_journal_settles_between_waves_of_faults|a_move_that_never_ends_turns_red_in_a_quiet_gap)$/))
   # Each campaign of the simulations adds a line here when a seed starts and ends
   # (`journal_sim::watch`).
   SIM_SEEDS_FILE: /tmp/sim-seeds.log
@@ -52,8 +52,9 @@ jobs:
 
   # A campaign runs its seeds on every core, and nextest runs as many
   # campaigns at once as the runner has cores, so a runner holds up to
-  # cores x cores simulations at once (about 260 MB for one campaign), and twice
-  # that for the tests of parosd-sim, whose campaigns run side by side. The
+  # cores x cores simulations at once (about 260 MB for one campaign). The levels
+  # of parosd-sim run alone, and two of its controls at most (`threads-required` in
+  # `.config/nextest.toml`), so that no seed meets its limit on the wall clock. The
   # campaigns fill the four cores of one runner for about 300 minutes. The
   # twelve shards take every twelfth test each (`--partition slice`): about 25
   # minutes for a shard, and up to twice as long with long tests in it or on a
@@ -63,9 +64,10 @@ jobs:
   # of the 40 jobs of the account.
   # The campaigns of faults in waves (`Campaign::waves`) run in a job of
   # their own: each seed lives through three windows of faults and their quiet
-  # gaps, so the two tests fill four cores for about 10 to 15 minutes and
-  # would push a shard of `journal-sim` past its step limit. `WAVES` names them;
-  # the shards run every other test.
+  # gaps, so the two tests fill four cores for about 10 to 15 minutes. The
+  # campaign of two cells in one run costs as much, and more when it needs a
+  # second round, so it runs here too. Each would push a shard of `journal-sim`
+  # past its step limit. `APART` names them; the shards run every other test.
   journal-sim-waves:
     needs: build
     runs-on: ubuntu-latest
@@ -81,7 +83,7 @@ jobs:
         timeout-minutes: 50
         env:
           FILTER: ${{ inputs.filter }}
-        run: nix develop --command cargo nextest run --profile ci --archive-file campaigns.tar.zst -E "($FILTER) & ($WAVES)"
+        run: nix develop --command cargo nextest run --profile ci --archive-file campaigns.tar.zst -E "($FILTER) & ($APART)"
       # A step that is cut shows no output of its tests. A seed with no end line
       # still ran then.
       - name: Show the seeds that ran
@@ -107,7 +109,7 @@ jobs:
         timeout-minutes: 50
         env:
           FILTER: ${{ inputs.filter }}
-        run: nix develop --command cargo nextest run --profile ci --archive-file campaigns.tar.zst -E "($FILTER) & !($WAVES)" --partition slice:${{ matrix.shard }}/12
+        run: nix develop --command cargo nextest run --profile ci --archive-file campaigns.tar.zst -E "($FILTER) & !($APART)" --partition slice:${{ matrix.shard }}/12
       # A step that is cut shows no output of its tests. A seed with no end line
       # still ran then.
       - name: Show the seeds that ran

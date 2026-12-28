@@ -1163,12 +1163,14 @@ impl Runtime {
         let states = states_of(health);
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {
-            // A journal gives the tasks of a silent machine to other ones meanwhile.
+            let before = self.positions(&self.cell()).await?;
+            // A journal gives the tasks of a silent machine to other ones meanwhile, and
+            // the positions take a while when a machine is down. So the truth is the cell
+            // as it is when a look starts.
             let cell = &self.cell();
-            let before = self.positions(cell).await?;
+            let truth = self.truth(cell, &states);
             let (mut said, counted) = self.look().await;
             let after = self.positions(cell).await?;
-            let truth = self.truth(cell, &states);
             let no_load = load::take(said.machines.as_deref_mut().unwrap_or_default());
             let why = status::untrue(&said, &truth)
                 .or(no_load)
@@ -1182,6 +1184,8 @@ impl Runtime {
                 None => {
                     let person = self.person();
                     let client = person.as_ref().unwrap_or(&self.client);
+                    let cell = &self.cell();
+                    let truth = self.truth(cell, &states);
                     self.looker.parts(client, cell, &truth).await
                 }
                 why => why,
