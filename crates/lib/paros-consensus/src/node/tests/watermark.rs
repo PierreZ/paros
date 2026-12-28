@@ -482,7 +482,12 @@ fn a_full_memory_that_can_shrink_brings_no_report() {
     assert!(nodes[1].learned.footprint() <= nodes[1].limits.window_bytes);
     nodes[1].limits.window_bytes = nodes[1].learned.footprint() - 1;
     assert!(!nodes[1].marks_wait(None, None), "slot 1 can leave");
-    nodes[1].limits.window_bytes = 0;
+    // Only slot 3 stays, and a memory that holds just that is not full.
+    let (_, last) = nodes[1].learned_record(Slot(3)).expect("a held slot");
+    let last = last.footprint();
+    nodes[1].limits.window_bytes = last;
+    assert!(!nodes[1].marks_wait(None, None), "slot 3 fits");
+    nodes[1].limits.window_bytes = last - 1;
     assert!(nodes[1].marks_wait(None, None), "slot 3 needs both marks");
 }
 
