@@ -356,6 +356,28 @@ mod tests {
         assert_eq!(next(&mut reads), Some((7, vec![4])));
     }
 
+    /// The learner tells the handle of each read that waits that the links still
+    /// move, also when the read waits for the disk.
+    #[test]
+    fn a_read_that_waits_for_the_disk_still_waits() {
+        let waiting = |reads: &Reads| -> Vec<u64> {
+            let token = |(_, wanted)| match wanted {
+                Wanted::Call(ctx) => ctx,
+                Wanted::Request(..) => panic!("a read is a call"),
+            };
+            reads.waiting().map(token).collect()
+        };
+        let mut reads = Reads::default();
+        for (reader, from) in [(1, 7), (2, 9), (3, 11)] {
+            ask(&mut reads, reader, from, 0);
+        }
+        wait(&mut reads, 1);
+        wait(&mut reads, 2);
+        assert_eq!(waiting(&reads), [1, 2, 3]);
+        assert_eq!(next(&mut reads), Some((7, vec![1])));
+        assert_eq!(waiting(&reads), [2, 3]);
+    }
+
     #[test]
     fn a_served_read_older_than_the_window_gets_no_page() {
         let mut reads = Reads::default();
