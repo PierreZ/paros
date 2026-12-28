@@ -127,8 +127,9 @@ fn name(level: Level) -> String {
 }
 
 /// The limit of one seed on the wall clock ([`journal_sim::watch`]). It is
-/// longer than the one of journal-sim: in CI several campaigns share the cores, and a
-/// seed that needs three minutes alone can take a quarter of an hour there.
+/// longer than the one of journal-sim: a seed can take seven minutes on a core of
+/// its own, and in CI two of the controls, or a control and other campaigns, share the
+/// cores (`.config/nextest.toml`).
 pub const FAR_LIMIT: Duration = Duration::from_mins(30);
 
 /// The run of many seeds at one level.
