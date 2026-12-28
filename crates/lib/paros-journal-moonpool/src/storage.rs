@@ -111,7 +111,8 @@
 //! (`paros_journal::ports::Storage::scrub`), the node store scrubs about
 //! [`SCRUB_BUDGET`] bytes of its journal ([`Journal::scrub`]): moonpool
 //! repairs a damaged metainfo copy, file header or hint record from its
-//! twin, and reports a damaged entry. A damaged entry stops the task as a
+//! twin, cuts the active files at their last batch when the zeros past it
+//! are damaged, and reports a damaged entry. A damaged entry stops the task as a
 //! failed disk call does; the load after the restart hands it to the core
 //! as a faulty entry, and the node repairs it from its peers. The read of
 //! the load marks the entry corrupt in the journal, so the scrub does not
@@ -166,7 +167,8 @@ pub const MERGE_BUDGET: u64 = moonpool_journal::MERGE_BATCH;
 pub const SCRUB_EVERY: u64 = 8;
 
 /// The bytes that one scrub call reads, about: each call checks at least
-/// one batch.
+/// one batch, and the last call of a pass also reads, whatever is left of the
+/// budget, the zeros that the active files grew past their last batch.
 pub const SCRUB_BUDGET: u64 = 64 << 10;
 
 pub use moonpool_journal::{Journal, JournalConfig};
