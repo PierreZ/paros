@@ -311,7 +311,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   last that holds it. The machine of the leader can learn of a move late, or not at all while its
   reads get no answer. The leader then beats to the old place, hears too few replicas, and never ends
   a change of members. So a replica that moved and hears no leader for two controller beats tells
-  each node where it is (`Feedback::ReplicaAnnounce`), as a new node does. The node keeps it in its
+  each node where it is (`Feedback::ReplicaAnnounce`), as a new node does. Only silence counts in
+  that wait (D22): it is longer while data moves to the replica. The node keeps the place in its
   own address book, where the highest generation wins; the tasks of its machine still end only when
   the machine itself reads the move. Check: in journal-sim one program in four reads the moves only
   about once in 5 seconds while the faults run, and the judge `places` is red when a leader that heard the new place goes on with the

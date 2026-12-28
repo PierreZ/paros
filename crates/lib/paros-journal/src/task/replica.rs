@@ -1297,6 +1297,107 @@ mod tests {
         assert_eq!(told(&new, false), vec![announce; 3]);
     }
 
+    /// A network whose every link moves data, and carried `carried` bytes of the
+    /// at most `MOST` that can wait on it.
+    struct Busy {
+        sent: Sent,
+        carried: Cell<u64>,
+    }
+
+    const MOST: u64 = 100 * super::READ_TTL_TICKS;
+
+    impl Network for &Busy {
+        fn send(&self, _to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            self.sent.0.borrow_mut().push(packet);
+            std::future::ready(Ok(()))
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            std::future::pending()
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            let carried = self.carried.get();
+            Some(paros_consensus::links::Moving {
+                carried,
+                most: MOST,
+            })
+        }
+    }
+
+    /// Links that move hold back what a replica that moved has to say, but not
+    /// for ever: it says it once they carried their share for each beat.
+    #[test]
+    fn a_replica_that_moved_tells_the_nodes_while_the_links_move() {
+        let config = journal([1, 2, 3]);
+        let mut new = config.clone();
+        new.replicas[0] = Address::from("new");
+        let image = MemStorage::new(config.replica_config(0));
+        let place = Place {
+            generation: 2,
+            address: Address::from("new"),
+        };
+        assert!(new.move_task(Role::Replica(0), place));
+        let busy = Busy {
+            sent: Sent(RefCell::default()),
+            carried: Cell::new(0),
+        };
+        let disk = Disk(Rc::new(RefCell::new(image.clone())));
+        let mut replica = booted(&new, &image, (disk, &busy));
+        let beats = 4 * new.tunables.announce_ticks();
+        for _ in 0..beats {
+            assert!(ended(replica.beat(&Stopped(START))).is_ok());
+        }
+        assert_eq!(busy.sent.0.take(), [], "the links carry nothing more");
+        for _ in 0..beats {
+            busy.carried
+                .set(busy.carried.get() + MOST / super::READ_TTL_TICKS);
+            assert!(ended(replica.beat(&Stopped(START))).is_ok());
+        }
+        assert_ne!(busy.sent.0.take(), [], "each link carried its share");
+    }
+
+    /// The new replica asks a former one again while the page is on its way: no
+    /// second copy goes until the first one is through or lost.
+    #[test]
+    fn a_former_replica_sends_a_page_once_while_the_link_moves() {
+        let old = journal([1, 2, 3]);
+        let image = MemStorage::new(old.replica_config(0));
+        let disk = Disk(Rc::new(RefCell::new(image.clone())));
+        let busy = Busy {
+            sent: Sent(RefCell::default()),
+            carried: Cell::new(0),
+        };
+        let mut former = booted(&old, &image, (disk, &busy));
+        for slot in 0..4 {
+            former.core.step(commit(slot));
+        }
+        assert!(ended(former.drain(&Stopped(START))).is_ok());
+        let place = Place {
+            generation: 2,
+            address: Address::from("new"),
+        };
+        assert!(old.move_task(Role::Replica(0), place));
+        busy.sent.0.take();
+        let mut pages = |carried| {
+            busy.carried.set(carried);
+            former.core.step(Message::CatchUpRequest {
+                from: replica_node_id(0),
+                from_slot: Slot(0),
+                table_from: None,
+            });
+            assert!(ended(former.drain(&Stopped(START))).is_ok());
+            busy.sent.0.take().len()
+        };
+        assert_eq!(pages(0), 1);
+        assert_eq!(pages(MOST - 1), 0);
+        assert_eq!(pages(MOST), 1, "the first copy is lost");
+    }
+
     /// A time that each scrub of [`Whole`] moves by 10 ms.
     struct Time<'a>(&'a Cell<Duration>);
 
