@@ -65,7 +65,7 @@ jobs:
   # The campaigns of faults in waves (`Campaign::waves`) run in a job of
   # their own: each seed lives through three windows of faults and their quiet
   # gaps, so the two tests fill four cores for about 10 to 15 minutes. The
-  # campaign of two cells in one universe costs as much, and more when it needs a
+  # campaign of two cells in one run costs as much, and more when it needs a
   # second round, so it runs here too. Each would push a shard of `journal-sim`
   # past its step limit. `APART` names them; the shards run every other test.
   journal-sim-waves:
