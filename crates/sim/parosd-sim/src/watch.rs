@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use election_sim::event::Life;
 use journal_sim::level::Level;
-use journal_sim::runner::Recorder;
 use journal_sim::under_test::agreement::Agreement;
 use journal_sim::under_test::held::HeldSlots;
 use journal_sim::under_test::lossy::LostBase;
@@ -224,7 +223,6 @@ impl Watch for Watched {
             inner: store,
             held,
             task,
-            recorder: self.record.recorder(task, &self.ctx),
             ctx: self.ctx.clone(),
             record: self.record.clone(),
         };
@@ -641,24 +639,22 @@ impl<S: LearnedStorage> LearnedStorage for Losing<S> {
     }
 }
 
-/// The store of a replica: it tells the record each durable report, and its
-/// judge what the store holds.
+/// The store of a replica: it tells the record each durable report, and what the
+/// store holds.
 pub struct Reports<S> {
     inner: S,
     held: HeldSlots,
     task: Task,
-    recorder: Recorder,
     ctx: SimContext,
     record: Record,
 }
 
 impl<S> Reports<S> {
-    /// Tells the judge of the quiet tail what the store holds. The store of a machine
-    /// that lost the place says nothing: the judge knows a replica by its index.
+    /// Tells the record what the store holds, for the judge of the quiet tail
+    /// ([`Record::learned`]).
     fn holds(&self) {
-        if self.record.has_place(self.task, self.ctx.my_ip()) {
-            self.recorder.replica_holds(self.held.end());
-        }
+        let ip = self.ctx.my_ip();
+        self.record.learns(self.task, ip, self.held.end());
     }
 }
 
