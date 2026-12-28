@@ -31,8 +31,8 @@ use parosctl::status::{Duty, FACTS, JournalFact, JournalLine, RoleLine, gather, 
 use parosd::metrics::{CONTROLLER, MACHINES as MACHINES_SEEN};
 
 use crate::cell::{
-    self, Creates, HEALS, MACHINES, Machines, POLL, failed, on_journal, parosctl, socket, untimed,
-    with_client, with_runtime,
+    self, Creates, HEALS, MACHINES, Machines, POLL, Stays, failed, on_journal, parosctl, socket,
+    untimed, with_client, with_runtime,
 };
 
 /// Longer than a scenario.
@@ -188,12 +188,12 @@ impl Workload for Program {
                 // It is done: it comes before the cell is formed.
                 Case::SlowStart => Ok(()),
                 Case::MachinesDie { keeps_registers } => {
-                    machines.lock().keeps_registers = keeps_registers;
+                    machines.lock().stays = keeps_registers.then_some(Stays::Registers);
                     let losses = if keeps_registers { 2 } else { 3 };
                     machines_die(ctx, machines, client, losses).await
                 }
                 Case::SparesDie { no_new_spare } => {
-                    machines.lock().no_new_spare = no_new_spare;
+                    machines.lock().stays = no_new_spare.then_some(Stays::Spares);
                     machines_die(ctx, machines, client, 4).await?;
                     // Four machines are left: as many as a grid has members.
                     refilled(ctx, machines, client, 4).await?;

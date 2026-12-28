@@ -85,7 +85,8 @@ What the contract promises for the whole journal:
 
 - **One lost machine never stops a journal and loses no write.** While the machine is down, the
   leader goes around a silent acceptor and a silent proxy leader, and a client around a silent
-  batcher. The move ends the degraded state when a spare exists.
+  batcher. The move ends the degraded state when a spare exists. The cell then gives the journal a
+  new spare on another machine (`cell.md`, "The spares of a silent machine").
 - **A silent replica or unbatcher makes some writes wait.** Each of these writes waits until the
   client sends it again (`Tunables::resend`, 500 ms). This follows the paper: Compartmentalized
   Paxos §3.3 lets one replica answer each command, and says nothing of one that is down. The wait
@@ -155,7 +156,9 @@ judge, with a control without the rule that turns the judge red. A row whose jud
 exist yet is a gap of L36.
 
 One point is open: the values of the windows. A role with no data is silent after 10 s
-(`Tunables::helper_silence`) and a replica after 60 s (`Tunables::replica_silence`). FoundationDB
+(`Tunables::helper_silence`), and a replica, a node and a matchmaker after 60 s
+(`Tunables::replica_silence`): the last two get a new spare then, long after the journal moved its
+votes. FoundationDB
 also waits 60 s before it copies the data of a silent machine
 (`DATA_DISTRIBUTION_FAILURE_REACTION_TIME`). In parosd-sim, 24 seeds with about 200 s of faults
 each moved 10 replicas with a window of 20 s, 7 with 30 s and none with 60 s: with 60 s, a restart

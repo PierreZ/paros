@@ -20,8 +20,8 @@ paros-journal for `JournalConfig` and its types, never for a task.
   `Birth`), and a record makes each other entry. `restore` refuses a state that
   breaks one of these.
 - `src/cell/placement.rs` → `Booking`, `Seats`, `Fault`, `place`. A booking
-  is never withdrawn. Its stores stay at the addresses of its birth, and its helpers
-  and controllers can leave them:
+  is never withdrawn. Another machine can take each seat of it, and `Seats::left` keeps
+  the nodes and the matchmakers whose seat was taken:
   `check_birth` has the counts of a new one, `check` the ones that hold for ever. The ids of the tasks come from one counter
   of the cell, the ones of the tenants and journals from the caller, at random.
 - `src/cell/shape.rs` → `Shape`, `IndexRole`, `IndexSeat`: the quorum system and the
@@ -42,7 +42,7 @@ paros-journal for `JournalConfig` and its types, never for a task.
   builds a `JournalConfig`.
 - `src/cell/plan.rs` → `Plan`, `CellIds`, `WriteLimits`. The plan holds the
   bookings of the control journal and of the journal of the election. `src/cell/id.rs` → the names
-  and the ids. `src/cell/bytes.rs` → the bytes, version 3, by hand: a pure
+  and the ids. `src/cell/bytes.rs` → the bytes, version 4, by hand: a pure
   crate has no serde. A reader is total.
 - `src/universe.rs` → `Map`, `Bucket`, `Reason`: which cell has a namespace. The hash of a
   bucket never changes.

@@ -84,7 +84,7 @@ pub enum Entry {
         socket: SocketAddr,
     },
     /// The machine took the plan of a cell.
-    Plan(Plan),
+    Plan(Box<Plan>),
     /// The store of a task is formatted.
     Formatted {
         /// The role of the task.
@@ -163,7 +163,7 @@ impl Entry {
                 machine: MachineId(input.u64()?),
                 socket: input.socket()?,
             },
-            1 => Self::Plan(Plan::from_bytes(input.bytes()?)?),
+            1 => Self::Plan(Box::new(Plan::from_bytes(input.bytes()?)?)),
             2 => {
                 let (kind, id) = (input.u8()?, input.u64()?);
                 let role = match kind {
@@ -257,7 +257,7 @@ impl Manifest {
         for entry in entries {
             match entry {
                 Entry::New { .. } => return None,
-                Entry::Plan(plan) => manifest.take(plan).ok()?,
+                Entry::Plan(plan) => manifest.take(*plan).ok()?,
                 Entry::Formatted { role, journal } => {
                     let here = (role, machine);
                     if !journal.booking().tasks().any(|task| task == here) {

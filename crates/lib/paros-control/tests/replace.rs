@@ -381,7 +381,7 @@ fn started(machine: MachineId) -> Manifest {
         machine,
         socket: socket(machine.0),
     };
-    let mut manifest = Manifest::replay([new, Entry::Plan(plan(6))]).expect("a machine");
+    let mut manifest = Manifest::replay([new, Entry::Plan(Box::new(plan(6)))]).expect("a machine");
     for (task, work) in work(&manifest, None) {
         manifest.formatted(task.role, work.journal);
     }
@@ -546,7 +546,10 @@ fn a_former_machine_that_lost_its_disk_stops_no_machine() {
     };
     let new = |machine, at| {
         let socket = socket(at);
-        let entries = [Entry::New { machine, socket }, Entry::Plan(plan(8))];
+        let entries = [
+            Entry::New { machine, socket },
+            Entry::Plan(Box::new(plan(8))),
+        ];
         Manifest::replay(entries).expect("a machine")
     };
     let says = |manifest: &Manifest| lost(manifest, Some(&cell)).contains_key(&task);
@@ -613,7 +616,7 @@ fn a_machine_that_comes_back_keeps_its_votes_and_takes_no_second_node() {
             machine: gone,
             socket: socket(1),
         },
-        Entry::Plan(plan(8)),
+        Entry::Plan(Box::new(plan(8))),
     ])
     .expect("a machine");
     for (task, work) in work(&manifest, None) {

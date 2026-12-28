@@ -1341,7 +1341,10 @@ fn entries(manifest: &Manifest) -> Vec<Entry> {
         machine: manifest.machine(),
         socket: manifest.socket(),
     };
-    let plan = manifest.plan().cloned().map(Entry::Plan);
+    let plan = manifest
+        .plan()
+        .cloned()
+        .map(|plan| Entry::Plan(Box::new(plan)));
     let formatted = manifest.tasks().iter().map(|(task, journal)| {
         let (role, journal) = (task.role, journal.clone());
         Entry::Formatted { role, journal }
@@ -1369,7 +1372,11 @@ fn entries_of_no_machine_give_no_manifest() {
     let good = entries(&running(&plan(5), 1, None));
     let theirs = entries(&running(&plan(5), 2, None));
     let twice = [good[0].clone(), good[0].clone()];
-    let other_plan = [good[0].clone(), good[1].clone(), Entry::Plan(plan(4))];
+    let other_plan = [
+        good[0].clone(),
+        good[1].clone(),
+        Entry::Plan(Box::new(plan(4))),
+    ];
     let other_machine = [good[0].clone(), theirs[2].clone()];
     for bad in [&[][..], &good[1..], &twice, &other_plan, &other_machine] {
         assert_eq!(Manifest::replay(bad.iter().cloned()), None);

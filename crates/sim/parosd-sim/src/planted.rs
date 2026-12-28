@@ -476,7 +476,7 @@ impl Break {
                     machine: *machine,
                     socket: me,
                 };
-                vec![new.to_bytes(), Entry::Plan(plan).to_bytes()]
+                vec![new.to_bytes(), Entry::Plan(Box::new(plan)).to_bytes()]
             }),
             (Self::OlderManifest, Some(list)) => {
                 // The last store is the one of a matchmaker.

@@ -104,12 +104,8 @@ pub struct Faults {
     /// A planted break: the candidate of the slow machine calls the journal of
     /// the election and the registers only while the machine does not wait for its disk.
     pub candidate_waits: bool,
-    /// A planted break: no record that puts other registers of the election in force
-    /// reaches its journal.
-    pub keeps_registers: bool,
-    /// A planted break: the controller of the cell gives no node and no matchmaker of
-    /// a silent machine to another one. Its other tasks move.
-    pub no_new_spare: bool,
+    /// A planted break: what never leaves a lost machine.
+    pub stays: Option<Stays>,
     /// How long each write of the control journal waits first, as on a slow disk.
     pub writes_wait: Duration,
     /// A machine whose reads of the journal of the election have no answer.
@@ -121,6 +117,16 @@ pub struct Faults {
     pub led: Vec<String>,
     /// The numbers of each machine.
     metrics: BTreeMap<String, Arc<MemoryMetrics>>,
+}
+
+/// What a planted break never lets go from a lost machine to another one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stays {
+    /// No record that puts other registers of the election in force reaches its journal.
+    Registers,
+    /// The controller of the cell gives no node and no matchmaker of a silent machine to
+    /// another one. Its other tasks move.
+    Spares,
 }
 
 /// What a record of the control journal creates.
@@ -450,14 +456,15 @@ impl<J: Journal> Journal for Watching<'_, J> {
         mut records: Vec<Value>,
     ) -> Result<Written, CallError> {
         self.waits_for_disk().await;
-        if self.control && self.machines.lock().no_new_spare {
+        let stays = self.machines.lock().stays;
+        if self.control && stays == Some(Stays::Spares) {
             for record in &mut records {
                 if let Some(others) = without_spares(record) {
                     *record = others.ok_or(CallError::Unknown)?;
                 }
             }
         }
-        let keeps = !self.control && self.machines.lock().keeps_registers;
+        let keeps = !self.control && stays == Some(Stays::Registers);
         if keeps && records.iter().any(moves_registers) {
             return Err(CallError::Unknown);
         }
@@ -546,7 +553,7 @@ fn creates(record: &Value) -> Option<Creates> {
     }
 }
 
-/// The record of [`Faults::no_new_spare`] in place of `record` of a control journal, or
+/// The record of [`Stays::Spares`] in place of `record` of a control journal, or
 /// `None` when that gives no spare. The inner `None` is for one that gives only spares.
 #[expect(
     clippy::option_option,

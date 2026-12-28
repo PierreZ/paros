@@ -100,7 +100,8 @@ test them.
   machine gets those of the two journals of the cell with the plan. So a cell
   that replaced each of its first machines can still restart.
 - **A configuration does not grow with each loss.** It names the first members,
-  and each other task on a machine that is in service. So the frame of the
+  and each other task on a machine that is in service whose seat no other machine
+  took. So the frame of the
   network, which is fixed at the start of a machine, has room for each journal
   for its whole life (`Shape::most_nodes`). A node that starts with a newer
   configuration than its store takes the new nodes in its pool.
@@ -147,22 +148,21 @@ test them.
   tasks with an index. The node and the matchmaker are spares. So a journal has
   its spares again, and it can lose any number of machines, one after the
   other. While requests wait, the controller gives one seat between two of them.
-- **A task with no disk leaves a silent machine.** A batcher, an unbatcher, a proxy
+- **Each task leaves a silent machine.** A batcher, an unbatcher, a proxy
   leader and a controller of a journal keep nothing on disk, so another machine can
-  run them at once. A replica leaves it too, and copies its log on the new machine. The
-  next two sections give the rules.
+  run them at once. A replica leaves it too, and copies its log on the new machine. A
+  node and a matchmaker vote, so another machine gets a new spare in their place. The
+  next three sections give the rules.
 
 ## The tasks of a silent machine
 
 A machine can be gone for good, with no new machine at its address. Then the cell
 gives its tasks to other machines
-(`crates/lib/paros-control/src/cell/replace.rs`, #2286 (replace dead roles)), all but
-its nodes and its matchmakers: the journal replaces these with its spares, and the
-spares wait for a machine at the same address (L36 of `docs/design/known-limits.md`).
+(`crates/lib/paros-control/src/cell/replace.rs`, #2286 (replace dead roles)).
 
 - **Two witnesses.** A controller of the journal finds a batcher, an unbatcher, a
-  proxy leader or a replica silent, and the machine that runs this controller says so in its
-  report. The cell controller must find the machine silent too. So a slow machine,
+  proxy leader, a replica, a node or a matchmaker silent, and the machine that runs this
+  controller says so in its report. The cell controller must find the machine silent too. So a slow machine,
   or a cut between two machines, moves none of them. Nobody asks a controller of a journal
   from its journal, so the cell controller alone judges it, after ten rounds with no
   answer (`CONTROLLER_SILENT_AFTER`). A machine whose disk hangs that long, or that is cut
@@ -211,6 +211,29 @@ no record is lost with a store that a machine deleted. A machine that comes back
 the store of a former replica says that it is lost, and has nothing to give.
 `parosctl status journal` shows how much of the log each replica holds.
 
+## The spares of a silent machine
+
+A node and a matchmaker vote, so nobody takes their place: the journal itself moves its
+votes from the lost machine to its spares, after a short window. That uses a spare. So
+the cell gives the journal a new one on another machine, and the journal can lose any number of
+machines, one after the other, while enough of them are left.
+
+- **A new id, on another machine.** The record holds a new node and a new matchmaker with
+  ids that nobody had. They are spares: they hold no vote, and the controllers of the journal choose
+  when to use them. A journal then has as many copies that run as at its birth.
+- **The two witnesses, after 60 seconds.** It is the window of a replica: a machine that
+  restarts comes back before that.
+- **The old seat is left, not withdrawn** (`Seats::left`). The old node can still be a member
+  in force, or hold a vote that a later election needs. So a machine that comes back
+  goes on with it. It announces itself to the journal and is then a spare more. The
+  machine takes no second node of that journal while it has this one.
+- **The controllers of the journal learn it from the record too**
+  (`JournalConfig::add_task`). A new node also announces itself, but its machine can die
+  before that. A controller that never heard of the node would never call it silent, and the
+  journal would stay one spare short.
+- **No machine is free** when each one that answers has a node of the journal. Then the
+  seat waits. A cell of five machines has one spare node for each journal, and after one loss none.
+
 ## Decisions
 
 1. **The rules are pure.** The calls, the client and the machine are in the
@@ -226,8 +249,8 @@ the store of a former replica says that it is lost, and has nothing to give.
    lost its disk comes back with a new id. The cell gives the old id no new
    journal. The old bookings stay, and the new machine takes the seats of the
    old one: a new spare node, a new spare matchmaker and a new controller, with
-   new ids. So the nodes and the matchmakers of a journal stay on the addresses of its
-   birth. Its other tasks can leave them.
+   new ids. When no new machine comes, another machine takes the seats ("The spares of a
+   silent machine").
    The record names the machine that it replaces, and the state refuses it
    when another one is there by then.
 5. **Journals share copysets.** See the next section.
@@ -253,8 +276,8 @@ the store of a former replica says that it is lost, and has nothing to give.
    rounds, one after the other, is silent, and so is an address that gives
    another id. A new controller knows nothing: it creates no journal before one
    whole round. `health` gives what it knows, for a person to see. A journal moves its
-   own nodes and matchmakers with no help of it. Only the tasks with no disk of a
-   silent machine move because of it. Only machines that answer are members. A machine that does not answer is a
+   own votes to its spares with no help of it. The seats of a silent machine go to
+   other machines because of it. Only machines that answer are members. A machine that does not answer is a
    spare when no other one is left. With fewer than four that answer, `create`
    says "not ready".
 10. **The leader value of a journal says who writes it.** A new journal has no
@@ -486,10 +509,15 @@ library in its own machine, and the journal of the election is the only server.
   leader. Else it ends with an error that says so. A cell with no leader at that
   moment gets the error too, so the operator tries again, and empties the
   machines only if it stays so.
-- A journal has two spares at most. When more machines of one journal lose
-  their disks before the new ones took the seats, it can stop for good. That
-  takes one election at most, then one record for each journal, then the time
-  that a journal needs to move.
+- A journal has two spares at most. When more machines of one journal are lost
+  before new ones took the seats, it can stop for good. With an empty machine at the
+  same address, that takes one election at most, then one record for each journal, then
+  the time that a journal needs to move. With no such machine, the 60 seconds of silence
+  come before.
+- The registers of the election stay on the machines of the plan, six at most, and three at
+  least are in force. So a cell of more machines can lose any number of the others for good,
+  one after the other, but only four of these. After a fifth one the cell has no
+  controller. A new empty machine at the address of a lost one takes its register.
 - `parosctl status` and `parosctl cell init` take the descriptions of the two
   journals of the cell from the first machine that answers. It can be one that did not
   read the last seats yet. Then `status` shows an older cell, and `init` can
