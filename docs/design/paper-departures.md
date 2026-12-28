@@ -132,7 +132,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   of a new ballot, and GC with it (`gc_covered`), until that replica answers again; a tier
   of 2f + 1 avoids it. Check of this part: the walks `seated_again` and `seated_again_moved` of
   consensus-sim. The oracle `FLOOR_SEATED` turns red when the leader keeps the highest report, and
-  when it counts a report to an earlier ballot. No model checked it.
+  when it counts a report to an earlier ballot. `Log.qnt` has the loss as a step (`Lose`) and
+  follows both walks.
   On a matchmaker deployment the floor point never passes the leader's own chosen prefix
   (`ColocatedNode::floor_point`), and a leader that jumps past its prefix and past its acceptor
   floor stops leading (`end_past_floor`), because a trim point names no ballot. A member then
@@ -309,7 +310,9 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   last that holds it. Check: parosd-sim stops the machines of one or two replicas until the cell moved
   them, and gives them back before the new ones copied the log; its judge "former store" is red with
   the control `Break::DeletesFormerStores`. Half of the seeds of journal-sim move a silent replica
-  while the faults run. No model checked it (#1949).
+  while the faults run. In half of the losses of `seated_again` and `seated_again_moved`
+  (consensus-sim) the old store stays and gives its slots back. No model has the two stores
+  (#1949).
 - **D19. A leader skips a late grid column.** SRSM §3.2 makes every column a write
   quorum and needs one whole column to be left; it does not say how the work reaches that column.
   frankenpaxos draws the column at random for each `Phase2a` and avoids none. paros: a member

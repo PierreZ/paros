@@ -12,6 +12,7 @@ use paros_consensus::membership::{MatchmakerId, ProxyId};
 use paros_consensus::{ColocatedNode, Config, Limits, NodeId, ProxyLeader, ReplicaNode, WriteOp};
 
 use super::Mutant;
+use super::former::Former;
 
 /// An acceptor: its disk, and the node when it is up.
 pub(super) struct NodeSite {
@@ -260,6 +261,8 @@ pub(super) struct ReplicaSite {
     pub(super) id: NodeId,
     pub(super) disk: MemStorage,
     pub(super) live: Option<ReplicaNode>,
+    /// The former store of its place, until this one holds as much.
+    pub(super) former: Option<Former>,
     config: Config,
     /// Every write of the disk, in order: what a crash rebuilds it from.
     history: Vec<WriteOp>,
@@ -275,6 +278,7 @@ impl ReplicaSite {
             id,
             disk,
             live,
+            former: None,
             config,
             history: Vec::new(),
             synced: 0,
@@ -323,6 +327,14 @@ impl ReplicaSite {
         let mut disk = MemStorage::new(self.config.clone());
         disk.apply(&self.history);
         self.disk = disk;
+    }
+
+    /// The replica crashes, and its place moves to an empty store. The old
+    /// one keeps what an fsync covers, and stays as the former store.
+    pub(super) fn leave(&mut self, limits: Limits) {
+        self.crash(Some(0));
+        self.former = Some(Former::new(self.id, self.disk.clone(), limits));
+        self.wipe();
     }
 
     /// The replica crashes and loses its disk: an empty one takes its place.
