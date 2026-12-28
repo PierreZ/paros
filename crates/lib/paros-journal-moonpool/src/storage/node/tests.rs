@@ -1243,7 +1243,8 @@ fn a_store_that_waits_for_a_write_scrubs_at_the_pace_of_a_member() {
 }
 
 /// Damage in the padding after the last entry of a batch has no repair but a
-/// merge: a scrub reports a whole store only once the merge is done.
+/// merge: a scrub reports a whole store only once the merge is done. The merge of
+/// a spare has the pace of its scrub, because a move waits for both.
 #[test]
 fn a_store_with_damage_for_a_merge_is_not_whole_before_the_merge() {
     let dir = Dir::new("node-stale-damage-not-whole");
@@ -1253,9 +1254,9 @@ fn a_store_with_damage_for_a_merge_is_not_whole_before_the_merge() {
         let marker = b"the-entry-before-the-padding";
         let batch = vec![accept(0, ballot(1, 2), write(0, marker))];
         store.persist(&batch).await.expect("persist");
-        // More live bytes than one merge call copies.
+        // More live bytes than one merge of a spare copies.
         let big = vec![7_u8; 20_000];
-        for slot in 1..=2 * MERGE_BUDGET / 20_000 {
+        for slot in 1..=2 * SCRUB_EVERY * MERGE_BUDGET / 20_000 {
             let batch = vec![accept(slot, ballot(1, 2), write(slot, &big))];
             store.persist(&batch).await.expect("persist");
         }
@@ -1283,17 +1284,18 @@ fn a_store_with_damage_for_a_merge_is_not_whole_before_the_merge() {
         let image = store.load().await.expect("load").expect("a mark");
         assert!(image.faulty_entries().is_empty(), "each entry is whole");
         let mut scrubs = 0;
-        let mut known = false;
+        let mut damaged = 0;
         loop {
             match store.scrub(true).await.expect("a scrub").found {
                 Scrubbed::Pass => break,
-                Scrubbed::Damage => known = true,
+                Scrubbed::Damage => damaged += 1,
                 Scrubbed::Part => {}
             }
             scrubs += 1;
             assert!(scrubs < 100, "the merge ends");
         }
-        assert!(known, "the store says that it waits for a merge");
+        assert!(damaged > 0, "the store says that it waits for a merge");
+        assert!(damaged <= 3, "a slow merge: {damaged} scrubs found damage");
         // The last read of the damaged pair was before the whole report.
         let bytes = std::fs::read(&path).unwrap_or_default();
         assert!(

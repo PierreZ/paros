@@ -22,7 +22,7 @@ use super::files::{
     read_failed, refused, scrub,
 };
 use super::shared_disk::{OnDisk, SharedDisk};
-use super::{SCRUB_BUDGET, SCRUB_EVERY};
+use super::{MERGE_BUDGET, SCRUB_BUDGET, SCRUB_EVERY};
 use recent::Recent;
 
 mod recent;
@@ -1023,11 +1023,9 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                 stores: self.disk.stores(),
             });
         }
-        let budget = if soon {
-            SCRUB_BUDGET * SCRUB_EVERY
-        } else {
-            SCRUB_BUDGET
-        };
+        // The merge that removes repaired damage keeps the pace of the scrub: a
+        // move waits for both.
+        let pace = if soon { SCRUB_EVERY } else { 1 };
         let Some((journal, meta)) = &mut self.open else {
             return Ok(Scrub {
                 read: false,
@@ -1078,7 +1076,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         }
         // A merge removes the damage that the scrub cannot repair.
         let scrubbed = match cleared {
-            Ok(()) => scrub(journal, budget).await,
+            Ok(()) => scrub(journal, SCRUB_BUDGET * pace).await,
             Err(failed) => Err(failed),
         };
         let scrubbed = match scrubbed {
@@ -1090,7 +1088,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             // so that count is only a guard. A full disk can refuse to write
             // a file header again: the file has one good copy until a later
             // pass writes the other one.
-            Ok(found) => merge(journal, 0).await.map(|()| {
+            Ok(found) => merge(journal, MERGE_BUDGET * pace).await.map(|()| {
                 self.scrubbing.waits = !damaged_keys(journal).is_empty() || self.lost.is_some();
                 let known = self.scrubbing.waits
                     || journal.holds_stale_damage()

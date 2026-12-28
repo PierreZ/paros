@@ -1,5 +1,6 @@
 use super::{
-    APPLY_BATCH, BOOTSTRAP_TRANSFERS, Limits, PROMISE_BATCH, RECOVERY_BATCH, REGISTRY_PAGE,
+    APPLY_BATCH, BOOTSTRAP_TRANSFERS, CATCHUP_ANSWER, CATCHUP_ANSWER_BYTES, Limits, PROMISE_BATCH,
+    RECOVERY_BATCH, REGISTRY_PAGE,
 };
 
 /// The default limits run every page at its ceiling. They pass their own
@@ -97,4 +98,21 @@ fn bootstrap_transfers_above_the_ceiling_are_refused() {
         ..Limits::DEFAULT
     }
     .assert_valid();
+}
+
+/// An answer to a learner holds many small pages, a bounded number of bytes,
+/// and at least one page.
+#[test]
+fn an_answer_holds_as_many_bytes_as_its_pages() {
+    let answer = |page_bytes| {
+        let limits = Limits {
+            page_bytes,
+            ..Limits::DEFAULT
+        };
+        limits.answer_bytes()
+    };
+    assert_eq!(answer(100), 100 * CATCHUP_ANSWER as u64);
+    assert_eq!(answer(CATCHUP_ANSWER_BYTES / 2), CATCHUP_ANSWER_BYTES);
+    assert_eq!(answer(2 * CATCHUP_ANSWER_BYTES), 2 * CATCHUP_ANSWER_BYTES);
+    assert_eq!(answer(u64::MAX), u64::MAX, "no byte budget by default");
 }
