@@ -104,11 +104,12 @@
 //!
 //!    In a quiet gap the clients still write, and a learned record needs no
 //!    sync: a task keeps it in memory for a bounded time
-//!    ([`Event::Gap`] says how long). So a poll in a gap asks for the index of
+//!    ([`Event::Gap`] says how long). So a poll in a gap asks for the index at
 //!    the last write that was acknowledged at least that time ago, and a disk
-//!    that is later than that is unsettled. The quiet tail gives no such time:
-//!    its writes stop, and then the disk holds all of them. The stream does not
-//!    show what a task holds in memory only.
+//!    that is later than that is unsettled. The quiet tail gives no such time,
+//!    because its writes stop. The judge cannot ask the same of the memory: a
+//!    node reports only what its disk holds, and a commit can still be on its
+//!    way.
 //!
 //! 10. Each replica of the replica tier ([`Event::Replicas`]) learned the log:
 //!     its store holds each slot up to the highest chosen index that a store of
@@ -265,7 +266,8 @@ impl Settle {
     /// A write first sent after the faults stopped is acknowledged now.
     fn acknowledges(&mut self) {
         let due = self.learn_to();
-        if let Some(slot) = self.highest {
+        let known = self.acknowledged.back().map(|(_, slot)| *slot);
+        if let Some(slot) = self.highest.filter(|_| self.highest > known) {
             self.acknowledged.push_back((self.now, slot));
         }
         while due.is_some_and(|due| self.acknowledged.front().is_some_and(|(_, at)| *at < due)) {
@@ -286,10 +288,9 @@ impl Settle {
         self.chosen_at_quiet = None;
     }
 
-    /// The slot that each learner must hold on its disk now, but for
-    /// [`Self::chosen_at_quiet`]: the highest chosen index when the last write
-    /// was acknowledged, of those that are not younger than
-    /// [`Self::learned_late_ms`].
+    /// The slot that each learner must hold on its disk now, for the writes
+    /// since the faults stopped. It is the highest chosen index at the last
+    /// acknowledged write that is at least [`Self::learned_late_ms`] old.
     fn learn_to(&self) -> Option<u64> {
         let due = |(at, _): &&(u64, u64)| at.saturating_add(self.learned_late_ms) <= self.now;
         let last = self.acknowledged.iter().take_while(due).last();
@@ -837,7 +838,7 @@ impl Judge for Settle {
 
     fn observe(&mut self, event: &Stamped) -> Verdict {
         self.last = event.seq;
-        self.now = event.time_ms;
+        self.now = self.now.max(event.time_ms);
         self.calls.observe(event);
         match &event.event {
             Event::Quiet => self.pause(0),

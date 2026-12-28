@@ -459,7 +459,8 @@ pub enum Event {
     /// settles; the judge of the quiet tail starts again at
     /// [`Event::Resume`] and judges only the last tail.
     Gap {
-        /// The longest time that a learned record waits in memory for the disk
+        /// The longest time that a learned record waits in memory before a task
+        /// starts to write it
         /// ([`System::learned_late`](crate::system::System::learned_late)), in
         /// milliseconds.
         learned_late_ms: u64,

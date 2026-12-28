@@ -303,6 +303,16 @@ fn core_limits(ctx: &SimContext) -> Limits {
     limits
 }
 
+/// How long a task keeps a learned record in memory, with a report on one beat
+/// of `report_beats`: the record goes to the disk with the next report, or at
+/// the first beat after
+/// [`Tunables::learned_wait`](paros_journal::config::Tunables::learned_wait).
+fn learned_late(report_beats: u64) -> Duration {
+    let tunables = paros_journal::config::Tunables::DEFAULT;
+    let beats = u32::try_from(report_beats).unwrap_or(u32::MAX);
+    (tunables.tick.saturating_mul(beats)).min(tunables.learned_wait + tunables.tick)
+}
+
 /// The key of the handover stall of a seed in its state.
 const STALL: &str = "journal-sim handover stall";
 
@@ -2781,12 +2791,8 @@ impl System for ParosJournal {
         tunables.tick * u32::try_from(tunables.election_ticks.1).expect("a few beats")
     }
 
-    /// Learned records go to the disk with the next report, or at the first
-    /// beat after [`Tunables::learned_wait`](paros_journal::config::Tunables::learned_wait).
     fn learned_late(&self, ctx: &SimContext) -> Duration {
-        let tunables = paros_journal::config::Tunables::DEFAULT;
-        let beats = u32::try_from(core_limits(ctx).report_beats).expect("a few beats");
-        (tunables.tick * beats).min(tunables.learned_wait + tunables.tick)
+        learned_late(core_limits(ctx).report_beats)
     }
 
     fn pool(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {

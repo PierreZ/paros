@@ -96,7 +96,8 @@ pub trait System: Send + Sync + 'static {
     }
 
     /// The longest time that a node or a replica keeps a learned record in
-    /// memory before it writes it to its disk. The judge of the quiet tail lets
+    /// memory before it starts to write it to its disk. The time of the network
+    /// and of the disk is not in it. The judge of the quiet tail lets
     /// a disk be so late in a quiet gap, where the clients still write. A
     /// system that keeps none gives zero.
     fn learned_late(&self, ctx: &SimContext) -> Duration {

@@ -2555,7 +2555,9 @@ const GAP_CLIENT: u32 = u32::MAX - 1 - TAIL_WRITERS;
 
 /// The quiet gaps of a run in waves: at the end of each window but the
 /// last, it records [`Event::Gap`] and waits until the journal settles, as
-/// the quiet tail does ([`settle`]), within the shortest gap
+/// the quiet tail does ([`settle`]), but lets a disk be late
+/// ([`System::learned_late`]) because the clients still write, within the
+/// shortest gap
 /// ([`waves::GAP`]); then it records [`Event::Resume`] when the next window
 /// starts.
 ///

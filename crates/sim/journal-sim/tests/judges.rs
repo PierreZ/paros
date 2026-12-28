@@ -4373,6 +4373,9 @@ fn a_disk_is_late_in_a_gap_for_a_bounded_time() {
     h.call(OTHER, fifth_write(), answer);
     h.push_at(at + 100, Event::Poll);
     assert_eq!(open(&h), late(7));
+    // Then the younger one is due too.
+    h.push_at(at + 200, Event::Poll);
+    assert_eq!(open(&h), late(8));
     // Once the disks hold the write, the gap settles.
     let (mut h, at) = written(gap.clone());
     chooses(&mut h, &[3], 7);
