@@ -316,6 +316,13 @@ journal can lose. `status` must then say so. On half of the seeds, one does the 
 without the store of a replica: `status` does not name the replicas, and the replica must
 hold again what it reported.
 
+Each run ends with a record of a newer version (`src/newer.rs`): the program takes the
+control journal and writes a command, a record or a checkpoint that the machines cannot
+read. Each machine that reads it must stop and name its position, no controller
+writes after it, and the cell creates nothing. After two or three stops nobody can read that journal, so the
+other machines go on and know nothing. With two cells, a cell does this only when the
+other one asks it nothing more.
+
 The network of a machine also loses the first garbage collections of some moves
 of a journal, so that a `status` can run in the middle of one. The leader sends
 them again.
@@ -400,7 +407,8 @@ journal with the same uuid each time. `ForgetsTheClaim` is a node that changes t
 refusal of an append or of a write, as if nobody had claimed the journal. `RegistersUnasked` writes the
 registration of an id that no machine has. `StopsWithNoFault` is a
 machine that stops as if its disk had failed. `NeverSeats` loses
-each record that gives the seats of a lost machine. `NeverReplaces` is a controller of the cell
+each record that gives the seats of a lost machine. `PassesOverARecord` is a machine that
+reads a record of a newer version as one that changes nothing. `NeverReplaces` is a controller of the cell
 that leaves the tasks of a silent machine where they are: only the judge "whole again"
 sees it. `KeepsMovedTasks` is a machine that never stops a task that moved. `NeverBooks` loses each record
 that creates a journal. `ListsAnOldState` is a machine that lists the tenants

@@ -902,6 +902,13 @@ fn a_leader_that_jumps_past_its_floor_campaigns_soon() {
             "node 1 waits for node 0"
         );
         nodes[0].set_election_timeout(timeout);
+        // A late decision of its own old round is no sign of a leader.
+        nodes[0].step(Message::Commit {
+            from: Party::Node(NodeId(1)),
+            slot: Slot(0),
+            ballot: led,
+            command: ucmd(1, 1, 7),
+        });
         // `SOON_TICKS` is two ticks: none after one, a campaign after two.
         nodes[0].tick();
         assert_eq!(nodes[0].ballot(), led, "one tick is too soon");

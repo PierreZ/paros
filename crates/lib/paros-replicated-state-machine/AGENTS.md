@@ -11,7 +11,8 @@ paros-journal.
   refuses as data; `checkpoint` is a function of the state only.
 - `src/record.rs` → `Record` (`Command`, `Begin`, `Chunk`, `End`), its bytes
   (`MAGIC`, `VERSION` 0), `run` (the records of a checkpoint run), `rest`
-  (those that are left) and `crc32c`. A record that does not decode is data, never a panic.
+  (those that are left) and `crc32c`. A record that does not decode is data, never a panic:
+  `StateMachine::READS_ALL` says if the fold voids it or stops.
 - `src/fold.rs` → `Fold` (pure), `Folded`, `FoldError`; the four rules of a
   run are in the module doc. A fold from a floor holds no state until it
   takes the first whole run that covers up to the floor or above.

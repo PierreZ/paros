@@ -8,7 +8,7 @@
 //! Phase-2 half — opening a round, fanning it out, folding the votes and
 //! deciding — is `node/phase2.rs`.
 
-use super::{Ballot, ColocatedNode, Command, NodeRole, Party, Slot};
+use super::{Ballot, ColocatedNode, Command, NextCampaign, NodeRole, Party, Slot};
 use crate::replica::{Answers, ChosenLog};
 
 impl ColocatedNode {
@@ -179,7 +179,7 @@ impl ColocatedNode {
     /// Multi-Paxos no configuration retires, so a leader jumps and leads on.
     ///
     /// The node then campaigns after `SOON_TICKS` with no leader
-    /// (`campaign_soon`), not after its election window: its followers may
+    /// (`NextCampaign::Soon`), not after its election window: its followers may
     /// still believe in it, and wait their whole timeout. A live leader at a
     /// later ballot, if one exists, beats within that time, and its beat
     /// stops the clock of this node as it does for any follower.
@@ -195,7 +195,7 @@ impl ColocatedNode {
                 "catch-up: a jump past the acceptor floor closes a campaign"
             );
             self.become_follower(None);
-            self.campaign_soon = true;
+            self.next_campaign = NextCampaign::Soon;
         }
     }
 

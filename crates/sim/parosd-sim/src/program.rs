@@ -81,9 +81,11 @@ use crate::chain::{self, Chain, Writer};
 use crate::creator::{Created, Creator, JOURNALS, TENANT, asked_journals, journal_name, journals};
 use crate::guest::Guest;
 use crate::journals;
+use crate::ledger::Ledger;
 use crate::line;
 use crate::load;
 use crate::neighbour::{self, LostCaller, NEIGHBOUR_PROGRAM, PROGRAM};
+use crate::newer;
 use crate::numbers::{self, OF_A_CELL, OF_A_WAIT, OF_THE_JOURNALS};
 use crate::one_universe::Traveller;
 use crate::planted::Break;
@@ -1664,7 +1666,112 @@ impl Runtime {
         self.step(Part::Health, "the numbers say the truth", numbers)
             .await?;
         self.record.count(OF_A_CELL);
+        // This ends the cell. The other cell of the run asks it nothing more once it is
+        // sealed, and else the other one does it.
+        let other = neighbour::other_record(&self.ctx);
+        if other.is_none_or(|other| other.sealed().is_some()) {
+            let stop = self.stops_at_a_newer_record(&creator, self.far());
+            self.step(Part::State, "a machine stops at a newer record", stop)
+                .await?;
+        }
         Ok(())
+    }
+
+    /// The judge [`newer`] on the control journal.
+    async fn stops_at_a_newer_record(
+        &self,
+        creator: &Creator,
+        end: Duration,
+    ) -> SimulationResult<()> {
+        // The tasks can have other places than at the start of the quiet tail.
+        let cell = self.cell();
+        let config = cell.describe(cell.control()).config();
+        let ledger = self.record.ledger(config.journal);
+        let (journal, receiver) = self.client.handle(config).map_err(failed)?;
+        let is_read = || self.record.newer(|newer| newer.is_read());
+        let writes = self.writes_a_newer_record(&journal, &ledger, end);
+        receiving(writes, receiver.run()).await?;
+        while !is_read() {
+            if self.over(end) {
+                return Err(failed("newer: no machine reads the control journal"));
+            }
+            self.ctx.time().sleep(POLL).await.map_err(failed)?;
+        }
+        // In this time a cell that goes on gets a controller.
+        let timeout = self.record.pace(&self.ctx).election.timeout;
+        let until = self.ctx.time().now() + 2 * timeout;
+        let created = creator.create_tenant(until).await?;
+        let (written, go_on) = self
+            .record
+            .newer(|newer| (newer.written_after(), newer.go_on()));
+        let mut wrong = Vec::new();
+        if let Some(at) = written {
+            wrong.push(format!(
+                "a controller wrote position {at}, after a record of a newer version"
+            ));
+        }
+        if !go_on.is_empty() {
+            wrong.push(format!(
+                "{go_on:?} read a record of a newer version, and go on"
+            ));
+        }
+        if created {
+            wrong.push("the cell created a tenant after a record of a newer version".to_owned());
+        }
+        if wrong.is_empty() {
+            return Ok(());
+        }
+        Err(failed(format!("newer: {}", wrong.join(", "))))
+    }
+
+    /// Takes the control journal and writes the records of a newer version, before
+    /// `end`. The controller can take the journal back first, and then this one takes
+    /// it again. The machines that stop can take the answer with them, so a record that
+    /// a machine read landed too.
+    async fn writes_a_newer_record(
+        &self,
+        journal: &JournalHandle<SimProviders>,
+        ledger: &Ledger,
+        end: Duration,
+    ) -> SimulationResult<()> {
+        let random = self.ctx.random();
+        let is_read = || self.record.newer(|newer| newer.is_read());
+        while !self.over(end) && !is_read() {
+            let view = match journal.read(Seq(0), 1).await {
+                Ok(page) => page.view,
+                Err(CallError::Truncated(view)) => view,
+                Err(CallError::Unknown) => continue,
+                Err(error) => return Err(refused(&error)),
+            };
+            let me = LeaderUuid(random.random::<u128>().max(1));
+            let Ok(view) = journal.set_leader(Some(me), view.leader).await else {
+                continue;
+            };
+            let records = newer::records(random, view.next_seq);
+            for record in &records {
+                ledger.sends(record.as_bytes());
+            }
+            let last = records.last().expect("a record");
+            self.record.newer(|newer| newer.sends(last));
+            while !self.over(end) && !is_read() {
+                match journal.write(me, view.next_seq, records.clone()).await {
+                    Ok(written) => {
+                        let last = Seq(written.seq.0 + records.len() as u64 - 1);
+                        self.record.newer(|newer| newer.lands(last));
+                        return Ok(());
+                    }
+                    // The same write again: the journal knows a copy.
+                    Err(CallError::Unknown) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        if is_read() {
+            return Ok(());
+        }
+        Err(failed(
+            "liveness: a newer version cannot write the control journal",
+        ))
     }
 
     /// Nobody asks for anything, and the control journal stays as it is for

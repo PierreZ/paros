@@ -1618,6 +1618,41 @@ test("/playground/: the terminal, the blocks, Stop, Pause and a new cell", async
   w.check();
 });
 
+// Three nodes to stop, the controller of the cell first, so that the two others still
+// list the journals. A read of the control journal needs one row of its acceptors, and a
+// new leader, when the old one is dead, needs most of its matchmakers. A read also waits
+// for each write that did not end, and a controller that stays writes that a node is
+// gone. So while the controller is one of the two, another node has to lead.
+async function threeToStop(page) {
+  const nodes = page.locator(".node");
+  const control = page.locator(".journal", { hasText: "/control" });
+  await control.click();
+  await expect(control).toHaveAttribute("aria-pressed", "true", waits);
+  const look = () => nodes.evaluateAll((all) => {
+    const has = (one, role) => [...one.querySelectorAll(".roles li:not(.spare)")].some((li) => role.test(li.textContent));
+    const at = (test) => all.flatMap((one, n) => (test(one) ? [n] : []));
+    const rows = [/acceptor, row 1/, /acceptor, row 2/].map((row) => at((one) => has(one, row)));
+    const stay = rows.find((row) => row.length === 2 && row.every((n) => has(all[n], /matchmaker/)));
+    const [leads] = at((one) => one.querySelector(".leads"));
+    return { rows, stay, leads };
+  });
+  const end = Date.now() + NEVER;
+  while (Date.now() < end) {
+    await expect(page.locator("#health")).toHaveText("healthy", waits);
+    let now;
+    await expect.poll(async () => { now = await look(); return now.leads !== undefined && now.rows.every((row) => row.length === 2); }, waits).toBe(true);
+    const { stay, leads } = now;
+    if (stay && !stay.includes(leads)) {
+      await page.locator(".journal", { hasText: "acme/default/orders" }).click();
+      return [leads, ...[0, 1, 2, 3, 4].filter((n) => n !== leads && !stay.includes(n))];
+    }
+    await nodes.nth(leads).locator('[data-fault="kill"]').click();
+    await expect.poll(async () => { const next = (await look()).leads; return next !== undefined && next !== leads; }, waits).toBe(true);
+    await nodes.nth(leads).locator('[data-fault="start"]').click();
+  }
+  throw new Error("no two nodes can list the journals without the controller");
+}
+
 test("/playground/: three dead nodes, the keyboard, Skip, and too many commands", async ({ page }) => {
   test.setTimeout(300_000);
   const w = watch(page);
@@ -1657,16 +1692,20 @@ test("/playground/: three dead nodes, the keyboard, Skip, and too many commands"
   await expect(health).toHaveText("healthy", waits);
 
   // Nobody can say the roles of a journal, and the page goes on.
-  for (const at of [0, 1, 2]) {
+  const dead = await threeToStop(page);
+  // Slow, so that no other controller comes between two of the stops.
+  await page.selectOption("#speed", "1");
+  for (const at of dead) {
     await nodes.nth(at).locator('[data-fault="kill"]').press("Enter");
     await expect(nodes.nth(at)).toHaveClass(/down/, waits);
     await expect(nodes.nth(at).locator('[data-fault="start"]')).toBeFocused();
   }
+  await page.selectOption("#speed", "10");
   await expect(health).not.toContainText("healthy", waits);
   const time = () => page.evaluate(() => parseFloat(document.getElementById("time").textContent));
   await expect.poll(async () => (await page.textContent("#time")).includes("min") || (await time()) > 40, waits).toBe(true);
   await expect(page.locator(".journal", { hasText: "acme/default/orders" })).toContainText("no answer", waits);
-  for (const at of [0, 1, 2]) await nodes.nth(at).locator('[data-fault="start"]').click();
+  for (const at of dead) await nodes.nth(at).locator('[data-fault="start"]').click();
   await expect(health).toHaveText("healthy", waits);
   await expect(page.locator(".roles li.up").first()).toBeVisible(waits);
 

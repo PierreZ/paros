@@ -98,6 +98,11 @@ sequenceDiagram
   (`PrepareOutcome::BelowFloor`). It never sends a short `Promise`, because a short report
   would let the gap fill overwrite a chosen value. The `Nack` carries its acceptor floor, and the
   candidate raises its own floor to it, so its next campaign asks from that higher point.
+  That campaign opens after two ticks with no leader (`NextCampaign::Soon`), not after an election
+  timeout.
+- **The matchmakers are in a handover.** A stopped set registers nothing, so the campaign ends. The
+  node campaigns two ticks after it learns the new set (`learn_matchmakers`), unless it heard a
+  leader or the campaign of a member since.
 
 ## 6. Why it is safe
 

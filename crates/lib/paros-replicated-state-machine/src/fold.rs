@@ -34,8 +34,12 @@
 //!    and only to the `covers_up_to` of a run that its fold took. So the run
 //!    for the floor is above the floor, and it ends before the journal takes
 //!    the truncate.
+//!
+//! A record that the fold cannot read is void, or it stops the fold: the state
+//! machine chooses ([`StateMachine::READS_ALL`]).
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use paros_consensus::journal::Seq;
 
@@ -48,8 +52,9 @@ use crate::record::{Record, crc32c};
 pub enum Folded<O> {
     /// The record was a command, and this is its outcome.
     Applied(O),
-    /// The record changed nothing: no record of this format, a command that
-    /// does not decode, or a record of a run that the fold does not take.
+    /// The record changed nothing: a record of a run that the fold does not
+    /// take, or one that it cannot read, when the state machine permits that
+    /// ([`StateMachine::READS_ALL`]).
     Void,
     /// The record is part of an open run, or the fold holds no state yet: a
     /// command then applies when the fold takes a run.
@@ -71,7 +76,34 @@ pub enum FoldError {
         /// The position that the fold did not pass.
         at: Seq,
     },
+    /// The state machine reads every record ([`StateMachine::READS_ALL`]), and
+    /// the one at `at` is not of this format, holds no command, or ends a
+    /// checkpoint with the right checksum and no state: a newer program wrote
+    /// it.
+    Unreadable {
+        /// The position that the fold did not pass.
+        at: Seq,
+    },
 }
+
+impl fmt::Display for FoldError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoCheckpointAtFloor { at } => write!(
+                f,
+                "the journal was truncated, and its records up to position {} hold no whole checkpoint",
+                at.0
+            ),
+            Self::Unreadable { at } => write!(
+                f,
+                "this version cannot read the record at position {}",
+                at.0
+            ),
+        }
+    }
+}
+
+impl std::error::Error for FoldError {}
 
 /// The most runs that a fold keeps open. A run whose writer stopped never
 /// ends, and its bytes stay until a run for a higher position is taken, or one
@@ -190,8 +222,10 @@ impl<S: StateMachine> Fold<S> {
     fn take(&mut self, covers_up_to: Seq, mut restored: S) {
         if self.state.is_none() {
             for (at, bytes) in std::mem::take(&mut self.waiting) {
-                if at >= covers_up_to {
-                    apply_to(&mut restored, at, &bytes);
+                if at >= covers_up_to
+                    && let Some(command) = S::decode(&bytes)
+                {
+                    restored.apply(at, command);
                 }
             }
             self.state = Some(restored);
@@ -205,8 +239,8 @@ impl<S: StateMachine> Fold<S> {
     /// # Errors
     ///
     /// [`FoldError::NoCheckpointAtFloor`] when the fold holds no state and
-    /// no run ended where one must ([`Fold::from_floor`]). The fold does not
-    /// move.
+    /// no run ended where one must ([`Fold::from_floor`]), and
+    /// [`FoldError::Unreadable`]. The fold does not move.
     ///
     /// # Panics
     ///
@@ -215,6 +249,7 @@ impl<S: StateMachine> Fold<S> {
     pub fn apply(&mut self, at: Seq, record: &[u8]) -> Result<Folded<S::Outcome>, FoldError> {
         assert_eq!(at, self.next, "the fold takes each record once, in order");
         let folded = match Record::decode(record) {
+            None if S::READS_ALL => return Err(FoldError::Unreadable { at }),
             Some(Record::Begin { covers_up_to })
                 if self.can_take(covers_up_to, at) && !self.runs.contains_key(&covers_up_to) =>
             {
@@ -243,24 +278,28 @@ impl<S: StateMachine> Fold<S> {
                 .is_some_and(|landed| landed.are_whole(length)) =>
             {
                 let run = self.runs.remove(&covers_up_to).unwrap_or_default();
-                if crc32c(0, run.prefix()) == checksum
-                    && let Some(restored) = S::restore(run.prefix())
-                {
+                let is_right = crc32c(0, run.prefix()) == checksum;
+                if is_right && let Some(restored) = S::restore(run.prefix()) {
                     self.take(covers_up_to, restored);
                     Folded::Taken { covers_up_to }
+                } else if is_right && S::READS_ALL {
+                    // The next call with this record finds the run again.
+                    self.runs.insert(covers_up_to, run);
+                    return Err(FoldError::Unreadable { at });
                 } else {
                     self.dropped = self.dropped.max(Some(covers_up_to));
                     Folded::Void
                 }
             }
-            Some(Record::Command(bytes)) => {
-                if let Some(state) = &mut self.state {
-                    apply_to(state, at, &bytes).map_or(Folded::Void, Folded::Applied)
-                } else {
+            Some(Record::Command(bytes)) => match (S::decode(&bytes), &mut self.state) {
+                (None, _) if S::READS_ALL => return Err(FoldError::Unreadable { at }),
+                (Some(command), Some(state)) => Folded::Applied(state.apply(at, command)),
+                (None, Some(_)) => Folded::Void,
+                (_, None) => {
                     self.waiting.push((at, bytes));
                     Folded::InRun
                 }
-            }
+            },
             _ if self.state.is_none() => Folded::InRun,
             _ => Folded::Void,
         };
@@ -273,11 +312,6 @@ impl<S: StateMachine> Fold<S> {
         self.next = Seq(at.0 + 1);
         Ok(folded)
     }
-}
-
-/// Applies the command in `bytes` to `state`. `None` when they hold none.
-fn apply_to<S: StateMachine>(state: &mut S, at: Seq, bytes: &[u8]) -> Option<S::Outcome> {
-    S::decode(bytes).map(|command| state.apply(at, command))
 }
 
 #[cfg(test)]

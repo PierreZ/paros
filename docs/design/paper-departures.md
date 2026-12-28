@@ -136,7 +136,12 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   On a matchmaker deployment the floor point never passes the leader's own chosen prefix
   (`ColocatedNode::floor_point`), and a leader that jumps past its prefix and past its acceptor
   floor stops leading (`end_past_floor`), because a trim point names no ballot. A member then
-  campaigns after two ticks with no leader (`SOON_TICKS`, liveness only). Why: a leader that a later
+  campaigns after two ticks with no leader (`SOON_TICKS`, liveness only). A candidate does the same
+  when its `Prepare` asked from below a floor that it did not know, and when a handover of the
+  matchmakers stopped its `MatchA` and it learns the new set: neither campaign could win. In
+  frankenpaxos the acceptor answers such a `Phase1a` with its persisted watermark, and the campaign
+  goes on; here it ends, so the next one must not wait. Check: election-sim judges that one leader
+  stays after the faults stop. Why: a leader that a later
   ballot deposed may not know it, and its members learn slots of the later ballot from the
   `Commit`s. A floor point there makes the later configuration drop its votes for learners that
   retire, and GC (M9) covers only the slots below the fence. The own prefix of a leader is chosen
