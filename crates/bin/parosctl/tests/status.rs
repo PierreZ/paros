@@ -501,6 +501,46 @@ fn each_issue_of_the_cell_has_its_name() {
     assert_eq!(names.to_vec(), names_about(Subject::Cell));
 }
 
+/// One thing that is wrong has the same name at each level that says it.
+#[test]
+fn an_issue_has_one_name_at_every_level() {
+    let four = &["10.0.0.4:4500"];
+    gives(IssueName::NodeDown, &users_level(), four, |facts| {
+        kill(facts, 4);
+    });
+    gives(IssueName::NodeUnknown, &users_level(), four, |facts| {
+        facts.controller = None;
+        facts.asked.insert(socket(4), Asked::Late);
+    });
+    // Nobody has the address of machine 4 since it lost its disk.
+    gives(IssueName::NodeLostDisk, &of_cell(), four, |facts| {
+        let machines = facts.machines.as_mut().expect("the machines");
+        machines.get_mut(&id(4)).expect("machine 4").in_service = false;
+        facts.asked.remove(&socket(4));
+    });
+    gives(IssueName::NodeNotHeard, &of_node(4), four, |facts| {
+        set_health(facts, 4, Health::Silent);
+        facts.heard.insert(id(4), BTreeSet::new());
+    });
+    gives(
+        IssueName::RolesUnknown,
+        &of_node(4),
+        &[USERS],
+        silence_users,
+    );
+    gives(
+        IssueName::JournalHealing,
+        &users_level(),
+        &[USERS],
+        |facts| {
+            users_now(facts).moving = true;
+        },
+    );
+    gives(IssueName::JournalsNotListed, &of_node(4), &[], |facts| {
+        facts.tenants = None;
+    });
+}
+
 /// `ISSUES.md` has each name once, in the order of the code, with its key.
 #[test]
 fn the_page_of_the_issues_lists_each_name() {

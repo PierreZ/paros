@@ -7,61 +7,92 @@ use serde_json::{Value as Json, json};
 
 use super::JournalState;
 
-/// The name of an issue in the JSON. `ISSUES.md` says what each one means, and a
-/// test compares the two.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum IssueName {
+/// The names, each one with what it is about and its word in the JSON.
+macro_rules! issue_names {
+    ($($(#[$doc:meta])+ $name:ident: $subject:ident = $word:literal,)+) => {
+        /// The name of an issue in the JSON. `ISSUES.md` says what each one means, and a
+        /// test compares the two.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum IssueName {
+            $($(#[$doc])+ $name,)+
+        }
+
+        impl IssueName {
+            /// Every name, in the order of `ISSUES.md`.
+            pub const ALL: &[Self] = &[$(Self::$name,)+];
+
+            /// The name in the JSON. A program matches it: a name never gets another
+            /// meaning.
+            #[must_use]
+            pub fn word(self) -> &'static str {
+                match self {
+                    $(Self::$name => $word,)+
+                }
+            }
+
+            /// What an issue of this name is about.
+            #[must_use]
+            pub fn subject(self) -> Subject {
+                match self {
+                    $(Self::$name => Subject::$subject,)+
+                }
+            }
+        }
+    };
+}
+
+issue_names! {
     /// A node does not answer.
-    NodeDown,
+    NodeDown: Node = "node_down",
     /// A new node has the address of one that lost its disk, and the cell did not
     /// take it yet.
-    NodeNew,
+    NodeNew: Node = "node_new",
     /// A node lost its disk.
-    NodeLostDisk,
+    NodeLostDisk: Node = "node_lost_disk",
     /// Nobody could say whether a node is up.
-    NodeUnknown,
+    NodeUnknown: Node = "node_unknown",
     /// A node did not answer, and nobody could list the nodes of the cell.
-    NodeNoAnswer,
+    NodeNoAnswer: Node = "node_no_answer",
     /// A node answers, and the controller of the cell does not hear it.
-    NodeNotHeard,
+    NodeNotHeard: Node = "node_not_heard",
     /// The address of a node is in another cell.
-    NodeInOtherCell,
+    NodeInOtherCell: Node = "node_in_other_cell",
     /// A node is up, and tasks on it lost their store.
-    TasksLostStore,
-    /// Journals work, and a role of each is short of a task.
-    JournalShort,
-    /// Journals work, and are not whole.
-    JournalHealing,
-    /// Journals work, and cannot replace a member.
-    JournalStuck,
-    /// Journals do not work.
-    JournalUnavailable,
-    /// No leader of these journals answered.
-    JournalNoAnswer,
-    /// Nobody could say the state of these journals.
-    JournalUnknown,
-    /// Writes to these journals are slow.
-    WritesSlow,
-    /// These journals have no spare left.
-    NoSpareLeft,
-    /// A controller of the journal waits.
-    RepairWaits,
-    /// Nobody could say which nodes have the roles of these journals.
-    RolesUnknown,
+    TasksLostStore: Node = "tasks_lost_store",
     /// The controller of the cell is down.
-    ControllerDown,
+    ControllerDown: Node = "controller_down",
+    /// Journals work, and a role of each is short of a task.
+    JournalShort: Journals = "journal_short",
+    /// Journals work, and are not whole.
+    JournalHealing: Journals = "journal_healing",
+    /// Journals work, and cannot replace a member that is down or lost its store.
+    JournalStuck: Journals = "journal_stuck",
+    /// Journals do not work.
+    JournalUnavailable: Journals = "journal_unavailable",
+    /// No leader of these journals answered.
+    JournalNoAnswer: Journals = "journal_no_answer",
+    /// Nobody could say the state of these journals.
+    JournalUnknown: Journals = "journal_unknown",
+    /// Writes to these journals are slow.
+    WritesSlow: Journals = "writes_slow",
+    /// These journals have no spare left.
+    NoSpareLeft: Journals = "no_spare_left",
+    /// A controller of the journal waits.
+    RepairWaits: Journals = "repair_waits",
+    /// Nobody could say which nodes have the roles of these journals.
+    RolesUnknown: Journals = "roles_unknown",
     /// The cell has no controller.
-    NoController,
+    NoController: Cell = "no_controller",
     /// Nobody could say which node is the controller of the cell.
-    ControllerUnknown,
-    /// Too few nodes are up for a new journal.
-    CreateWaits,
+    ControllerUnknown: Cell = "controller_unknown",
+    /// The controller hears too few nodes for a new journal.
+    CreateWaits: Cell = "create_waits",
     /// Nobody could list the nodes of the cell.
-    NodesNotListed,
+    NodesNotListed: Cell = "nodes_not_listed",
     /// Nobody could list the journals of the cell.
-    JournalsNotListed,
+    JournalsNotListed: Cell = "journals_not_listed",
     /// A cell of the universe has issues.
-    CellHasIssues,
+    CellHasIssues: Cell = "cell_has_issues",
 }
 
 /// What each issue of one name is about, and so which key it has beside `name` and
@@ -77,99 +108,6 @@ pub enum Subject {
 }
 
 impl IssueName {
-    /// Every name, in the order of `ISSUES.md`.
-    pub const ALL: &[Self] = &[
-        Self::NodeDown,
-        Self::NodeNew,
-        Self::NodeLostDisk,
-        Self::NodeUnknown,
-        Self::NodeNoAnswer,
-        Self::NodeNotHeard,
-        Self::NodeInOtherCell,
-        Self::TasksLostStore,
-        Self::ControllerDown,
-        Self::JournalShort,
-        Self::JournalHealing,
-        Self::JournalStuck,
-        Self::JournalUnavailable,
-        Self::JournalNoAnswer,
-        Self::JournalUnknown,
-        Self::WritesSlow,
-        Self::NoSpareLeft,
-        Self::RepairWaits,
-        Self::RolesUnknown,
-        Self::NoController,
-        Self::ControllerUnknown,
-        Self::CreateWaits,
-        Self::NodesNotListed,
-        Self::JournalsNotListed,
-        Self::CellHasIssues,
-    ];
-
-    /// The name in the JSON. A program matches it: a name never gets another meaning.
-    #[must_use]
-    pub fn word(self) -> &'static str {
-        match self {
-            Self::NodeDown => "node_down",
-            Self::NodeNew => "node_new",
-            Self::NodeLostDisk => "node_lost_disk",
-            Self::NodeUnknown => "node_unknown",
-            Self::NodeNoAnswer => "node_no_answer",
-            Self::NodeNotHeard => "node_not_heard",
-            Self::NodeInOtherCell => "node_in_other_cell",
-            Self::TasksLostStore => "tasks_lost_store",
-            Self::JournalShort => "journal_short",
-            Self::JournalHealing => "journal_healing",
-            Self::JournalStuck => "journal_stuck",
-            Self::JournalUnavailable => "journal_unavailable",
-            Self::JournalNoAnswer => "journal_no_answer",
-            Self::JournalUnknown => "journal_unknown",
-            Self::WritesSlow => "writes_slow",
-            Self::NoSpareLeft => "no_spare_left",
-            Self::RepairWaits => "repair_waits",
-            Self::RolesUnknown => "roles_unknown",
-            Self::ControllerDown => "controller_down",
-            Self::NoController => "no_controller",
-            Self::ControllerUnknown => "controller_unknown",
-            Self::CreateWaits => "create_waits",
-            Self::NodesNotListed => "nodes_not_listed",
-            Self::JournalsNotListed => "journals_not_listed",
-            Self::CellHasIssues => "cell_has_issues",
-        }
-    }
-
-    /// What an issue of this name is about.
-    #[must_use]
-    pub fn subject(self) -> Subject {
-        match self {
-            Self::NodeDown
-            | Self::NodeNew
-            | Self::NodeLostDisk
-            | Self::NodeUnknown
-            | Self::NodeNoAnswer
-            | Self::NodeNotHeard
-            | Self::NodeInOtherCell
-            | Self::TasksLostStore
-            | Self::ControllerDown => Subject::Node,
-            Self::JournalShort
-            | Self::JournalHealing
-            | Self::JournalStuck
-            | Self::JournalUnavailable
-            | Self::JournalNoAnswer
-            | Self::JournalUnknown
-            | Self::WritesSlow
-            | Self::NoSpareLeft
-            | Self::RepairWaits
-            | Self::RolesUnknown => Subject::Journals,
-            Self::NoController
-            | Self::ControllerUnknown
-            | Self::CreateWaits
-            | Self::NodesNotListed
-            | Self::JournalsNotListed
-            | Self::CellHasIssues => Subject::Cell,
-        }
-    }
-
     /// The issue of a journal in `state`, or `None` when it is healthy.
     pub(super) fn of_state(state: JournalState) -> Option<Self> {
         match state {
