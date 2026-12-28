@@ -145,19 +145,24 @@ fn command(record: &[u8]) -> Option<Command> {
 }
 
 impl Inner {
-    /// Who has the turn, after every record that somebody read.
-    fn turn(&mut self) -> Result<Option<Turn>, String> {
+    /// Who has the turn, after every record below the first one that no read showed.
+    ///
+    /// A member reads several pages at once, so a later record can show while the
+    /// read of the one before it is under way. No member folded a record above such
+    /// a gap: each one folds the records in their order.
+    /// [`Reigns::shows_every_record`] judges a record that is lost.
+    fn turn(&mut self) -> Option<Turn> {
         if self.truth.0 != self.acts.len() {
-            self.truth = (self.acts.len(), Truth::of(&self.acts)?);
+            self.truth = (self.acts.len(), Truth::below_a_gap(&self.acts));
         }
-        Ok(self.truth.1.turns.last().copied().flatten())
+        self.truth.1.turns.last().copied().flatten()
     }
 
     /// When the start `life` sent the last beat that counts for its open session: a
     /// majority of the registers in force took one of that moment or later. The join
     /// counts as one. `None` when the records show no open session of it.
     fn counted(&mut self, life: Life) -> Result<Option<Duration>, String> {
-        self.turn()?;
+        self.turn();
         let sessions = &self.truth.1.sessions;
         let Some(session) = sessions
             .iter()
@@ -182,8 +187,8 @@ impl Inner {
         Ok(Some(took[below].unwrap_or(joined).max(joined)))
     }
 
-    fn has_turn(&mut self, life: Life) -> Result<bool, String> {
-        Ok(self.turn()?.is_some_and(|(_, holder)| holder == life))
+    fn has_turn(&mut self, life: Life) -> bool {
+        self.turn().is_some_and(|(_, holder)| holder == life)
     }
 
     fn fold(&mut self) {
@@ -273,7 +278,7 @@ impl Reigns {
     #[must_use]
     pub fn holder(&self) -> Option<String> {
         let mut inner = self.lock();
-        let (_, life) = inner.turn().ok().flatten()?;
+        let (_, life) = inner.turn()?;
         inner.ips.get(&life).cloned()
     }
 
@@ -282,9 +287,7 @@ impl Reigns {
     #[must_use]
     pub fn keeps_registers(&self, runs: &[bool]) -> bool {
         let mut inner = self.lock();
-        if inner.turn().is_err() {
-            return false;
-        }
+        inner.turn();
         let set = inner.truth.1.set;
         let is_in_force = |place: usize| set.is_none_or(|set| set >> place & 1 == 1);
         let in_force = || (0..).zip(runs).filter(|(place, _)| is_in_force(*place));
@@ -362,6 +365,23 @@ impl Reigns {
         Ok(())
     }
 
+    /// A read of the whole journal of the election ended at `end`. So every record
+    /// below it showed, also each one that the journal let go: a member truncates
+    /// only what the members read.
+    ///
+    /// # Errors
+    ///
+    /// No read showed one of them.
+    pub fn shows_every_record(&self, end: Seq) -> Result<(), String> {
+        let mut inner = self.lock();
+        inner.turn();
+        let gap = inner.truth.1.end();
+        if gap < end.0 {
+            return Err(format!("reign: nobody read the record at position {gap}"));
+        }
+        Ok(())
+    }
+
     /// The start `life` of a machine sends `record` to the journal of the
     /// election `now`.
     pub fn joins(&self, life: Life, record: &[u8], now: Duration) {
@@ -381,10 +401,10 @@ impl Reigns {
     pub fn step(&self, life: Life, step: Step) -> Result<(), String> {
         let mut inner = self.lock();
         inner.steps.insert(life, step);
-        if matches!(step, Step::Wait | Step::Resign) || inner.has_turn(life)? {
+        if matches!(step, Step::Wait | Step::Resign) || inner.has_turn(life) {
             return Ok(());
         }
-        let turn = inner.turn()?;
+        let turn = inner.turn();
         Err(format!(
             "reign: start {life} does {step:?}, and the turn is {turn:?}"
         ))
@@ -404,7 +424,7 @@ impl Reigns {
         takeover: Duration,
     ) -> Result<(), String> {
         let mut inner = self.lock();
-        let turn = inner.turn()?.filter(|(_, holder)| *holder == life);
+        let turn = inner.turn().filter(|(_, holder)| *holder == life);
         let Some((term, _)) = turn else {
             // It does not know yet that its term ended.
             inner.tries.remove(&life);
@@ -436,7 +456,7 @@ impl Reigns {
     #[must_use]
     pub fn serving(&self) -> Option<Life> {
         let mut inner = self.lock();
-        let holder = inner.turn().ok().flatten().map(|(_, life)| life);
+        let holder = inner.turn().map(|(_, life)| life);
         holder.filter(|life| inner.steps.get(life) == Some(&Step::Serve))
     }
 
@@ -456,7 +476,7 @@ impl Reigns {
     /// Does the start `life` have the turn?
     #[must_use]
     pub fn has_turn(&self, life: Life) -> bool {
-        self.lock().has_turn(life) == Ok(true)
+        self.lock().has_turn(life)
     }
 
     /// Does the reign of `life` go on with `step` after it waited in the same
@@ -515,10 +535,10 @@ impl Reigns {
                  {sent:?} ran out"
             ));
         }
-        if inner.has_turn(life)? {
+        if inner.has_turn(life) {
             return Ok(());
         }
-        let turn = inner.turn()?;
+        let turn = inner.turn();
         Err(format!(
             "reign: start {life} changes the control journal, and the turn is {turn:?}"
         ))
@@ -1006,6 +1026,73 @@ mod tests {
         reigns.sends(taking(2, 2, None));
         assert_eq!(reigns.sees(&view(1, 0)), Ok(()));
         assert!(reigns.sees(&view(2, 0)).is_err());
+    }
+
+    /// The records of an election: 1 joins, 2 joins, 1 resigns, and 3 joins.
+    fn election() -> Vec<Value> {
+        use paros_client::election::command::{CandidateId, Command, Session};
+        use paros_replicated_state_machine::record::Record;
+
+        let join = |candidate| Command::Join {
+            candidate: CandidateId(candidate),
+            sent: 0,
+            data: Vec::new(),
+        };
+        let resign = Command::Resign {
+            session: Session(Seq(0)),
+        };
+        let commands = [join(1), join(2), resign, join(3)];
+        let all = commands.map(|command| Record::Command(command.encode()).encode());
+        all.into()
+    }
+
+    /// The starts 1 to 3 sent the joins of [`election`].
+    fn joined() -> (Reigns, Vec<Value>) {
+        let (reigns, records) = (Reigns::default(), election());
+        for (life, at) in [(1, 0), (2, 1), (3, 3)] {
+            reigns.joins(life, records[at].as_bytes(), Duration::ZERO);
+        }
+        (reigns, records)
+    }
+
+    const LEASE: Duration = Duration::from_secs(1);
+
+    /// A read of two pages at once: the later page shows first.
+    #[test]
+    fn a_record_on_its_way_is_no_red() {
+        let (reigns, records) = joined();
+        assert_eq!(reigns.election(Seq(0), &records[..1]), Ok(()));
+        assert_eq!(reigns.election(Seq(2), &records[2..]), Ok(()));
+        // The turn is the one of the records below the gap: not of start 3, which
+        // has it when the judge passes over the gap.
+        assert!(reigns.has_turn(1) && !reigns.has_turn(3));
+        assert_eq!(reigns.step(1, Step::Serve), Ok(()));
+        assert_eq!(reigns.changes(1, Duration::ZERO, LEASE), Ok(()));
+        assert!(reigns.step(2, Step::Serve).is_err());
+        assert!(reigns.changes(2, Duration::ZERO, LEASE).is_err());
+        // The other page shows: the turn moves.
+        assert_eq!(reigns.election(Seq(1), &records[1..2]), Ok(()));
+        assert!(reigns.has_turn(2) && !reigns.has_turn(1));
+        assert_eq!(reigns.step(2, Step::Serve), Ok(()));
+        assert!(reigns.step(1, Step::Serve).is_err());
+        assert!(reigns.changes(1, Duration::ZERO, LEASE).is_err());
+    }
+
+    /// A read of the whole journal ended at 4, and no read showed the record at 2.
+    #[test]
+    fn a_record_that_never_shows_is_red() {
+        let (reigns, records) = joined();
+        assert_eq!(reigns.shows_every_record(Seq(0)), Ok(()), "no record yet");
+        assert_eq!(reigns.election(Seq(0), &records[..2]), Ok(()));
+        assert_eq!(reigns.shows_every_record(Seq(2)), Ok(()));
+        assert_eq!(reigns.election(Seq(3), &records[3..]), Ok(()));
+        let why = reigns.shows_every_record(Seq(4)).expect_err("a gap");
+        assert!(
+            why.contains("nobody read the record at position 2"),
+            "{why}"
+        );
+        assert_eq!(reigns.election(Seq(2), &records[2..3]), Ok(()));
+        assert_eq!(reigns.shows_every_record(Seq(4)), Ok(()));
     }
 
     /// The controller steps, asks the machines, steps again, and books.

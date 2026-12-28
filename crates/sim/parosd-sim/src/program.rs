@@ -1477,6 +1477,13 @@ impl Runtime {
             }
         }
         ledger.judge(&before, first, &read).map_err(failed)?;
+        if self.is_the_election(id) {
+            // The journal let go the records below `first`: a member read each one
+            // before.
+            let end = Seq(first + read.len() as u64);
+            let shown = self.record.reigns().shows_every_record(end);
+            shown.map_err(failed)?;
+        }
         if !self.is_of_the_cell(id) && !ledger.is_open() {
             chain::judge(first, &read).map_err(failed)?;
         }
@@ -1490,6 +1497,12 @@ impl Runtime {
             let own = [plan.control(), plan.election()];
             own.iter().any(|booking| booking.journal == id)
         })
+    }
+
+    /// Is `id` the journal of the election?
+    fn is_the_election(&self, id: JournalId) -> bool {
+        let plan = self.record.plan();
+        plan.is_some_and(|plan| plan.election().journal == id)
     }
 
     /// Keeps `page` for the judge of the controller, when the journal `id` is one

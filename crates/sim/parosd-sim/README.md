@@ -119,7 +119,11 @@ that a file grows past 1 MiB, which no small store writes.
   the election gives the turn to another machine or to nobody. Or a machine
   takes the control journal, and that is not its step. Or a writer wrote after
   the next one took the journal. The judge reads the election with
-  `truth.rs` of election-sim. It judges each step, and each call that changes the
+  `truth.rs` of election-sim. A member reads several pages at once, so a later record can
+  show first: the judge reads the records below the first one that no read showed, as each
+  member does. On half of the seeds the election reads pages of 1 to 8 records, so that this
+  comes up. A record that the journal let go and that no read showed turns the seed red. It
+  judges each step, and each call that changes the
   control journal when it leaves: also the lease must hold then, from the last beat that a
   majority of the registers took and from the last answered call of the journal of the
   election. The fence of

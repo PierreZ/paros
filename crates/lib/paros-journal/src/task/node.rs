@@ -31,7 +31,7 @@ use crate::ports::{Clock, LearnedStorage, Network, Random};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::counted::Counted;
-use crate::task::reads::{Reads, Taken, page};
+use crate::task::reads::{Reads, Taken, page, page_in_memory};
 use crate::task::relaxed::Relaxed;
 use crate::task::rests::Rests;
 use crate::task::{
@@ -178,9 +178,9 @@ struct Node<'a, S, N, C, M: Metrics> {
     /// the tick when each came ([`Node::take_once`]).
     taken: BTreeMap<(Address, u64), u64>,
     /// The readers (Compartmentalized Paxos §3.4) that sent this node a
-    /// `PreRead` or a `Read`, and the reads that the core holds: the core
-    /// answers a reader by its name, and the node sends the answer to the
-    /// address the reader last sent from.
+    /// `PreRead` or a `Read`, and the reads that wait, for the core or for the
+    /// disk: the core answers a reader by its name, and the node sends the
+    /// answer to the address the reader last sent from.
     reads: Reads,
     /// The moves whose answer waits on their registration.
     moving: Vec<Moving>,
@@ -235,8 +235,10 @@ struct Node<'a, S, N, C, M: Metrics> {
     /// its garbage collection, the draw, and the tick of the draw; `None`
     /// before the first.
     gc_hold: Option<(Ballot, bool, u64)>,
-    /// Whether the node drained a batch since it last opened a page
-    /// ([`Node::drain_and_open_page`]): the core may have one more.
+    /// Whether there may be more to do with no packet and no beat
+    /// ([`Node::drain_and_open_page`]): the node drained a batch or read old
+    /// records since it last opened a page, so the core may have one more, or a
+    /// reader waits for a page from the disk.
     drained: bool,
     numbers: NodeNumbers<M>,
     /// The round of the last campaign in `numbers`.
@@ -1736,9 +1738,9 @@ where
                 }
                 continue;
             }
-            // A long recovery runs over many pages: between two of them the node
-            // takes the packets that already wait, and it sleeps only once no
-            // page is left.
+            // A long recovery runs over many pages, and so do the readers of old
+            // records: between two pages the node takes the packets that already
+            // wait, and it sleeps only once no page is left.
             let more = self.drained;
             let woken = if more {
                 first(self.network.receive(), std::future::ready(())).await
@@ -1786,7 +1788,44 @@ where
         }
         self.drain().await?;
         self.recall().await?;
-        self.drain().await
+        self.drain().await?;
+        self.answer_from_disk().await
+    }
+
+    /// Reads one page from the disk for the readers that wait for it, and answers
+    /// them. The packets that wait go before the next page: a page is many disk
+    /// calls, and the votes and the commits of the writes wait for the same task.
+    /// All pages in a row would hold each write back for as long as all readers
+    /// take together.
+    async fn answer_from_disk(&mut self) -> Result<(), TaskError> {
+        let Some(due) = self.reads.next_page() else {
+            return Ok(());
+        };
+        let (core, tunables) = (&self.core, &self.config.tunables);
+        let page = page(tunables, &due, &mut self.storage, |old, max, bytes| {
+            core.read_log_with(old, due.from, max, bytes)
+        });
+        let answer = self
+            .last_beat
+            .repeated_in(
+                (core, &self.book),
+                (&self.network, &self.clock),
+                tunables.repeats(),
+                page,
+            )
+            .await
+            .map_err(TaskError::Storage)?;
+        for (reply_to, ctx) in &due.to {
+            self.answer(reply_to, *ctx, answer.clone()).await;
+        }
+        if self.reads.has_page() {
+            probe!(
+                reachable,
+                "paros-journal: packets go between two pages of readers"
+            );
+            self.drained = true;
+        }
+        Ok(())
     }
 
     /// Reads from the disk the old learned records that the core waits for, a
@@ -1884,34 +1923,22 @@ where
                 }
             }
             // 3. Learn: the slots that this batch decided, their results,
-            //    and the reads that it served.
+            //    and the reads that it served. A page that is not in memory
+            //    waits for [`Self::answer_from_disk`].
             self.learn_committed(committed);
             for batch in results {
                 send_results(&self.network, self.config, batch).await;
             }
-            let mut answers = Vec::new();
             for read in served {
-                if let Some((reply_to, ask)) = self.reads.served(read) {
-                    let tunables = &self.config.tunables;
-                    let core = &self.core;
-                    let page = page(tunables, ask, &mut self.storage, |old, max, bytes| {
-                        core.read_log_with(old, ask.from, max, bytes)
-                    });
-                    let answer = self
-                        .last_beat
-                        .repeated_in(
-                            (core, &self.book),
-                            (&self.network, &self.clock),
-                            tunables.repeats(),
-                            page,
-                        )
-                        .await
-                        .map_err(TaskError::Storage)?;
-                    answers.push((reply_to, read.1, answer));
+                let (core, tunables) = (&self.core, &self.config.tunables);
+                let in_memory = |from, max| {
+                    page_in_memory(tunables, (from, max), |old, max, bytes| {
+                        core.read_log_with(old, from, max, bytes)
+                    })
+                };
+                if let Some((reply_to, answer)) = self.reads.serve(read, in_memory) {
+                    self.answer(&reply_to, read.1, answer).await;
                 }
-            }
-            for (reply_to, ctx, answer) in answers {
-                self.answer(&reply_to, ctx, answer).await;
             }
             self.answer_moves().await;
         }
@@ -2026,9 +2053,10 @@ fn mark_answer(answer: &ClientAnswer) {
         // quorum), and a read after a reboot has an index past every chosen
         // slot. `NotServed` needs a trim-point jump that carries a lagging
         // replica past the index of a read it holds, while a `Truncate`
-        // chosen after the `PreRead` sits unfolded above the jump point: a
-        // race inside one read window that no steer of the walk aims at. It
-        // has no mark. The two places that refuse a call or a read past
+        // chosen after the `PreRead` sits unfolded above the jump point, or
+        // a jump that comes while a served read waits for the disk: races
+        // inside one read window that no steer of the walk aims at. It has
+        // no mark. The two places that refuse a call or a read past
         // the bound of a node mark `Busy` themselves. consensus-sim judges
         // an adoption (`retiring`): no journal walk builds a
         // matchmaker that holds a named node retired.
@@ -2175,7 +2203,7 @@ mod tests {
 
     use paros_consensus::Value;
     use paros_consensus::contract::{AcceptorWrite, MemStorage, Party};
-    use paros_consensus::journal::{ClientAddress, Entry, JournalId, LeaderUuid, Seq};
+    use paros_consensus::journal::{ClientAddress, Control, Entry, JournalId, LeaderUuid, Seq};
     use paros_consensus::matchmaker::{
         FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply, Registration, RegistrationKind,
         ToMatchmaker,
@@ -2586,19 +2614,30 @@ mod tests {
         packets: impl IntoIterator<Item = (usize, Packet)>,
     ) -> (usize, Vec<Sent>) {
         let persists = Cell::new(0);
-        let script = Script {
-            inbox: Mutex::new(packets.into_iter().collect()),
-            sent: Mutex::default(),
-            persists: &persists,
-        };
         let storage = Sink {
             image: Some(MemStorage::new(config.node_config(NodeId(1)))),
             persists: &persists,
         };
-        let clock = Working {
-            persists: &persists,
-            persist,
+        run_storage(config, persist, (storage, &persists), packets)
+    }
+
+    /// Like [`run_script`], on `storage`, which counts its persists in
+    /// `persists`.
+    fn run_storage(
+        config: &JournalConfig,
+        persist: Duration,
+        (storage, persists): (
+            impl LearnedStorage<Image = Option<MemStorage>>,
+            &Cell<usize>,
+        ),
+        packets: impl IntoIterator<Item = (usize, Packet)>,
+    ) -> (usize, Vec<Sent>) {
+        let script = Script {
+            inbox: Mutex::new(packets.into_iter().collect()),
+            sent: Mutex::default(),
+            persists,
         };
+        let clock = Working { persists, persist };
         let run = run_node(
             config,
             NodeId(1),
@@ -3550,6 +3589,19 @@ mod tests {
         }
     }
 
+    /// The decision of `op` in `slot`, from node 2 at round 1.
+    fn decided_op(slot: u64, op: Op) -> Packet {
+        let mut packet = decided(slot);
+        if let Packet::Peer {
+            message: Message::Commit { command, .. },
+            ..
+        } = &mut packet
+        {
+            *command = Command::single(Request::anonymous(op));
+        }
+        packet
+    }
+
     /// The ballot that node 2 leads at.
     const LED: Ballot = Ballot {
         round: 1,
@@ -3638,6 +3690,166 @@ mod tests {
             promised < persists,
             "the promise left after persist {promised} of {persists}"
         );
+    }
+
+    /// A node storage that keeps what the node writes, and counts each persist
+    /// and each read of old records as one.
+    struct Shelf<'a> {
+        disk: MemStorage,
+        calls: &'a Cell<usize>,
+    }
+
+    impl Storage for Shelf<'_> {
+        type Image = Option<MemStorage>;
+        type Write = WriteOp;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<Option<MemStorage>>> {
+            std::future::ready(Ok(Some(self.disk.clone())))
+        }
+
+        fn persist(&mut self, writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
+            self.disk.apply(writes);
+            self.calls.set(self.calls.get() + 1);
+            std::future::ready(Ok(()))
+        }
+
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrub>> {
+            std::future::ready(Ok(Scrub::UNCHECKED))
+        }
+    }
+
+    impl LearnedStorage for Shelf<'_> {
+        fn keep_recent(&mut self, bytes: u64) {
+            self.disk.keep_recent(bytes);
+        }
+
+        fn recall(
+            &mut self,
+            slots: &[Slot],
+            _max_bytes: u64,
+        ) -> impl Future<Output = io::Result<Records>> {
+            self.calls.set(self.calls.get() + 1);
+            let read = slots
+                .iter()
+                .map(|slot| Some((*slot, paros_consensus::Storage::learned(&self.disk, *slot)?)));
+            let read: Option<Records> = read.collect();
+            std::future::ready(read.ok_or_else(|| io::Error::other("a damaged record")))
+        }
+    }
+
+    /// Node 1 with no room in memory learned one record, and three readers ask
+    /// for two pages. Then `late` arrives after its number of disk calls.
+    fn three_readers(late: Option<(usize, Packet)>) -> Vec<Sent> {
+        use paros_consensus::contract::message::ReadAt;
+        let mut config = journal(1);
+        config.limits.window_bytes = 0;
+        let leader = LeaderUuid(7);
+        let ops = [
+            Op::Control(Control::SetLeader {
+                new: Some(leader),
+                old: None,
+            }),
+            Op::Write(Entry {
+                leader,
+                seq: Seq(0),
+                records: vec![Value::from(vec![1]), Value::from(vec![2])],
+            }),
+        ];
+        let learned = (0..).zip(ops).map(|(slot, op)| (0, decided_op(slot, op)));
+        // The leader says that both slots are decided and that every member may
+        // drop its votes there: then the node keeps their records on the disk
+        // only.
+        let beats = [1, 2].map(|beat| {
+            let message = Message::Heartbeat {
+                from: NodeId(2),
+                ballot: LED,
+                commit: Some(Slot(1)),
+                config: None,
+                fence: None,
+                gc_floor: None,
+                floor: Slot(2),
+                beat,
+            };
+            let from = NodeId(2);
+            (0, Packet::Peer { from, message })
+        });
+        let reads = [(1, 0), (2, 1), (3, 0)].map(|(reader, from)| {
+            let handle = Address(format!("handle-{reader}"));
+            let mut packet = read_packet(&handle, reader, vec![reader], ReadAt::AtLeast(None));
+            if let Packet::Read { pages, .. } = &mut packet {
+                pages[0].from = Seq(from);
+            }
+            (0, packet)
+        });
+        let calls = Cell::new(0);
+        let shelf = Shelf {
+            disk: MemStorage::new(config.node_config(NodeId(1))),
+            calls: &calls,
+        };
+        let packets = learned.chain(beats).chain(reads).chain(late);
+        run_storage(&config, Duration::ZERO, (shelf, &calls), packets).1
+    }
+
+    /// Two readers of one position share a page, and a packet that waits goes
+    /// before the page of the next position.
+    #[test]
+    fn a_packet_goes_between_two_pages_of_readers() {
+        let pages = |sent: &[Sent]| -> Vec<(usize, u64, usize)> {
+            let page = |(at, (_, packet, calls)): (usize, &Sent)| match packet {
+                Packet::Answer {
+                    id,
+                    answer: ClientAnswer::Records { records, .. },
+                } => {
+                    assert_eq!(records.len(), 1, "a page of one record");
+                    Some((at, *id, *calls))
+                }
+                _ => None,
+            };
+            sent.iter().enumerate().filter_map(page).collect()
+        };
+        let alone = pages(&three_readers(None));
+        let [(_, 1, first), (_, 3, shared), (_, 2, second)] = alone[..] else {
+            panic!("the pages went as {alone:?}");
+        };
+        assert_eq!(first, shared, "one read of the disk for both");
+        assert!(first < second, "the other page is on the disk too");
+
+        let ask = Packet::AskFeedback {
+            reply_to: Address::from("controller"),
+            ask: 7,
+        };
+        let sent = three_readers(Some((first, ask)));
+        let is_feedback = |(_, packet, _): &Sent| matches!(packet, Packet::Feedback { ask: 7, .. });
+        let told = sent.iter().position(is_feedback).expect("it answers");
+        let last = pages(&sent).last().expect("the pages go").0;
+        assert!(told < last, "the packet waited for each page");
+    }
+
+    /// A truncate that comes while a read waits for the disk: the read gets no
+    /// record that is gone, and its answer says so.
+    #[test]
+    fn a_read_that_waits_for_the_disk_sees_a_truncate() {
+        let truncate = Op::Control(Control::Truncate {
+            leader: LeaderUuid(7),
+            up_to: Seq(2),
+            seen: Seq(2),
+        });
+        let answers = |late| {
+            let sent = three_readers(late);
+            let answer = |(_, packet, calls): &Sent| match packet {
+                Packet::Answer { id, answer } => Some((*id, answer.clone(), *calls)),
+                _ => None,
+            };
+            sent.iter().filter_map(answer).collect::<Vec<_>>()
+        };
+        let first = answers(None)[0].2;
+        let answers = answers(Some((first, decided_op(2, truncate))));
+        let [(1, one, _), (3, three, _), (2, two, _)] = &answers[..] else {
+            panic!("the answers went as {answers:?}");
+        };
+        assert_eq!(one, three);
+        assert!(matches!(one, ClientAnswer::Records { records, .. } if records.len() == 1));
+        assert!(matches!(two, ClientAnswer::Truncated(view) if view.first_seq == Seq(2)));
     }
 
     /// A persist that takes longer than a beat makes a beat due after each
