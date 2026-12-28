@@ -160,26 +160,19 @@ pub(crate) fn in_other_cell(node: SocketAddr, cell: CellId) -> String {
 fn reason(line: &JournalLine) -> Option<&'static str> {
     Some(match line.state {
         JournalState::Healthy | JournalState::Unknown => return None,
-        JournalState::Short => "a role that has no spare is down",
+        JournalState::Short => "a role is short of a task, until another node runs it",
         JournalState::Healing(Healing::Moving) => "it moves to other nodes",
         JournalState::Healing(Healing::Silent) => {
             "a spare takes the place of a member that is down or lost its disk"
         }
+        JournalState::Healing(Healing::Replicas) => {
+            "too few replicas are up to move it, until other nodes run them"
+        }
         JournalState::Healing(Healing::Unknown) => "the state of a node is unknown",
-        JournalState::CannotHeal if few_replicas(line) => "too few replicas are up to move it",
         JournalState::CannotHeal => "no spare is left for a member that is down or lost its disk",
         JournalState::Unavailable => "too many tasks of one role are down or lost their store",
         JournalState::NoAnswer => "no leader of it answered",
     })
-}
-
-/// Whether too few replicas can be up to end a move.
-fn few_replicas(line: &JournalLine) -> bool {
-    let replica = Duty::Index(IndexRole::Replica);
-    let roles = line.roles.iter().flatten();
-    let replicas: Vec<_> = roles.filter(|role| role.duty == replica).collect();
-    let up = replicas.iter().filter(|role| role.may_work()).count();
-    up < IndexRole::Replica.needs(replicas.len())
 }
 
 /// The value of a line on the health of the worst journal, or of the one.
@@ -1112,6 +1105,7 @@ fn journal(
             "spare": role.spare,
             "state": role_word(role),
             "grid_row": role.row,
+            "log_percent": role.log,
         })
     };
     let json = json!({
@@ -1154,7 +1148,10 @@ fn role_lines(roles: &[RoleLine]) -> Vec<(String, String)> {
             (false, None) => format!("{}s", capital(name)),
         };
         let state = match (role.state, role_word(role)) {
-            (_, "up") => String::new(),
+            (_, "up") => match role.log.filter(|percent| *percent < 100) {
+                Some(percent) => format!(" (has {percent}% of the log)"),
+                None => String::new(),
+            },
             (MachineState::Silent, _) => format!(" ({})", node_state(role.state)),
             (_, word) => format!(" ({word})"),
         };

@@ -26,8 +26,7 @@ pub struct Description {
 
 impl Description {
     /// The description, or `None` when `booking` has a wrong shape or a
-    /// machine with no address, when a replica has two addresses, or when
-    /// `limits` are not valid.
+    /// machine with no address, or when `limits` are not valid.
     pub(super) fn new(
         booking: Booking,
         sockets: BTreeMap<MachineId, SocketAddr>,
@@ -35,14 +34,6 @@ impl Description {
     ) -> Option<Self> {
         booking.check(|on| sockets.contains_key(&on)).ok()?;
         booking.ids_from(1).ok()?;
-        let one_address = |on: &Vec<MachineId>| {
-            let mut pairs = on.windows(2);
-            pairs.all(|pair| sockets.get(&pair[0]) == sockets.get(&pair[1]))
-        };
-        let mut places = booking.places.iter();
-        if !places.all(|(seat, on)| seat.role.keeps_nothing() || one_address(on)) {
-            return None;
-        }
         limits.valid().then_some(Self {
             booking,
             sockets,
@@ -70,14 +61,15 @@ impl Description {
         &self.booking
     }
 
-    /// The address of each machine that carries the journal.
+    /// The address of each machine that carries the journal, and of each one that
+    /// can hold a former store of a replica ([`Booking::formers`]).
     #[must_use]
     pub fn machines(&self) -> &BTreeMap<MachineId, SocketAddr> {
         &self.sockets
     }
 
     /// The addresses of the nodes, the spares included: the same ones for the whole
-    /// life of the journal, in each description of it. A helper or a controller can
+    /// life of the journal, in each description of it. Another task can
     /// be on another machine ([`Description::machines`]).
     #[must_use]
     pub fn team(&self) -> BTreeSet<SocketAddr> {
@@ -135,13 +127,13 @@ impl Description {
         config
     }
 
-    /// Tells `config`, a configuration of this journal, where each helper is now.
+    /// Tells `config`, a configuration of this journal, where each task with an
+    /// index is now.
     /// Every task and every handle that shares its places
     /// ([`JournalConfig::places`]) goes on with the new ones. A place that `config`
     /// knows from a newer description stays.
     pub fn tell(&self, config: &JournalConfig) {
-        let helpers = self.booking.holders();
-        for (seat, on, generation) in helpers.filter(|(seat, ..)| seat.role.keeps_nothing()) {
+        for (seat, on, generation) in self.booking.holders() {
             let role = seat.task();
             let address = self.address(role, on);
             let place = Place {
@@ -149,7 +141,7 @@ impl Description {
                 address,
             };
             // `false` for a place that `config` knows already.
-            let _ = config.move_helper(role, place);
+            let _ = config.move_task(role, place);
         }
     }
 
@@ -183,6 +175,23 @@ impl Description {
                 }
             }
         }
+        Some(config)
+    }
+
+    /// The configuration that the replica `index` runs with on `machine`, which
+    /// can have a former store of it: the replica starts at its own address, and
+    /// finds the other one in [`JournalConfig::place`].
+    ///
+    /// `None` when the journal has no such replica, or when `machine` never had it.
+    #[must_use]
+    pub fn replica_config(&self, index: usize, machine: MachineId) -> Option<JournalConfig> {
+        let role = Role::Replica(index);
+        let mut had = self.booking.tasks().chain(self.booking.formers());
+        if !self.sockets.contains_key(&machine) || !had.any(|one| one == (role, machine)) {
+            return None;
+        }
+        let mut config = self.config();
+        config.replicas[index] = self.address(role, machine);
         Some(config)
     }
 

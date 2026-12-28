@@ -2,9 +2,11 @@
 //!
 //! A machine takes no order. It keeps a [`Manifest`] on its disk, folds
 //! the control journal, and starts what [`work`] names and it does not run
-//! yet. A task with a store that started once stays. A helper or a controller of a
+//! yet. A node or a matchmaker that started once stays. A helper or a controller of a
 //! journal that `work` does not name any more has another machine now
-//! ([`Command::Replace`](super::Command::Replace)): the machine stops it.
+//! ([`Command::Replace`](super::Command::Replace)): the machine stops it. A replica
+//! that has another machine now ends by itself, once its store has no use any more
+//! ([`paros_journal::task::run_replica`]).
 //!
 //! For each task of [`work`] that does not run, the machine does this, in
 //! this order:
@@ -21,6 +23,11 @@
 //!    nothing on disk. When the cell gives its seat to this machine, the
 //!    answer becomes [`Start::First`]: the machine then writes the task in the
 //!    manifest, and runs it again with the new generation of its place.
+//! 4. [`Start::Former`]: run the replica from its store, at the address of this
+//!    machine. Another machine has its place. When the replica ends, delete the
+//!    store, then write that in the manifest ([`Manifest::left`]). A crash between
+//!    the two finds an empty store: nothing is left to give, and the machine
+//!    deletes it again. It never formats this store.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -92,6 +99,16 @@ pub enum Entry {
     },
     /// The newest description of a journal: its booking grew.
     Seats(Description),
+    /// The store of a replica is deleted: another machine has its place, and
+    /// holds as much.
+    Left {
+        /// The tenant of the journal.
+        tenant: TenantId,
+        /// The journal.
+        journal: JournalId,
+        /// The replica.
+        replica: u32,
+    },
 }
 
 impl Entry {
@@ -128,6 +145,16 @@ impl Entry {
                 out.u8(3);
                 out.bytes(&journal.to_bytes());
             }
+            Self::Left {
+                tenant,
+                journal,
+                replica,
+            } => {
+                out.u8(4);
+                out.u64(tenant.0);
+                out.u64(journal.0);
+                out.u32(*replica);
+            }
         }
         out.finish()
     }
@@ -158,6 +185,11 @@ impl Entry {
                 Self::Formatted { role, journal }
             }
             3 => Self::Seats(Description::from_bytes(input.bytes()?)?),
+            4 => Self::Left {
+                tenant: TenantId(input.u64()?),
+                journal: JournalId(input.u64()?),
+                replica: input.u32()?,
+            },
             _ => return None,
         };
         input.end()?;
@@ -239,6 +271,21 @@ impl Manifest {
                     manifest.formatted(role, journal);
                 }
                 Entry::Seats(journal) => manifest.grew(journal),
+                Entry::Left {
+                    tenant,
+                    journal,
+                    replica,
+                } => {
+                    let role = Role::Replica(usize::try_from(replica).ok()?);
+                    let task = Task {
+                        tenant,
+                        journal,
+                        role,
+                    };
+                    if !manifest.left(&task) {
+                        return None;
+                    }
+                }
             }
         }
         Some(manifest)
@@ -272,6 +319,18 @@ impl Manifest {
             role,
         };
         self.tasks.entry(task).or_insert(journal);
+    }
+
+    /// Records that the store of `task`, a replica, is deleted: when this machine
+    /// gets its place again, it formats a new one. The caller writes
+    /// [`Entry::Left`] first. `false` when the manifest does not name `task`.
+    pub fn left(&mut self, task: &Task) -> bool {
+        let Some(journal) = self.tasks.remove(task) else {
+            return false;
+        };
+        // The machine still knows the journal, as after each task that moved.
+        self.grew(journal);
+        true
     }
 
     /// Records the newest description of a journal. The caller writes
@@ -405,6 +464,9 @@ pub enum Start {
     /// seat: the journal of the election can need it to elect the controller
     /// that gives seats.
     Inherited,
+    /// It is a replica that ran here before, and another machine has its place
+    /// now: its store waits here until the new one holds as much.
+    Former,
 }
 
 /// A task that the machine must run.
@@ -430,7 +492,8 @@ impl Work {
 /// did not read it yet: the machine then runs what its own disk names, so
 /// a cell that restarts as a whole comes back. A task that the manifest
 /// names is always in the answer, unless it keeps nothing on disk and the newest
-/// description gives it to another machine. Each task has the newest description of
+/// description gives it to another machine. A replica with another machine is there as
+/// [`Start::Former`]. Each task has the newest description of
 /// its journal: a journal keeps its quorum system and its first members, so a task
 /// that starts again runs the same journal.
 #[must_use]
@@ -451,6 +514,15 @@ pub fn work(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Work> {
             let journal = journal.clone();
             work.insert(task, Work { journal, start });
         }
+        for (role, machine) in journal.booking().formers() {
+            let task = task(journal, role);
+            if machine == manifest.machine && manifest.tasks.contains_key(&task) {
+                work.entry(task).or_insert(Work {
+                    journal: journal.clone(),
+                    start: Start::Former,
+                });
+            }
+        }
         for (seat, machines) in &journal.booking().places {
             let here = |on: &MachineId| journal.machines()[on] == manifest.socket;
             if seat.role.keeps_nothing() && machines.last().is_some_and(here) {
@@ -467,9 +539,10 @@ pub fn work(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Work> {
 /// Whether a machine that must run `work` now stops `task`, which it runs with
 /// `generation` of its place.
 ///
-/// Only a task that keeps nothing on disk stops: when it is not in `work`, or when its
-/// place has another generation. A task reads its generation at its start, so the
-/// machine then runs it again.
+/// Only a task that keeps nothing on disk stops. A replica that has another machine
+/// goes on as a former one, and ends by itself. A task that keeps nothing stops when
+/// it is not in `work`, or when its place has another generation. It reads its
+/// generation at its start, so the machine then runs it again.
 #[must_use]
 pub fn stops(work: &BTreeMap<Task, Work>, task: &Task, generation: u64) -> bool {
     match task.role {
@@ -496,21 +569,29 @@ fn task(journal: &Description, role: Role) -> Task {
 /// machine. That id lost its disk, so they never run again. The machine
 /// answers that the nodes are lost, and their journals heal at once.
 /// The others have no such answer: they stay silent.
+///
+/// The replicas of these earlier lives are there too, when this machine has no store of
+/// them: a machine with one said already that the store before it is lost.
 #[must_use]
 pub fn lost(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Description> {
     let mut lost = BTreeMap::new();
     for journal in manifest.newest(cell).values() {
-        // A task with an index has no id: the machine runs the same one now.
-        let tasks = journal.booking().tasks().filter(|(role, _)| {
-            matches!(
-                role,
-                Role::Node(_) | Role::Matchmaker(_) | Role::Controller(_)
-            )
-        });
-        for (role, machine) in tasks {
-            let is_here = journal.machines()[&machine] == manifest.socket;
-            if is_here && machine != manifest.machine {
-                lost.insert(task(journal, role), journal.clone());
+        let booking = journal.booking();
+        for (role, machine) in booking.tasks().chain(booking.formers()) {
+            let task = task(journal, role);
+            let is_lost = match role {
+                Role::Node(_) | Role::Matchmaker(_) | Role::Controller(_) => true,
+                Role::Replica(_) => !manifest.tasks.contains_key(&task),
+                // They keep nothing: the machine runs the same one now.
+                Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => false,
+            };
+            // A description has no address for a former machine that lost its disk.
+            let known = cell.and_then(|cell| cell.machines().get(&machine));
+            let known = known.map(|one| one.socket);
+            let at = journal.machines().get(&machine).copied().or(known);
+            let is_here = at == Some(manifest.socket);
+            if is_lost && is_here && machine != manifest.machine {
+                lost.insert(task, journal.clone());
             }
         }
     }

@@ -54,10 +54,10 @@ jobs:
   # campaigns at once as the runner has cores, so a runner holds up to
   # cores x cores simulations at once (about 260 MB for one campaign), and twice
   # that for the tests of parosd-sim, whose campaigns run side by side. The
-  # campaigns fill the four cores of one runner for about 200 minutes. The
-  # ten shards take every tenth test each (`--partition slice`): about 14 to
-  # 25 minutes for a shard on a normal runner, and up to twice as long on a
-  # slow one. The step that runs them has 50 minutes of the 60 of the job: a
+  # campaigns fill the four cores of one runner for about 300 minutes. The
+  # twelve shards take every twelfth test each (`--partition slice`): about 25
+  # minutes for a shard, and up to twice as long with long tests in it or on a
+  # slow runner. The step that runs them has 50 minutes of the 60 of the job: a
   # step that runs out of its time fails, and a job that runs out of time is
   # only cancelled. With more shards a pull request ends sooner and takes more
   # of the 40 jobs of the account.
@@ -95,8 +95,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-    name: journal-sim (${{ matrix.shard }}/10)
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    name: journal-sim (${{ matrix.shard }}/12)
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/nix
@@ -107,7 +107,7 @@ jobs:
         timeout-minutes: 50
         env:
           FILTER: ${{ inputs.filter }}
-        run: nix develop --command cargo nextest run --profile ci --archive-file campaigns.tar.zst -E "($FILTER) & !($WAVES)" --partition slice:${{ matrix.shard }}/10
+        run: nix develop --command cargo nextest run --profile ci --archive-file campaigns.tar.zst -E "($FILTER) & !($WAVES)" --partition slice:${{ matrix.shard }}/12
       # A step that is cut shows no output of its tests. A seed with no end line
       # still ran then.
       - name: Show the seeds that ran

@@ -144,16 +144,12 @@ impl<S: LocalStorageProvider> Disk<S> {
             }
             Role::Replica(index) => {
                 let config = journal.config();
-                let on = journal
-                    .booking()
-                    .tasks()
-                    .filter(|(role, _)| *role == task.role);
-                if on.count() > 1 {
-                    // This machine takes the seat of a lost one, whose store
-                    // can have held the log. The new store is no copy until it
-                    // caught up, so the simulation hears first that the old one
-                    // is lost.
-                    paros_journal::shard::lose_replica(&config, index);
+                if journal.generation(task.role) > 1 {
+                    // A lost machine at this address can have held the log. The new
+                    // store is no copy until it caught up, so the simulation hears
+                    // first that the old one is lost.
+                    let here = self.manifest.socket().to_string();
+                    paros_journal::shard::lose_replica(&config, index, &here);
                 }
                 Box::pin(format_replica(storage, &dir, store, task, &config, index)).await?;
             }
@@ -166,6 +162,20 @@ impl<S: LocalStorageProvider> Disk<S> {
         };
         self.list.append(entry.to_bytes()).await?;
         self.manifest.formatted(task.role, journal);
+        Ok(())
+    }
+
+    /// Deletes the store of the replica `task`, which has another machine now, then
+    /// writes that in the manifest.
+    pub(crate) async fn leave(&mut self, task: Task, index: usize) -> Result<(), MachineError> {
+        storage::clear(&self.storage, &store_dir(&self.dir, task)).await?;
+        let entry = Entry::Left {
+            tenant: task.tenant,
+            journal: task.journal,
+            replica: u32::try_from(index).expect("a booking counts its replicas in 32 bits"),
+        };
+        self.list.append(entry.to_bytes()).await?;
+        assert!(self.manifest.left(&task), "the manifest names each store");
         Ok(())
     }
 

@@ -20,6 +20,9 @@
 //! grow too, and it names the beat that it answered, so the leader still sees that
 //! this member is late and sends its rounds to another column of a grid.
 //!
+//! A copy goes to where each receiver is now: a replica can move during a long
+//! call, and its new place must hear the leader.
+//!
 //! A node whose disk hangs must lose its place. A leader repeats a beat
 //! [`Tunables::repeated_beats`](crate::config::Tunables::repeated_beats) times
 //! at most for one call of its storage. The bound is for one call: a leader whose
@@ -32,9 +35,9 @@ use std::pin::pin;
 use std::time::Duration;
 
 use paros_consensus::node::NodeRole;
-use paros_consensus::{Ballot, ColocatedNode};
+use paros_consensus::{Ballot, ColocatedNode, NodeId};
 
-use crate::config::Address;
+use crate::config::AddressBook;
 use crate::ports::{Clock, Network};
 use crate::race::{First, first};
 use crate::wire::Packet;
@@ -54,7 +57,10 @@ enum Said {
 pub(super) struct LastBeat {
     said: Said,
     ballot: Ballot,
-    packets: Vec<(Address, Packet)>,
+    /// Who gets it.
+    to: Vec<NodeId>,
+    /// The packet, `None` before the first one.
+    packet: Option<Packet>,
     /// When it left, the last time.
     at: Duration,
 }
@@ -62,20 +68,25 @@ pub(super) struct LastBeat {
 impl LastBeat {
     /// The beat of `ballot`, as the node sent it at `at`. A node can send the
     /// beat of a ballot that it left since: a campaign began in the same batch.
-    pub(super) fn new(ballot: Ballot, packets: Vec<(Address, Packet)>, at: Duration) -> Self {
+    pub(super) fn new(ballot: Ballot, (to, packet): (Vec<NodeId>, Packet), at: Duration) -> Self {
         Self {
             said: Said::Beat,
             ballot,
-            packets,
+            to,
+            packet: Some(packet),
             at,
         }
     }
 
     /// The answer to a beat of `ballot`, as the node sent it at `at`.
-    pub(super) fn answer(ballot: Ballot, packets: Vec<(Address, Packet)>, at: Duration) -> Self {
+    pub(super) fn answer(
+        ballot: Ballot,
+        (to, packet): (Vec<NodeId>, Packet),
+        at: Duration,
+    ) -> Self {
         Self {
             said: Said::Answer { copies: 0 },
-            ..Self::new(ballot, packets, at)
+            ..Self::new(ballot, (to, packet), at)
         }
     }
 
@@ -90,7 +101,7 @@ impl LastBeat {
     /// An answer: while it follows that leader and promised no later ballot, as
     /// the answer said.
     fn holds(&self, core: &ColocatedNode) -> bool {
-        if self.packets.is_empty() {
+        if self.packet.is_none() {
             return false;
         }
         match self.said {
@@ -123,7 +134,7 @@ impl LastBeat {
     /// at most.
     pub(super) async fn repeated_in<T>(
         &mut self,
-        core: &ColocatedNode,
+        (core, book): (&ColocatedNode, &AddressBook),
         (network, clock): (&impl Network, &impl Clock),
         (tick, most): (Duration, u64),
         work: impl Future<Output = T>,
@@ -158,9 +169,11 @@ impl LastBeat {
                     }
                 }
                 self.at = clock.now();
-                for (to, packet) in &self.packets {
-                    // A packet that does not leave is lost, as any packet can be.
-                    let _ = network.send(to, packet.clone()).await;
+                for to in self.to.iter().filter_map(|to| book.get(*to)) {
+                    if let Some(packet) = &self.packet {
+                        // A packet that does not leave is lost, as any packet can be.
+                        let _ = network.send(&to, packet.clone()).await;
+                    }
                 }
             }
         }
@@ -177,10 +190,10 @@ mod tests {
     use paros_consensus::contract::MemStorage;
     use paros_consensus::journal::JournalId;
     use paros_consensus::membership::MatchmakerId;
-    use paros_consensus::{Message, NodeId, Slot};
+    use paros_consensus::{Message, Slot};
 
     use super::*;
-    use crate::config::JournalConfig;
+    use crate::config::{Address, JournalConfig, Place, Role, replica_node_id};
 
     const TICK: Duration = Duration::from_millis(50);
 
@@ -191,6 +204,7 @@ mod tests {
         now: Cell<Duration>,
         ends: Cell<Duration>,
         sent: RefCell<Vec<Duration>>,
+        to: RefCell<Vec<Address>>,
     }
 
     impl Clock for &World {
@@ -208,8 +222,9 @@ mod tests {
     }
 
     impl Network for &World {
-        fn send(&self, _to: &Address, _packet: Packet) -> impl Future<Output = io::Result<()>> {
+        fn send(&self, to: &Address, _packet: Packet) -> impl Future<Output = io::Result<()>> {
             self.sent.borrow_mut().push(self.now.get());
+            self.to.borrow_mut().push(to.clone());
             std::future::ready(Ok(()))
         }
 
@@ -226,11 +241,16 @@ mod tests {
         }
     }
 
-    /// Node 1 of a journal of `nodes` nodes, just after it campaigned.
-    fn campaigned(nodes: u64) -> ColocatedNode {
+    /// A journal of `nodes` nodes.
+    fn journal(nodes: u64) -> JournalConfig {
         let nodes = (1..=nodes).map(|n| (NodeId(n), Address(format!("node-{n}"))));
         let matchmaker = (MatchmakerId(1), Address("mm-1".into()));
-        let config = JournalConfig::new(JournalId(1), nodes, [matchmaker]);
+        JournalConfig::new(JournalId(1), nodes, [matchmaker])
+    }
+
+    /// Node 1 of a journal of `nodes` nodes, just after it campaigned.
+    fn campaigned(nodes: u64) -> ColocatedNode {
+        let config = journal(nodes);
         let mut node = config.node_config(NodeId(1));
         node.matchmakers.clear();
         let mut core = ColocatedNode::new(&MemStorage::new(node), config.core_limits());
@@ -251,6 +271,7 @@ mod tests {
     /// Runs one call of a storage that takes `takes`.
     fn call(world: &World, beat: &mut LastBeat, core: &ColocatedNode, takes: Duration, most: u64) {
         world.ends.set(world.now.get() + takes);
+        let book = AddressBook::new(&journal(3));
         let work = std::future::poll_fn(|_| {
             if world.now.get() == world.ends.get() {
                 Poll::Ready(())
@@ -258,7 +279,7 @@ mod tests {
                 Poll::Pending
             }
         });
-        let mut run = pin!(beat.repeated_in(core, (&world, &world), (TICK, most), work));
+        let mut run = pin!(beat.repeated_in((core, &book), (&world, &world), (TICK, most), work));
         for _ in 0..1000 {
             if run
                 .as_mut()
@@ -278,11 +299,7 @@ mod tests {
             reply_to: Address("node-1".into()),
             ask: 1,
         };
-        LastBeat::new(
-            ballot,
-            vec![(Address("node-2".into()), packet)],
-            Duration::ZERO,
-        )
+        LastBeat::new(ballot, (vec![NodeId(2)], packet), Duration::ZERO)
     }
 
     /// The times, in ticks, at which the beat left again.
@@ -297,6 +314,33 @@ mod tests {
         let (world, core) = (World::default(), leader());
         call(&world, &mut beat(core.ballot()), &core, TICK * 9 / 2, 60);
         assert_eq!(ticks(&world), [1, 2, 3, 4]);
+    }
+
+    /// A replica moves while the disk of the leader is slow: each copy after that
+    /// goes to its new place.
+    #[test]
+    fn a_repeated_beat_follows_a_replica_that_moves() {
+        let config = journal(3).with_replicas(["replica-0", "replica-1"].map(Address::from));
+        let (world, core) = (&World::default(), leader());
+        let book = AddressBook::new(&config);
+        let mut beat = beat(core.ballot());
+        beat.to = vec![replica_node_id(0)];
+        let work = std::future::poll_fn(|_| {
+            if world.now.get() == TICK {
+                let place = Place {
+                    generation: 2,
+                    address: Address::from("new"),
+                };
+                let _news = config.move_task(Role::Replica(0), place);
+            }
+            Poll::<()>::Pending
+        });
+        world.ends.set(TICK * 3);
+        let mut run = pin!(beat.repeated_in((&core, &book), (&world, &world), (TICK, 3), work));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(run.as_mut().poll(&mut cx).is_pending());
+        let to = ["replica-0", "new", "new"].map(Address::from);
+        assert_eq!(*world.to.borrow(), to);
     }
 
     #[test]
@@ -373,7 +417,7 @@ mod tests {
         call(&world, &mut answer, &core, TICK * 5, 60);
         assert_eq!(ticks(&world), [0; 0], "it campaigns");
         answer.age(&core);
-        assert!(answer.packets.is_empty(), "nothing is left to repeat");
+        assert!(answer.packet.is_none(), "nothing is left to repeat");
 
         let (mut core, mut answer) = follower();
         let later = Ballot {

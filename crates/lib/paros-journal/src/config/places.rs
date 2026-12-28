@@ -1,7 +1,8 @@
-//! The places of the helpers of a journal: where each batcher, unbatcher and
-//! proxy leader runs now (#2286 (replace dead roles)).
+//! The places of the tasks of a journal that have an index: where each
+//! batcher, unbatcher, proxy leader and replica runs now (#2286 (replace dead
+//! roles)).
 //!
-//! A helper keeps no protocol state, so another machine can take its place
+//! Such a task has no vote, so another machine can take its place
 //! under the same index: no acceptor moves, and no ballot changes. The
 //! machines that had the place are counted: the count is the **generation**
 //! of the place ([`Place::generation`]), and the highest generation wins. A
@@ -13,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{Address, Role};
 
-/// Where a helper of a journal runs.
+/// Where a task with an index runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Place {
@@ -25,7 +26,7 @@ pub struct Place {
 }
 
 impl Place {
-    /// The first place of a helper, at `address`.
+    /// The first place of a task, at `address`.
     #[must_use]
     pub fn first(address: Address) -> Self {
         Self {
@@ -39,7 +40,7 @@ impl Place {
 /// is the same list: a program that gives one
 /// [`JournalConfig`](super::JournalConfig) to all its tasks and handles of a
 /// journal tells them all of a new place with one call
-/// ([`JournalConfig::move_helper`](super::JournalConfig::move_helper)). Two
+/// ([`JournalConfig::move_task`](super::JournalConfig::move_task)). Two
 /// configurations that a program builds apart share nothing.
 #[derive(Clone, Debug, Default)]
 pub struct Places(Arc<Mutex<BTreeMap<Role, Place>>>);
@@ -102,10 +103,10 @@ mod tests {
         let task = config.clone();
         assert_eq!(task.place(role), Some(place(1, "batcher-1")));
 
-        assert!(config.move_helper(role, place(3, "third")));
+        assert!(config.move_task(role, place(3, "third")));
         // The second machine is told late, the third one twice.
-        assert!(!config.move_helper(role, place(2, "second")));
-        assert!(!config.move_helper(role, place(3, "another third")));
+        assert!(!config.move_task(role, place(2, "second")));
+        assert!(!config.move_task(role, place(3, "another third")));
         assert_eq!(task.place(role), Some(place(3, "third")));
         assert_eq!(task.place(other), Some(place(1, "batcher-0")));
         // The program that starts a task gives it its first address.
@@ -118,20 +119,23 @@ mod tests {
     }
 
     #[test]
-    fn only_a_helper_of_the_journal_moves() {
+    fn only_a_task_with_an_index_of_the_journal_moves() {
         let config = journal();
         for role in [
             Role::Batcher(2),
             Role::Unbatcher(0),
             Role::ProxyLeader(0),
-            Role::Replica(0),
+            Role::Replica(2),
             Role::Node(NodeId(1)),
         ] {
-            assert!(!config.move_helper(role, place(2, "new")), "{role:?}");
+            assert!(!config.move_task(role, place(2, "new")), "{role:?}");
         }
         assert_eq!(config, journal());
         // The place of a role that has another way to move is its address.
-        assert_eq!(config.place(Role::Replica(0)), Some(place(1, "replica-0")));
+        assert_eq!(
+            config.place(Role::Node(NodeId(1))),
+            Some(place(1, "node-1"))
+        );
         assert_eq!(config.place(Role::Unbatcher(0)), None);
     }
 }

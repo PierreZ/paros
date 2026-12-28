@@ -164,6 +164,10 @@ fn accept(a: u64, b: u64, s: u64, cmd: u64) -> Label {
     label!("Accept", a = a, b = b, s = s, cmd = cmd)
 }
 
+fn lose(n: u64) -> Label {
+    label!("Lose", n = n)
+}
+
 fn learn(n: u64, s: u64, cmd: u64) -> Label {
     label!("Learn", n = n, s = s, cmd = cmd)
 }
@@ -835,6 +839,46 @@ fn each_rule_of_a_floor_has_its_control() {
         .takes(&raise(3, 1));
 }
 
+/// A learner that loses its store learns the log again. The leader that heard the
+/// lost store can still count it, and a later one cannot.
+#[test]
+fn each_rule_of_a_lost_store_has_its_control() {
+    // The nodes 2, 3 and 4 are the learners of node 1, and never vote.
+    let group = record! {
+        members: set_of(&[1]), rows: set_of(&[]), cols: set_of(&[]),
+        learners: set_of(&[2, 3, 4]), keep: 2_u64,
+    };
+    let select = |b: u64| label!("Select", p = 1_u64, b = b, g = group.clone());
+    let mut run = start_with(4, group.clone(), 1);
+    run.takes(&select(1))
+        .takes(&register(1, 1))
+        .takes(&ask(1, 1, 0, &[]))
+        .takes(&win(1, &[1], 0))
+        .takes(&propose(1, 0, 7))
+        .takes(&accept(1, 1, 0, 7))
+        .takes(&learn(2, 0, 7))
+        .takes(&hold(2, 1))
+        .refuses(&lose(1), "an acceptor keeps its promise")
+        .takes(&lose(2))
+        .refuses(&hold(2, 1), "the new store holds nothing")
+        .takes(&hold(2, 0))
+        .refuses(&raise(1, 1), "one learner said that it holds slot 0")
+        .takes(&learn(3, 0, 7))
+        .takes(&hold(3, 1))
+        .refuses(&lose(3), "one of the two learners keeps the log")
+        .takes(&raise(1, 1));
+    // Ballot 2 never heard the lost store.
+    run.takes(&select(2))
+        .takes(&register(1, 2))
+        .takes(&ask(1, 2, 1, std::slice::from_ref(&group)))
+        .takes(&win(2, &[1], 1))
+        .refuses(&collect(2), "a later leader counts no lost store")
+        .takes(&jump(2, 1))
+        .takes(&hold(2, 1))
+        .takes(&lose(3))
+        .takes(&collect(2));
+}
+
 /// A candidate hears of a floor before it leads. A vote that it heard there can be
 /// an old one.
 #[test]
@@ -1150,11 +1194,17 @@ const CHANGES: &[(&str, &str)] = &[
         ".stage == \"leads\"),\n    ballots' = ballots",
     ),
     (
-        "reported' = reported, gone' = gone, ballots' = ended(n)",
-        "reported' = reported, gone' = gone, ballots' = ballots",
+        "reported' = reported, losses' = losses, gone' = gone, ballots' = ended(n)",
+        "reported' = reported, losses' = losses, gone' = gone, ballots' = ballots",
     ),
     ("r.slot < page.upto", "true"),
     ("page.upto <= promises.get(b)", "0 <= promises.get(b)"),
+    ("or lostTo(b, n, slot)", ""),
+    ("l.node == n and l.bal == b", "l.node == n"),
+    ("l.node == n and l.bal == b", "l.bal == b"),
+    ("learned' = learned.set(n, Map())", "learned' = learned"),
+    ("reported' = reported.set(n, 0)", "reported' = reported"),
+    ("o == n or lostTo(b, o, reported.get(o) + 1)", "o == n"),
 ];
 
 /// Without any one of the rules of the model, one of the scripts fails.
@@ -1175,6 +1225,7 @@ fn each_rule_of_the_model_has_a_script() {
             each_rule_of_an_abandoned_ballot_has_its_control,
             each_rule_of_a_collection_has_its_control,
             each_rule_of_a_floor_has_its_control,
+            each_rule_of_a_lost_store_has_its_control,
             a_leader_proposes_nothing_below_its_floor,
             each_rule_of_a_new_set_has_its_control,
             each_rule_of_an_answer_to_come_has_its_control,

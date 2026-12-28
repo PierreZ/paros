@@ -8,7 +8,7 @@ use moonpool_walk::{Cx, Phase, sometimes};
 use paros_consensus::contract::mem_storage::MemStorage;
 use paros_consensus::journal::Command;
 use paros_consensus::replica::Replica;
-use paros_consensus::{Ballot, NodeId, Slot, Storage};
+use paros_consensus::{Ballot, NodeId, ReplicaNode, Slot, Storage};
 
 use super::{Cluster, Party, reach};
 
@@ -170,22 +170,19 @@ impl Cluster {
     /// Hand replica `id` the old records that it waits for.
     pub(super) fn recall_replica(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
         let site = self.replica_mut(id);
-        let Some(replica) = &site.live else {
-            return;
-        };
-        match recall(
-            (replica.replica(), replica.healed()),
-            &site.disk,
-            &replica.recalls(),
-            cx,
-        ) {
-            Recall::Later => {}
-            Recall::Records(records) => {
-                let replica = site.live.as_mut();
-                replica.expect("it runs still").recalled(records);
-            }
-            Recall::Damaged => unreachable!("no fault damages a record of a replica"),
+        if let Some(replica) = site.live.as_mut() {
+            recall_from(&site.disk, replica, cx);
         }
+    }
+}
+
+/// Hand `replica` the old records on its `disk` that it waits for.
+pub(super) fn recall_from(disk: &MemStorage, replica: &mut ReplicaNode, cx: &mut Cx<'_, Cluster>) {
+    let party = (replica.replica(), replica.healed());
+    match recall(party, disk, &replica.recalls(), cx) {
+        Recall::Later => {}
+        Recall::Records(records) => replica.recalled(records),
+        Recall::Damaged => unreachable!("no fault damages a record of a replica"),
     }
 }
 

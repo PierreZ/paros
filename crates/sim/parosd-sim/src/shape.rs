@@ -18,6 +18,13 @@ pub fn diskless(role: Role) -> bool {
     }
 }
 
+/// Whether a task of `role` gets another machine when its own one is gone. A replica
+/// has a store, and the new one learns the log again.
+#[must_use]
+pub fn moves(role: Role) -> bool {
+    diskless(role) || matches!(role, Role::Replica(_))
+}
+
 /// Each task of `booking`, with the machine that carries it now. A new machine
 /// takes the seat of a lost one under the same index, and the booking names both
 /// ([`Booking::places`]). A node or a matchmaker gets a new id instead.
@@ -102,8 +109,7 @@ pub fn stopped<'a>(
             (task, on)
         })
     });
-    let again = |role| diskless(role) || matches!(role, Role::Replica(_));
-    let tasks = tasks.filter(move |(task, _)| again(task.role));
+    let tasks = tasks.filter(move |(task, _)| moves(task.role));
     tasks.filter_map(move |(task, on)| {
         let (id, runs) = now(cell.machines()[&on].socket, &task)?;
         (id == on && !runs).then_some(task)

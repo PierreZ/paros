@@ -87,8 +87,9 @@ test them.
 - **No order to a machine.** A machine reads the control journal again and
   again, compares the state with its own manifest and starts what the state
   books on it. A read that fails changes nothing: the machine keeps the state
-  that it has. It stops only a task that keeps nothing on disk, when a record gave
-  its place to another machine.
+  that it has. It stops a task that has an index, or a controller of a journal, when a
+  record gave its place to another machine. It deletes the store of a replica only when
+  the new one holds as much ("The replica of a silent machine").
 - **A machine starts from its own disk.** Its manifest names the tasks that
   it runs, with their configurations. A cell that restarts as a whole comes
   back with no controller.
@@ -148,20 +149,21 @@ test them.
   other. While requests wait, the controller gives one seat between two of them.
 - **A task with no disk leaves a silent machine.** A batcher, an unbatcher, a proxy
   leader and a controller of a journal keep nothing on disk, so another machine can
-  run them at once. The next section gives the rules.
+  run them at once. A replica leaves it too, and copies its log on the new machine. The
+  next two sections give the rules.
 
 ## The tasks of a silent machine
 
 A machine can be gone for good, with no new machine at its address. Then the cell
-gives its tasks that keep nothing on disk to other machines
-(`crates/lib/paros-control/src/cell/replace.rs`, #2286 (replace dead roles)). The
-stores wait for a machine at the same address: L36 of
-`docs/design/known-limits.md`.
+gives its tasks to other machines
+(`crates/lib/paros-control/src/cell/replace.rs`, #2286 (replace dead roles)), all but
+its nodes and its matchmakers: the journal replaces these with its spares, and the
+spares wait for a machine at the same address (L36 of `docs/design/known-limits.md`).
 
-- **Two witnesses.** A controller of the journal finds a batcher, an unbatcher or a
-  proxy leader silent, and the machine that runs this controller says so in its
+- **Two witnesses.** A controller of the journal finds a batcher, an unbatcher, a
+  proxy leader or a replica silent, and the machine that runs this controller says so in its
   report. The cell controller must find the machine silent too. So a slow machine,
-  or a cut between two machines, moves no helper. Nobody asks a controller of a journal
+  or a cut between two machines, moves none of them. Nobody asks a controller of a journal
   from its journal, so the cell controller alone judges it, after ten rounds with no
   answer (`CONTROLLER_SILENT_AFTER`). A machine whose disk hangs that long, or that is cut
   from the cell controller alone, loses its controllers of journals. That costs one record
@@ -178,12 +180,36 @@ stores wait for a machine at the same address: L36 of
   With no such machine, the task waits. One function chooses (`Free::take`).
 - **Each machine that reads the record** tells its tasks and its handles the new
   place, while they run. The old machine stops its task when it reads the record. Until
-  then two tasks run at one index, which is safe (D21).
+  then two tasks run at one index, which is safe (D21). A replica stops in two steps: the
+  next section.
 - **A client learns it from an `open` that waits.** The request says which description
   the client has (`OpenRequest::known`). The machine answers when it has a newer one,
   or after some seconds. The client keeps its handle, and the calls that wait go on.
 - **All the machines of a cell run one version of parosd.** The packets carry no
   version, and an older machine does not know the record.
+
+## The replica of a silent machine
+
+A replica holds the log, so it moves with two rules more (D15 of
+`docs/design/paper-departures.md`). It waits for 60 seconds of silence
+(`Tunables::replica_silence`), where a helper waits for 10: the new one copies the
+whole log, and a machine that restarts comes back before that.
+
+1. **The former replica stops its answers at once.** When its machine reads that the
+   place moved, the task answers no beat, no client and no controller, and it learns
+   nothing more. So the leader counts the new one alone. The new one starts empty and
+   learns from the nodes and from the other replicas.
+2. **It deletes its store only when the new one holds as much.** It says to the new one
+   how much of the log it holds (`Packet::FormerHolds`), again and again. The new one can
+   miss a slot that no other store has: it pulls it from the former one. When the new one
+   holds as much on its disk, it says so (`Packet::ReplicaHolds`). The machine then
+   deletes the store, and after that writes in its manifest that it left the task
+   (`Entry::Left`). Each of the two is a write of one machine, and needs no quorum.
+
+So when all three machines of the replicas go away, one after the other, and come back,
+no record is lost with a store that a machine deleted. A machine that comes back without
+the store of a former replica says that it is lost, and has nothing to give.
+`parosctl status journal` shows how much of the log each replica holds.
 
 ## Decisions
 
@@ -200,8 +226,8 @@ stores wait for a machine at the same address: L36 of
    lost its disk comes back with a new id. The cell gives the old id no new
    journal. The old bookings stay, and the new machine takes the seats of the
    old one: a new spare node, a new spare matchmaker and a new controller, with
-   new ids. So the stores of a journal stay on the addresses of its birth. Its tasks
-   that keep nothing on disk can leave them.
+   new ids. So the nodes and the matchmakers of a journal stay on the addresses of its
+   birth. Its other tasks can leave them.
    The record names the machine that it replaces, and the state refuses it
    when another one is there by then.
 5. **Journals share copysets.** See the next section.
@@ -481,16 +507,14 @@ library in its own machine, and the journal of the election is the only server.
 - A new machine runs the proxy leaders, the batchers and the unbatchers of the
   one that it replaces before it has their seats. `parosctl status` counts them as
   down until the seats are there: no call says that they run.
-- `parosctl status` counts a replica that starts again from an empty store as
-  whole while it catches up: no call says how much of the log a replica holds.
-- A second machine that is gone for good can take the second of the three
-  replicas of a journal. The journal still takes writes, but its next move does
-  not end, because `f + 1` replicas must hold the log. It ends when one of the
-  two machines comes back with its disk, or when a new machine at the address of
-  one takes the seat of the replica and learns the log. No campaign covers this
-  case after the replicas reported: it is one loss more than `2f + 1` replicas
-  live through, and the fault engine never makes it then. Before the first
-  report no vote was dropped, and both machines can start from an empty store.
+- `parosctl status cell` counts a replica that starts from an empty store as whole while
+  it catches up. `parosctl status journal` says how much of the log it holds.
+- While two of the three replicas of a journal are silent, the journal takes writes, but its
+  next move does not end, because `f + 1` replicas must hold the log. It ends when other
+  machines have their places and hold the log, after 60 seconds and the time of the
+  copy. In a cell of four machines with two of them gone, no machine is free for them.
+  Two replicas that lose their stores at one time are one loss more than `2f + 1`
+  replicas live through, and the fault engine never makes it.
 - The leader takes the unbatchers in turn and skips no lost one: with one of three
   gone, one copy of a write in three gets no answer, and the client sends a new copy until one
   does. A client passes over a batcher that does not answer (D20 of

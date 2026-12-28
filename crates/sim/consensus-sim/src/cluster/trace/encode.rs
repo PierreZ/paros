@@ -492,6 +492,7 @@ fn replica(
                 vec![("rep", node(*replica)), ("wm", slot(*watermark))],
             )
         }
+        ClusterEvent::ReplicaLost { replica } => ("rlost", vec![("rep", node(*replica))]),
         ClusterEvent::ReplicaBoot { replica, from } => {
             sizes.bound(*from);
             (

@@ -23,6 +23,9 @@ pub(crate) enum Ended {
     Damaged,
     /// Its store is lost, or `damaged`, and it runs again with an empty one.
     StartsEmpty { damaged: bool },
+    /// It is a replica, and another machine has its place. That one holds as much as
+    /// the store here, or this store is `lost`. The machine deletes what is left of it.
+    Left { lost: bool },
 }
 
 impl fmt::Display for Ended {
@@ -38,6 +41,10 @@ impl fmt::Display for Ended {
             Self::StartsEmpty { damaged: true } => {
                 "its store is damaged, and it starts again with an empty one"
             }
+            Self::Left { lost: false } => {
+                "another machine has its place and holds as much, so its old store is deleted"
+            }
+            Self::Left { lost: true } => "another machine has its place, and its old store is lost",
         })
     }
 }
@@ -113,8 +120,10 @@ pub(crate) fn ended(manifest: &Manifest, cell: Option<&Cell>, task: Task, why: E
     let name = name.unwrap_or_else(|| "a journal whose name it did not read yet".to_owned());
     let role = task.role.name();
     match why {
-        Ended::Retired | Ended::Moved => tracing::info!("the {role} of {name} ended: {why}"),
-        Ended::Lost | Ended::Damaged | Ended::StartsEmpty { .. } => {
+        Ended::Retired | Ended::Moved | Ended::Left { lost: false } => {
+            tracing::info!("the {role} of {name} ended: {why}");
+        }
+        Ended::Lost | Ended::Damaged | Ended::StartsEmpty { .. } | Ended::Left { lost: true } => {
             tracing::warn!("the {role} of {name} ended: {why}");
         }
     }

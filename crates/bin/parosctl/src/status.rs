@@ -23,8 +23,9 @@
 //!   does: it is no spare. A task with an index has no spare: it comes back with
 //!   its machine, or with the new machine at the address, which takes its seat.
 //!   Before that seat it counts as down, also when the new machine runs it
-//!   already, because no call says so. A replica that starts again from an empty store counts as whole while it
-//!   catches up, because no call tells it apart.
+//!   already, because no call says so. A replica that starts from an empty store counts
+//!   as whole while it catches up. The page of its journal says how much of the log it
+//!   holds ([`RoleLine::log`]).
 //! - **The fault tolerance** is the one of the weakest journal, the two
 //!   journals of the cell included: the machines that can stop with no
 //!   journal that stops, or that can end no move ([`IndexRole::needs`]). It is
@@ -176,6 +177,10 @@ pub struct JournalFact {
     /// What each of its controllers decided last, by the machine. One that did not
     /// say it is not there. Only `status` of one journal asks for it.
     pub decided: BTreeMap<MachineId, Decided>,
+    /// The first slot that each replica does not hold on its disk, by the index of the
+    /// replica. One that did not say it is not there. Only `status` of one journal asks
+    /// for it.
+    pub copied: BTreeMap<u32, u64>,
 }
 
 /// The state of a machine.
@@ -202,12 +207,12 @@ pub enum JournalState {
     Healthy,
     /// It works, its members are whole, and a task with an index is down
     /// ([`JournalLine::down`]). It is whole again when its machine comes
-    /// back, or a new machine at the address takes the seat.
+    /// back, or another one gets the task.
     Short,
     /// It works, and it is not whole.
     Healing(Healing),
     /// It works, and it cannot replace a member: no spare is left for one that
-    /// does not answer, or too few replicas answer to end a move. It heals when
+    /// does not answer. It heals when
     /// the machine of one of them comes back, with its store or as a new
     /// machine with an empty disk.
     CannotHeal,
@@ -230,6 +235,8 @@ pub enum Healing {
     Unknown,
     /// Every member answers, and a move runs.
     Moving,
+    /// Too few replicas answer to end a move. The cell gives them other machines.
+    Replicas,
 }
 
 /// One machine of a [`Report`].
@@ -323,13 +330,10 @@ pub struct RoleLine {
     pub lost: bool,
     /// The row of the grid of an acceptor in force, from 1.
     pub row: Option<usize>,
-}
-
-impl RoleLine {
-    /// Whether the task runs with its store, or may do so.
-    fn may_work(&self) -> bool {
-        !self.lost && matches!(self.state, MachineState::Answers | MachineState::Unknown)
-    }
+    /// How much of the log a replica durably holds, in percent of the slots that the
+    /// replica with the most of them holds. `None` when it did not say it, or when no
+    /// other replica did.
+    pub log: Option<u64>,
 }
 
 /// Who controls the cell.
@@ -750,7 +754,12 @@ impl Facts {
     }
 
     /// Each task of `seats`, those in force before the spares of their role.
-    fn roles(&self, description: &Description, seats: &Seats) -> Vec<RoleLine> {
+    fn roles(
+        &self,
+        description: &Description,
+        seats: &Seats,
+        copied: &BTreeMap<u32, u64>,
+    ) -> Vec<RoleLine> {
         let line = |duty, seat: Seat, spare| {
             let socket = description.machines()[&seat.on];
             RoleLine {
@@ -761,6 +770,7 @@ impl Facts {
                 state: self.machine(seat.on, socket),
                 lost: seat.lost,
                 row: None,
+                log: None,
             }
         };
         // Such a machine never comes back, and nobody waits for it.
@@ -784,12 +794,17 @@ impl Facts {
         let matchmakers = seats.matchmakers.values();
         roles.extend(matchmakers.map(|seat| line(Duty::Matchmaker, *seat, false)));
         roles.extend(spares(Duty::Matchmaker, &seats.spare_matchmakers));
+        let most = copied.values().max().filter(|_| copied.len() > 1);
         for (role, seats) in &seats.index {
-            roles.extend(
-                seats
-                    .iter()
-                    .map(|seat| line(Duty::Index(*role), *seat, false)),
-            );
+            let log = |index| {
+                let holds = copied.get(&index).filter(|_| *role == IndexRole::Replica)?;
+                Some((holds * 100).checked_div(*most?).unwrap_or(100))
+            };
+            let tasks = (0..).zip(seats).map(|(index, seat)| RoleLine {
+                log: log(index),
+                ..line(Duty::Index(*role), *seat, false)
+            });
+            roles.extend(tasks);
         }
         let controllers = booking.controllers.values().filter(|on| stays(**on));
         roles.extend(controllers.map(|on| line(Duty::Controller, whole(*on), false)));
@@ -815,7 +830,7 @@ impl Facts {
         let Some(seats) = seats else {
             return line;
         };
-        line.roles = Some(self.roles(description, seats));
+        line.roles = Some(self.roles(description, seats, &fact.copied));
         let sockets = description.machines();
         let state = |on: MachineId| self.machine(on, sockets[&on]);
         let answers = |on: MachineId| state(on) == MachineState::Answers;
@@ -835,8 +850,10 @@ impl Facts {
             };
             line.tolerance = (!now.moving).then_some(margin);
             let no_spare = !now.moving && seats.cannot_heal(may_answer);
-            line.state = if no_spare || seats.ends_no_move(may_answer) {
+            line.state = if no_spare {
                 JournalState::CannotHeal
+            } else if seats.ends_no_move(may_answer) {
+                JournalState::Healing(Healing::Replicas)
             } else if !seats
                 .members()
                 .all(|seat| !seat.lost && may_answer(seat.on))

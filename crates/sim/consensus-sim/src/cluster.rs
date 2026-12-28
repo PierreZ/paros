@@ -27,6 +27,7 @@ mod cut_off;
 mod disk;
 mod faults;
 mod flavor;
+mod former;
 mod handover;
 mod lost_member;
 mod old_leader;
@@ -279,6 +280,10 @@ pub mod reach {
     pub const REPLICA_REPLIED_COPY: &str = "cluster: a replica answered a copy in another's slot";
     /// A replica lost its disk.
     pub const REPLICA_WIPED: &str = "cluster: a replica lost its disk";
+    /// The place of a replica moved, and the old store runs beside the new one.
+    pub const REPLICA_MOVED: &str = "cluster: a replica moved, and its former store stays";
+    /// The new replica holds all that the former store held.
+    pub const FORMER_GONE: &str = "cluster: a former store goes, the new one holds as much";
     /// A leader heard less from a replica seated again than its lost store
     /// reported.
     pub const SEATED_REPORTS_LESS: &str = "cluster: a replica seated again reported less";
@@ -580,6 +585,11 @@ pub struct Envelope {
 pub enum Wire {
     /// A message between nodes, proxies and replicas.
     Paxos(Message),
+    /// The former store of a replica's place holds every slot below this one,
+    /// to the new replica.
+    FormerHolds(Slot),
+    /// The new replica's request, to the former store of its place.
+    AskFormer(Message),
     /// A candidate's registration (or a probe), to a matchmaker.
     Match(MatchRequest),
     /// A matchmaker's answer, to the node that asked.
@@ -966,17 +976,19 @@ impl Model for Cluster {
                             self.judge_collected(id);
                         }
                     }
-                    Wire::Match(_)
+                    Wire::FormerHolds(_)
+                    | Wire::AskFormer(_)
+                    | Wire::Match(_)
                     | Wire::Gc(_)
                     | Wire::Reconfigure(_)
                     | Wire::ReconfigureReply(_) => {
-                        unreachable!("a node gets no matchmaker request")
+                        unreachable!("a node gets no request of a matchmaker or of a former store")
                     }
                 }
                 self.drain_node(id, cx);
             }
             (Party::Proxy(id), Wire::Paxos(msg)) => self.deliver_to_proxy(id, msg, cx),
-            (Party::Replica(id), Wire::Paxos(msg)) => self.deliver_to_replica(id, msg, cx),
+            (Party::Replica(id), wire) => self.deliver_to_replica(id, wire, cx),
             (Party::Matchmaker(id), Wire::Match(request)) => self.match_request(id, request, cx),
             (Party::Matchmaker(id), Wire::Gc(request)) => self.gc_request(id, &request, cx),
             (Party::Matchmaker(id), Wire::Reconfigure(request)) => {
@@ -1053,7 +1065,7 @@ impl Model for Cluster {
                 cx.record(event);
             }
             Party::Replica(id) if self.may_wipe_replica(id) && cx.rng().chance(1, 3) => {
-                self.wipe_replica(id);
+                self.wipe_replica(id, cx);
             }
             Party::Replica(id) => {
                 self.crash_replica(id, cx);
@@ -2795,7 +2807,7 @@ impl Cluster {
                 ready.read_states(),
             ));
             let writes = ready.writes().to_vec();
-            let out = route(ready.messages(), &pool, Some(id), &[]);
+            let out = former::route_own(route(ready.messages(), &pool, Some(id), &[]), id);
             let committed = ready.committed().to_vec();
             let results = ready.results().to_vec();
             let read_states = ready.read_states().to_vec();
@@ -2954,6 +2966,7 @@ impl Cluster {
                 self.drain_replica(id, cx);
             }
         }
+        self.tick_formers(cx);
         self.tick_readers(cx);
         if cx.phase() == Phase::Settle {
             self.tick_cut_off(cx);
@@ -3353,8 +3366,15 @@ impl Cluster {
         self.move_to(leader, members, cx);
     }
 
-    /// A message to replica `id`.
-    fn deliver_to_replica(&mut self, id: NodeId, mut msg: Message, cx: &mut Cx<'_, Self>) {
+    /// A message to the place of replica `id`: to the replica, or to the former
+    /// store of the place.
+    fn deliver_to_replica(&mut self, id: NodeId, wire: Wire, cx: &mut Cx<'_, Self>) {
+        let mut msg = match wire {
+            Wire::Paxos(msg) => msg,
+            Wire::FormerHolds(holds) => return self.hear_former(id, holds, cx),
+            Wire::AskFormer(request) => return self.ask_former(id, request, cx),
+            other => unreachable!("no party sends {other:?} to a replica"),
+        };
         if tamper(self.flavor.mutant, &mut msg, true) {
             cx.record(ClusterEvent::Planted);
         }

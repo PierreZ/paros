@@ -201,7 +201,7 @@ fn settings(
             Some(Break::NeverSilent) => u32::MAX,
             _ => SILENT_AFTER,
         },
-        // Else a journal gets a third proxy leader when it loses both.
+        // Else a journal that lost both proxy leaders gets a new one.
         replace_after: match planted {
             Some(Break::NeverReplaces | Break::TwoProxyLeaders) => None,
             _ => Some(CONTROLLER_SILENT_AFTER),
@@ -242,7 +242,7 @@ impl Process for Machine {
             if let Some(task) = record.takes_doomed(ctx.my_ip()) {
                 let dir = format!("{DIR}/tasks/{}", task.name());
                 clear(ctx.storage(), &dir).await?;
-                record.lose(task, ctx);
+                record.lose(task, ctx.my_ip(), ctx);
             }
             if record.takes_doomed_disk(ctx.my_ip()) {
                 clear(ctx.storage(), &format!("{DIR}/manifest")).await?;

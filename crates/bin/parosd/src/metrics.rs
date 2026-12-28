@@ -472,8 +472,8 @@ pub(crate) fn can_end(metrics: &impl Metrics, role: &'static str) {
 pub(crate) fn ended(metrics: &impl Metrics, role: &'static str, why: Ended) {
     let reason = match why {
         Ended::Retired => "retired",
-        Ended::Moved => "moved",
-        Ended::Lost | Ended::StartsEmpty { damaged: false } => "lost",
+        Ended::Moved | Ended::Left { lost: false } => "moved",
+        Ended::Left { lost: true } | Ended::Lost | Ended::StartsEmpty { damaged: false } => "lost",
         Ended::Damaged | Ended::StartsEmpty { damaged: true } => "damaged",
     };
     TASKS_ENDED.add(metrics, [role, reason], 1);

@@ -33,8 +33,8 @@ use paros_journal::task::{run_matchmaker, run_node};
 use paros_journal::wire::Packet;
 use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
-    Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, address,
-    rpc_config,
+    Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, SharedDisk,
+    address, rpc_config,
 };
 
 /// What a run is.
@@ -162,7 +162,13 @@ impl Machine {
         let node = run_node(
             &config,
             NodeId(n),
-            NodeStore::new(disk.clone(), "node", id, store.clone()),
+            NodeStore::new(
+                disk.clone(),
+                "node",
+                id,
+                store.clone(),
+                &SharedDisk::default(),
+            ),
             Watched {
                 network: rpc.network(&config, &config.nodes[&NodeId(n)])?,
                 beats: disk::Beats::new(self.0.judges, ctx, config.tunables.tick * shortest / 2),

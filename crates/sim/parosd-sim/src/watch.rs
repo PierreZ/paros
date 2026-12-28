@@ -4,9 +4,11 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use election_sim::event::Life;
 use journal_sim::level::Level;
+use journal_sim::runner::Recorder;
 use journal_sim::under_test::agreement::Agreement;
 use journal_sim::under_test::held::HeldSlots;
 use journal_sim::under_test::lossy::LostBase;
@@ -222,6 +224,8 @@ impl Watch for Watched {
             inner: store,
             held,
             task,
+            recorder: self.record.recorder(task, &self.ctx),
+            ctx: self.ctx.clone(),
             record: self.record.clone(),
         };
         self.losing(task, store, Option::is_none, |image| {
@@ -308,6 +312,10 @@ impl Watch for Watched {
         }
     }
 
+    fn leaves(&self, task: Task) {
+        self.record.leaves_store(task, &self.ctx);
+    }
+
     fn round(&self, view: &View) {
         let trusts = self.planted == Some(Break::HealthTrustsAddress);
         self.record.round(self.ctx.my_ip(), view, trusts);
@@ -350,7 +358,8 @@ impl Watch for Watched {
         if is_lost {
             if store.is_none() {
                 // The task of a machine that was at this address before.
-                self.record.lose_with_disk(task, &self.ctx);
+                self.record
+                    .lose_with_disk(task, self.ctx.my_ip(), &self.ctx);
             }
             self.record
                 .count(if self.record.created(task.journal).is_some() {
@@ -390,11 +399,16 @@ impl Watch for Watched {
             forgets_the_claim: self.planted == Some(Break::ForgetsTheClaim)
                 && !matches!(task.role, Role::Unbatcher(_))
                 && self.record.created(task.journal).is_some(),
+            deletes: self.planted == Some(Break::DeletesFormerStores)
+                && matches!(task.role, Role::Replica(_)),
             calls: self.record.calls(task.journal),
             _run: run,
         }))
     }
 }
+
+/// The time between two looks of a planted break.
+const MOMENT: Duration = Duration::from_millis(20);
 
 /// The network of a task that runs. It loses some garbage collections
 /// ([`Record::loses_gc`]), as a network can: the leader sends them again.
@@ -410,6 +424,8 @@ pub struct Running<N> {
     /// The same under [`Break::ForgetsTheClaim`]. The unbatcher passes on what a node
     /// said.
     forgets_the_claim: bool,
+    /// The task is a replica under [`Break::DeletesFormerStores`].
+    deletes: bool,
     calls: Calls,
     _run: Run,
 }
@@ -451,12 +467,44 @@ impl<N: Network> Running<N> {
         {
             return Ok(());
         }
+        if let Packet::ReplicaHolds { holds, .. } = packet {
+            let me = self.ctx.my_ip();
+            self.record.says_it_holds(self.task, me, holds);
+        }
         self.inner.send(to, packet).await
     }
 
+    /// What a new replica says to the former one that it replaced, when it holds the
+    /// whole log. Under [`Break::DeletesFormerStores`] the former one hears it at once.
+    async fn holds_all(&self) -> Packet {
+        while self.record.has_place(self.task, self.ctx.my_ip()) {
+            if self.ctx.time().sleep(MOMENT).await.is_err() {
+                return std::future::pending().await;
+            }
+        }
+        let _ = self.ctx.time().sleep(MOMENT).await;
+        self.record.count("planted break");
+        let described = self.record.reigns().described(self.task.journal);
+        let (_, now) = described.last().expect("a journal that moved");
+        Packet::ReplicaHolds {
+            generation: now.generation(self.task.role),
+            holds: Slot(u64::MAX),
+        }
+    }
+
     async fn receive(&self) -> io::Result<Packet> {
+        if self.deletes {
+            return moonpool_sim::select! {
+                packet = self.inner.receive() => packet,
+                packet = self.holds_all() => Ok(packet),
+            };
+        }
         let packet = self.inner.receive().await?;
         self.calls.hears(&packet, now_ms(&self.ctx));
+        if let Packet::ReplicaHolds { holds, .. } = packet {
+            let me = self.ctx.my_ip();
+            self.record.hears_it_holds(self.task, me, holds);
+        }
         let asks = |packet: &Packet| {
             let call = ClientCall::Retire;
             matches!(packet, Packet::Call { call: asked, .. } if *asked == call)
@@ -533,7 +581,7 @@ pub struct Losing<S: Storage> {
 impl<S: Storage> Losing<S> {
     /// The disk holds no store of the task.
     fn gone(&self) {
-        self.record.finds_no_store(self.task);
+        self.record.finds_no_store(self.task, &self.ctx);
         lock(&self.stores).insert(self.task, false);
     }
 
@@ -544,7 +592,7 @@ impl<S: Storage> Losing<S> {
                 Role::Replica(_) => "replica store refused on damage",
                 _ => "matchmaker store refused on damage",
             });
-            self.record.lose(self.task, &self.ctx);
+            self.record.lose(self.task, self.ctx.my_ip(), &self.ctx);
             lock(&self.stores).insert(self.task, false);
         }
         if result.as_ref().is_err_and(storage::is_gone) {
@@ -599,7 +647,19 @@ pub struct Reports<S> {
     inner: S,
     held: HeldSlots,
     task: Task,
+    recorder: Recorder,
+    ctx: SimContext,
     record: Record,
+}
+
+impl<S> Reports<S> {
+    /// Tells the judge of the quiet tail what the store holds. The store of a machine
+    /// that lost the place says nothing: the judge knows a replica by its index.
+    fn holds(&self) {
+        if self.record.has_place(self.task, self.ctx.my_ip()) {
+            self.recorder.replica_holds(self.held.end());
+        }
+    }
 }
 
 impl<S> Storage for Reports<S>
@@ -613,6 +673,7 @@ where
         let image = self.inner.load().await?;
         if let Some(image) = &image {
             self.held.opened(image);
+            self.holds();
         }
         Ok(image)
     }
@@ -620,9 +681,10 @@ where
     async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
         self.inner.persist(writes).await?;
         self.held.persisted(writes);
+        self.holds();
         for write in writes {
             if let WriteOp::Report(watermark) = write {
-                self.record.reports(self.task, *watermark);
+                self.record.reports(self.task, *watermark, self.ctx.my_ip());
             }
         }
         Ok(())

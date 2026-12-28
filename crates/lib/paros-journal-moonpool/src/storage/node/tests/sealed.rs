@@ -16,7 +16,7 @@ use paros_journal::ports::{ReplicaImage, Scrubbed, Storage};
 
 use super::super::{INTERIM, NodeMeta, NodeRecord, SEALED, load_sealed, restate};
 use super::{Dir, ID, accept, ballot, ballot_id, config, damage, formatted, learn, run, write};
-use super::{NodeImage, NodeStore, damage_everywhere, learned_key, same_as};
+use super::{NodeImage, NodeStore, SharedDisk, damage_everywhere, learned_key, same_as};
 
 type Store = NodeStore<TokioStorageProvider>;
 
@@ -43,7 +43,13 @@ fn state(clients: u64, next: u64) -> JournalState {
 
 fn reopened(dir: &Dir) -> Store {
     let provider = TokioStorageProvider::new();
-    NodeStore::new(provider, dir.path(), ID, JournalConfig::small())
+    NodeStore::new(
+        provider,
+        dir.path(),
+        ID,
+        JournalConfig::small(),
+        &SharedDisk::default(),
+    )
 }
 
 async fn loaded(store: &mut Store) -> NodeImage {

@@ -462,7 +462,9 @@ where
     /// A peer message and a batch only step the core, and what the core
     /// sends leaves after the persist. (A node that does not lead gives a
     /// batch back at once, with its hint of the leader, which it keeps only
-    /// in memory: it never waits for a persist.) Any other packet answers
+    /// in memory: it never waits for a persist.) The word of a replica that
+    /// moved gets no answer, and what the persist sends must go to the new
+    /// place, so the node reads it first. Any other packet answers
     /// at once from the state of the node (a read, a call, a feedback), so
     /// the node first persists what it took before it (its learned slots can
     /// wait, [`Relaxed`]: what they hold is chosen, and stays so).
@@ -475,7 +477,13 @@ where
             let packet = packet.map_err(TaskError::Network)?;
             if matches!(
                 packet,
-                Packet::Peer { .. } | Packet::FromProxy { .. } | Packet::Propose { .. }
+                Packet::Peer { .. }
+                    | Packet::FromProxy { .. }
+                    | Packet::Propose { .. }
+                    | Packet::Feedback {
+                        feedback: Feedback::ReplicaAnnounce { .. },
+                        ..
+                    }
             ) {
                 probe!(
                     reachable,
@@ -491,6 +499,35 @@ where
         Ok(Flow::Go)
     }
 
+    /// Steps one message of the core into the node.
+    fn step(&mut self, message: Message) {
+        if let Some(config) = message.config() {
+            self.learn_addresses(config);
+        }
+        let beat = match &message {
+            Message::Heartbeat { from, ballot, .. } => Some((*from, *ballot)),
+            _ => None,
+        };
+        self.core.step(message);
+        // A beat below the ballot of this node counts too. It comes
+        // from a leader that the campaign of this node did not
+        // reach: this node refuses that leader until it campaigns
+        // again, so it must not wait long.
+        if let Some((from, ballot)) = beat
+            && (self.core.leader() == Some(from) || ballot < self.core.ballot())
+        {
+            self.lasts |= self.patience.led(ballot, self.core.ticks());
+        }
+        // A node learns the configuration in force from messages
+        // that carry no configuration too (a spare from the beats
+        // of the leader): it learns where the members are, so that
+        // its pool holds them and a controller may move the
+        // journal onto it.
+        if self.learned != Some(self.core.acceptors_since()) {
+            self.learn_from_core();
+        }
+    }
+
     /// Steps one packet into the node.
     async fn take(&mut self, packet: Packet) -> Result<Flow, TaskError> {
         // One packet can take the node into its configuration and the next one
@@ -501,10 +538,7 @@ where
         self.count_campaign();
         if let Packet::FromProxy { from, at, .. } = &packet {
             let index = usize::try_from(from.0).unwrap_or(usize::MAX);
-            if self
-                .config
-                .move_helper(Role::ProxyLeader(index), at.clone())
-            {
+            if self.config.move_task(Role::ProxyLeader(index), at.clone()) {
                 probe!(
                     reachable,
                     "paros-journal: a proxy leader tells a node its new place"
@@ -513,31 +547,7 @@ where
         }
         match packet {
             Packet::Peer { message, .. } | Packet::FromProxy { message, .. } => {
-                if let Some(config) = message.config() {
-                    self.learn_addresses(config);
-                }
-                let beat = match &message {
-                    Message::Heartbeat { from, ballot, .. } => Some((*from, *ballot)),
-                    _ => None,
-                };
-                self.core.step(message);
-                // A beat below the ballot of this node counts too. It comes
-                // from a leader that the campaign of this node did not
-                // reach: this node refuses that leader until it campaigns
-                // again, so it must not wait long.
-                if let Some((from, ballot)) = beat
-                    && (self.core.leader() == Some(from) || ballot < self.core.ballot())
-                {
-                    self.lasts |= self.patience.led(ballot, self.core.ticks());
-                }
-                // A node learns the configuration in force from messages
-                // that carry no configuration too (a spare from the beats
-                // of the leader): it learns where the members are, so that
-                // its pool holds them and a controller may move the
-                // journal onto it.
-                if self.learned != Some(self.core.acceptors_since()) {
-                    self.learn_from_core();
-                }
+                self.step(message);
             }
             Packet::Read {
                 reply_to,
@@ -585,6 +595,17 @@ where
                 feedback: Feedback::Announce { node, at, relayed },
                 ..
             } => self.admit(node, at, relayed).await,
+            Packet::Feedback {
+                feedback: Feedback::ReplicaAnnounce { index, place },
+                ..
+            } => {
+                if self.book.move_replica(index, place) {
+                    probe!(
+                        reachable,
+                        "paros-journal: a node learns from a replica that it moved"
+                    );
+                }
+            }
             // The answer to a node that knew no leader and asked.
             Packet::Feedback {
                 feedback: Feedback::Matchmaker(feedback),
@@ -600,6 +621,8 @@ where
             | Packet::NotLeader { .. }
             | Packet::Results(_)
             | Packet::Reply(_)
+            | Packet::FormerHolds { .. }
+            | Packet::ReplicaHolds { .. }
             | Packet::Underway { .. } => {}
         }
         Ok(Flow::Go)
@@ -634,7 +657,7 @@ where
         let scrub = self
             .last_beat
             .repeated_in(
-                &self.core,
+                (&self.core, &self.book),
                 (&self.network, &self.clock),
                 self.config.tunables.repeats(),
                 self.storage.scrub(soon),
@@ -991,7 +1014,7 @@ where
         }
         self.last_beat
             .repeated_in(
-                &self.core,
+                (&self.core, &self.book),
                 (&self.network, &self.clock),
                 self.config.tunables.repeats(),
                 self.storage.persist(writes),
@@ -1045,14 +1068,14 @@ where
     /// 6 sends its call straight to the node.
     fn declare_retiring(&self) {
         if let Some(address) = self.book.get(self.id) {
-            shard::retiring(self.config, (self.network.host(address), self.id));
+            shard::retiring(self.config, (self.network.host(&address), self.id));
         }
     }
 
     /// The address of the node that this node believes leads, if it knows
     /// both.
     fn leader_address(&self) -> Option<Address> {
-        self.book.get(self.core.leader()?).cloned()
+        self.book.get(self.core.leader()?)
     }
 
     /// Learns where the members of `config` are, and admits each node that
@@ -1127,7 +1150,7 @@ where
             .core
             .pool()
             .iter()
-            .filter_map(|node| self.book.get(*node).map(|at| (*node, at.clone())))
+            .filter_map(|node| self.book.get(*node).map(|at| (*node, at)))
             .collect();
         Ok(Members {
             since: self.core.acceptors_since(),
@@ -1321,7 +1344,7 @@ where
         self.last_beat.age(&self.core);
         let (network, book, config) = (&self.network, &self.book, self.config);
         self.core.tick_over(|peer| match peer {
-            Party::Node(node) => network.moving(book.get(node)?),
+            Party::Node(node) => network.moving(&book.get(node)?),
             Party::Proxy(proxy) => {
                 let index = usize::try_from(proxy.0).ok()?;
                 network.moving(&config.place(Role::ProxyLeader(index))?.address)
@@ -1374,7 +1397,7 @@ where
         if self.core.leader().is_none() {
             let every = self.config.tunables.announce_ticks();
             let guides = announce_to(&self.book.guides(), &self.guided, now, every);
-            if let Some(me) = self.book.get(self.id).cloned()
+            if let Some(me) = self.book.get(self.id)
                 && !guides.is_empty()
             {
                 for address in &guides {
@@ -1401,7 +1424,7 @@ where
             // leader, and a controller moves the journal onto a spare only
             // once the leader and each member have it in their pool. A
             // spare learns the members from the configuration in force.
-            let me = self.book.get(self.id).cloned();
+            let me = self.book.get(self.id);
             let known: Vec<Address> = self
                 .book
                 .nodes()
@@ -1422,7 +1445,6 @@ where
         let at = self
             .book
             .get(self.id)
-            .cloned()
             .expect("a node knows its own address: run_node refuses an id outside the journal");
         if !controllers.is_empty() {
             probe!(
@@ -1674,7 +1696,7 @@ where
                 let packet = Packet::NotLeader {
                     from: self.id,
                     hint,
-                    at: hint.and_then(|hint| self.book.get(hint).cloned()),
+                    at: hint.and_then(|hint| self.book.get(hint)),
                     requests,
                 };
                 let _ = self.network.send(&reply_to, packet).await;
@@ -1686,35 +1708,35 @@ where
     /// among them: the node repeats it while it waits for its disk ([`repeat`]).
     async fn send(&mut self, pool: &[NodeId], messages: Vec<(Audience, Message)>) {
         for (audience, message) in messages {
-            let packets = self.addressed(pool, &audience, &message);
-            for (to, packet) in &packets {
-                let moving = self.network.moving(to);
-                if self.pages.goes(to, &message, moving) {
-                    let _ = self.network.send(to, packet.clone()).await;
+            let packet = Packet::Peer {
+                from: self.id,
+                message: message.clone(),
+            };
+            for to in self.addresses(pool, &audience) {
+                let moving = self.network.moving(&to);
+                if self.pages.goes(&to, &message, moving) {
+                    let _ = self.network.send(&to, packet.clone()).await;
                 }
             }
-            match (message, audience) {
+            match (message, &audience) {
                 (Message::Heartbeat { ballot, .. }, Audience::Learners) => {
-                    self.last_beat = LastBeat::new(ballot, packets, self.clock.now());
+                    let said = (self.receivers(pool, &audience), packet);
+                    self.last_beat = LastBeat::new(ballot, said, self.clock.now());
                 }
                 (Message::HeartbeatAck { ballot, .. }, _) => {
-                    self.last_beat = LastBeat::answer(ballot, packets, self.clock.now());
+                    let said = (self.receivers(pool, &audience), packet);
+                    self.last_beat = LastBeat::answer(ballot, said, self.clock.now());
                 }
                 _ => {}
             }
         }
     }
 
-    /// The packets that bring `message` of the core to `audience`: to a reader
-    /// at the address it last sent from, to a proxy leader by its id, and to
-    /// the nodes of `pool` that the audience names.
-    fn addressed(
-        &self,
-        pool: &[NodeId],
-        audience: &Audience,
-        message: &Message,
-    ) -> Vec<(Address, Packet)> {
-        let addresses: Vec<Address> = if let Some(reader) = audience.reader() {
+    /// Where a message of the core to `audience` goes: to a reader at the
+    /// address it last sent from, to a proxy leader by its id, and else to the
+    /// [`receivers`](Self::receivers).
+    fn addresses(&self, pool: &[NodeId], audience: &Audience) -> Vec<Address> {
+        if let Some(reader) = audience.reader() {
             // An answer to a reader goes to the address it last sent from.
             self.reads.address(reader).cloned().into_iter().collect()
         } else if let Some(proxy) = audience.proxy() {
@@ -1724,24 +1746,17 @@ where
             let place = self.config.place(Role::ProxyLeader(index));
             place.into_iter().map(|place| place.address).collect()
         } else {
-            // The learners are the nodes of the pool and the replicas of the
-            // tier, which no pool names.
-            let replicas = (*audience == Audience::Learners).then(|| self.book.replicas());
-            let replicas = replicas.into_iter().flatten().map(|(replica, _)| replica);
-            let nodes = audience.resolve(pool, self.id).into_iter().chain(replicas);
-            nodes.filter_map(|to| self.book.get(to).cloned()).collect()
-        };
-        let packet = |to: Address| {
-            let message = message.clone();
-            (
-                to,
-                Packet::Peer {
-                    from: self.id,
-                    message,
-                },
-            )
-        };
-        addresses.into_iter().map(packet).collect()
+            let to = self.receivers(pool, audience).into_iter();
+            to.filter_map(|to| self.book.get(to)).collect()
+        }
+    }
+
+    /// The nodes of `pool` that `audience` names, and the replicas of the tier when it
+    /// is the learners: no pool names them.
+    fn receivers(&self, pool: &[NodeId], audience: &Audience) -> Vec<NodeId> {
+        let replicas = (*audience == Audience::Learners).then(|| self.book.replicas());
+        let nodes = audience.resolve(pool, self.id).into_iter();
+        nodes.chain(replicas.into_iter().flatten()).collect()
     }
 
     /// The main loop of [`run_node`]: drain the core, then a beat when one is
@@ -1849,7 +1864,12 @@ where
         });
         let answer = self
             .last_beat
-            .repeated_in(core, (&self.network, &self.clock), tunables.repeats(), page)
+            .repeated_in(
+                (core, &self.book),
+                (&self.network, &self.clock),
+                tunables.repeats(),
+                page,
+            )
             .await
             .map_err(TaskError::Storage)?;
         for (reply_to, ctx) in &due.to {
@@ -1878,7 +1898,7 @@ where
         let records = self
             .last_beat
             .repeated_in(
-                &self.core,
+                (&self.core, &self.book),
                 (&self.network, &self.clock),
                 self.config.tunables.repeats(),
                 self.storage.recall(&slots, budget),
@@ -1946,7 +1966,7 @@ where
             self.declare();
             // 2. Send.
             self.send(&pool, messages).await;
-            let me = self.book.get(self.id).cloned();
+            let me = self.book.get(self.id);
             for (to, request) in to_matchmakers {
                 if matches!(request, ToMatchmaker::Gc(_)) && self.holds_gc() {
                     continue;
@@ -2828,6 +2848,24 @@ mod tests {
         assert_eq!(promises, [1, 1, 1]);
     }
 
+    /// The word of a replica that moved is read before the persist: what leaves
+    /// after it goes to the new place.
+    #[test]
+    fn a_node_reads_where_a_replica_moved_before_its_persist() {
+        let moved = Packet::Feedback {
+            ask: 0,
+            feedback: Feedback::ReplicaAnnounce {
+                index: 0,
+                place: Place {
+                    generation: 2,
+                    address: Address::from("new"),
+                },
+            },
+        };
+        let packets = vec![prepare(1), moved, prepare(2)];
+        assert_eq!(run_on(&journal(1), packets).0, 1);
+    }
+
     /// A node storage that ends its first pass at the third scrub, then one at
     /// each scrub, and keeps what each one was asked. The scrub `damage`,
     /// counted from 1, finds damage.
@@ -2857,7 +2895,11 @@ mod tests {
                 0..3 => Scrubbed::Part,
                 _ => Scrubbed::Pass,
             };
-            std::future::ready(Ok(Scrub { read: true, found }))
+            std::future::ready(Ok(Scrub {
+                read: true,
+                found,
+                stores: 1,
+            }))
         }
     }
 
@@ -3479,6 +3521,9 @@ mod tests {
         }
     }
 
+    /// The stores on the disk of [`SlowScrub`].
+    const STORES: u32 = 4;
+
     /// A node storage that scrubs at each eighth call, or at once for a spare
     /// that owes a pass. Each of its scrubs takes `takes`, and it keeps when
     /// each one began. A call that reads nothing takes `idle`, as when a
@@ -3513,7 +3558,12 @@ mod tests {
                 self.elapsed.pass(self.idle);
                 return std::future::ready(Ok(Scrub {
                     read: false,
-                    found: Scrubbed::Part,
+                    found: if self.waits {
+                        Scrubbed::Damage
+                    } else {
+                        Scrubbed::Part
+                    },
+                    stores: STORES,
                 }));
             }
             let start = self.elapsed.now();
@@ -3522,12 +3572,18 @@ mod tests {
             // owes its pass for the whole test.
             let mut began = self.began.lock().unwrap();
             began.push(start);
-            let found = if !self.waits && !soon && began.len().is_multiple_of(2) {
+            let found = if self.waits {
+                Scrubbed::Damage
+            } else if !soon && began.len().is_multiple_of(2) {
                 Scrubbed::Pass
             } else {
                 Scrubbed::Part
             };
-            std::future::ready(Ok(Scrub { read: true, found }))
+            std::future::ready(Ok(Scrub {
+                read: true,
+                found,
+                stores: STORES,
+            }))
         }
     }
 
@@ -3577,12 +3633,14 @@ mod tests {
         } = journal(1).tunables;
         let ms = Duration::from_millis;
         let rests = |takes: Duration, idle: Duration, rest: Duration| {
-            // A spare whose store waits for a write rests as a member does.
+            // A member rests for each store on its disk. A spare whose store
+            // waits for a write rests for itself: a move can wait for it.
             let member = between_scrubs(2, takes, idle, false);
             let waits = between_scrubs(1, takes, idle, true);
             // Each second scrub of the member ends a pass: the node reads
             // its store again after the rest of a pass, or the longer one.
-            let after = [rest, rest.max(scrub_pass_rest)];
+            let shared = rest * STORES;
+            let after = [shared, shared.max(scrub_pass_rest)];
             let member = member.into_iter().zip(after.into_iter().cycle());
             let waits = waits.into_iter().map(|between| (between, rest));
             for (between, rest) in member.chain(waits) {
