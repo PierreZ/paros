@@ -84,7 +84,8 @@ const LIFE_MS: std::ops::Range<u64> = 100..20_000;
 struct Ledger {
     /// Each generation of each helper that moved, from the first one.
     places: BTreeMap<Role, Vec<Place>>,
-    /// The newest generation of each helper that ran.
+    /// The newest generation of each helper that ran, and of each replica that opened
+    /// its store.
     ran: BTreeMap<Role, u64>,
     /// The generations that are lost for good.
     lost: BTreeMap<Role, u64>,
@@ -118,8 +119,11 @@ impl Booked {
 
     /// Books a new place for each helper that a controller found `silent`, on
     /// the topology of the journal. A cell starts a new task on a live
-    /// machine: here a place that never ran is not replaced, because its
-    /// process is down and the next place would be on it too.
+    /// machine, and moves nothing from a machine that answers, however slow
+    /// (`paros_control::cell::replace`). Here each place of a task is on one process: a
+    /// place that never ran is not replaced, because the process is down, or its disk
+    /// still opens the store, and the next place would be on it too. A task that ran
+    /// moves also when its process is only slow, which is harder than in a cell.
     pub(super) fn replace(
         &self,
         silent: &Silent,
@@ -157,7 +161,8 @@ impl Booked {
         self.lock().left.contains(&(role, generation))
     }
 
-    /// The task of `role` runs at its place of `generation`.
+    /// The task of `role` runs at its place of `generation`: a replica, once its store
+    /// is open.
     pub(super) fn runs(&self, role: Role, generation: u64) {
         let mut ledger = self.lock();
         let ran = ledger.ran.entry(role).or_default();
