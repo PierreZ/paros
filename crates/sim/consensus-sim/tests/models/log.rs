@@ -754,6 +754,57 @@ fn collected() -> Script {
     run
 }
 
+/// A group of a ballot below the floor counts no more, also when a later ballot has
+/// the group again and never led.
+#[test]
+fn a_group_that_came_back_needs_no_promise_for_a_ballot_below_the_floor() {
+    let [one, two, three] = [1, 2, 3].map(|node| majority(&[node]));
+    let mut run = collected();
+    // Matchmaker 2 still holds ballot 2, which led in the group of node 1.
+    run.takes(&select(1, 6, &[1]))
+        .takes(&register(1, 6))
+        .takes(&register(2, 6))
+        .takes(&select(1, 7, &[1]))
+        .takes(&register(1, 7))
+        .takes(&register(2, 7))
+        .refuses(
+            &ask(1, 7, 0, std::slice::from_ref(&three)),
+            "ballot 4 is at the floor, and it led",
+        )
+        .refuses(&ask(1, 7, 0, &[one, two.clone()]), "ballot 5 led")
+        .takes(&ask(1, 7, 0, &[two.clone(), three.clone()]));
+    // A matchmaker forgets ballot 2 after its first answer, and a late page says it.
+    let mut run = collected();
+    run.takes(&select(1, 6, &[1]))
+        .takes(&register(2, 6))
+        .takes(&register(3, 6))
+        .takes(&select(1, 7, &[1]))
+        .takes(&register(2, 7))
+        .takes(&register(3, 7))
+        .refuses(
+            &ask(1, 7, 0, &[two.clone(), three.clone()]),
+            "ballot 2 led, and no floor covers it",
+        )
+        .takes(&forget(2, 4))
+        .takes(&ask(1, 7, 0, &[two.clone(), three.clone()]));
+    // A floor above the ballot covers none of its groups: ballot 6 answers too late.
+    let mut run = collected();
+    run.takes(&select(1, 6, &[2]))
+        .takes(&register(1, 6))
+        .takes(&register(2, 6))
+        .takes(&select(3, 7, &[3]))
+        .takes(&register(1, 7))
+        .takes(&register(2, 7))
+        .takes(&raise(3, 2))
+        .takes(&ask(3, 7, 2, &[two.clone(), three.clone()]))
+        .takes(&promise(2, 7, 2, &[]))
+        .takes(&win(7, &[2, 3], 2))
+        .takes(&collect(7))
+        .takes(&forget(1, 7))
+        .refuses(&ask(1, 6, 0, &[]), "ballot 5 led, and it is below ballot 6")
+        .takes(&ask(1, 6, 0, &[two, three]));
+}
+
 /// The learners, the floors, the ballots that the matchmakers forget, and a node
 /// that shuts down.
 #[test]
@@ -1120,7 +1171,17 @@ const CHANGES: &[(&str, &str)] = &[
         "r._1 <= b",
     ),
     ("later.union(Set(least))", "Set(least)"),
-    ("max(told.map(t => t.floor), 0)", "0"),
+    ("least < f and f <= b", "least < f"),
+    (
+        "max(who.map(seat => answers.get(b).get(seat).floor), 0)",
+        "0",
+    ),
+    ("max(toldFloors(b, told), 0)", "0"),
+    (
+        "max(toldFloors(b, told), 0)",
+        "max(told.map(seat => answers.get(b).get(seat).floor), 0)",
+    ),
+    ("floor <= x and ballots", "floor < x and ballots"),
     (".filter(x => floor <= x)\n", "\n"),
     ("prior.subseteq(named) and named", "named"),
     (".forall(g => spare(g))", ".size() >= 0"),
@@ -1223,6 +1284,7 @@ fn each_rule_of_the_model_has_a_script() {
             each_rule_of_the_end_of_a_move_has_its_control,
             each_rule_of_a_page_has_its_control,
             each_rule_of_an_abandoned_ballot_has_its_control,
+            a_group_that_came_back_needs_no_promise_for_a_ballot_below_the_floor,
             each_rule_of_a_collection_has_its_control,
             each_rule_of_a_floor_has_its_control,
             each_rule_of_a_lost_store_has_its_control,

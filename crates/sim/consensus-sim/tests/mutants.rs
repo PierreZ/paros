@@ -22,31 +22,31 @@ use moonpool_walk::Walk;
 /// The seeds that every control walks, from seed 1: one bound for all, so
 /// no control names a seed of its own. A walk change moves the seed at
 /// which a mutant shows; a control only asks that its oracle fires on one
-/// walk within the bound, and the walk stops at the first failure. A
-/// control that finds none gets a steer of the walk, never a bound of its
-/// own.
+/// walk within the bound. A control that finds none gets a steer of the walk,
+/// never a bound of its own.
 const SEEDS: u64 = 100;
 
 /// Run `flavor` with `mutant` over at most [`SEEDS`] seeds, and expect a
-/// failure that names `oracle`.
+/// failure that names `oracle`. An assertion of the core or another oracle can stop
+/// a walk first: it says nothing of `oracle`, and the next seed runs.
 fn caught(flavor: Flavor, mutant: Mutant, oracle: &str) {
     let flavor = flavor.with(mutant);
     let walk = Walk::<Cluster>::new()
-        .seeds(SEEDS)
         .env_prefix(None)
         .chaos_steps(flavor.chaos_steps)
         .deliveries_per_step(flavor.deliveries, 8)
         .model(move |cx| Cluster::build(flavor.clone(), cx));
-    match try_campaign(&walk, &[]) {
-        Ok(coverage) => panic!(
-            "{mutant:?} survived {SEEDS} seeds; {oracle} did not fire\n{}",
-            coverage.report
-        ),
-        Err(failure) => assert!(
-            failure.contains(oracle),
-            "{mutant:?} was caught, but not by `{oracle}`:\n{failure}"
-        ),
+    let mut others = Vec::new();
+    for seed in 1..=SEEDS {
+        let Err(failure) = walk.replay(seed) else {
+            continue;
+        };
+        if failure.message.contains(oracle) {
+            return;
+        }
+        others.push(format!("seed {seed}: {}", failure.message));
     }
+    panic!("{mutant:?}: `{oracle}` did not fire in {SEEDS} seeds, other checks did: {others:#?}");
 }
 
 #[test]
