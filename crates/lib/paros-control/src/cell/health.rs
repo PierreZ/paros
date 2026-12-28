@@ -65,7 +65,7 @@ pub struct Decided {
     /// controller that starts again counts from zero.
     pub lasts: Duration,
     /// The tasks that do not answer the controller, each with the generation of the
-    /// place that it asked ([`Silent`](paros_journal::task::Silent)).
+    /// place that it asked ([`Silent`]).
     pub silent: Silent,
 }
 
