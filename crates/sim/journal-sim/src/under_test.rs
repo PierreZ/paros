@@ -2187,7 +2187,6 @@ impl ParosJournal {
         recorder: &Recorder,
     ) -> Result<(), Stop> {
         let booked = Booked::of(ctx.state(), self.journal);
-        booked.runs(role, generation);
         let index = stateless_index(topology, task);
         let here = helpers::helper_at(task, generation);
         let address = task_address(&here);
@@ -2226,6 +2225,9 @@ impl ParosJournal {
                     .replica(ctx, here.id, index, &config, lost)
                     .await
                     .map_err(disk)?;
+                // A slow disk opens the store late, and the next place would be on the
+                // same disk: until then no other place is booked.
+                booked.runs(role, generation);
                 let store = Relearned {
                     inner,
                     again,
