@@ -504,6 +504,10 @@ pub const MUST_REACH: &[Must] = &[
         "a reader asks for records that left the memory of its learner",
     ),
     mark(
+        "paros-journal: packets go between two pages of readers",
+        "the votes and the commits of the writes do not wait for all readers of old records",
+    ),
+    mark(
         "journal-sim: a reader reads the journal while a program writes",
         "the quiet tail reads old records from hard disks beside steady small writes",
     ),

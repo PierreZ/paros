@@ -389,6 +389,7 @@ node).
 | mark | `paros-journal: a node reads old records from its disk` | the core of a node waits for records below its window (`Limits::window_bytes`) |
 | mark | `paros-journal: a replica reads old records from its disk` | the core of a replica waits for records below its window |
 | mark | `paros-journal: a page needs records on disk` | a reader asks for records that left the memory of its learner |
+| mark | `paros-journal: packets go between two pages of readers` | the votes and the commits of the writes do not wait for all readers of old records |
 | mark | `journal-sim: a reader reads the journal while a program writes` | the quiet tail reads old records from hard disks beside steady small writes |
 | mark | `journal-sim: a store writes a file of 1 MiB` | a store has the file sizes of parosd: the other stores start a new file after 64 KiB |
 | mark | `window: a fold waits for an old record` | a client writes again at an old position, and the verdict needs the record that is there |
