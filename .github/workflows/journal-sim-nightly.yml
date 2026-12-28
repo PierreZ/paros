@@ -21,7 +21,7 @@
 # parosd-sim: each has half of the 100 seeds with five machines. The part
 # `cell-long` runs the long seeds: 8 in waves, 3 with an aimed stop, 3 that
 # replace every first machine and 3 with two cells. It also runs 26 seeds with four machines. The part
-# `users` runs 26 seeds of the cell with six machines, the members of
+# `users` runs 26 seeds of the cell with six machines and 5 with eight, the members of
 # `replicated-state-machine-sim` (100 seeds with one writer, 100 with many) and
 # the candidates of `election-sim` (100 seeds). The part `old-base` exists at rot
 # only: 600 seeds of journal-sim with one aimed strike (`under_test/base_again.rs`).

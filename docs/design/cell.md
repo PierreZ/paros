@@ -234,6 +234,9 @@ machines, one after the other, while enough of them are left.
 - **No machine is free** when each one that answers has a node of the journal. Then the
   seat waits. A cell of five machines has one spare node for each journal, and after one loss none.
 
+The judges are "whole again" and "seats" of parosd-sim, red with the control
+`Break::GivesNoSpare`, and the test of a cell of eight machines that loses four.
+
 ## Decisions
 
 1. **The rules are pure.** The calls, the client and the machine are in the
@@ -368,7 +371,7 @@ seven, so every group is a team. Copysets start to matter in a larger cell.
 ## Scenarios of the simulation
 
 `crates/sim/parosd-sim` draws them at random: it runs five machines (and one
-campaign each with four and with six), forms the
+campaign each with four, with six and with eight), forms the
 cell, creates journals in it and writes to every journal under faults. Some of its
 clients append beside each other, claim the journal and release it (rule 10). It
 covers the first three of this list, and `every_first_machine_is_replaced`,

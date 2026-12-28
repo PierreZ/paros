@@ -2566,7 +2566,7 @@ impl Runtime {
                 let name = tasks.first()?.name();
                 Some(format!("{name} {what}, {} in all", tasks.len()))
             });
-            let Some(why) = wrong.or_else(|| short.into_iter().next()) else {
+            let Some(why) = short.into_iter().next().or(wrong) else {
                 if cell.bookings().any(|one| !one.nodes.left.is_empty()) {
                     self.record.count(seats::NEW_SPARE);
                 }
@@ -3144,6 +3144,11 @@ impl Runtime {
     /// disks. On half of these seeds they come back at once, and the machines of the new
     /// replicas, or one of them, stop then for a time, so that few of them copied the log.
     async fn replicas_move(&self) -> SimulationResult<()> {
+        // This controller tries its record of the first journal again and again, so no
+        // replica of another one moves. The judge must see the spares.
+        if self.planted == Some(Break::GivesNoSpare) {
+            return Ok(());
+        }
         let always = self.planted == Some(Break::DeletesFormerStores);
         if !always && !self.ctx.random().random_bool(0.5) {
             return Ok(());
