@@ -81,7 +81,14 @@ impl ColocatedNode {
                     .map(|(acceptor, link)| ((peer, Some(acceptor)), on(link, most))),
             );
         }
-        self.links.pace(links, self.election_timeout)
+        // The shortest wait of the node: a whole wait takes at least all that
+        // can wait on the link.
+        let ticks = if leads {
+            self.election_timeout
+        } else {
+            self.election_window().min(self.election_timeout)
+        };
+        self.links.pace(links, ticks)
     }
 
     /// Whether the data that this node waits for still moved at the last tick.

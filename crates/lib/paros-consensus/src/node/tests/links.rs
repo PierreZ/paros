@@ -64,6 +64,23 @@ fn a_follower_ends_its_wait_once_the_link_carried_all_that_can_wait_on_it() {
     );
 }
 
+/// A node that campaigns again soon waits two ticks only: each of them is a
+/// half of what can wait on the link.
+#[test]
+fn a_short_wait_also_takes_all_that_can_wait_on_the_link() {
+    let mut nodes = cluster::<3>();
+    make_leader(&mut nodes, 0);
+    nodes[1].set_election_timeout(TIMEOUT);
+    nodes[1].next_campaign = crate::node::NextCampaign::Soon;
+    let mut carried = 0;
+    while nodes[1].role() == NodeRole::Follower {
+        assert!(carried <= 3 * 400, "steady traffic hides a dead leader");
+        tick_with(&mut nodes[1], Party::Node(NodeId(0)), carried);
+        carried += 100;
+    }
+    assert!(carried > 400, "the beat can still wait on the link");
+}
+
 #[test]
 fn a_candidate_sends_no_second_prepare_while_a_promise_moves() {
     let mut nodes = cluster::<3>();

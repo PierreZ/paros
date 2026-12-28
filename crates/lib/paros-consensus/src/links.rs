@@ -19,7 +19,7 @@
 //! message is behind at most what waited on the link, in each direction. Once
 //! a link carried more than that, the message or its answer is lost. So a tick
 //! counts again each time that every link that moves carried its share
-//! ([`Pace::Passed`]), and a whole wait takes all that can wait on the link in
+//! ([`Pace::Passed`]), and a whole wait takes at least all that can wait on the link in
 //! both directions ([`Moving::most`]).
 
 use std::collections::BTreeMap;

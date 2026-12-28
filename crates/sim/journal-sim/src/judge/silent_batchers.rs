@@ -18,7 +18,10 @@
 //! - The wait of a copy ends after one period of silence, which can take
 //!   longer than a period while data moves. Each copy says how much silence
 //!   the connection had ([`Event::Copy`]), measured below the handle. So the
-//!   end needs no word of the handle, also for a call that got no reply.
+//!   end needs no word of the handle, also for a call that got no reply. The
+//!   judge works it out at the next copy of the connection, so data that moves
+//!   after the end, for another call, can put it later. While data never
+//!   rests, a wait has no end that the judge knows: its batcher is not live.
 //! - It judges half of the time for which the handle passes over a silent
 //!   batcher.
 //! - A copy shows no silence when a caller may have dropped its wait, or
