@@ -62,7 +62,8 @@ enum Judges {
     Followers,
     /// The leader on slow links ([`link`]).
     Links,
-    /// As [`Self::Links`], and no node hears that data moves.
+    /// As [`Self::Links`], and no node hears that data moves once the journal
+    /// took a record.
     DeafLinks,
     /// As [`Self::Links`], and every machine loses messages.
     LossyLinks,

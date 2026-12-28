@@ -14,10 +14,11 @@
 //! no node asks for a new round before a message was lost. The program is a judge
 //! too: enough records are through at the end, also after a loss. One run has the
 //! fault sites of any run, so some of its seeds lose nothing. The other has each
-//! site on, so every seed loses messages. The control is the same journal whose
-//! nodes do not hear that data moves: each new round puts one more copy of the
-//! record behind the first, so the leader changes, or no record is ever through,
-//! and every seed is red.
+//! site on, so every seed loses messages.
+//!
+//! The control loses no message, and its nodes no longer hear that data moves once
+//! the journal took a record: the next record outlasts their clocks, and the judge
+//! of the leader is red on every seed.
 
 use std::time::Duration;
 
@@ -86,9 +87,12 @@ impl Leader {
         }
     }
 
-    /// What the node hears of a link that is `moving`.
+    /// What the node hears of a link that is `moving`. The nodes of the control
+    /// hear it until the journal took a record: a record must be through before
+    /// the judge looks at the leader.
     pub(super) fn hears(&self, moving: Option<Moving>) -> Option<Moving> {
-        moving.filter(|_| self.judges != Judges::DeafLinks)
+        let deaf = self.judges == Judges::DeafLinks && self.ctx.state().get::<u64>(TAKEN).is_some();
+        moving.filter(|_| !deaf)
     }
 }
 
@@ -121,10 +125,11 @@ fn run(judges: Judges, seeds: usize) -> SimulationReport {
         start: Duration::from_millis(80),
         end: Duration::from_millis(100),
     };
-    let fault_sites = if judges == Judges::LossyLinks {
-        1.0
-    } else {
-        DEFAULT_BUGGIFY_ACTIVATION
+    let fault_sites = match judges {
+        Judges::LossyLinks => 1.0,
+        // A lost message would excuse the new round.
+        Judges::DeafLinks => 0.0,
+        _ => DEFAULT_BUGGIFY_ACTIVATION,
     };
     SimulationBuilder::new()
         .buggify_activation(fault_sites)
@@ -159,6 +164,6 @@ fn writes_go_on_while_slow_links_lose_messages() {
 /// The control: nodes that take a slow link for a dead peer.
 #[test]
 fn nodes_that_do_not_hear_that_data_moves_change_the_leader() {
-    // A new round after a record, or too few records at the end.
-    assert_red(&run(Judges::DeafLinks, 2), 2, "records");
+    let red = "records, with no message lost";
+    assert_red(&run(Judges::DeafLinks, 2), 2, red);
 }
