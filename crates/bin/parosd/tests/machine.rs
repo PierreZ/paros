@@ -1397,13 +1397,15 @@ async fn register(
     Ok(())
 }
 
-/// Sends the request to `$service.$call()` until the network carries it: a call
-/// for another cell gets [`Status::OtherCell`].
+/// Sends the request to `$call` of the service that `$find` finds, until the
+/// network carries it: a call for another cell gets [`Status::OtherCell`]. Each try
+/// finds the service again, as a client does: a machine can still name the
+/// controller of before a restart, and nobody answers at that address any more.
 macro_rules! refused {
-    ($ctx:ident, $service:ident . $call:ident, $request:expr) => {{
+    ($ctx:ident, $find:expr => $call:ident, $request:expr) => {{
         let request = $request;
         let reply = loop {
-            let service = $service.$call();
+            let service = $find.await?.$call();
             let asked = service.try_get_reply_within(&request, Patience::DEFAULT.call);
             if let Ok(reply) = asked.await {
                 break reply;
@@ -1414,17 +1416,37 @@ macro_rules! refused {
     }};
 }
 
+/// The catalog that machine 3 serves.
+async fn catalog(
+    ctx: &SimContext,
+    rpc: &RpcHandle<SimProviders>,
+) -> SimulationResult<CatalogClient<SimProviders>> {
+    let said = where_is(ctx, rpc, socket(3), |said| said.catalog.is_some()).await?;
+    let at = said.catalog.expect("the loop waits for it");
+    CatalogClient::bind(&at, rpc).map_err(failed)
+}
+
+/// The controller that machine 3 names.
+async fn controller(
+    ctx: &SimContext,
+    rpc: &RpcHandle<SimProviders>,
+) -> SimulationResult<CellControllerClient<SimProviders>> {
+    let said = where_is(ctx, rpc, socket(3), |said| said.controller.is_some()).await?;
+    let at = said.controller.expect("the loop waits for it");
+    CellControllerClient::bind(&at, rpc).map_err(failed)
+}
+
 /// The controller refuses each call for `cell`, which is not its own.
 async fn wrong_calls_of_the_controller(
     ctx: &SimContext,
-    controller: &CellControllerClient<SimProviders>,
+    rpc: &RpcHandle<SimProviders>,
     cell: u64,
 ) -> SimulationResult<()> {
     let tenant = || "intruder".to_owned();
-    refused!(ctx, controller.health, HealthRequest { cell });
+    refused!(ctx, controller(ctx, rpc) => health, HealthRequest { cell });
     refused!(
         ctx,
-        controller.create_tenant,
+        controller(ctx, rpc) => create_tenant,
         CreateTenantRequest {
             cell,
             name: tenant(),
@@ -1433,7 +1455,7 @@ async fn wrong_calls_of_the_controller(
     );
     refused!(
         ctx,
-        controller.create_namespace,
+        controller(ctx, rpc) => create_namespace,
         CreateNamespaceRequest {
             cell,
             name: tenant(),
@@ -1444,7 +1466,7 @@ async fn wrong_calls_of_the_controller(
     );
     refused!(
         ctx,
-        controller.create,
+        controller(ctx, rpc) => create,
         CreateRequest {
             cell,
             name: tenant(),
@@ -1456,7 +1478,7 @@ async fn wrong_calls_of_the_controller(
     );
     refused!(
         ctx,
-        controller.register,
+        controller(ctx, rpc) => register,
         RegisterRequest {
             cell,
             machine: 9,
@@ -1477,18 +1499,14 @@ async fn wrong_calls(
     let at = where_is(ctx, rpc, socket(3), |said| said.controller.is_some()).await?;
     let mine = at.cell.expect("a formed machine");
     assert_eq!(calls.cell(), Some(CellId(mine)));
-    let catalog = at.catalog.expect("each machine has a catalog");
-    let catalog = CatalogClient::bind(&catalog, rpc).map_err(failed)?;
-    let controller = at.controller.expect("the loop waits for it");
-    let controller = CellControllerClient::bind(&controller, rpc).map_err(failed)?;
     for cell in [0, mine ^ 1] {
         let tenant = || "intruder".to_owned();
-        refused!(ctx, catalog.plan, PlanRequest { cell });
-        refused!(ctx, catalog.report, ReportRequest { cell });
-        refused!(ctx, catalog.machines, MachinesRequest { cell });
+        refused!(ctx, catalog(ctx, rpc) => plan, PlanRequest { cell });
+        refused!(ctx, catalog(ctx, rpc) => report, ReportRequest { cell });
+        refused!(ctx, catalog(ctx, rpc) => machines, MachinesRequest { cell });
         refused!(
             ctx,
-            catalog.open,
+            catalog(ctx, rpc) => open,
             OpenRequest {
                 cell,
                 tenant: tenant(),
@@ -1500,7 +1518,7 @@ async fn wrong_calls(
         );
         refused!(
             ctx,
-            catalog.list,
+            catalog(ctx, rpc) => list,
             ListRequest {
                 cell,
                 tenant: tenant(),
@@ -1509,7 +1527,7 @@ async fn wrong_calls(
         );
         refused!(
             ctx,
-            catalog.list_namespaces,
+            catalog(ctx, rpc) => list_namespaces,
             ListNamespacesRequest {
                 cell,
                 tenant: tenant(),
@@ -1518,13 +1536,13 @@ async fn wrong_calls(
         );
         refused!(
             ctx,
-            catalog.list_tenants,
+            catalog(ctx, rpc) => list_tenants,
             ListTenantsRequest {
                 cell,
                 ..ListTenantsRequest::default()
             }
         );
-        wrong_calls_of_the_controller(ctx, &controller, cell).await?;
+        wrong_calls_of_the_controller(ctx, rpc, cell).await?;
     }
     let request = ListTenantsRequest::default();
     let tenants = calls.catalog(|at| at.list_tenants(), &request).await;
