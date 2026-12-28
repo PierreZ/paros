@@ -44,8 +44,8 @@ rule.
   slot that it owes.
 - **whole**: a node reports its store whole only after a scrub read, or the
   node wrote again, each record that the simulated disk surely reads wrong
-  (departure M12): a record under a misdirected, torn or lost write is not
-  among them. It judges inside the process of the node, at each report
+  (departure M12): a record under a lost or a misdirected write is among them,
+  one under a torn write is not. It judges inside the process of the node, at each report
   (`src/under_test/whole.rs`).
 - **offers**: a journal controller moves the journal only onto a node whose
   newest report says, as a spare, that its store is whole (departure M12). It
@@ -109,10 +109,11 @@ rule.
   declared names no next or older configuration (#1746, item 6): a shard
   that stays keeps hosts from the faults that nothing needs any more.
   Registrations and bookings are not judged yet (#1853).
-  The quiet tail also waits until every shard keeps the clean copies that its
-  rule needs, which moonpool asserts at the end of the run. A move to nodes that
-  tolerate fewer failures asks more copies of the replicas, and then damage that
-  the faults were allowed to do must be repaired first.
+  The quiet tail also waits until every shard of the journal keeps the clean
+  copies that its rule needs, which moonpool asserts for each shard at the end of
+  the run. A move to nodes that tolerate fewer failures asks more copies of the
+  replicas, and then damage that the faults were allowed to do must be repaired
+  first.
 - **answered**: once the quiet tail finds the journal settled in one
   leadership, every write and every read sent while it stays in that
   leadership is answered within the call timeout of its handle. One that

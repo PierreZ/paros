@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::net::IpAddr;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -53,8 +54,8 @@ pub enum Break {
     /// slot, from the leader or from a peer. The other replicas answer every
     /// client that sends again.
     ReplicaLag,
-    /// The replica tier names one machine more, which holds no replica, and
-    /// needs a clean copy on each ([`names_no_replica`]): the tier never has
+    /// The replica tier also names the machine of each controller, which holds
+    /// no replica, and needs a clean copy on each ([`names_no_replica`]): the tier never has
     /// the copies that its rule needs.
     EmptyReplica,
     /// The floor point asks for two learners, whatever the size of the
@@ -376,21 +377,27 @@ pub async fn past_the_edge(ctx: &SimContext, journal: JournalId, edge: Edge) {
 }
 
 /// The planted break [`Break::EmptyReplica`]: declares the shard of the replica
-/// tier of `journal` with this machine as one member more, again after each call
-/// of the journal. A controller runs it, whose machine holds no store. The
-/// journal does not change, and each replica of it learns the log.
+/// tier of `journal` with this machine as one member more, until the shard
+/// counts its copy as missing, and again after each call of the journal. Each
+/// controller runs it, and its machine holds no store. The journal does not
+/// change, and each replica of it learns the log.
 pub async fn names_no_replica(ctx: &SimContext, journal: JournalId) {
     let name = paros_journal::shard::replicas(journal);
     let here = ctx.my_ip().to_string();
+    let missing = |ip: &IpAddr| ip.to_string() == here;
     loop {
         // A journal without replicas has no such shard.
-        if let Some(state) = ctx.shards().get(&name) {
+        if let Some(state) = ctx.shards().get(&name)
+            && !ctx.shards().lost(&name).iter().any(missing)
+        {
             let mut members: Vec<String> =
                 state.members().iter().map(ToString::to_string).collect();
-            if !members.contains(&here) {
-                members.push(here.clone());
-                shard!(name.clone(), keep = Keep::All, members = members);
-            }
+            // A machine that a call adds holds no copy only once the shard has
+            // a record, so a call before the first record is made again.
+            members.retain(|member| *member != here);
+            shard!(name.clone(), keep = Keep::All, members = members.clone());
+            members.push(here.clone());
+            shard!(name.clone(), keep = Keep::All, members = members);
         }
         if ctx.time().sleep(PAST_THE_EDGE_POLL).await.is_err() {
             return;

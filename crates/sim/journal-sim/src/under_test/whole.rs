@@ -3,11 +3,12 @@
 //! A controller offers only such a node as a spare, and a move then counts
 //! the store as a good copy of the journal. The report is the word of the
 //! node, so this judge compares it with the records that moonpool's disk
-//! surely reads wrong ([`moonpool_sim::RecordDamage::reads_wrong`]). The
-//! records that the engine only counts damaged can hold the right bytes: a
-//! misdirected read showed the store other bytes once. So the judge does not
-//! see all damage: a misdirected write over a record, and the bytes that a
-//! torn or a lost write left, are in the engine's count and not in this one.
+//! surely reads wrong ([`moonpool_sim::RecordDamage::reads_wrong`]): a sector
+//! does not read, a fault flipped a byte, or a write that the disk lost or put
+//! elsewhere left another value. The records that the engine only counts
+//! damaged can hold the right bytes: a misdirected read showed the store other
+//! bytes once. So the judge does not see all damage: the bytes that a torn
+//! write left are in the engine's count and not in this one.
 //!
 //! The report says that a scrub read the whole store since the load, and
 //! since the node last left its configuration. Rot can strike a record right

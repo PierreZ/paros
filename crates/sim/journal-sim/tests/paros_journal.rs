@@ -928,25 +928,40 @@ fn a_replica_that_never_learns_the_log_turns_red() {
     }
 }
 
+/// The seeds of the control of a replica tier that never has its copies. The
+/// wait of the quiet tail named it in 23 of 48 seeds when measured, so 60 seeds
+/// miss it about one run in 10^17. The others have no replica tier, or the tail
+/// looked just after the journal declared its true replicas.
+const EMPTY_REPLICA_SEEDS: usize = 60;
+
 /// The planted break of a replica tier that never has its clean copies: it
-/// names a machine that holds no replica. Each rule of the judge holds, so only
-/// the wait of the quiet tail for the copies names it.
+/// also names machines that hold no replica. Each rule of the judge holds, so
+/// only the wait of the quiet tail for the copies names it, before the check of
+/// moonpool at the end of the run.
 #[test]
 fn a_replica_tier_that_never_has_its_copies_turns_red() {
+    let short = "shard `journal 1 replicas` keeps";
     let red = red_until(
         ParosJournal::planted(Break::EmptyReplica),
         Level::Calm,
-        (BATCH, BATCH),
-        "the journal did not settle and stay settled",
+        (EMPTY_REPLICA_SEEDS, BATCH),
+        short,
     );
     let named = |red: &RedSeed| {
-        red.cause.contains("shard `journal 1 replicas` keeps")
-            && red.cause.contains("liveness: the journal did not settle")
+        red.cause.contains(short) && red.cause.contains("liveness: the journal did not settle")
     };
     assert!(
         red.iter().any(named),
         "no seed turned red for a replica tier with a copy missing: {red:?}"
     );
+    for red in &red {
+        assert!(
+            red.cause.contains("every shard is back within its rule"),
+            "red for another cause than the missing copies, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
 }
 
 /// The seeds of the control of the aimed loss and of its green twin, and the
