@@ -581,8 +581,14 @@ fn a_node_that_loses_its_learned_records_turns_red() {
     a_loss_of_a_store_turns_red(Loss::Learned, Level::Reboot);
 }
 
-/// The planted break of a store that gives old records back with other bytes: a
-/// reader of the chain gets them. The seeds with a small window read them.
+/// What the core says when it stops a node or a replica that learns a chosen slot
+/// again with another value (`learn` of `ColocatedNode` and of `ReplicaNode`).
+const RELEARNED: &str = "is relearned with the same value";
+
+/// The planted break of a store that gives old records back with other bytes. A
+/// reader of the chain gets them, or a learner gets them first from a peer, and
+/// the right bytes before or after them: the core then stops it. The seeds with a small window
+/// read them.
 #[test]
 fn a_store_that_gives_old_records_back_with_other_bytes_turns_red() {
     let red = red_until(
@@ -591,11 +597,15 @@ fn a_store_that_gives_old_records_back_with_other_bytes_turns_red() {
         (LOSS_SEEDS, BATCH),
         "judge chain:",
     );
-    assert!(!red.is_empty(), "no seed turned red on wrong old records");
+    let by_reader = |red: &RedSeed| red.cause.contains("judge chain:");
+    assert!(
+        red.iter().any(by_reader),
+        "no reader found the wrong old records: {red:?}"
+    );
     for red in &red {
         assert!(
-            red.cause.contains("judge chain:"),
-            "red without the judge of the chain, seed {}: {}",
+            by_reader(red) || red.cause.contains(RELEARNED),
+            "red without the judge of the chain or the core, seed {}: {}",
             red.seed,
             red.cause
         );
@@ -841,8 +851,8 @@ fn a_handover_whose_pages_are_lost_turns_red() {
 /// red when measured, so 60 seeds miss it about once in a hundred million runs.
 const OLD_LIST_SEEDS: usize = 5 * BATCH;
 
-/// The seeds of a leader that keeps the old replicas, at most: 26 of 150 seeds were
-/// red when measured, so 120 seeds miss it about once in a billion runs.
+/// The seeds of a leader that keeps the old replicas, at most: 19 of 240 seeds were
+/// red when measured, so 120 seeds miss it about once in 20 000 runs.
 const OLD_REPLICAS_SEEDS: usize = 10 * BATCH;
 
 /// Runs the journal with `planted`, a node that knows a new place and goes on with

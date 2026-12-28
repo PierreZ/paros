@@ -2192,7 +2192,6 @@ impl ParosJournal {
         recorder: &Recorder,
     ) -> Result<(), Stop> {
         let booked = Booked::of(ctx.state(), self.journal);
-        booked.runs(role, generation);
         let index = stateless_index(topology, task);
         let here = helpers::helper_at(task, generation);
         let address = task_address(&here);
@@ -2215,6 +2214,7 @@ impl ParosJournal {
         let network = Planted::new(network, planted);
         let _serving = recorder.serves();
         let newest = || booked.generation(role) == generation;
+        let opened = || booked.runs(role, generation);
         let replica = async {
             let mut lost = false;
             loop {
@@ -2237,6 +2237,7 @@ impl ParosJournal {
                     held: held.clone(),
                     recorder: recorder.clone(),
                     newest: &newest,
+                    opened: &opened,
                 };
                 let store = HeldBack::new(store, self.late());
                 let clock = MoonpoolClock(ctx.time().clone());

@@ -98,7 +98,7 @@ use crate::contract::WriteOp;
 use crate::matchmaker::{
     FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply, MatchRequest, ReconfigureReply,
 };
-use crate::matchmaking::{MatchFold, Matchmaking, RegisteredPage, RetireCheck};
+use crate::matchmaking::{MatchFold, Matchmaking, RegisteredPage, RetireCheck, RetiredHeard};
 use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 
 /// What one matchmaker answer did to the node, returned by
@@ -550,7 +550,7 @@ impl ColocatedNode {
         if to != self.config.id {
             return MatchStep::Ignored;
         }
-        let answer = self.screen_retired(matchmaker, answer);
+        self.hear_retired(matchmaker, generation, &answer);
         if self
             .query
             .retire()
@@ -687,14 +687,28 @@ impl ColocatedNode {
 
     /// Learn from a refusal that a matchmaker holds a node retired
     /// (`retired_heard`, #1692 (no leader after a check of a named node)).
-    /// A refusal is learned whatever it answers, late or from outside the
-    /// set: a matchmaker never drops a node it holds retired, so the fact
-    /// stays true. The answer itself goes on unchanged.
-    fn screen_retired(&mut self, matchmaker: MatchmakerId, answer: Answer) -> Answer {
-        if let Answer::Refused(MatchRefusal::Retired { node }) = &answer {
+    /// A refusal of the generation in force is learned whatever it answers,
+    /// late too: a matchmaker drops no such record while its set is in
+    /// force. A refusal of another generation says nothing about this one: a
+    /// handover drops the record of a check that did not complete (M2 of
+    /// `docs/design/paper-departures.md`).
+    fn hear_retired(
+        &mut self,
+        matchmaker: MatchmakerId,
+        generation: MatchmakerGeneration,
+        answer: &Answer,
+    ) {
+        let Answer::Refused(MatchRefusal::Retired { node }) = answer else {
+            return;
+        };
+        if generation == self.deployment_matchmakers().generation {
             self.retired_heard.hear(matchmaker, *node);
+        } else {
+            probe!(
+                reachable,
+                "matchmaking: a node ignores a retired refusal of another generation"
+            );
         }
-        answer
     }
 
     /// Whether no matchmaker quorum can take a campaign on `config`, by the
@@ -1162,7 +1176,8 @@ impl ColocatedNode {
     /// later generation than the one believed (#125): a refusal naming a
     /// successor, a reconfiguration this node's driver completed, or a reply
     /// from a later generation. An open matchmaking against the superseded
-    /// set is abandoned, a pending GC tally starts over, an open retirement check
+    /// set is abandoned, the retired nodes heard from the superseded set are
+    /// forgotten, a pending GC tally starts over, an open retirement check
     /// asks the new set its floor again on a fresh tag (while legs 1 to 5
     /// of [`ColocatedNode::may_retire`] still hold),
     /// and a plain deployment never moves (it has no generation to move).
@@ -1185,6 +1200,10 @@ impl ColocatedNode {
             return false;
         }
         self.matchmakers = Some(set.clone());
+        // The new set holds only the completed retirements (M2): a record
+        // that a member of the old set reported may be gone. The next
+        // refusals teach the records that crossed.
+        self.retired_heard = RetiredHeard::default();
         // A retirement check needs every matchmaker of one set to agree, so
         // the check of the old set ends, and the same floor is asked of the
         // new set on a fresh tag, as a driver's next call would ask it.
