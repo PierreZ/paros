@@ -18,17 +18,18 @@ use std::time::Duration;
 
 use moonpool_sim::shard::Replica;
 use moonpool_sim::{FaultContext, SimulationResult, StateHandle};
+use paros_consensus::contract::limits::Limits;
 use paros_consensus::journal::{Command, Control, JournalId, Op, Request, Seq};
 use paros_consensus::membership::QuorumSystem;
 use paros_consensus::{Message, NodeId, Slot};
-use paros_journal::config::Address;
+use paros_journal::config::{Address, REPORT_BEATS, Tunables};
 use paros_journal::ports::Network;
 use paros_journal::wire::Packet;
 use paros_journal_moonpool::storage::NodeRecord;
 
 use super::aimed_rot::last_leading;
 use super::disks::node_dir;
-use super::{Joined, NODE, QUORUM, SPARE, STRIDE};
+use super::{Joined, LIMITS, NODE, QUORUM, SPARE, STRIDE};
 use crate::event::{JournalRef, journal_key, of_journal};
 use crate::topology::{TaskId, Topology};
 
@@ -297,6 +298,16 @@ pub(super) async fn pause(ctx: &FaultContext, ms: u64) -> SimulationResult<()> {
         left -= step;
     }
     Ok(())
+}
+
+/// The time in which each member reports what it learned, and the leader then
+/// moves its floor point: two reporting beats of the shipped tick
+/// ([`Limits::report_beats`]).
+pub(super) fn marks_move(ctx: &FaultContext) -> u64 {
+    let limits = ctx.state().get::<Limits>(LIMITS);
+    let beats = 2 * limits.map_or(REPORT_BEATS, |limits| limits.report_beats);
+    let tick = Tunables::DEFAULT.tick.as_millis();
+    beats * u64::try_from(tick).expect("a tick of a few milliseconds")
 }
 
 /// The nodes of one journal, and what their disks hold.

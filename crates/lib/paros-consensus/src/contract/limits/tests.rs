@@ -1,6 +1,7 @@
 use super::{
     APPLY_BATCH, BOOTSTRAP_TRANSFERS, Limits, PROMISE_BATCH, RECOVERY_BATCH, REGISTRY_PAGE,
 };
+use crate::types::Slot;
 
 /// The default limits run every page at its ceiling. They pass their own
 /// check.
@@ -36,6 +37,7 @@ fn a_page_of_one_is_valid() {
         table_patience: 1,
         bootstrap_transfers: 1,
         window_bytes: 0,
+        report_beats: 1,
     }
     .assert_valid();
 }
@@ -94,6 +96,39 @@ fn no_bootstrap_transfer_is_refused() {
 fn bootstrap_transfers_above_the_ceiling_are_refused() {
     Limits {
         bootstrap_transfers: BOOTSTRAP_TRANSFERS + 1,
+        ..Limits::DEFAULT
+    }
+    .assert_valid();
+}
+
+/// A mark rises on one beat of `report_beats`, at once for a page of slots or
+/// when something waits for it, and never when nothing is new.
+#[test]
+fn a_mark_rises_on_a_reporting_beat_or_for_a_reason() {
+    let limits = Limits {
+        report_beats: 4,
+        promise_page: 8,
+        ..Limits::DEFAULT
+    };
+    let mark = |last, now, beat, waits| limits.mark(Slot(last), Slot(now), beat, waits).0;
+    let rises = (1..=8).filter(|beat| mark(0, 1, *beat, false) == 1);
+    assert_eq!(rises.collect::<Vec<_>>(), vec![4, 8]);
+    assert_eq!(mark(0, 1, 1, true), 1, "GC or the memory waits");
+    assert_eq!(mark(1, 8, 1, false), 1, "under a page");
+    assert_eq!(mark(1, 9, 1, false), 9, "a page waits");
+    for beat in 1..=4 {
+        assert_eq!(mark(1, 1, beat, false), 1, "nothing is new");
+        assert_eq!(mark(2, 1, beat, false), 1, "less is held now");
+    }
+}
+
+/// A learner that never reports would hold the acceptor floor for ever. The
+/// check refuses it.
+#[test]
+#[should_panic(expected = "a learner reports at least once in some beats")]
+fn no_report_beat_is_refused() {
+    Limits {
+        report_beats: 0,
         ..Limits::DEFAULT
     }
     .assert_valid();

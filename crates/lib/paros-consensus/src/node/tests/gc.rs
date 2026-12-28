@@ -17,7 +17,14 @@ fn shrunk_cluster() -> ([ColocatedNode; 3], Vec<Matchmaker>) {
 
 /// [`shrunk_cluster`], with `proposed` writes chosen before the shrink.
 fn shrunk_cluster_after(proposed: u64) -> ([ColocatedNode; 3], Vec<Matchmaker>) {
-    let mut nodes = [0, 1, 2].map(|i| deployed_node(i, &[0, 1, 2], &[0, 1, 2], 3));
+    shrink(
+        [0, 1, 2].map(|i| deployed_node(i, &[0, 1, 2], &[0, 1, 2], 3)),
+        proposed,
+    )
+}
+
+/// The moves of [`shrunk_cluster_after`] over `nodes`.
+fn shrink(mut nodes: [ColocatedNode; 3], proposed: u64) -> ([ColocatedNode; 3], Vec<Matchmaker>) {
     let mut mms = registries(3);
     campaign(&mut nodes[0]);
     let requests = drain_match_requests(&mut nodes[0]);
@@ -134,6 +141,34 @@ fn a_matchmaker_quorum_makes_the_floor_effective_and_retires_the_removed_accepto
         gc_requests(&mut nodes[0]).is_empty(),
         "nothing is re-sent once every matchmaker took the floor"
     );
+}
+
+/// A leadership that waits for its GC gets a report and a floor on its first
+/// beat, however seldom the learners report: a quiet journal ends a move. Once
+/// the floor is effective, the marks wait for a reporting beat again.
+#[test]
+fn a_gc_that_waits_needs_no_reporting_beat() {
+    let nodes = [0, 1, 2].map(|i| {
+        let mut node = deployed_node(i, &[0, 1, 2], &[0, 1, 2], 3);
+        node.limits.report_beats = u64::MAX;
+        node
+    });
+    let (mut nodes, mut mms) = shrink(nodes, 1);
+    assert!(nodes[0].gc_pending(), "the first beat covers the campaign");
+    let floors = |nodes: &[ColocatedNode; 3]| nodes.each_ref().map(|n| n.acceptor().first_slot());
+    let requests = gc_requests(&mut nodes[0]);
+    for ack in answer(&mut mms, &requests) {
+        let _ = nodes[0].on_gc_ack(&ack);
+    }
+    assert!(nodes[0].gc_effective().is_some());
+    let before = floors(&nodes);
+    let _ = nodes[0].propose_entry(entry(1, 2, 1));
+    pump(&mut nodes, 0);
+    for _ in 0..3 {
+        nodes[0].tick();
+        pump(&mut nodes, 0);
+    }
+    assert_eq!(floors(&nodes), before, "no reporting beat came");
 }
 
 /// The campaign judges Region 1 by its election fence: the highest slot

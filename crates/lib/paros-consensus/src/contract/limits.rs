@@ -4,6 +4,8 @@
 //! limits across a pool is legal: a receiver checks a page against the ceiling, never
 //! against the sender's size.
 
+use crate::types::Slot;
+
 /// Maximum accepted records and faulty entries carried by one promise page —
 /// the ceiling on the `limit` [`crate::acceptor::Acceptor::promise_page`] takes, and the reason
 /// a `Promise` carries a continuation cursor. A node's own page size
@@ -199,9 +201,18 @@ pub struct Limits {
     /// replica reads them from disk when it needs them
     /// ([`crate::ColocatedNode::recalls`]). A record that is not folded, not
     /// reported durable or not below the acceptor floor stays, so the memory can
-    /// pass this. `u64::MAX` keeps every record, and zero keeps only those that
+    /// pass this: then the next beat brings a report, and the one after it a
+    /// floor. `u64::MAX` keeps every record, and zero keeps only those that
     /// must stay.
     pub window_bytes: u64,
+    /// The beats of a leader from one watermark report of a learner to the
+    /// next, and from one raise of the acceptor floor to the next, at least
+    /// one (`Limits::mark`). Each report and each raise is a sync, so
+    /// a small number costs a slow disk most of its calls. A large one keeps
+    /// more votes: a campaign reads them, and they stay on the disk. The learners and
+    /// the leader count the same beats, so every node of a deployment has the
+    /// same number: then a raise and a report share one sync.
+    pub report_beats: u64,
 }
 
 impl Limits {
@@ -217,7 +228,32 @@ impl Limits {
         bootstrap_transfers: BOOTSTRAP_TRANSFERS,
         page_bytes: u64::MAX,
         window_bytes: u64::MAX,
+        report_beats: 1,
     };
+
+    /// The mark that goes out on the beat `beat`: `last` is the one that went out
+    /// before (the last report of a learner, or the acceptor floor of a
+    /// leader), and `now` where it could be. A mark rises on one beat of [`Limits::report_beats`], as frankenpaxos reports once in many
+    /// entries (`sendChosenWatermarkEveryNEntries`), and sooner in two cases:
+    ///
+    /// - A promise page of slots waits. So a campaign reads about two pages
+    ///   more than with a rise on each beat, one that the learners did not
+    ///   report and one below the floor point, however fast the writes come.
+    /// - Something waits for the mark (`waits`): the memory cannot get
+    ///   below [`Limits::window_bytes`] without it, or the leadership did not collect the
+    ///   configurations below its ballot yet. A member that leaves waits for that GC
+    ///   (`node/gc.rs`), so frankenpaxos asks its replicas for their
+    ///   watermarks then (`ExecutedWatermarkRequest`).
+    ///
+    /// On another beat the last mark goes out again, or `now` when it is lower.
+    /// The leader makes its floor before the reports of the same beat come, so
+    /// a floor rises one reporting beat after them.
+    pub(crate) fn mark(&self, last: Slot, now: Slot, beat: u64, waits: bool) -> Slot {
+        let page = u64::try_from(self.promise_page).expect("a page fits a u64");
+        let rises =
+            waits || now.0.saturating_sub(last.0) >= page || beat.is_multiple_of(self.report_beats);
+        if rises { now } else { now.min(last) }
+    }
 
     /// Checks every page against its range.
     ///
@@ -288,6 +324,10 @@ impl Limits {
             "the patience for a trim point never exceeds its ceiling"
         );
         assert!(self.page_bytes > 0, "a page budget holds at least one byte");
+        assert!(
+            self.report_beats > 0,
+            "a learner reports at least once in some beats"
+        );
     }
 }
 
@@ -306,6 +346,7 @@ const _: () = assert!(Limits::DEFAULT.table_page > 0);
 const _: () = assert!(Limits::DEFAULT.table_answer > 0);
 const _: () = assert!(Limits::DEFAULT.table_patience > 0);
 const _: () = assert!(Limits::DEFAULT.page_bytes > 0);
+const _: () = assert!(Limits::DEFAULT.report_beats > 0);
 
 #[cfg(test)]
 mod tests;

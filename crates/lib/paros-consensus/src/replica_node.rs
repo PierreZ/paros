@@ -386,18 +386,23 @@ impl ReplicaNode {
                 start,
                 next,
             } => self.on_trimmed_to(from, point, state, start, next),
-            // A replica is no acceptor: the GC floor and the floor point a
-            // beat carries are for the acceptors, not for it.
+            // A replica is no acceptor: the floor point is not for it, and it
+            // reads from the GC floor only if GC still waits for its report
+            // (`ColocatedNode::marks_wait`).
             Message::Heartbeat {
                 from,
                 ballot,
                 commit,
                 config,
                 fence,
-                gc_floor: _,
+                gc_floor,
                 floor: _,
                 beat,
-            } => self.on_heartbeat(from, ballot, beat, commit, config, fence),
+            } => {
+                let waits = (config.is_some() && gc_floor.is_none())
+                    || self.log.is_full(self.limits.window_bytes, self.reported);
+                self.on_heartbeat(from, ballot, (beat, waits), commit, config, fence);
+            }
             Message::CatchUpRequest {
                 from,
                 from_slot,
@@ -540,7 +545,7 @@ impl ReplicaNode {
         &mut self,
         from: NodeId,
         ballot: Ballot,
-        beat: u64,
+        (beat, waits): (u64, bool),
         commit: Option<Slot>,
         config: Option<AcceptorConfig>,
         fence: Option<Slot>,
@@ -570,8 +575,10 @@ impl ReplicaNode {
         // The replica's report answers the beat (frankenpaxos's
         // `ChosenWatermark`), synced before it leaves. It names the beat, so
         // the leader tells it from an answer of the store that this place of
-        // the tier had before.
-        let watermark = self.catch_up_need();
+        // the tier had before. Between two rises (`Limits::mark`) it
+        // repeats the last synced report.
+        let need = self.catch_up_need();
+        let watermark = self.limits.mark(self.reported, need, beat, waits);
         if watermark > self.reported {
             self.pending_writes.push(WriteOp::Report(watermark));
             self.reported = watermark;

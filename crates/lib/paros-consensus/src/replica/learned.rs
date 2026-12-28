@@ -181,6 +181,26 @@ impl LearnedLog {
         self.retained_bytes
     }
 
+    /// The memory that the records take, which `Limits::window_bytes` limits.
+    #[cfg(test)]
+    pub(crate) fn footprint(&self) -> u64 {
+        self.footprint
+    }
+
+    /// Whether the records at and above `durable` alone take more than `limit`
+    /// bytes. The ones below leave the memory when the next batch is durable,
+    /// so they fill nothing.
+    pub(crate) fn is_full(&self, limit: u64, durable: Slot) -> bool {
+        let mut left = self.footprint;
+        for (_, command) in self.records.range(..durable).map(|(_, record)| record) {
+            if left <= limit {
+                break;
+            }
+            left -= command.footprint();
+        }
+        left > limit
+    }
+
     /// Hold the record of `slot`, learned chosen at `ballot`, and emit its
     /// durable [`WriteOp::Learned`]. The slot is no longer faulty. A record
     /// that heals a slot below `window` stays until an fsync covers it

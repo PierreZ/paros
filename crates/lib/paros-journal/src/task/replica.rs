@@ -728,7 +728,8 @@ mod tests {
 
     use super::{Former, Replica, boot};
     use crate::config::{
-        Address, AddressBook, JournalConfig, Place, Role, endpoint_of, replica_node_id,
+        Address, AddressBook, JournalConfig, Place, REPORT_BEATS, Role, endpoint_of,
+        replica_node_id,
     };
     use crate::ports::{Clock, LearnedStorage, Network, Records, Scrub, Scrubbed, Storage};
     use crate::task::reads::Reads;
@@ -1023,7 +1024,7 @@ mod tests {
             replica.core.step(commit(slot));
             assert!(ended(replica.drain(&Stopped(START))).is_ok());
         }
-        replica.core.step(heartbeat(1, 1));
+        replica.core.step(heartbeat(1, REPORT_BEATS));
         assert!(ended(replica.drain(&Stopped(START))).is_ok());
         assert_eq!(*network.sent.borrow(), [(Slot(2), Slot(2))]);
 
@@ -1242,10 +1243,11 @@ mod tests {
         assert_eq!(exchange(&mut replica, given), []);
         assert_eq!(replica.core.chosen_commands().count(), 4);
 
-        // The slots wait for a sync, which the report of the next beat brings.
+        // The slots wait for a sync, which the report of the next
+        // reporting beat brings.
         let again = exchange(&mut replica, vec![holds("replica-0", 4)]);
         assert_eq!(again, [none]);
-        replica.core.step(heartbeat(3, 3));
+        replica.core.step(heartbeat(3, REPORT_BEATS));
         exchange(&mut replica, Vec::new());
         let last = exchange(&mut replica, vec![holds("replica-0", 4)]);
         exchange(&mut former, last);

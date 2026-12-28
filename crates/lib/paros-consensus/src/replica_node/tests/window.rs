@@ -11,7 +11,7 @@ use crate::contract::write::WriteOp;
 use crate::journal::{
     ClientAddress, ClientId, Command, Control, Entry, LeaderUuid, Op, Request, RequestId, Seq,
 };
-use crate::membership::ReplicaId;
+use crate::membership::{AcceptorConfig, ReplicaId};
 use crate::replica::{ChosenLog, Committed, LogRead};
 use crate::replica_node::ReplicaNode;
 use crate::types::{Ballot, NodeId, Slot, Value};
@@ -663,4 +663,50 @@ fn a_healed_record_waits_for_an_fsync() {
     small.recall_all(64);
     small.step(heartbeat(0, 1, Some(Slot(8)), None, None));
     assert!(small.replica.healed().is_empty(), "the record is durable");
+}
+
+/// What the replica reports on `beat`, and whether the report is a new one.
+fn reports(on: &mut OnDisk, beat: u64, config: Option<AcceptorConfig>) -> (Slot, bool) {
+    let mut message = heartbeat(1, 1, None, config, None);
+    if let Message::Heartbeat { beat: number, .. } = &mut message {
+        *number = beat;
+    }
+    on.replica.step(message);
+    let ready = on.replica.ready();
+    let synced = (ready.writes().iter()).any(|write| matches!(write, WriteOp::Report(_)));
+    let said = ready.messages().iter().find_map(|(_, m)| match m {
+        Message::ChosenWatermark { watermark, .. } => Some(*watermark),
+        _ => None,
+    });
+    on.disk.apply(ready.writes());
+    ready.advance();
+    (said.expect("a report answers each beat"), synced)
+}
+
+/// A replica repeats its last synced report. The next one comes on a reporting
+/// beat, or sooner for a page of slots, a GC that waits or a full memory.
+#[test]
+fn a_replica_reports_on_a_reporting_beat_or_for_a_reason() {
+    let limits = Limits {
+        report_beats: 10,
+        promise_page: 3,
+        ..Limits::DEFAULT
+    };
+    let mut on = OnDisk::new(limits);
+    let learn = |on: &mut OnDisk, slot| on.step(commit(slot, &Command::Noop));
+    learn(&mut on, 0);
+    assert_eq!(reports(&mut on, 1, None), (Slot(0), false), "one slot");
+    assert_eq!(reports(&mut on, 10, None), (Slot(1), true), "its beat");
+    for slot in 1..4 {
+        assert_eq!(reports(&mut on, 10 + slot, None), (Slot(1), false));
+        learn(&mut on, slot);
+    }
+    assert_eq!(reports(&mut on, 15, None), (Slot(4), true), "a page");
+    learn(&mut on, 4);
+    let gc = Some(super::majority(&[1, 2, 3]));
+    assert_eq!(reports(&mut on, 16, gc), (Slot(5), true), "the GC waits");
+    learn(&mut on, 5);
+    assert_eq!(reports(&mut on, 17, None), (Slot(5), false));
+    on.replica.limits.window_bytes = 0;
+    assert_eq!(reports(&mut on, 18, None), (Slot(6), true), "a full memory");
 }

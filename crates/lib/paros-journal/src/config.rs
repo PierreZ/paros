@@ -117,6 +117,13 @@ pub const TABLE_ROW_BYTES: usize = 80;
 /// the journal, or a node that was down for a short time, needs no old one.
 pub const WINDOW_BYTES: u64 = 8 << 20;
 
+/// The beats of a leader from one watermark report to the next
+/// ([`Limits::report_beats`]), unless [`JournalConfig::limits`] says
+/// otherwise: five seconds with the default [`Tunables::tick`]. The report
+/// and the floor that follows it are syncs, so the period is long beside a
+/// write on a slow disk: on 100 calls a second, a write takes about a second.
+pub const REPORT_BEATS: u64 = 100;
+
 /// One task of a journal: the consensus role that it runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -628,7 +635,7 @@ impl Replication {
 
 impl JournalConfig {
     /// A journal with these nodes and matchmakers, the default limits (with a
-    /// window of [`WINDOW_BYTES`]) and the default tunables. Every node is a member of the first
+    /// window of [`WINDOW_BYTES`] and a report on one beat of [`REPORT_BEATS`]) and the default tunables. Every node is a member of the first
     /// configuration: [`JournalConfig::with_members`] keeps some as spares.
     ///
     /// # Panics
@@ -656,6 +663,7 @@ impl JournalConfig {
             quorum: QuorumSystem::Majority,
             limits: Limits {
                 window_bytes: WINDOW_BYTES,
+                report_beats: REPORT_BEATS,
                 ..Limits::DEFAULT
             },
             tunables: Tunables::DEFAULT,

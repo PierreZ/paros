@@ -6,6 +6,12 @@ use paros_consensus::membership::QuorumSystem;
 
 use super::{Action, reach};
 
+/// The limits of a flavor. A learner reports seldom, as in a real cell.
+const LIMITS: Limits = Limits {
+    report_beats: 3,
+    ..Limits::DEFAULT
+};
+
 /// The clients that write the journal of a walk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clients {
@@ -350,7 +356,7 @@ impl Flavor {
             matchmaker_wipes: false,
             replica_wipes: false,
             clients: Clients::OneWriter,
-            limits: Limits::DEFAULT,
+            limits: LIMITS,
             failures: None,
             mutant: None,
             controllers: false,
@@ -689,7 +695,7 @@ impl Flavor {
             options: &[Action::Truncate, Action::Rot],
             limits: Limits {
                 promise_page: 2,
-                ..Limits::DEFAULT
+                ..LIMITS
             },
             reach: &[
                 reach::ROT_CHOSEN,
@@ -934,7 +940,7 @@ impl Flavor {
             options: &[],
             limits: Limits {
                 page_bytes: 1,
-                ..Limits::DEFAULT
+                ..LIMITS
             },
             reach: &[
                 reach::GC_ACKED,
@@ -1297,7 +1303,7 @@ impl Flavor {
                 table_page: 1,
                 table_patience: 2,
                 bootstrap_transfers: 2,
-                ..Limits::DEFAULT
+                ..LIMITS
             },
             ..self
         }
@@ -1337,7 +1343,8 @@ impl Flavor {
     /// The same flavor with no memory for old learned records
     /// (`Limits::window_bytes`), also at a boot (`MemStorage::keep_recent`):
     /// the core asks its driver for each old record that it needs
-    /// ([`super::window`]).
+    /// ([`super::window`]). A record waits in memory for its report, so each
+    /// beat brings one, whatever `Limits::report_beats` says.
     #[must_use]
     pub fn small_memory(self) -> Self {
         Self {
