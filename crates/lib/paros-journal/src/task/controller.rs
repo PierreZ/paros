@@ -1014,7 +1014,7 @@ impl<'a, N: Network> Controller<'a, N> {
                     {
                         probe!(
                             reachable,
-                            "paros-journal: handover: the rules give a chosen set its bootstrap again"
+                            "paros-journal: handover: a chosen set gets its bootstrap again"
                         );
                     }
                 }
