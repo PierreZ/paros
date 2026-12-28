@@ -3,22 +3,12 @@
 [profile.ci]
 fail-fast = false
 
-# Two cells in one run are the longest seeds: one takes seven to nine minutes of
-# a core. The test starts four of them, one for each core. Beside three other
-# campaigns each seed gets a quarter of a core, and it reaches the far limit of a
-# seed (`FAR_LIMIT` of parosd-sim) with nothing wrong. So this test has the cores
-# for itself, and it starts first, because later it would wait for idle cores.
-[[profile.ci.overrides]]
-filter = 'package(parosd-sim) & binary(campaigns) & test(=two_cells_live_beside_each_other)'
-priority = 100
-threads-required = "num-cpus"
-
 # A shard of the campaigns lasts as long as its last test. A long test that starts
 # last leaves the other cores idle, so the long ones start first: the levels of
 # parosd-sim, then its controls and the longest controls of journal-sim.
 [[profile.ci.overrides]]
-filter = 'package(parosd-sim) & binary(campaigns) & test(/^(a_cell|every_fault|restarts_strike)_/)'
-priority = 90
+filter = 'package(parosd-sim) & binary(campaigns) & test(/^(a_cell|two_cells|every_fault|restarts_strike)_/)'
+priority = 100
 
 [[profile.ci.overrides]]
 filter = 'package(parosd-sim) & binary(campaigns)'
