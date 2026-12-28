@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::contract::write::{RetireMark, WriteOp};
-use crate::matchmaker::{MatchPurpose, MatchRefusal};
+use crate::matchmaker::{MatchPurpose, MatchRefusal, MatchmakerReconfigurer, ReconfigurerPhase};
 use crate::membership::MatchmakerSet;
 use crate::node::OrderResult;
 
@@ -661,6 +661,160 @@ fn a_reconfiguration_no_matchmaker_quorum_can_take_is_refused() {
     assert_eq!(
         leader.reconfigure(&cfg(&[0, 1, 4])),
         ReconfigureResult::Refused(ReconfigureRefusal::Retired)
+    );
+}
+
+/// Deliver `requests` to `mms` and fold the answers at `node`.
+fn answer_from(
+    node: &mut ColocatedNode,
+    mms: &mut [Matchmaker],
+    requests: Vec<(MatchmakerId, MatchRequest)>,
+) {
+    for reply in matchmake(mms, requests) {
+        let _ = node.on_match_reply(reply);
+    }
+}
+
+/// Hand the matchmakers over from the set in force to the same members, with
+/// `silent` down while the old set stops. Returns the new set.
+fn hand_over_without(mms: &mut [Matchmaker], silent: u64) -> MatchmakerSet {
+    let old = mms[0].set().clone();
+    let mut owner = MatchmakerReconfigurer::new(NodeId(7), 7);
+    owner
+        .start(&old, old.members().to_vec())
+        .expect("a handover to the same members starts");
+    while owner.is_busy() {
+        let stopping = matches!(owner.phase(), ReconfigurerPhase::Stopping { .. });
+        let ready = owner.ready();
+        let requests = ready.requests().to_vec();
+        ready.advance();
+        assert!(!requests.is_empty(), "the handover makes progress");
+        for (to, request) in requests {
+            if stopping && to == MatchmakerId(silent) {
+                continue;
+            }
+            let mm = &mut mms[usize::try_from(to.0).expect("index")];
+            mm.step(request);
+            let ready = mm.ready();
+            let replies = ready.reconfigure_replies();
+            ready.advance();
+            for reply in replies {
+                let _ = owner.on_reply(reply);
+            }
+        }
+    }
+    let new = mms[0].set().clone();
+    assert!(new.generation > old.generation, "the handover finished");
+    assert!(mms.iter().all(|mm| *mm.set() == new), "every member serves");
+    new
+}
+
+/// A retirement check of node 4 reaches matchmakers 0 and 1 and never
+/// matchmaker 2, so it does not complete. Leader 0 hears the two refusals of
+/// a move onto `{0,1,4}` and leads again. A handover whose stop quorum is
+/// matchmakers 1 and 2 drops the records (departure M2), so no matchmaker of
+/// the new set holds node 4 retired. Returns the nodes, the matchmakers, the
+/// new set, which no node learned yet, and one refusal of the old set.
+fn refusals_that_a_handover_dropped() -> (
+    Vec<ColocatedNode>,
+    Vec<Matchmaker>,
+    MatchmakerSet,
+    MatchReply,
+) {
+    let (mut nodes, mut mms) = super::reconfigure::deployed_cluster_with(3);
+    let generation = mms[0].set().generation;
+    let check = MatchRequest::retire_check(
+        NodeId(4),
+        ballot(50, 4),
+        cfg(&[0, 1, 2]),
+        generation,
+        Ballot::zero(),
+    );
+    let agreed = matchmake(
+        &mut mms,
+        (0..2).map(|m| (MatchmakerId(m), check.clone())).collect(),
+    );
+    assert!(
+        agreed
+            .iter()
+            .all(|r| matches!(r.outcome, MatchOutcome::Probed { named: None, .. })),
+        "two of three hold node 4 retired"
+    );
+    let named = cfg(&[0, 1, 4]);
+    let result = nodes[0].reconfigure(&named);
+    assert!(matches!(result, ReconfigureResult::Started(_)));
+    let requests = drain_match_requests(&mut nodes[0]);
+    let replies = matchmake(&mut mms, requests);
+    let refusal = replies
+        .iter()
+        .find(|r| {
+            matches!(
+                r.outcome,
+                MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(4) })
+            )
+        })
+        .cloned()
+        .expect("a matchmaker refuses node 4");
+    for reply in replies {
+        let _ = nodes[0].on_match_reply(reply);
+    }
+    assert!(!nodes[0].is_leader(), "no quorum takes the move");
+    // The control: while the set that refused is in force, the leader
+    // refuses the move itself.
+    campaign(&mut nodes[0]);
+    let requests = drain_match_requests(&mut nodes[0]);
+    answer_from(&mut nodes[0], &mut mms, requests);
+    pump(&mut nodes, 0);
+    assert!(nodes[0].is_leader(), "node 0 leads again");
+    assert_eq!(
+        nodes[0].reconfigure(&named),
+        ReconfigureResult::Refused(ReconfigureRefusal::Retired)
+    );
+    let set = hand_over_without(&mut mms, 0);
+    assert!(
+        mms.iter().all(|mm| mm.feedback().retired.is_empty()),
+        "the handover drops the records of the check"
+    );
+    (nodes, mms, set, refusal)
+}
+
+/// A refusal is true only in the generation that gave it: a handover drops
+/// the record of a check that did not complete (M2), so a node that learns
+/// the new set moves onto a configuration that every matchmaker takes.
+#[test]
+fn a_record_that_a_handover_dropped_blocks_no_configuration() {
+    let (mut nodes, mut mms, set, _) = refusals_that_a_handover_dropped();
+    assert!(nodes[0].learn_matchmakers(&set));
+    let named = cfg(&[0, 1, 4]);
+    let result = nodes[0].reconfigure(&named);
+    assert!(
+        matches!(result, ReconfigureResult::Started(_)),
+        "no matchmaker holds node 4 retired: {result:?}"
+    );
+    let requests = drain_match_requests(&mut nodes[0]);
+    answer_from(&mut nodes[0], &mut mms, requests);
+    pump(&mut nodes, 0);
+    assert!(nodes[0].is_leader(), "the move completes");
+    assert_eq!(*nodes[0].acceptors(), named);
+}
+
+/// A refusal of the old set that arrives after the node learned the new one
+/// says nothing about the new one.
+#[test]
+fn a_late_refusal_of_an_older_generation_blocks_no_configuration() {
+    let (mut nodes, _, set, refusal) = refusals_that_a_handover_dropped();
+    assert!(nodes[0].learn_matchmakers(&set));
+    for m in 0..2 {
+        let late = MatchReply {
+            matchmaker: MatchmakerId(m),
+            ..refusal.clone()
+        };
+        let _ = nodes[0].on_match_reply(late);
+    }
+    let result = nodes[0].reconfigure(&cfg(&[0, 1, 4]));
+    assert!(
+        matches!(result, ReconfigureResult::Started(_)),
+        "an old refusal blocks no move: {result:?}"
     );
 }
 

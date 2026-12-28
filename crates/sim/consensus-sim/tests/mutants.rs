@@ -15,6 +15,7 @@ use consensus_sim::oracle::ledger::{
     PERSIST_BEFORE_SEND, PREFIX_SHRINKS, REPLY_RAN,
 };
 use consensus_sim::oracle::reads::READ_SEES_WRITES;
+use consensus_sim::oracle::retired::REFUSED_BY_A_QUORUM;
 use consensus_sim::oracle::seats::FLOOR_SEATED;
 use moonpool_walk::Walk;
 
@@ -426,4 +427,16 @@ fn a_controller_with_a_late_view_is_caught_by_no_false_silence() {
 #[test]
 fn a_dropped_adoption_is_caught_by_healed() {
     caught(Flavor::retiring(), Mutant::NoAdopt, HEALED);
+}
+
+/// A handover drops the record of a check that did not complete. A node that
+/// keeps the refusals of the old set refuses a move that every matchmaker of
+/// the new set takes.
+#[test]
+fn a_node_that_keeps_the_refusals_of_an_old_set_is_caught() {
+    caught(
+        Flavor::retiring_handover(),
+        Mutant::KeepsRefusals,
+        REFUSED_BY_A_QUORUM,
+    );
 }

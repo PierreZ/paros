@@ -25,6 +25,7 @@
 mod control;
 mod cut_off;
 mod disk;
+mod dropped;
 mod faults;
 mod flavor;
 mod handover;
@@ -63,7 +64,7 @@ use paros_consensus::matchmaker::{
 use paros_consensus::membership::{
     AcceptorConfig, MatchmakerGeneration, MatchmakerId, ProxyId, QuorumSystem, ReplicaId,
 };
-use paros_consensus::node::{Delegation, ProposeResult, ReconfigureResult};
+use paros_consensus::node::{Delegation, ProposeResult, ReconfigureRefusal, ReconfigureResult};
 use paros_consensus::reader::Reader;
 use paros_consensus::replica::Committed;
 use paros_consensus::{
@@ -75,6 +76,7 @@ use crate::cluster::sites::{MatchmakerSite, NodeSite, ProxySite, ReplicaSite};
 use crate::oracle::ledger::{GC_HELD, Ledger};
 use crate::oracle::quorum::Phase2Rule;
 use crate::oracle::reads::Reads;
+use crate::oracle::retired::Retired;
 use crate::oracle::seats::Seats;
 
 pub use cut_off::READ_PAST_REFUSAL;
@@ -328,6 +330,9 @@ pub mod reach {
     /// A matchmaker that a retirement check waits for stopped, and stays
     /// down while a handover replaces it ([`Steer::HeldCheck`]).
     pub const CHECK_HELD: &str = "cluster: a matchmaker that a check waits for stays down";
+    /// A leader that heard refusals for a retired node moved the journal onto
+    /// that node once a handover dropped the records.
+    pub const FREED_SPARE: &str = "cluster: a leader moved onto a spare that a handover freed";
     /// A matchmaker lost its disk, and booted inactive.
     pub const MATCHMAKER_WIPED: &str = "cluster: a wiped matchmaker booted inactive";
     /// A matchmaker that served a later generation lost its disk.
@@ -644,6 +649,8 @@ pub struct Cluster {
     replicas: Vec<ReplicaSite>,
     matchmakers: Vec<MatchmakerSite>,
     ledger: Ledger,
+    /// The nodes that the matchmakers held retired ([`crate::oracle::retired`]).
+    held_retired: Retired,
     /// The stores of the replica tier ([`crate::oracle::seats`]).
     seats: Seats,
     /// What the steer of a [`Steer::SeatedAgain`] walk does now.
@@ -752,6 +759,8 @@ pub struct Cluster {
     /// retirement check runs, and the node that asked the check
     /// (`Cluster::release_held_check`).
     held_for_check: Option<(MatchmakerId, NodeId)>,
+    /// The script of a [`Steer::HeldCheck`] walk (`cluster/dropped.rs`).
+    dropped: dropped::Dropped,
     /// A steer: the member that an owner starved of its bootstrap before it
     /// crashed, and the generation of the set it lacks. In a
     /// [`Steer::StarvedMember`] walk, until that set is no longer in force
@@ -883,7 +892,7 @@ impl Model for Cluster {
             // The network loses what a held-back node would hear.
             return;
         }
-        if self.answers_unheard(&envelope) {
+        if self.answers_unheard(&envelope) || self.loses_the_check(&envelope.to, &envelope.msg) {
             return;
         }
         let Some(envelope) = self.reaches_the_member(envelope) else {
@@ -907,6 +916,7 @@ impl Model for Cluster {
                 }
                 if let Wire::MatchReply(reply) = &wire {
                     self.discover(id, reply, cx);
+                    self.hears_a_refusal(id, reply);
                 }
                 if let Wire::Paxos(msg) = &wire
                     && (self.cut_from(id, msg)
@@ -1384,6 +1394,7 @@ impl Cluster {
             replicas: Vec::new(),
             matchmakers: Vec::new(),
             ledger: Ledger::new(rule),
+            held_retired: Retired::default(),
             seats: Seats::default(),
             losses: seats::Losses::default(),
             reads: Reads::default(),
@@ -1425,6 +1436,7 @@ impl Cluster {
             old_side: None,
             settled_clocks: false,
             held_for_check: None,
+            dropped: dropped::Dropped::default(),
             starved_member: None,
             admitted: BTreeMap::new(),
             matchmakers_admitted: BTreeMap::new(),
@@ -1767,6 +1779,7 @@ impl Cluster {
         }
         self.leading.remove(&id);
         self.queued_beats.remove(&id);
+        self.forgets_the_refusals(id);
         // What the crash left on the disk is what the restart reads.
         let index = self.node(id).disk.hard_state().chosen_index;
         self.ledger.crashed(&format!("node {}", id.0), index);
@@ -2935,6 +2948,7 @@ impl Cluster {
         }
         self.tick_owners(cx);
         self.follow_check(cx);
+        self.tick_dropped(cx);
         for id in self.replica_ids() {
             if let Some(replica) = self.replica_mut(id).live.as_mut() {
                 replica.tick();
@@ -3412,6 +3426,8 @@ impl Cluster {
             matches!(result, ReconfigureResult::Started(_)),
             reach::RECONFIGURED
         );
+        let refused = result == ReconfigureResult::Refused(ReconfigureRefusal::Retired);
+        self.judge_refused(leader, &config, refused);
         let started = match result {
             ReconfigureResult::Started(ballot) => {
                 self.removed
@@ -3577,6 +3593,7 @@ impl Cluster {
         }
         let site = self.matchmaker_mut(id);
         let replies = site.take_replies();
+        self.note_retired(id);
         self.bind_registrations(id);
         for reply in replies {
             cx.send(Envelope {

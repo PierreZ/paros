@@ -99,7 +99,7 @@ has its own; read them before you change the module.
 | the disk of a party, and what a crash leaves of a batch | `src/cluster/disk.rs` |
 | disk faults; retirement and the pools; the controllers; the owners of the matchmaker set | `src/cluster/{faults,retire,control,handover}.rs` |
 | the many writers of a journal, their claims and releases; the client readers | `src/cluster/{writers,readers}.rs` |
-| a member that is cut off; a leader that its own move removes | `src/cluster/{cut_off,removed}.rs` |
+| a member that is cut off; a leader that its own move removes; a retirement record that a handover drops | `src/cluster/{cut_off,removed,dropped}.rs` |
 | a proxy leader that is down, slow or cut off under steady writes | `src/cluster/steady.rs` |
 | a member of a grid that is down, slow or cut off under steady writes | `src/cluster/lost_member.rs` |
 | the steps of a walk as events, one view for each hand trace spec | `src/cluster/trace.rs`, `src/cluster/trace/` |

@@ -29,12 +29,15 @@ use moonpool_walk::{Cx, Phase, sometimes};
 use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback, ProxyFeedback};
 use paros_consensus::contract::write::Bound;
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet};
-use paros_consensus::node::{AdoptResult, OrderResult};
+use paros_consensus::node::{AdoptResult, OrderResult, ReconfigureRefusal};
 use paros_consensus::{Ballot, NodeId};
 use paros_controller::{Decision, Learner, Order, Policy, Spares, View, evaluate};
 
 use super::{Cluster, ClusterEvent, Mutant, Party, Steer, reach};
 use crate::oracle::healed::{Facts, HEALED, judge, judge_hand_over, judge_order};
+
+/// A node refuses an order for a retired node.
+const RETIRED: OrderResult = OrderResult::Refused(ReconfigureRefusal::Retired);
 
 /// The control rounds by which the stale controller lags the fresh one.
 pub(super) const LAG: usize = 8;
@@ -263,7 +266,12 @@ impl Cluster {
         }
         let id = followers[Self::index(cx.rng().below(followers.len() as u64))];
         let node = self.node_mut(id).live.as_mut().expect("a live follower");
-        if node.is_leader() || node.order_configuration(config) != OrderResult::Stored {
+        if node.is_leader() {
+            return;
+        }
+        let result = node.order_configuration(config);
+        if result != OrderResult::Stored {
+            self.judge_refused(id, config, result == RETIRED);
             return;
         }
         let kept = node.stored_config().map(|stored| stored.bound);
@@ -303,6 +311,7 @@ impl Cluster {
                     return;
                 }
                 let result = node.order_configuration(&config);
+                self.judge_refused(leader, &config, result == RETIRED);
                 let started = matches!(result, OrderResult::Started(_));
                 sometimes!(started, reach::CONTROL_STARTED);
                 if let OrderResult::Started(ballot) = result {
@@ -416,6 +425,8 @@ impl Cluster {
         let result = node.adopt_registered(bound, at, config);
         let replaced = result == AdoptResult::Stored && node.stored_config() != before.as_ref();
         sometimes!(replaced, reach::CONTROL_ADOPTED);
+        let refused = result == AdoptResult::Refused(ReconfigureRefusal::Retired);
+        self.judge_refused(id, config, refused);
         self.drain_node(id, cx);
     }
 
@@ -590,7 +601,7 @@ impl Cluster {
     /// Whether matchmaker `id` runs and is active in `set`. One that is
     /// active in an earlier generation does not serve `set`, with the same
     /// members too: a handover can come back to them.
-    fn serves(&self, id: MatchmakerId, set: &MatchmakerSet) -> bool {
+    pub(super) fn serves(&self, id: MatchmakerId, set: &MatchmakerSet) -> bool {
         self.matchmaker(id).live.as_ref().is_some_and(|matchmaker| {
             let feedback = matchmaker.feedback();
             feedback.active && feedback.set == *set

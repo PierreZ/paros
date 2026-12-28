@@ -77,10 +77,11 @@ elected again. The checks
 it with `Takeover`: some live node can still open a campaign that a matchmaker quorum takes.
 
 The rule today (#1779 (remove the membership probe)): a node records from each `Retired`
-refusal which matchmaker holds which node retired (`RetiredHeard`). A matchmaker never drops
-that record, so a configuration is dead when the matchmakers that hold a node of it retired
-leave no quorum. One refusal is not enough: the other matchmakers may still take the
-configuration. A leader refuses a reconfiguration onto a dead configuration, and a node refuses
+refusal which matchmaker holds which node retired (`RetiredHeard`). A matchmaker keeps
+that record while its set is in force, so a configuration is dead there when the matchmakers
+that hold a node of it retired leave no quorum. A handover drops the record of a check that did not
+complete (departure M2), so a node that learns a later set forgets the refusals of the old one. One refusal is not enough: the other matchmakers may still
+take the configuration. A leader refuses a reconfiguration onto a dead configuration, and a node refuses
 an order or an adoption of one (`ReconfigureRefusal::Retired`). The node picks no other
 configuration itself: rule 1b below gives it one. The registration stays in the history, and Phase
 1 covers it. [`specs/tla/retire-takeover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-takeover/) and [`specs/tla/retire-fence/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-fence/) hold the earlier rules
