@@ -1573,7 +1573,6 @@ fn unserved_view(serving: &[u64], beats: u64) -> View {
         for id in 0..3 {
             view.observe_matchmaker(MatchmakerFeedback {
                 active: false,
-                stopped: true,
                 successor: Some(next.clone()),
                 ..matchmaker(id, &config)
             });
@@ -1623,6 +1622,47 @@ fn item_m1b_hands_the_set_before_over_to_a_chosen_set_that_no_majority_serves() 
     ));
     // A majority serves: item M2 replaces the member that does not.
     assert_ne!(decide(&unserved_view(&[5], POLICY.install_ticks)), rebuild);
+
+    // One frozen member of the set before that did not learn the set yet is
+    // enough too.
+    let config = majority(&[1, 2, 3]);
+    let mut view = unserved_view(&[], POLICY.install_ticks);
+    for id in 0..3 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            active: false,
+            lost: id > 0,
+            stopped: id == 0,
+            ..matchmaker(id, &config)
+        });
+    }
+    assert_eq!(decide(&view), rebuild);
+    // A lost store froze nothing that it still holds.
+    view.observe_matchmaker(MatchmakerFeedback {
+        active: false,
+        lost: true,
+        stopped: true,
+        ..matchmaker(0, &config)
+    });
+    assert_ne!(decide(&view), rebuild);
+}
+
+/// A member of the chosen set takes the bootstrap only if it runs and its
+/// store is whole. With none, the item starts no handover, which would keep
+/// the controller busy until it gives it up.
+#[test]
+fn item_m1b_needs_a_member_of_the_chosen_set_that_can_take_the_bootstrap() {
+    let config = majority(&[1, 2, 3]);
+    let mut view = unserved_view(&[], POLICY.install_ticks);
+    view.observe_matchmaker(MatchmakerFeedback {
+        id: MatchmakerId(5),
+        active: false,
+        lost: true,
+        ..matchmaker(5, &config)
+    });
+    assert!(
+        !matches!(decide(&view), Decision::Order(Order::RunHandover { .. })),
+        "a lost store takes no bootstrap"
+    );
 }
 
 #[test]
@@ -1637,7 +1677,6 @@ fn item_m1b_needs_a_fresh_member_of_the_set_before_that_stopped() {
             for id in 0..3 {
                 view.observe_matchmaker(MatchmakerFeedback {
                     active: false,
-                    stopped: true,
                     successor: Some(next.clone()),
                     ..matchmaker(id, &config)
                 });
@@ -2738,15 +2777,18 @@ fn item_m3_publishes_the_successor_that_the_set_before_recorded() {
         })
     };
     assert_eq!(decide(&view), told(3), "the first turn tells the lowest");
-    // The turn walks the matchmakers of the view (0 to 5), one at each
-    // tick since the successor was first reported.
-    let mut seen = BTreeSet::new();
-    for _ in 0..6 {
+    let beat = |view: &mut View| {
         view.tick();
         view.observe_node(follower(2, &config));
         for report in &reports {
             view.observe_matchmaker(report.clone());
         }
+    };
+    // The turn walks the matchmakers of the view (0 to 5), one at each
+    // tick since the successor was first reported.
+    let mut seen = BTreeSet::new();
+    for _ in 1..POLICY.install_ticks {
+        beat(&mut view);
         let Decision::Order(Order::Publish {
             set,
             to: Learner::Matchmaker(to),
@@ -2761,6 +2803,16 @@ fn item_m3_publishes_the_successor_that_the_set_before_recorded() {
         seen,
         BTreeSet::from([3, 4, 5]),
         "each member of the successor is told in turn"
+    );
+    // No `Chosen` helped within the install wait: item M1b gives the set its
+    // bootstrap again.
+    beat(&mut view);
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::RunHandover {
+            set: set(0, &[0, 1, 2]),
+            target: next.members().to_vec(),
+        })
     );
     // A lost store reports no successor that counts: it was formatted
     // again, so what it says is not the record of a chosen set.

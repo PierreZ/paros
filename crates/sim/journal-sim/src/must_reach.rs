@@ -557,6 +557,10 @@ pub const MUST_REACH: &[Must] = &[
         "a controller runs a handover on item M1 or M2 of its rules (#1766)",
     ),
     mark(
+        "paros-journal: handover: the rules give a chosen set its bootstrap again",
+        "item M1b: a chosen set that no majority serves heals when a frozen member already knows it",
+    ),
+    mark(
         "paros-journal: handover: a matchmaker stops",
         "a matchmaker of the old set freezes",
     ),

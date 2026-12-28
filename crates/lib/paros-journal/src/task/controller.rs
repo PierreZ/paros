@@ -1002,6 +1002,18 @@ impl<'a, N: Network> Controller<'a, N> {
                         reachable,
                         "paros-journal: handover: a controller runs one on its rules"
                     );
+                    let known = self
+                        .view
+                        .matchmakers()
+                        .values()
+                        .filter_map(|aged| aged.feedback.successor.as_ref())
+                        .any(|successor| successor.generation.0 == set.generation.0 + 1);
+                    if known {
+                        probe!(
+                            reachable,
+                            "paros-journal: handover: the rules give a chosen set its bootstrap again"
+                        );
+                    }
                 }
                 return;
             }

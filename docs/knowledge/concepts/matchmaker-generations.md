@@ -99,8 +99,8 @@ sequenceDiagram
   `noself`).
 - **A chosen set that no majority serves.** Its owner died, and members that held the bootstrap
   lost their stores, so fewer than a majority can serve it. The owner runs the handover of the set
-  before toward the chosen set (item M1b): a refusal that names the chosen set turns the run to it,
-  and the reconstruction of a frozen majority of the set before is its bootstrap, since any frozen
+  before toward the chosen set (item M1b), also when each frozen member recorded the chosen set.
+  A refusal that names the chosen set turns the run to it, and the reconstruction of a frozen majority of the set before is its bootstrap, since any frozen
   majority gives a valid one (#1841 (a later owner cannot bootstrap a chosen set again),
   [`specs/tla/handover-rebuild/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-rebuild/), control `norebuild`).
   When a member, old or new, already serves the chosen set and too few frozen members of the set before are

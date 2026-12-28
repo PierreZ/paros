@@ -451,6 +451,59 @@ impl<'a> World<'a> {
         delivered
     }
 
+    /// Each matchmaker that runs reports to each controller, as a matchmaker
+    /// answers the feedback ask of a controller.
+    fn report(&mut self) {
+        let feedback: Vec<_> = self
+            .matchmakers
+            .iter()
+            .filter(|(id, _)| !self.down.contains(id))
+            .map(|(_, core)| core.feedback())
+            .collect();
+        for controller in self.controllers.values_mut() {
+            for feedback in &feedback {
+                let packet = Packet::Feedback {
+                    ask: controller.asked,
+                    feedback: Feedback::Matchmaker(Box::new(feedback.clone())),
+                };
+                done(controller.take(packet));
+            }
+        }
+    }
+
+    /// One whole beat of each controller, its rules included, then every
+    /// packet in flight.
+    fn beat(&mut self, seed: u64) {
+        self.report();
+        let random = Counter(std::cell::Cell::new(seed));
+        for controller in self.controllers.values_mut() {
+            done(controller.beat(&random));
+        }
+        self.check_shards();
+        while self.deliver(false) {}
+    }
+
+    /// Beats ([`Self::beat`]) until `member` serves a set later than `set`, and
+    /// settles: the rules of the controllers ended the handover to `set`, then
+    /// replaced its lost member. The set that every member serves.
+    fn beat_until_a_set_past(
+        &mut self,
+        set: &MatchmakerSet,
+        member: MatchmakerId,
+    ) -> MatchmakerSet {
+        for beat in 0..400 {
+            self.beat(beat);
+            let latest = self.matchmakers[&member].feedback();
+            if latest.active && latest.set.generation > set.generation {
+                self.settle(0);
+                let chosen = self.chosen_at(set.generation.0 + 1);
+                self.assert_shards_settled(&chosen);
+                return chosen;
+            }
+        }
+        panic!("matchmaker {} serves no set past {set:?}", member.0);
+    }
+
     /// Delivers until nothing is in flight, with a beat of each controller
     /// every `beat` packets, so that a controller re-sends what a stopped
     /// one left unanswered, and gives up what cannot end.
@@ -458,22 +511,8 @@ impl<'a> World<'a> {
         for round in 0..400 {
             let quiet = self.deliver_some(16, schedule.rotate_left(round)) == 0;
             let random = Counter(std::cell::Cell::new(u64::from(round)));
-            // Each matchmaker that runs reports to each controller, as a
-            // matchmaker answers the feedback ask of a controller.
-            let feedback: Vec<_> = self
-                .matchmakers
-                .iter()
-                .filter(|(id, _)| !self.down.contains(id))
-                .map(|(_, core)| core.feedback())
-                .collect();
+            self.report();
             for controller in self.controllers.values_mut() {
-                for feedback in &feedback {
-                    let packet = Packet::Feedback {
-                        ask: controller.asked,
-                        feedback: Feedback::Matchmaker(Box::new(feedback.clone())),
-                    };
-                    done(controller.take(packet));
-                }
                 controller.end_passed_bookings();
                 done(controller.beat_handover(&random));
             }
@@ -618,17 +657,7 @@ fn the_next_run_of_a_controller_ends_the_handover_of_its_last_run() {
 #[test]
 fn a_restarted_controller_keeps_the_target_of_its_last_run() {
     fn bootstrap_to_0_or_2(to: &Address, packet: &Packet) -> bool {
-        ["mm-0", "mm-2"].contains(&to.0.as_str())
-            && matches!(
-                packet,
-                Packet::ToMatchmaker {
-                    request: ToMatchmaker::Reconfigure(ReconfigureRequest {
-                        purpose: ReconfigurePurpose::Bootstrap { .. },
-                        ..
-                    }),
-                    ..
-                }
-            )
+        ["mm-0", "mm-2"].contains(&to.0.as_str()) && is_bootstrap(packet)
     }
     let config = journal_of_five();
     let first = MatchmakerSet::new(MatchmakerGeneration(0), (0..5).map(MatchmakerId).collect());
@@ -900,6 +929,20 @@ fn is_chosen(packet: &Packet) -> bool {
     )
 }
 
+/// Whether `packet` brings a matchmaker a page of a bootstrap.
+fn is_bootstrap(packet: &Packet) -> bool {
+    matches!(
+        packet,
+        Packet::ToMatchmaker {
+            request: ToMatchmaker::Reconfigure(ReconfigureRequest {
+                purpose: ReconfigurePurpose::Bootstrap { .. },
+                ..
+            }),
+            ..
+        }
+    )
+}
+
 /// The matchmakers that a `Chosen` in flight goes to.
 fn told(world: &World<'_>) -> BTreeSet<String> {
     let queue = world.queue.borrow();
@@ -981,6 +1024,68 @@ fn an_owner_whose_stop_meets_no_member_that_moved_on_tells_the_set_a_new_member_
     world.run(101, &first_set(), [1, 2, 3]);
     world.settle(0);
     assert!(serves(&world, 2), "the owner tells 2 the set that 3 serves");
+}
+
+/// The handover from {0, 1, 2} to {1, 2, 3} chose its set before 1 got its
+/// bootstrap. 0, 1 and 2 recorded the set, only 2 serves it, the owner
+/// stopped, and 3 is lost. The feedback of no member says that a handover
+/// did not finish, and no `Chosen` helps 1. The rules of the next controller
+/// give 1 the bootstrap again, then replace 3 with a spare.
+#[test]
+fn the_rules_end_a_handover_that_every_frozen_member_knows() {
+    let config = journal();
+    let mut world = World::recorded(&config);
+    world.lose = |to, packet| to.0 == "mm-1" && is_bootstrap(packet);
+    world.boot(100, 1);
+    world.run(100, &first_set(), [1, 2, 3]);
+    while world.deliver(false) {}
+    world.stop(100);
+    world.down.push(MatchmakerId(3));
+    world.lose = |_, _| false;
+    let feedback = |world: &World<'_>, member| world.matchmakers[&MatchmakerId(member)].feedback();
+    let set = handed_over(1, [1, 2, 3]);
+    assert!(feedback(&world, 2).active, "2 serves the set");
+    for member in [0, 1] {
+        let known = feedback(&world, member);
+        assert!(!known.active && !known.stopped, "{member} froze");
+        assert_eq!(known.successor, Some(set.clone()), "{member} knows the set");
+    }
+    world.boot(101, 1_000);
+    let chosen = world.beat_until_a_set_past(&set, MatchmakerId(2));
+    assert!(!chosen.contains(MatchmakerId(3)), "a spare replaces 3");
+}
+
+/// The handover from {0, 1, 2} to {2, 3, 4} chose its set. Only 0 recorded
+/// it, 3 and 4 hold its bootstrap, no member serves it, and 1 and 2 are
+/// lost. Each `Chosen` of the next controller is lost for longer than the
+/// install wait of its rules. They then stop {0, 1, 2} again, which can
+/// never close: the owner still tells 3 and 4 the set that 0 recorded.
+#[test]
+fn an_owner_whose_stop_cannot_close_tells_the_set_that_a_frozen_member_recorded() {
+    let config = journal();
+    let mut world = World::recorded(&config);
+    world.lose = |to, packet| to.0 != "mm-0" && is_chosen(packet);
+    world.boot(100, 1);
+    world.run(100, &first_set(), [2, 3, 4]);
+    while world.deliver(false) {}
+    world.stop(100);
+    world.down.extend([1, 2].map(MatchmakerId));
+    world.boot(101, 1_000);
+    for beat in 0..2 * POLICY.install_ticks {
+        world.beat(beat);
+    }
+    let controller = &world.controllers[&NodeId(101)];
+    assert!(controller.handover.is_busy(), "the stop waits");
+    assert!(
+        world.matchmakers.values().all(|core| {
+            core.phase() != MatchmakerPhase::Active || core.set().generation.0 == 0
+        }),
+        "no member serves the set"
+    );
+    world.lose = |_, _| false;
+    let set = handed_over(1, [2, 3, 4]);
+    let chosen = world.beat_until_a_set_past(&set, MatchmakerId(3));
+    assert!(!chosen.contains(MatchmakerId(2)), "a spare replaces 2");
 }
 
 /// Matchmaker 2 missed the `Chosen` of {1, 2, 3}, and holds only the

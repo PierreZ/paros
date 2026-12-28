@@ -347,15 +347,17 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     in memory. When the owner stops and a member that held it loses its store, fewer than a
     majority can serve the set, and a `Chosen` alone brings a member with no bootstrap nothing.
     M1b runs the handover of the set before toward the chosen set once the chosen set has stayed
-    unserved for
-    `Policy::install_ticks` ticks. A refusal of a member that names the chosen set turns the run
-    to that set, the reconstruction of the frozen majority is its bootstrap (any frozen majority
+    unserved for `Policy::install_ticks` ticks. It needs a member of the set before that froze,
+    whether or not that member recorded the chosen set, and a member of the chosen set that
+    answers and does not serve: only such a member can take the bootstrap. A refusal of a member
+    that names the chosen set turns the run to that set, the reconstruction of the frozen majority is its bootstrap (any frozen majority
     gives a valid one), and the run publishes the set until every member serves it.
     The stop needs a majority of the set before that is still frozen. With a set of three, one
     member lost for good and another that already serves the chosen set leave one, so the stop can
     never close. The run then knows the chosen set from the refusal of the member that serves it.
     When each member of the set before that moved on is lost too, no refusal comes: the run then
-    knows the chosen set from the feedback of a new member that serves it.
+    knows the chosen set from the feedback of a new member that serves it, or of a frozen member
+    that recorded it.
     It sends the `Chosen` to the other members, at that refusal and at each re-send
     (`Controller::tell_served_set`), since no `Publish` of M3 goes out while the run lives. A
     member that holds the bootstrap needs nothing more. A member of the set before that is not
