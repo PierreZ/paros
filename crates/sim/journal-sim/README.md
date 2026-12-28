@@ -45,8 +45,8 @@ rule.
 - **whole**: a node reports its store whole only after a scrub read, or the
   node wrote again, each record that the simulated disk surely reads wrong
   (departure M12): a record where a lost or a misdirected write left another
-  value is among them, one under a torn write is not. It judges inside the process of the node, at each report
-  (`src/under_test/whole.rs`).
+  value is among them, one under a torn write is not. It judges inside the
+  process of the node, at each report (`src/under_test/whole.rs`).
 - **offers**: a journal controller moves the journal only onto a node whose
   newest report says, as a spare, that its store is whole (departure M12). It
   judges inside the process of the controller, at each move that leaves
