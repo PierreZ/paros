@@ -569,25 +569,29 @@ const BATCHER_RULES: &[EventRule<BatchEvent>] = &[
     }),
 ];
 
-/// A cluster walk of `flavor`: `chaos` chaos steps, then a calm long
-/// enough for the moves that follow an operator's order.
+/// A cluster walk of `flavor` at the speed of its network: `chaos` chaos steps,
+/// then a calm long enough for the moves that follow an operator's order.
 ///
 /// A retirement and a proxy round under a new configuration each follow an
 /// operator move on a calm cluster: a retirement needs a leader that stands
 /// while its GC floor becomes effective and every matchmaker checks the
 /// node, and a delegated round needs a leadership of the new configuration
-/// that settles (250 quiet steps). A walk with controllers has 120. A
-/// lagging-reader walk and any other walk with matchmakers have 40: the
-/// lagging pools catch up in the calm, and a leader asks for GC only once
+/// that settles (250 quiet steps). A walk with controllers or with a held
+/// check has 120. A
+/// lagging-reader walk, a compacting walk and any other walk with matchmakers
+/// have 40: the lagging pools catch up in the calm, a node behind a compaction
+/// takes the state of a peer there, and a leader asks for GC only once
 /// the floor point raised the acceptor floors of a Phase-2 quorum past its
 /// fence, some beats into the calm.
 #[must_use]
 pub fn cluster_walk(flavor: Flavor, chaos: u64) -> Walk<Cluster> {
     let quiet = if long_calm(&flavor) {
         250
-    } else if flavor.controllers {
+    } else if flavor.controllers || flavor.steer == Steer::HeldCheck {
         120
-    } else if flavor.steer == Steer::LaggingReader || flavor.matchmakers > 0 {
+    } else if matches!(flavor.steer, Steer::LaggingReader | Steer::Compacting)
+        || flavor.matchmakers > 0
+    {
         40
     } else {
         10
@@ -595,6 +599,7 @@ pub fn cluster_walk(flavor: Flavor, chaos: u64) -> Walk<Cluster> {
     Walk::<Cluster>::new()
         .chaos_steps(chaos)
         .quiet_steps(quiet)
+        .deliveries_per_step(flavor.deliveries, 8)
         .env_prefix(None)
         .model(move |cx| Cluster::build(flavor.clone(), cx))
 }

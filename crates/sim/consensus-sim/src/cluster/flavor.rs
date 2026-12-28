@@ -121,7 +121,9 @@ pub enum Steer {
     /// Steered toward compactions: a client claims the journal before it
     /// writes, when the journal has no leader uuid, a client often
     /// truncates after a write, and the first leader that compacted steps
-    /// down once, so that a campaign meets the floors. A compaction needs a claim, accepted writes
+    /// down once, so that a campaign meets the floors. In half of the walks
+    /// one node hears no decision until that leader compacted, so it jumps to
+    /// the trim point of a peer. A compaction needs a claim, accepted writes
     /// and an applied truncation, which a plain walk of 150 steps seldom
     /// gathers.
     Compacting,
@@ -345,7 +347,7 @@ impl Flavor {
             failures: None,
             mutant: None,
             controllers: false,
-            reach: &[reach::LOST_UNSYNCED],
+            reach: &[reach::LOST_UNSYNCED, reach::TORN_LEARN],
             seeds: SEEDS,
             chaos_steps: CHAOS_STEPS,
             deliveries: 3,
@@ -486,6 +488,7 @@ impl Flavor {
                 reach::TRUNCATE_MOVED,
                 reach::LOST_UNSYNCED,
                 reach::REPLICA_LOST_UNSYNCED,
+                reach::REPLICA_TORN,
             ],
             ..Self::multi_paxos()
         }
@@ -552,6 +555,7 @@ impl Flavor {
                 reach::TRUNCATE_MOVED,
                 reach::RETRY,
                 reach::LOST_UNSYNCED,
+                reach::TORN_LEARN,
             ],
             ..Self::multi_paxos()
         }
@@ -583,6 +587,10 @@ impl Flavor {
                 reach::REPLICA_WIPED,
                 reach::SEATED_REPORTS_LESS,
                 reach::SEATED_UNHEARD,
+                reach::TORN_VOTE,
+                reach::TORN_LEARN,
+                reach::TORN_SEAL,
+                reach::REPLICA_TORN,
             ],
             ..Self::compartments()
         }
@@ -614,6 +622,9 @@ impl Flavor {
                 reach::SEATED_REPORTS_LESS,
                 reach::SEATED_UNHEARD,
                 reach::GC_PAST_A_LOSS,
+                reach::TORN_VOTE,
+                reach::TORN_LEARN,
+                reach::REPLICA_TORN,
             ],
             ..Self::reconfigured_compartments()
         }
@@ -657,6 +668,7 @@ impl Flavor {
                 reach::SCRUBBED,
                 reach::COMPACTED,
                 reach::LOST_UNSYNCED,
+                reach::TORN_LEARN,
             ],
             ..Self::multi_paxos()
         }
@@ -677,6 +689,7 @@ impl Flavor {
                 reach::ROT_SPLIT_FLOOR,
                 reach::SCRUBBED,
                 reach::COMPACTED,
+                reach::TORN_LEARN,
             ],
             ..Self::disk_faults()
         }
@@ -696,6 +709,7 @@ impl Flavor {
                 reach::ROT_SPLIT_FLOOR,
                 reach::SCRUBBED,
                 reach::COMPACTED,
+                reach::TORN_LEARN,
             ],
             ..Self::disk_faults_three()
         }
@@ -780,6 +794,7 @@ impl Flavor {
             spares: 3,
             late: 1,
             options: &[Action::Reconfigure, Action::Retire, Action::Admit],
+            deliveries: 8,
             reach: &[
                 reach::RECONFIGURED,
                 reach::GC_ACKED,
@@ -885,12 +900,20 @@ impl Flavor {
             spares: 0,
             late: 0,
             steer: Steer::BehindReplicas,
+            chaos_steps: 2 * CHAOS_STEPS,
+            deliveries: 8,
             options: &[],
             limits: Limits {
                 page_bytes: 1,
                 ..Limits::DEFAULT
             },
-            reach: &[reach::GC_ACKED, reach::BEHIND_REPLICAS],
+            reach: &[
+                reach::GC_ACKED,
+                reach::BEHIND_REPLICAS,
+                reach::TORN_VOTE,
+                reach::TORN_LEARN,
+                reach::REPLICA_TORN,
+            ],
             ..Self::matchmakers()
         }
     }
@@ -1024,6 +1047,7 @@ impl Flavor {
             late_matchmakers: 1,
             matchmaker_wipes: true,
             options: &[Action::Reconfigure, Action::Handover, Action::Admit],
+            deliveries: 8,
             reach: &[
                 reach::RECONFIGURED,
                 reach::GC_ACKED,
@@ -1349,6 +1373,15 @@ pub enum Mutant {
     /// covered. Caught by
     /// [`PREFIX_SHRINKS`](crate::oracle::ledger::PREFIX_SHRINKS).
     LoseChosenIndex,
+    /// A crash inside a write keeps a vote and loses the promise beside it, and
+    /// the disk does not raise the promise to the ballot of the vote. Caught by
+    /// the core, which refuses to boot below a vote.
+    BareVote,
+    /// A crash inside a write keeps a vote of a leader and loses the owner
+    /// testimony beside it, and the disk does not raise the testimony to the
+    /// ballot of the vote. Caught by the core, which refuses to boot so: a
+    /// later leader would skip a configuration that holds the vote.
+    BareWin,
     /// The driver announces a `Commit` as soon as the leader sends an
     /// `Accept`. Caught by
     /// [`COMMIT_BACKED`](crate::oracle::ledger::COMMIT_BACKED).

@@ -15,7 +15,9 @@
 //!   of the batch before, as the last boot raised them.
 //!
 //! The records prove a part of the scalars, and a boot raises the scalars
-//! to it. A vote is a promise of its ballot, and the trimmed state holds the
+//! to it. A vote is a promise of its ballot. A node votes at a ballot of its
+//! own only after it won it, so with matchmakers such a vote proves the won
+//! ballot. The trimmed state holds the
 //! promise and the acceptor floor of its batch and proves that each slot
 //! below its floor is chosen. Every scalar must read as exactly this: a
 //! fence, a won ballot, a floor or a chosen index that is lower, higher or
@@ -228,7 +230,7 @@ impl Node {
     fn read(&self, image: &NodeImage) -> Result<Self, String> {
         let mut node = self.clone();
         node.read_trimmed(image)?;
-        node.raise_promise();
+        node.raise_to_the_votes(image.owner);
         node.scalars.same(image)?;
 
         let read = by_slot(&image.votes);
@@ -333,9 +335,12 @@ impl Node {
     }
 
     /// Raises the promise to what the votes and the trimmed states prove, the
-    /// damaged ones too: a damaged record keeps its ballot.
-    fn raise_promise(&mut self) {
+    /// damaged ones too: a damaged record keeps its ballot. Raises the won
+    /// ballot of the node `owner` to its highest vote at a ballot of its own.
+    fn raise_to_the_votes(&mut self, owner: Option<u64>) {
         let votes = self.votes.values().map(|(ballot, _)| *ballot);
+        let own = votes.clone().filter(|ballot| Some(ballot.node) == owner);
+        self.scalars.won = own.fold(self.scalars.won, Ord::max);
         let states = self.trimmed.into_iter().chain(self.interim);
         let states = states.map(|state| state.promise);
         self.scalars.promise = votes.chain(states).fold(self.scalars.promise, Ord::max);

@@ -66,13 +66,34 @@ pub(crate) fn assert_learns_before_chosen_index(writes: &[WriteOp]) {
 /// A single semantic durable write the driver must apply to stable storage,
 /// **in order**, before sending the batch's messages. The writes of one
 /// batch ([`crate::Ready::writes`], [`crate::replica_node::ReplicaReady::writes`])
-/// are **atomic**: a crash keeps all of them or none of them, never a prefix,
-/// with one exception. The relaxed [`Learned`](WriteOp::Learned) and
+/// are one unit. A crash inside their write leaves one of three images, never
+/// a prefix:
+///
+/// - all of them;
+/// - none of them;
+/// - all their **records** (the votes, the learned records and the sealed
+///   state) with the **scalars** of the batch before (the promise, the chosen
+///   index, the floors, the fence, the testimony, the retire mark and the
+///   stored configuration). Nothing of the batch left the node, so it may
+///   forget them, but not what a record proves. The store raises these at the
+///   boot, and the core checks the first two: a vote is a promise of its ballot; a vote at a
+///   ballot of the node's own says that the node won that ballot
+///   ([`Phase2Opened`](WriteOp::Phase2Opened)); a sealed state covers the
+///   promise and the floors of its batch, and the chosen index below its own
+///   slot.
+///
+/// The relaxed [`Learned`](WriteOp::Learned) and
 /// [`SetChosenIndex`](WriteOp::SetChosenIndex) ops that no fsync covered yet
-/// may be lost as a suffix of ops, inside a batch or across batches
+/// may also be lost. Between two writes of the store they are lost as a
+/// suffix of ops, inside a batch or across batches
 /// ([`MustSync::Relaxed`]); the core orders them so that such a loss never
 /// leaves a chosen index above a missing record
 /// (`assert_learns_before_chosen_index`).
+///
+/// A store may hold them back and write them with the next batch that needs an
+/// fsync: they are then a part of that unit, with the same three images.
+///
+/// The one durable write of a matchmaker is whole or lost.
 ///
 /// The variants map one-to-one onto the durable state:
 /// [`Acceptor`](WriteOp::Acceptor) carries the acceptor role's own two ops
@@ -182,7 +203,8 @@ pub enum WriteOp {
     /// plain Multi-Paxos never writes it. Synced: the win sends its first
     /// `Accept` in the same batch, and a crash must not leave an `Accept`
     /// out with the testimony lost, or a candidate could skip a
-    /// configuration that holds its vote.
+    /// configuration that holds its vote. For the same reason a store that
+    /// kept the vote and lost the testimony raises it at the boot.
     Phase2Opened(Ballot),
     /// Write the durable **retire mark** (#1002 (retire fence gaps)): every
     /// matchmaker agreed that this node may retire. Read back through

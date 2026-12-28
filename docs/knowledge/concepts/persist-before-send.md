@@ -6,8 +6,9 @@ An acceptor's answer is a promise about its future: "I will refuse every ballot 
 "I accepted `v` at `b`". The promise holds across a crash only if the state behind it is on
 stable storage **before** the answer leaves. paros makes this order structural: the core hands
 the driver one batch, `Ready`, whose writes the driver persists before it sends the batch's
-messages. One exception exists, and it is safe: a leader's own `Accept`s may leave before its
-own vote is durable (#578 (leader sends Accept before its own fsync)).
+messages. A leader may safely make one exception: its own `Accept`s may leave before its
+own vote is durable (#578 (leader sends Accept before its own fsync)). The driver of
+`v0.2.0-alpha.1` did so; the node task of paros-journal persists first.
 
 ## 1. Problem
 
@@ -81,8 +82,8 @@ sequenceDiagram
 ```
 
 **The leader exception** (#578, commit `25d00a7`). A leader's `Accept` promises nothing about
-the leader's own state: it asks the others to vote. So the driver sends a batch's `Accept`s
-**before** its flush, and the rest of the batch after it (`split_early` and `send_early` in
+the leader's own state: it asks the others to vote. So the driver of `v0.2.0-alpha.1` sent a batch's
+`Accept`s **before** its flush, and the rest of the batch after it (`split_early` and `send_early` in
 `paros-roles/src/node/ready.rs`, at the tag `v0.2.0-alpha.1`). The leader's own vote counts only once it is durable: the
 loop steps nothing of the journal until the flush returns. [PML §4.2] describes the same
 optimization: the master "writes after sending accept; others write before sending ack". etcd-raft
@@ -105,8 +106,14 @@ rule: no message is sent until "all Entries written by any previous Ready batch"
 
 - **A crash before the fsync.** No answer left, so no peer counts the lost state. The node
   restarts with its older promise and records. This is safe: an un-sent promise binds nothing.
-- **A crash after an early `Accept`, before the leader's own fsync.** The driver names this
-  moment with `hint!("accepts sent, own vote not durable")`. The leader's copy is lost, never a
+- **A crash inside the write of a batch.** The disk holds the whole batch, nothing of it, or its
+  records (votes, learned records, sealed state) with the scalars of the batch before (the
+  `WriteOp` doc). No answer left, so the node may forget those scalars, except what a record
+  proves: a vote is a promise of its ballot, and a vote at a ballot of the node's own says that it
+  won that ballot. The store raises both at the boot, and the core refuses to boot without them.
+- **A crash after an early `Accept`, before the leader's own fsync** (the driver of
+  `v0.2.0-alpha.1`; the node task of paros-journal sends nothing before its persist). That driver
+  names this moment with `hint!("accepts sent, own vote not durable")`. The leader's copy is lost, never a
   decision: a slot is chosen only by a quorum of durable votes, and the restarted node
   campaigns under a fresh ballot (the `send_early` comment).
 - **A relaxed chosen index lost.** The node boots with a lower chosen index. A follower pulls
@@ -183,7 +190,10 @@ etcd-raft's.
 - `PERSIST_BEFORE_SEND`, "a vote leaves a node only once its disk holds it"
   (`consensus-sim/src/oracle/ledger.rs`); its control is `Mutant::SkipPersist`. The walk crashes a
   node before its batch is durable and between persist and send ("cluster: a node crashed before
-  its batch was durable", "cluster: a node crashed between persist and send"), and a crash may
+  its batch was durable", "cluster: a node crashed between persist and send"), and inside the
+  write, where the disk keeps the records alone ("cluster: a crash kept a vote, not
+  the scalars beside it" and its siblings). The controls of that image are `Mutant::BareVote` (a vote proves no
+  promise) and `Mutant::BareWin` (a vote proves no win): the boot of the core refuses both. A crash may
   lose a write that no fsync covered ("cluster: a crash lost a write no fsync covered"), with
   `PREFIX_SHRINKS` as the oracle and `Mutant::LoseChosenIndex` as its control.
 - journal-sim's judge "held" (`journal-sim/src/under_test/held.rs`): a watermark that leaves a node

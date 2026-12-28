@@ -46,7 +46,7 @@ fn a_bootstrap_that_misses_a_ballot_is_refused() {
 
 #[test]
 fn each_argument_of_a_handover_is_judged() {
-    HANDOVER.judges_each_argument(&[Flavor::handover(), Flavor::owner_heal()], 20);
+    HANDOVER.judges_each_argument(&[(Flavor::handover(), 200), (Flavor::owner_heal(), 10)], 20);
 }
 
 fn set_of(items: &[u64]) -> Value {

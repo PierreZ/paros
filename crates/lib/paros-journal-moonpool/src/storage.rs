@@ -25,8 +25,10 @@
 //! - **A vote proves its promise.** At a boot, the promise of a node is the
 //!   highest of the promise in the metainfo, the ballot of each vote it
 //!   reads and the promise in the id of the sealed state, a damaged one
-//!   included. The other scalars of a lost
-//!   metainfo are the ones of the batch before, which a node may boot from:
+//!   included. A node votes at a ballot of its own only after it won it, so
+//!   with matchmakers its owner testimony is at or above each such vote:
+//!   else a later leader would skip a configuration that holds a vote.
+//!   The other scalars of a lost metainfo are the ones of the batch before, which a node may boot from:
 //!   a lower chosen index, a lower acceptor's floor (the votes above it are
 //!   still there), a lower registration fence and a retire mark not yet
 //!   written each describe a node that did not take the step yet, and
