@@ -102,7 +102,11 @@ impl Team {
         members.sort_unstable();
         let mut spares: Vec<MachineId> = Vec::new();
         // The seat of a replacement is at the address of an older seat.
-        for on in booking.nodes.spares.values().map(|on| now.at(*on)) {
+        let held = booking
+            .nodes
+            .held()
+            .filter(|(id, _)| booking.nodes.spares.contains_key(id));
+        for on in held.map(|(_, on)| now.at(on)) {
             if !members.contains(&on) && !spares.contains(&on) {
                 spares.push(on);
             }
@@ -155,7 +159,7 @@ impl Loads {
             })
             .collect();
         for booking in booked {
-            let seats = booking.tasks().map(|(role, on)| (role.name(), now.at(on)));
+            let seats = booking.carried(now).map(|(role, on)| (role.name(), on));
             for (_, machine) in seats.collect::<BTreeSet<_>>() {
                 if let Some(load) = loads.get_mut(&machine) {
                     load.tasks += 1;

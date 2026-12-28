@@ -93,9 +93,9 @@ pub enum Command {
         /// The tasks with an index that it takes.
         places: BTreeSet<IndexSeat>,
     },
-    /// Other machines take the tasks that keep nothing on disk from the machine
-    /// `gone`, in one journal. `gone` does not answer, and can come back: it then
-    /// reads this record and stops them. The controller builds it with
+    /// Other machines take the seats of the machine `gone`, in one journal. `gone`
+    /// does not answer, and can come back: it then reads this record and stops the
+    /// tasks with no vote. The controller builds it with
     /// [`Cell::replace`](super::Cell::replace).
     Replace {
         /// The tenant of the journal.
@@ -105,8 +105,13 @@ pub enum Command {
         /// The machine that has the tasks. The fold refuses the record when
         /// another one has them by then.
         gone: MachineId,
-        /// The new machine of each helper that moves.
+        /// The new machine of each task with an index that moves.
         places: BTreeMap<IndexSeat, MachineId>,
+        /// The spare node that takes the seat of the node of `gone`, with a new id,
+        /// and its machine.
+        node: Option<(NodeId, MachineId)>,
+        /// The same for a matchmaker.
+        matchmaker: Option<(MatchmakerId, MachineId)>,
         /// The controller that takes the place of the one of `gone`, with a new
         /// id, and its machine.
         controller: Option<(NodeId, MachineId)>,
@@ -137,7 +142,7 @@ pub enum Done {
     Created(Created<JournalId>),
     /// The machine has the seats.
     Seated,
-    /// The tasks have their new machines.
+    /// The seats have their new machines.
     Moved,
 }
 
@@ -282,6 +287,8 @@ impl Command {
                 journal,
                 gone,
                 places,
+                node,
+                matchmaker,
                 controller,
             } => {
                 out.u8(REPLACE);
@@ -289,10 +296,9 @@ impl Command {
                 out.u64(journal.0);
                 out.u64(gone.0);
                 out.new_places(places);
-                out.optional(controller.map(|(id, _)| id.0));
-                if let Some((_, on)) = controller {
-                    out.u64(on.0);
-                }
+                out.seat(*node);
+                out.seat(*matchmaker);
+                out.seat(*controller);
             }
         }
         out.finish()
@@ -338,10 +344,9 @@ impl Command {
                 journal: JournalId(input.u64()?),
                 gone: MachineId(input.u64()?),
                 places: input.new_places()?,
-                controller: match input.optional(NodeId)? {
-                    Some(id) => Some((id, MachineId(input.u64()?))),
-                    None => None,
-                },
+                node: input.seat()?,
+                matchmaker: input.seat()?,
+                controller: input.seat()?,
             },
             _ => return None,
         };

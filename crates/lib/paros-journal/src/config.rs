@@ -183,6 +183,46 @@ impl Role {
             Role::Replica(_) => "replica",
         }
     }
+
+    /// The id of the task, or its index in the role.
+    #[must_use]
+    pub fn number(self) -> u64 {
+        match self {
+            Role::Node(id) | Role::Controller(id) => id.0,
+            Role::Matchmaker(id) => id.0,
+            Role::Batcher(index)
+            | Role::Unbatcher(index)
+            | Role::ProxyLeader(index)
+            | Role::Replica(index) => index as u64,
+        }
+    }
+
+    /// The task with this [`Role::name`] and this [`Role::number`].
+    #[must_use]
+    pub fn of(name: &str, number: u64) -> Option<Self> {
+        let index = usize::try_from(number).ok();
+        let role = match name {
+            "node" => Role::Node(NodeId(number)),
+            "matchmaker" => Role::Matchmaker(MatchmakerId(number)),
+            "controller" => Role::Controller(NodeId(number)),
+            "batcher" => Role::Batcher(index?),
+            "unbatcher" => Role::Unbatcher(index?),
+            "proxy leader" => Role::ProxyLeader(index?),
+            "replica" => Role::Replica(index?),
+            _ => return None,
+        };
+        Some(role)
+    }
+
+    /// Whether the task has an index, and can run at another address under it
+    /// ([`JournalConfig::move_task`]). The others keep their address for ever.
+    #[must_use]
+    pub fn moves(self) -> bool {
+        match self {
+            Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) | Role::Replica(_) => true,
+            Role::Node(_) | Role::Matchmaker(_) | Role::Controller(_) => false,
+        }
+    }
 }
 
 /// The tunables of the loops. Each value has a range in which the journal
@@ -260,8 +300,9 @@ pub struct Tunables {
     /// shorter time only starts it again more often. Floor: two beats of a
     /// controller.
     pub helper_silence: Duration,
-    /// As [`Tunables::helper_silence`], for a replica. A new replica copies
-    /// the whole log, so a machine that only restarts keeps its replica.
+    /// As [`Tunables::helper_silence`], for a replica, a node or a matchmaker. A new
+    /// replica copies the whole log, and a new node stays in the journal for ever, so
+    /// a machine that only restarts keeps them.
     /// Floor: [`Tunables::helper_silence`].
     pub replica_silence: Duration,
     /// The most records one write carries. A node drops a batch whose

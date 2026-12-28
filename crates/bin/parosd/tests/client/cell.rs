@@ -107,6 +107,9 @@ pub struct Faults {
     /// A planted break: no record that puts other registers of the election in force
     /// reaches its journal.
     pub keeps_registers: bool,
+    /// A planted break: the controller of the cell gives no node and no matchmaker of
+    /// a silent machine to another one. Its other tasks move.
+    pub no_new_spare: bool,
     /// How long each write of the control journal waits first, as on a slow disk.
     pub writes_wait: Duration,
     /// A machine whose reads of the journal of the election have no answer.
@@ -444,9 +447,16 @@ impl<J: Journal> Journal for Watching<'_, J> {
         &self,
         leader: LeaderUuid,
         seq: Seq,
-        records: Vec<Value>,
+        mut records: Vec<Value>,
     ) -> Result<Written, CallError> {
         self.waits_for_disk().await;
+        if self.control && self.machines.lock().no_new_spare {
+            for record in &mut records {
+                if let Some(others) = without_spares(record) {
+                    *record = others.ok_or(CallError::Unknown)?;
+                }
+            }
+        }
         let keeps = !self.control && self.machines.lock().keeps_registers;
         if keeps && records.iter().any(moves_registers) {
             return Err(CallError::Unknown);
@@ -534,6 +544,34 @@ fn creates(record: &Value) -> Option<Creates> {
         Command::CreateNamespace { .. } => Some(Creates::Namespace),
         _ => None,
     }
+}
+
+/// The record of [`Faults::no_new_spare`] in place of `record` of a control journal, or
+/// `None` when that gives no spare. The inner `None` is for one that gives only spares.
+#[expect(
+    clippy::option_option,
+    reason = "the outer option says whether the record changes, and the inner one if it is left"
+)]
+fn without_spares(record: &Value) -> Option<Option<Value>> {
+    let Some(Record::Command(command)) = Record::decode(record.as_bytes()) else {
+        return None;
+    };
+    let mut command = Cell::decode(&command)?;
+    let Command::Replace {
+        places,
+        node,
+        matchmaker,
+        controller,
+        ..
+    } = &mut command
+    else {
+        return None;
+    };
+    if node.take().is_none() & matchmaker.take().is_none() {
+        return None;
+    }
+    let is_left = !places.is_empty() || controller.is_some();
+    Some(is_left.then(|| Record::Command(Cell::encode(&command)).encode()))
 }
 
 /// Whether `record` of the election puts other registers in force.

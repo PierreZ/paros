@@ -491,6 +491,7 @@ impl<'a, N: Network> Controller<'a, N> {
                 feedback: Feedback::Lost(node),
             } if self.addresses.knows(node) => {
                 if self.in_order(Sender::Node(node), ask) {
+                    self.silence.heard(Role::Node(node), 1, ask);
                     self.whole.remove(&node);
                     self.view.observe_lost(node);
                 }
@@ -542,6 +543,7 @@ impl<'a, N: Network> Controller<'a, N> {
         if !self.in_order(Sender::Node(node), ask) {
             return;
         }
+        self.silence.heard(Role::Node(node), 1, ask);
         self.addresses.learn(&feedback.acceptors);
         for prior in feedback.leading.iter().flat_map(|leading| &leading.prior) {
             self.addresses.learn(prior);
@@ -610,6 +612,7 @@ impl<'a, N: Network> Controller<'a, N> {
         if !self.in_order(Sender::Matchmaker(feedback.id), ask) {
             return;
         }
+        self.silence.heard(Role::Matchmaker(feedback.id), 1, ask);
         // The set and its successor name where their members are: a
         // matchmaker that joined under a new id is in no `JournalConfig`
         // (#1869 (pool refills)).
@@ -654,7 +657,7 @@ impl<'a, N: Network> Controller<'a, N> {
 
     /// One beat: age the view, ask every task again, and carry the order
     /// of the rules, if any. Returns what the rules decided, and the tasks
-    /// that no rule replaces and that do not answer.
+    /// that do not answer.
     async fn beat(&mut self, random: &impl Random) -> (Decision, Silent) {
         self.view.tick();
         self.end_passed_bookings();
@@ -665,12 +668,13 @@ impl<'a, N: Network> Controller<'a, N> {
             ask: self.asked,
         };
         let others = self.silence.asks(self.config, self.asked);
-        let tasks = self
-            .addresses
-            .nodes()
-            .values()
-            .chain(self.addresses.matchmakers().values());
-        for address in tasks {
+        let nodes = self.addresses.nodes().iter();
+        let nodes = nodes.map(|(id, address)| (Role::Node(*id), address));
+        let matchmakers = self.addresses.matchmakers().iter();
+        let matchmakers = matchmakers.map(|(id, address)| (Role::Matchmaker(*id), address));
+        for (role, address) in nodes.chain(matchmakers) {
+            // The first task known under an id is the one place of it.
+            self.silence.asked(role, 1, self.asked);
             let _ = self.network.send(address, ask.clone()).await;
         }
         for role in others {
@@ -680,7 +684,7 @@ impl<'a, N: Network> Controller<'a, N> {
             }
         }
         let silent = self.silence.silent(&self.config.tunables, self.asked);
-        if !silent.is_empty() {
+        if silent.keys().any(|role| role.moves()) {
             probe!(
                 reachable,
                 "paros-journal: controller: finds a helper or a replica silent"
@@ -1944,12 +1948,35 @@ mod tests {
             let earlier = controller.first_ask - 1;
             take(&mut controller, alive(earlier, Role::Batcher(1)));
             take(&mut controller, alive(asked + 1, Role::Batcher(2)));
+            // A lost store is an answer: its machine runs.
+            for feedback in [
+                node_packet(feedback(&config, 1)),
+                matchmaker_packet(0, &[]),
+                Packet::Feedback {
+                    ask: 0,
+                    feedback: Feedback::Lost(NodeId(2)),
+                },
+            ] {
+                let Packet::Feedback { feedback, .. } = feedback else {
+                    panic!("a feedback");
+                };
+                let answer = Packet::Feedback {
+                    ask: asked,
+                    feedback,
+                };
+                take(&mut controller, answer);
+            }
         }
         let named = [
             Role::Batcher(1),
             Role::Batcher(2),
             Role::Unbatcher(1),
             Role::Replica(1),
+            Role::Node(NodeId(3)),
+            Role::Node(NodeId(4)),
+            Role::Node(NodeId(5)),
+            Role::Matchmaker(MatchmakerId(1)),
+            Role::Matchmaker(MatchmakerId(2)),
         ];
         assert_eq!(silent, named.map(|role| (role, 1)).into());
     }

@@ -482,9 +482,10 @@ struct Seats {
     nodes: BTreeMap<u64, Seat>,
     /// The matchmakers in force.
     matchmakers: BTreeMap<u64, Seat>,
-    /// The other nodes that the cell booked.
+    /// The other nodes that the cell booked. One whose seat another machine has now is
+    /// here only while its machine answers: nobody waits for it.
     spare_nodes: Vec<MachineId>,
-    /// The other matchmakers that the cell booked.
+    /// The other matchmakers that the cell booked, by the same rule.
     spare_matchmakers: Vec<MachineId>,
     /// The tasks of each role with an index.
     index: BTreeMap<IndexRole, Vec<Seat>>,
@@ -493,8 +494,13 @@ struct Seats {
 impl Seats {
     /// `None` when a call got no answer, or when the journal names a node or
     /// a matchmaker that its description does not hold. `lost` says whether
-    /// the store of a role on a machine is gone.
-    fn of(fact: &JournalFact, lost: impl Fn(Role, MachineId) -> bool) -> Option<Self> {
+    /// the store of a role on a machine is gone, and `answers` whether a machine
+    /// answers.
+    fn of(
+        fact: &JournalFact,
+        lost: impl Fn(Role, MachineId) -> bool,
+        answers: impl Fn(MachineId) -> bool,
+    ) -> Option<Self> {
         let (booking, now) = (fact.description.as_ref()?.booking(), fact.members.as_ref()?);
         let placed = |role, on| Seat {
             on,
@@ -521,8 +527,13 @@ impl Seats {
         }
         // The pool can miss a node that the cell booked, until the leader learns of
         // it. The node is a spare already, and its machine can be down.
-        let spare_nodes = nodes.iter().filter(|(id, _)| !now.members.contains(id));
-        let spare_matchmakers = matchmakers.iter().filter(|(id, _)| !set.contains(id));
+        let waits = |role, seat: &Seat| !booking.was_left(role) || answers(seat.on);
+        let spare_nodes = nodes
+            .iter()
+            .filter(|(id, seat)| !now.members.contains(id) && waits(Role::Node(**id), seat));
+        let spare_matchmakers = matchmakers
+            .iter()
+            .filter(|(id, seat)| !set.contains(id) && waits(Role::Matchmaker(**id), seat));
         Some(Self {
             spare_nodes: with_store(spare_nodes.map(|(_, seat)| *seat).collect()),
             spare_matchmakers: with_store(spare_matchmakers.map(|(_, seat)| *seat).collect()),
@@ -695,7 +706,8 @@ impl Facts {
     fn seats(&self, fact: &JournalFact) -> Option<Seats> {
         let description = fact.description.as_ref()?;
         let (booking, sockets) = (description.booking(), description.machines());
-        Seats::of(fact, |role, on| {
+        let answers = |on| self.machine(on, sockets[&on]) == MachineState::Answers;
+        let lost = |role, on| {
             let task = Task {
                 tenant: booking.tenant,
                 journal: booking.journal,
@@ -703,9 +715,9 @@ impl Facts {
             };
             // A lost store never comes back, so the older word stays true.
             let mut lost = (self.controller.iter().map(|one| &one.lost)).chain(self.heard.get(&on));
-            self.machine(on, sockets[&on]) == MachineState::Answers
-                && lost.any(|lost| lost.contains(&task.name()))
-        })
+            answers(on) && lost.any(|lost| lost.contains(&task.name()))
+        };
+        Seats::of(fact, lost, answers)
     }
 
     /// Whether the controller hears the machine `id`.

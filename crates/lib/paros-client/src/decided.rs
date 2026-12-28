@@ -4,16 +4,17 @@ use std::time::Duration;
 
 use paros_consensus::NodeId;
 use paros_consensus::membership::MatchmakerId;
-use paros_control::cell::{Decided, IndexRole, IndexSeat};
+use paros_control::cell::Decided;
+use paros_journal::config::Role;
 use paros_journal::task::Kind;
 use paros_protocol::{DecisionReport, SilentTask};
 
 /// `decided`, for the wire.
 #[must_use]
 pub fn to_wire(decided: &Decided) -> DecisionReport {
-    let silent = |(seat, generation): (&IndexSeat, &u64)| SilentTask {
-        role: seat.role.name().to_owned(),
-        index: seat.index,
+    let silent = |(role, generation): (&Role, &u64)| SilentTask {
+        role: role.name().to_owned(),
+        id: role.number(),
         generation: *generation,
     };
     DecisionReport {
@@ -30,9 +31,8 @@ pub fn to_wire(decided: &Decided) -> DecisionReport {
 #[must_use]
 pub fn from_wire(wire: &DecisionReport) -> Option<Decided> {
     let silent = |task: &SilentTask| {
-        let role = IndexRole::of_name(&task.role)?;
-        let index = task.index;
-        Some((IndexSeat { role, index }, task.generation))
+        let role = Role::of(&task.role, task.id)?;
+        Some((role, task.generation))
     };
     Some(Decided {
         kind: Kind::of_name(&wire.kind)?,
@@ -49,14 +49,22 @@ mod tests {
 
     #[test]
     fn a_decision_arrives_whole_and_an_unknown_kind_is_no_decision() {
-        let of_each = IndexRole::ALL.into_iter().zip(1..);
-        let silent = of_each.map(|(role, index)| (IndexSeat { role, index }, u64::from(index) + 1));
+        let silent = [
+            Role::Node(NodeId(1)),
+            Role::Matchmaker(MatchmakerId(2)),
+            Role::Controller(NodeId(3)),
+            Role::Batcher(4),
+            Role::Unbatcher(5),
+            Role::ProxyLeader(6),
+            Role::Replica(7),
+        ];
+        let silent = silent.map(|role| (role, role.number() + 1));
         let decided = Decided {
             kind: Kind::Phase1Lost,
             nodes: vec![NodeId(1), NodeId(2)],
             matchmakers: vec![MatchmakerId(3)],
             lasts: Duration::from_millis(4),
-            silent: silent.collect(),
+            silent: silent.into(),
         };
         let wire = to_wire(&decided);
         assert_eq!(from_wire(&wire), Some(decided));

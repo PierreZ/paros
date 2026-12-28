@@ -2,7 +2,9 @@
 //!
 //! A machine takes no order. It keeps a [`Manifest`] on its disk, folds
 //! the control journal, and starts what [`work`] names and it does not run
-//! yet. A node or a matchmaker that started once stays. A helper or a controller of a
+//! yet. A node or a matchmaker that started once stays, also when another machine has
+//! its seat ([`Seats::left`](super::placement::Seats::left)): it can still be a member in
+//! force. A helper or a controller of a
 //! journal that `work` does not name any more has another machine now
 //! ([`Command::Replace`](super::Command::Replace)): the machine stops it. A replica
 //! that has another machine now ends by itself, once its store has no use any more
@@ -65,14 +67,7 @@ impl Task {
     /// place of an id.
     #[must_use]
     pub fn name(&self) -> String {
-        let id = match self.role {
-            Role::Node(id) | Role::Controller(id) => id.0,
-            Role::Matchmaker(id) => id.0,
-            Role::Batcher(index)
-            | Role::Unbatcher(index)
-            | Role::ProxyLeader(index)
-            | Role::Replica(index) => index as u64,
-        };
+        let id = self.role.number();
         let (tenant, journal) = (self.tenant.0, self.journal.0);
         format!("{tenant:016x}-{journal:x}-{}-{id:x}", self.role.name())
     }
@@ -127,18 +122,18 @@ impl Entry {
                 out.bytes(&plan.to_bytes());
             }
             Self::Formatted { role, journal } => {
-                let (kind, id) = match role {
-                    Role::Node(id) => (0, id.0),
-                    Role::Matchmaker(id) => (1, id.0),
-                    Role::Controller(id) => (2, id.0),
-                    Role::ProxyLeader(index) => (4, *index as u64),
-                    Role::Batcher(index) => (5, *index as u64),
-                    Role::Unbatcher(index) => (6, *index as u64),
-                    Role::Replica(index) => (3, *index as u64),
+                let kind = match role {
+                    Role::Node(_) => 0,
+                    Role::Matchmaker(_) => 1,
+                    Role::Controller(_) => 2,
+                    Role::Replica(_) => 3,
+                    Role::ProxyLeader(_) => 4,
+                    Role::Batcher(_) => 5,
+                    Role::Unbatcher(_) => 6,
                 };
                 out.u8(2);
                 out.u8(kind);
-                out.u64(id);
+                out.u64(role.number());
                 out.bytes(&journal.to_bytes());
             }
             Self::Seats(journal) => {

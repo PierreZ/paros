@@ -9,7 +9,7 @@ use paros_journal::config::{Address, JournalConfig, Place, Role};
 use super::bytes::{Reader, Writer};
 use super::id::MachineId;
 use super::machine::Task;
-use super::placement::Booking;
+use super::placement::{Booking, Seats};
 use super::plan::WriteLimits;
 use super::shape::{IndexRole, IndexSeat};
 
@@ -68,9 +68,8 @@ impl Description {
         &self.sockets
     }
 
-    /// The addresses of the nodes, the spares included: the same ones for the whole
-    /// life of the journal, in each description of it. Another task can
-    /// be on another machine ([`Description::machines`]).
+    /// The addresses of the nodes, the spares included. A machine that takes the seat
+    /// of a silent one adds its own.
     #[must_use]
     pub fn team(&self) -> BTreeSet<SocketAddr> {
         let nodes = self.booking.nodes.all();
@@ -86,8 +85,9 @@ impl Description {
     ///
     /// It names the first members, and each other seat on a machine that is in
     /// service. The machine of a seat that it leaves out lost its disk, so the
-    /// task never runs again. So the configuration does not grow with each
-    /// loss, as the booking does: it has at most [`Shape::most_nodes`] nodes and
+    /// task never runs again, or another machine has the seat. A task of this kind
+    /// that still runs announces itself, as each node that joins later does. So the
+    /// configuration does not grow with each loss, as the booking does: it has at most [`Shape::most_nodes`] nodes and
     /// [`Shape::MOST_MATCHMAKERS`] matchmakers, and the frame of the network has
     /// room for that number.
     ///
@@ -104,11 +104,8 @@ impl Description {
             let places = places.filter(move |(seat, _)| seat.role == wanted);
             places.filter_map(|(seat, on)| Some(at(seat.task(), *on.last()?)))
         };
-        let nodes = booking.nodes.all();
-        let nodes = nodes.filter(|(id, on)| runs(*on) || booking.nodes.members.contains_key(id));
-        let matchmakers = booking.matchmakers.all();
-        let matchmakers = matchmakers
-            .filter(|(id, on)| runs(*on) || booking.matchmakers.members.contains_key(id));
+        let nodes = named(&booking.nodes, runs);
+        let matchmakers = named(&booking.matchmakers, runs);
         let controllers = booking.controllers.iter().filter(|(_, on)| runs(**on));
         let mut config = JournalConfig::new(
             booking.journal,
@@ -155,8 +152,9 @@ impl Description {
 
     /// The configuration that the task `role` runs with: [`Self::config`], and
     /// the task itself when that leaves it out. A machine answers for the nodes
-    /// that an earlier life of it lost, and a machine that was replaced runs its
-    /// tasks until it knows.
+    /// that an earlier life of it lost, a machine that was replaced runs its
+    /// tasks until it knows, and a machine that was silent goes on with a node whose
+    /// seat another one has.
     ///
     /// `None` when the journal has no such task.
     #[must_use]
@@ -228,4 +226,15 @@ impl Description {
         }
         Some(Self::new(booking, sockets, limits)?.with_gone(gone))
     }
+}
+
+/// The seats that a configuration names: see [`Description::config`].
+fn named<I: Copy + Ord>(
+    seats: &Seats<I>,
+    runs: impl Fn(MachineId) -> bool,
+) -> impl Iterator<Item = (I, MachineId)> {
+    let stays = move |id: &I, on| runs(on) && !seats.left.contains(id);
+    seats
+        .all()
+        .filter(move |(id, on)| seats.members.contains_key(id) || stays(id, *on))
 }

@@ -658,6 +658,8 @@ fn an_inherited_task_that_moves_stops() {
         journal: booking.journal,
         gone,
         places,
+        node: None,
+        matchmaker: None,
         controller: None,
     };
     done(&mut cell, command);

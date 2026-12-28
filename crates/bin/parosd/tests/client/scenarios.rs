@@ -21,7 +21,7 @@ use paros_client::{
     NamespaceName, NamespacePath, Owner, Patience, RequestId, Seq, TenantName, Universe, Value,
     WriteLimits,
 };
-use paros_control::cell::{Description, MachineId, Task};
+use paros_control::cell::{Description, MachineId, Shape, Task};
 use paros_journal::config::Role;
 use paros_protocol::{
     Beat, BeatRequest, CatalogPlan, CatalogRef, OpenRequest, PlanRequest, REGISTER, Status,
@@ -131,6 +131,11 @@ enum Case {
         /// controller gives its turn up for nothing.
         keeps_registers: bool,
     },
+    /// `a_cell_of_eight_goes_on_when_four_machines_die_one_after_the_other`
+    SparesDie {
+        /// No record that gives a node or a matchmaker to another machine lands.
+        no_new_spare: bool,
+    },
     /// `an_open_journal_goes_on_when_each_batcher_moved`
     BatchersMove {
         /// The handle never hears of a new place.
@@ -186,6 +191,10 @@ impl Workload for Program {
                     machines.lock().keeps_registers = keeps_registers;
                     let losses = if keeps_registers { 2 } else { 3 };
                     machines_die(ctx, machines, client, losses).await
+                }
+                Case::SparesDie { no_new_spare } => {
+                    machines.lock().no_new_spare = no_new_spare;
+                    machines_die(ctx, machines, client, 4).await
                 }
                 Case::BatchersMove {
                     keeps_places,
@@ -1208,8 +1217,9 @@ async fn beats_a_slow_machine(
     Err(failed("register: a slow machine gives no answer"))
 }
 
-/// `losses` machines of six stop for good, any of them, each one after the cell healed
-/// from the loss before. After each loss, a controller still creates a tenant.
+/// `losses` machines of the cell stop for good, any of them, each one after the cell healed
+/// from the loss before and each journal has its spares again. After each loss, a
+/// controller still creates a tenant, and a journal keeps its records and takes one more.
 async fn machines_die(
     ctx: &SimContext,
     machines: &Machines,
@@ -1218,9 +1228,13 @@ async fn machines_die(
 ) -> SimulationResult<()> {
     let plan = parosd::join::plan(client.calls()).await.map_err(failed)?;
     let mut left: Vec<_> = plan.machines().keys().copied().collect();
+    let of = client.namespace(NamespacePath::default_of(acme()));
+    create(ctx, &of, &orders()).await?;
+    let mut records = Vec::new();
     for nth in 1..=losses {
         let machine = left.swap_remove(ctx.random().random_range(0..left.len()));
         whole(ctx, machines, client).await?;
+        refilled(ctx, machines, client, left.len() + 1).await?;
         machines.lock().down.insert(ip(plan.machines()[&machine]));
         // A leader that a loss leaves with too few registers still leads for a lease.
         let sleep = ctx.time().sleep(2 * Config::DEFAULT.timeout);
@@ -1235,8 +1249,56 @@ async fn machines_die(
         let created = create_tenant(ctx, client, &name).await;
         created.map_err(|error| failed(format!("machines die: after loss {nth}: {error}")))?;
         machines.lock().writes_wait = Duration::ZERO;
+        let record = format!("after-{nth}");
+        records.push(value(&record));
+        let read = write(&of, &orders(), &record).await?;
+        if read != records {
+            let why = format!("machines die: after loss {nth}, the journal holds {read:?}");
+            return Err(failed(why));
+        }
     }
-    Ok(())
+    whole(ctx, machines, client).await?;
+    refilled(ctx, machines, client, left.len()).await
+}
+
+/// Waits until `up` machines are enough for each journal, or carry as many seats of its
+/// nodes, and of its matchmakers, as it had at its birth.
+async fn refilled(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    up: usize,
+) -> SimulationResult<()> {
+    let end = ctx.time().now() + HEALS;
+    loop {
+        let down = machines.lock().down.clone();
+        let short = every_journal(ctx, client)
+            .await?
+            .into_iter()
+            .find_map(|one| {
+                let booking = one.booking();
+                let runs = |on: &MachineId| !down.contains(&ip(one.machines()[on]));
+                let nodes = booking.nodes.held().filter(|(_, on)| runs(on)).count();
+                let matchmakers = booking
+                    .matchmakers
+                    .held()
+                    .filter(|(_, on)| runs(on))
+                    .count();
+                let wants = |members: usize| up.min(members + Shape::SPARES);
+                let is_short = nodes < wants(booking.nodes.members.len())
+                    || matchmakers < wants(booking.matchmakers.members.len());
+                is_short.then(|| {
+                    format!("spares: {nodes} nodes and {matchmakers} matchmakers on {up} machines")
+                })
+            });
+        let Some(why) = short else {
+            return Ok(());
+        };
+        if ctx.time().now() >= end {
+            return Err(failed(why));
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
 }
 
 /// Each machine with a batcher of a journal stops, one after the other, until the cell
@@ -1381,6 +1443,7 @@ fn red(case: Case) -> Option<(u64, String)> {
     let program = Program(machines.clone(), case);
     let count = match case {
         Case::MachinesDie { .. } => 6,
+        Case::SparesDie { .. } => 8,
         _ => MACHINES,
     };
     cell::red_with(count, &machines, |simulation| simulation.workload(program))
@@ -1525,6 +1588,21 @@ fn a_cell_of_six_goes_on_when_three_machines_die_one_after_the_other() {
     holds(Case::MachinesDie {
         keeps_registers: false,
     });
+}
+
+/// A journal has two spares of each kind at its birth, so the losses after the second one
+/// need new ones.
+#[test]
+fn a_cell_of_eight_goes_on_when_four_machines_die_one_after_the_other() {
+    holds(Case::SparesDie {
+        no_new_spare: false,
+    });
+}
+
+#[test]
+fn a_cell_that_gives_no_new_spare_turns_red() {
+    let case = Case::SparesDie { no_new_spare: true };
+    turns_red(case, "spares: ");
 }
 
 #[test]

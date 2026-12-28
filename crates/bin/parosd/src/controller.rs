@@ -147,8 +147,9 @@ pub async fn run_cell_controller<P: RpcProviders, W: Watch>(
     };
     let cell = on.calls.cell().expect("a controller has a cell");
     let patience = on.settings.limits.tunables().call_timeout;
-    // The same machines in each candidate, whatever description it has.
-    let machines = booked.team();
+    // The same machines in each candidate, whatever description it has: the ones of the
+    // plan. A machine that takes the seat of a silent one is no register.
+    let machines = formed.describe(formed.election()).team();
     let named = (cell, booked.booking().journal);
     let registers = RpcRegisters::new(on.rpc.clone(), named, machines, patience);
     let registers = on.watch.registers(registers);
