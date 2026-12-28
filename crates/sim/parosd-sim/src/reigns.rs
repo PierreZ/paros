@@ -313,8 +313,26 @@ impl Reigns {
         inner.cell.clone()
     }
 
-    /// Each description that the control journal gave of `journal`, the oldest
-    /// first, with the position of the record that made it.
+    /// Where the tasks of `journal` run now, after every record that somebody read:
+    /// also for the two journals of the cell itself, which
+    /// [`described`](Self::described) leaves out. `None` before the plan of the
+    /// cell is known.
+    ///
+    /// # Panics
+    ///
+    /// When no record books `journal`: a machine runs only a task that it read.
+    #[must_use]
+    pub fn booked(&self, journal: JournalId) -> Option<Description> {
+        let mut inner = self.lock();
+        inner.fold();
+        let cell = inner.cell.as_ref()?;
+        let booking = cell.bookings().find(|one| one.journal == journal);
+        Some(cell.describe(booking.expect("a booking of each journal that runs")))
+    }
+
+    /// Each description that the control journal gave of `journal`, which a
+    /// person created, the oldest first, with the position of the record that
+    /// made it.
     #[must_use]
     pub fn described(&self, journal: JournalId) -> Vec<(Seq, Description)> {
         let mut inner = self.lock();
@@ -884,7 +902,7 @@ impl Reigns {
     }
 }
 
-fn encoded(command: &Command) -> Vec<u8> {
+pub(crate) fn encoded(command: &Command) -> Vec<u8> {
     let record = Record::Command(Cell::encode(command)).encode();
     record.as_bytes().to_vec()
 }
@@ -1005,6 +1023,26 @@ mod tests {
         assert!(!is_right('a', Some(9)));
         // The control journal never held it.
         assert!(!is_right('c', None) && !is_right('c', Some(4)));
+    }
+
+    /// Three registers of five are in force, and the loss of two of them stops the
+    /// election, also while the two others run.
+    #[test]
+    fn a_small_set_of_registers_lives_through_one_loss() {
+        let reigns = Reigns::default();
+        assert!(reigns.keeps_registers(&[false, true, false, true, true]));
+        let join = Act::Join {
+            candidate: 1,
+            life: 1,
+        };
+        let hand = Act::Hand {
+            session: 0,
+            set: 0b01101,
+        };
+        reigns.lock().acts.extend([(0, join), (1, hand)]);
+        assert!(reigns.keeps_registers(&[false, true, true, true, true]));
+        assert!(!reigns.keeps_registers(&[false, true, false, true, true]));
+        assert!(reigns.keeps_registers(&[true, false, true, false, false]));
     }
 
     /// The answer to the call of the second writer is lost: a later read

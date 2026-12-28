@@ -418,7 +418,7 @@ where
         if slots.is_empty() {
             return Ok(false);
         }
-        let budget = self.config.core_limits().page_bytes;
+        let budget = self.config.core_limits().answer_bytes();
         let records = self.storage.recall(&slots, budget).await;
         probe!(
             reachable,
@@ -734,6 +734,7 @@ mod tests {
     use crate::task::reads::Reads;
     use crate::task::relaxed::Relaxed;
     use crate::task::rests::Rests;
+    use crate::task::tests::{catch_up_pages, recall_from};
     use crate::wire::{ClientAnswer, Feedback, Packet, PageAsk};
 
     /// A store that takes every batch and holds nothing.
@@ -889,12 +890,9 @@ mod tests {
         fn recall(
             &mut self,
             slots: &[Slot],
-            _max_bytes: u64,
+            max_bytes: u64,
         ) -> impl Future<Output = io::Result<Records>> {
-            let disk = self.0.borrow();
-            let read = slots.iter().map(|slot| Some((*slot, disk.learned(*slot)?)));
-            let read: Option<Records> = read.collect();
-            std::future::ready(read.ok_or_else(|| io::Error::other("a damaged record")))
+            std::future::ready(recall_from(&self.0.borrow(), slots, max_bytes))
         }
     }
 
@@ -1078,11 +1076,13 @@ mod tests {
     }
 
     /// A replica with no room in memory serves a reader and a peer that is
-    /// behind from its disk.
+    /// behind from its disk. One read of the disk gives the peer a whole answer,
+    /// also when a page holds one record.
     #[test]
     fn a_replica_serves_old_records_from_its_disk() {
         let mut config = journal([1, 2, 3]);
         config.limits.window_bytes = 0;
+        config.limits.page_bytes = 1;
         let disk = Disk(Rc::new(RefCell::new(MemStorage::new(
             config.replica_config(0),
         ))));
@@ -1141,14 +1141,10 @@ mod tests {
         });
         settle(&mut replica);
         let sent = network.0.borrow();
-        let served = sent.iter().find_map(|packet| match packet {
-            Packet::Peer {
-                message: Message::CatchUpResponse { entries, .. },
-                ..
-            } => Some(entries.iter().map(|(slot, ..)| *slot).collect::<Vec<_>>()),
-            _ => None,
-        });
-        assert_eq!(served, Some((0..4).map(Slot).collect()));
+        assert_eq!(
+            catch_up_pages(&sent),
+            (0..4).map(|slot| vec![Slot(slot)]).collect::<Vec<_>>()
+        );
     }
 
     /// The controller counts a replica that answers none of its asks as silent.
