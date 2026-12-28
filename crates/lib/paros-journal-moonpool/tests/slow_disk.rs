@@ -53,8 +53,8 @@ use paros_journal::task::{run_matchmaker, run_node};
 use paros_journal::wire::Packet;
 use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
-    Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, address,
-    rpc_config,
+    Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, SharedDisk,
+    address, rpc_config,
 };
 
 const JOURNAL: JournalId = JournalId(1);
@@ -230,7 +230,13 @@ impl Machine {
         let node = run_node(
             &config,
             NodeId(n),
-            NodeStore::new(disk.clone(), "node", id, store.clone()),
+            NodeStore::new(
+                disk.clone(),
+                "node",
+                id,
+                store.clone(),
+                &SharedDisk::default(),
+            ),
             Judged {
                 network: rpc.network(&config, &config.nodes[&NodeId(n)])?,
                 time: ctx.time().clone(),

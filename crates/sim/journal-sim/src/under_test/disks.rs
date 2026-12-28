@@ -37,13 +37,16 @@ use moonpool_sim::{
 use paros_consensus::Config;
 use paros_consensus::journal::JournalId;
 use paros_journal_moonpool::storage::{JournalConfig, StoreKind, journal_id};
-use paros_journal_moonpool::{Bounded, MatchmakerStore, NodeStore};
+use paros_journal_moonpool::{Bounded, MatchmakerStore, NodeStore, SharedDisk};
 
 use crate::event::{JournalRef, of_journal};
 use crate::topology::TaskId;
 
 /// The key of the disks in the state of the iteration.
 const DISKS: &str = "journal-sim disks";
+
+/// The first part of the key of the disk of one machine ([`machine_disk`]).
+const MACHINE_DISK: &str = "journal-sim disk of ";
 
 /// What the program knows of the disk of one task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +113,18 @@ pub fn wipes(ctx: &SimContext, ip: &str) -> usize {
 #[must_use]
 pub fn last_wipe_ms(ctx: &SimContext, until_ms: u64) -> Option<u64> {
     ctx.faults().last_wipe_ms(until_ms)
+}
+
+/// The disk of the process of `ctx`: the nodes and the replicas of every journal
+/// share it.
+fn machine_disk(ctx: &SimContext) -> SharedDisk {
+    let key = format!("{MACHINE_DISK}{}", ctx.my_ip());
+    if let Some(disk) = ctx.state().get::<SharedDisk>(&key) {
+        return disk;
+    }
+    let disk = SharedDisk::default();
+    ctx.state().publish(&key, disk.clone());
+    disk
 }
 
 /// The provider of the stores of the process of `ctx`: each I/O ends
@@ -186,6 +201,7 @@ impl Disks {
             &node_dir(self.journal, task),
             node,
             self.files.clone(),
+            &machine_disk(ctx),
         ))
     }
 
@@ -231,7 +247,13 @@ impl Disks {
             self.lock().insert(task, Disk::Formatted { wipes });
         }
         Ok((
-            NodeStore::new(provider(ctx), &dir, id, self.files.clone()),
+            NodeStore::new(
+                provider(ctx),
+                &dir,
+                id,
+                self.files.clone(),
+                &machine_disk(ctx),
+            ),
             again,
         ))
     }

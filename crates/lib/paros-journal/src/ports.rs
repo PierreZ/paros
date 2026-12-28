@@ -34,6 +34,11 @@ pub struct Scrub {
     pub read: bool,
     /// What it knows of the whole storage.
     pub found: Scrubbed,
+    /// The storages that share a disk, this one too: the task rests for all of
+    /// them, unless this one knows of damage
+    /// ([`Tunables::scrub_rest`](crate::config::Tunables::scrub_rest)). At least
+    /// one.
+    pub stores: u32,
 }
 
 impl Scrub {
@@ -41,6 +46,7 @@ impl Scrub {
     pub const UNCHECKED: Self = Self {
         read: false,
         found: Scrubbed::Pass,
+        stores: 1,
     };
 }
 

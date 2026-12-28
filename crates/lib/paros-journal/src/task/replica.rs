@@ -923,6 +923,7 @@ mod tests {
     struct Whole<'a> {
         now: &'a Cell<Duration>,
         scrubs: &'a Cell<usize>,
+        stores: u32,
     }
 
     impl Storage for Whole<'_> {
@@ -941,7 +942,11 @@ mod tests {
             self.now.set(self.now.get() + Duration::from_millis(10));
             self.scrubs.set(self.scrubs.get() + 1);
             let found = Scrubbed::Pass;
-            std::future::ready(Ok(Scrub { read: true, found }))
+            std::future::ready(Ok(Scrub {
+                read: true,
+                found,
+                stores: self.stores,
+            }))
         }
     }
 
@@ -1088,10 +1093,13 @@ mod tests {
     }
 
     /// A replica rests as a node does: after a scrub for `scrub_rest` times
-    /// the time that it took, and after a whole pass for `scrub_pass_rest`.
+    /// the time that it took and for each store on its disk, and after a whole
+    /// pass for `scrub_pass_rest`.
     #[test]
     fn a_replica_rests_between_two_scrubs() {
-        for (rest, pass_rest, wait) in [(15, 0, 150), (0, 2000, 2000)] {
+        for (rest, pass_rest, stores, wait) in
+            [(15, 0, 1, 150), (15, 0, 4, 600), (0, 2000, 4, 2000)]
+        {
             let mut config = journal([1, 2, 3]);
             config.tunables.scrub_rest = rest;
             config.tunables.scrub_pass_rest = Duration::from_millis(pass_rest);
@@ -1100,6 +1108,7 @@ mod tests {
             let store = Whole {
                 now: &now,
                 scrubs: &scrubs,
+                stores,
             };
             let mut replica = booted(&config, &formatted, (store, Idle));
             let mut beat_at = |at: Duration| {

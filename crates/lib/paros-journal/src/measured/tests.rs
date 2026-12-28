@@ -80,6 +80,7 @@ impl Storage for Disk {
         std::future::ready(Ok(Scrub {
             read: soon,
             found: Scrubbed::Damage,
+            stores: 1,
         }))
     }
 }
