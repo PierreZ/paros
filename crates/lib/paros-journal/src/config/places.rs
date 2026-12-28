@@ -8,6 +8,9 @@
 //! of the place ([`Place::generation`]), and the highest generation wins. A
 //! task that knows an old place loses time (its packet goes to a task that
 //! does not answer, and is sent again), never safety.
+//!
+//! A node or a matchmaker votes, so it has one place for ever. The list also holds
+//! those that the program named after the tasks started ([`JournalConfig::add_task`](super::JournalConfig::add_task)).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -55,6 +58,21 @@ impl Places {
         self.lock().get(&role).cloned()
     }
 
+    /// Every node and every matchmaker of the list, with its address.
+    pub(super) fn voters(&self) -> Vec<(Role, Address)> {
+        let all = self.lock();
+        let voters = all.iter().filter(|(role, _)| !role.moves());
+        voters
+            .map(|(role, place)| (*role, place.address.clone()))
+            .collect()
+    }
+
+    /// Keeps `address` for `role`, when the list has no place for it.
+    pub(super) fn add(&self, role: Role, address: Address) {
+        let mut all = self.lock();
+        all.entry(role).or_insert_with(|| Place::first(address));
+    }
+
     /// Keeps `place` for `role`.
     pub(super) fn set(&self, role: Role, place: Place) {
         self.lock().insert(role, place);
@@ -94,6 +112,19 @@ mod tests {
             generation,
             address,
         }
+    }
+
+    #[test]
+    fn a_node_that_joins_later_keeps_its_first_address() {
+        let config = journal();
+        let shared = config.clone();
+        let node = Role::Node(NodeId(9));
+        config.add_task(Role::Batcher(0), Address::from("elsewhere"));
+        assert_eq!(shared.voters(), []);
+        config.add_task(node, Address::from("node-9"));
+        config.add_task(node, Address::from("elsewhere"));
+        assert_eq!(shared.voters(), [(node, Address::from("node-9"))]);
+        assert_eq!(shared.place(Role::Batcher(0)), Some(place(1, "batcher-0")));
     }
 
     #[test]

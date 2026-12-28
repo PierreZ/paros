@@ -194,7 +194,10 @@ impl Workload for Program {
                 }
                 Case::SparesDie { no_new_spare } => {
                     machines.lock().no_new_spare = no_new_spare;
-                    machines_die(ctx, machines, client, 4).await
+                    machines_die(ctx, machines, client, 4).await?;
+                    // Four machines are left: as many as a grid has members.
+                    refilled(ctx, machines, client, 4).await?;
+                    whole(ctx, machines, client).await
                 }
                 Case::BatchersMove {
                     keeps_places,
@@ -1233,8 +1236,8 @@ async fn machines_die(
     let mut records = Vec::new();
     for nth in 1..=losses {
         let machine = left.swap_remove(ctx.random().random_range(0..left.len()));
-        whole(ctx, machines, client).await?;
         refilled(ctx, machines, client, left.len() + 1).await?;
+        whole(ctx, machines, client).await?;
         machines.lock().down.insert(ip(plan.machines()[&machine]));
         // A leader that a loss leaves with too few registers still leads for a lease.
         let sleep = ctx.time().sleep(2 * Config::DEFAULT.timeout);
@@ -1257,8 +1260,7 @@ async fn machines_die(
             return Err(failed(why));
         }
     }
-    whole(ctx, machines, client).await?;
-    refilled(ctx, machines, client, left.len()).await
+    Ok(())
 }
 
 /// Waits until `up` machines are enough for each journal, or carry as many seats of its
@@ -1270,6 +1272,7 @@ async fn refilled(
     up: usize,
 ) -> SimulationResult<()> {
     let end = ctx.time().now() + HEALS;
+    let wants = |members: usize| up.min(members + Shape::SPARES);
     loop {
         let down = machines.lock().down.clone();
         let short = every_journal(ctx, client)
@@ -1284,11 +1287,10 @@ async fn refilled(
                     .held()
                     .filter(|(_, on)| runs(on))
                     .count();
-                let wants = |members: usize| up.min(members + Shape::SPARES);
                 let is_short = nodes < wants(booking.nodes.members.len())
                     || matchmakers < wants(booking.matchmakers.members.len());
                 is_short.then(|| {
-                    format!("spares: {nodes} nodes and {matchmakers} matchmakers on {up} machines")
+                    format!("spares: {nodes} nodes and {matchmakers} matchmakers on {up} machines, {down:?} down: {booking:?}")
                 })
             });
         let Some(why) = short else {

@@ -125,7 +125,7 @@ impl Description {
     }
 
     /// Tells `config`, a configuration of this journal, where each task with an
-    /// index is now.
+    /// index is now, and each node and each matchmaker that a machine in service has.
     /// Every task and every handle that shares its places
     /// ([`JournalConfig::places`]) goes on with the new ones. A place that `config`
     /// knows from a newer description stays.
@@ -139,6 +139,13 @@ impl Description {
             };
             // `false` for a place that `config` knows already.
             let _ = config.move_task(role, place);
+        }
+        let runs = |machine: MachineId| !self.gone.contains(&machine);
+        let nodes = named(&self.booking.nodes, runs).map(|(id, on)| (Role::Node(id), on));
+        let matchmakers = named(&self.booking.matchmakers, runs);
+        let matchmakers = matchmakers.map(|(id, on)| (Role::Matchmaker(id), on));
+        for (role, on) in nodes.chain(matchmakers) {
+            config.add_task(role, self.address(role, on));
         }
     }
 

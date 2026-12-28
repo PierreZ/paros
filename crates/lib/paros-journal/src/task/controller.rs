@@ -196,7 +196,7 @@ fn first_call(random: &impl Random) -> u64 {
 struct Controller<'a, N> {
     config: &'a JournalConfig,
     /// Where each node is: the nodes of `config`, each node that announced
-    /// itself, and each node that a configuration in a feedback names with
+    /// itself or that the program added ([`JournalConfig::add_task`]), and each node that a configuration in a feedback names with
     /// its address (#1869 (pool refills)). The controller asks each of them
     /// for feedback, and may move the journal onto any of them.
     addresses: AddressBook,
@@ -667,6 +667,13 @@ impl<'a, N: Network> Controller<'a, N> {
             reply_to: self.me.clone(),
             ask: self.asked,
         };
+        for (role, at) in self.config.voters() {
+            let _ = match role {
+                Role::Node(node) => self.addresses.admit(node, at),
+                Role::Matchmaker(matchmaker) => self.addresses.admit_matchmaker(matchmaker, at),
+                _ => false,
+            };
+        }
         let others = self.silence.asks(self.config, self.asked);
         let nodes = self.addresses.nodes().iter();
         let nodes = nodes.map(|(id, address)| (Role::Node(*id), address));
@@ -1979,6 +1986,28 @@ mod tests {
             Role::Matchmaker(MatchmakerId(2)),
         ];
         assert_eq!(silent, named.map(|role| (role, 1)).into());
+    }
+
+    /// The program tells the controller of a node and a matchmaker that never announced
+    /// themselves: the controller asks them, and finds them silent.
+    #[test]
+    fn a_task_that_dies_before_it_announces_itself_is_silent() {
+        let config = journal();
+        let mut controller = controller(&config);
+        let new = [Role::Node(NodeId(9)), Role::Matchmaker(MatchmakerId(9))];
+        done(controller.beat(&Counter::default()));
+        for role in new {
+            config.add_task(role, Address::from("dead"));
+        }
+        let beats =
+            config.tunables.replica_silence.as_nanos() / config.tunables.controller_tick.as_nanos();
+        let mut silent = Silent::new();
+        for _ in 0..beats + 2 {
+            (_, silent) = done(controller.beat(&Counter::default()));
+        }
+        for role in new {
+            assert_eq!(silent.get(&role), Some(&1), "{role:?}");
+        }
     }
 
     /// A matchmaker that joined the journal under a new id announces

@@ -974,16 +974,29 @@ impl JournalConfig {
     /// sends to the role.
     #[must_use]
     pub fn move_task(&self, role: Role, place: Place) -> bool {
-        let moves = matches!(
-            role,
-            Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) | Role::Replica(_)
-        );
-        let known = self.place(role).filter(|_| moves);
+        let known = self.place(role).filter(|_| role.moves());
         if known.is_none_or(|known| place.generation <= known.generation) {
             return false;
         }
         self.places.set(role, place);
         true
+    }
+
+    /// Tells every controller that got a clone of this configuration that the node or
+    /// the matchmaker `role` runs at `address`: it can have joined after the
+    /// controller started. Such a task also announces itself, but no controller would
+    /// ever ask, nor find silent, one whose machine dies before that. A task that a
+    /// controller knows keeps its address, and a role with an index moves with
+    /// [`JournalConfig::move_task`].
+    pub fn add_task(&self, role: Role, address: Address) {
+        if !role.moves() {
+            self.places.add(role, address);
+        }
+    }
+
+    /// Each node and each matchmaker of [`JournalConfig::add_task`].
+    pub(crate) fn voters(&self) -> Vec<(Role, Address)> {
+        self.places.voters()
     }
 
     /// Where `role` runs, as far as this configuration knows, if the journal
