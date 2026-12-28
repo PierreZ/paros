@@ -336,7 +336,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     helper or of a replica. It never starts it, and the cell controller finds the machine well, so
     nothing moves the task again. The other two do its work.
   - Only six rules have a simulation judge tied to their row. In journal-sim: the new place of a
-    helper (the judge `places`, with the control `Break::KeepsOldList`, D21). In parosd-sim: the
+    helper or of a replica (the judge `places`, with the controls `Break::KeepsOldList`, D21, and
+    `Break::KeepsOldReplicas`, D15). In parosd-sim: the
     booking of a new helper and of a new journal controller (the judge "whole again", with the
     control `Break::NeverReplaces`), and the store of a former replica (the judge "former store",
     with the control `Break::DeletesFormerStores`, D15). In consensus-sim: the skip of a
