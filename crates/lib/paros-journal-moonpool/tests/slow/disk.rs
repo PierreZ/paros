@@ -9,8 +9,9 @@
 //! that misses the answers of a member reports it silent, and the controller
 //! replaces it.
 //!
-//! The run has no fault: only the disks are slow. A program writes one record
-//! after the other for a minute. The judge stands at the network of each node:
+//! No disk and no connection fails: the disks are only slow. In some seeds a fault
+//! site of moonpool-rpc refuses requests, so some messages are lost. A program
+//! writes one record after the other for a minute. The judge stands at the network of each node:
 //! from its first beat at a ballot until it leaves that ballot, a leader must not
 //! be silent for half of the shortest election timeout. It leaves the ballot when
 //! it asks for a new round, or when it hears a ballot of another node: that last

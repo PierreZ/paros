@@ -5,25 +5,26 @@
 //! and the beats wait behind it. The clocks of the nodes count only silence
 //! ([`paros_consensus::links`]), so nobody campaigns while the record moves.
 //!
-//! The first run has no fault, so it turns off the fault sites of the code too: a
-//! site of moonpool-rpc refuses requests, and a one-way message that is refused is
-//! lost. The judge stands at the network of each node: once the journal took a
-//! record, no node asks for a new round. The program is a judge too: enough
-//! records are through at the end. The control is the same journal whose nodes do
-//! not hear that data moves: each new round puts one more copy of the record
-//! behind the first, so the leader changes, or no record is ever through, and
-//! every seed is red.
+//! No connection fails, but the run can lose messages: a fault site of
+//! moonpool-rpc refuses requests in some seeds, and a one-way message that is
+//! refused is lost. A leader never sends an `Accept` again, so it opens a new
+//! round when the votes of a record are lost.
 //!
-//! The second run loses messages in every seed. A leader never sends an `Accept`
-//! again, so it opens a new round when the votes of a record are lost. The program
-//! alone judges: the writes go on.
+//! The judge stands at the network of each node: once the journal took a record,
+//! no node asks for a new round before a message was lost. The program is a judge
+//! too: enough records are through at the end, also after a loss. One run has the
+//! fault sites of any run, so some of its seeds lose nothing. The other has each
+//! site on, so every seed loses messages. The control is the same journal whose
+//! nodes do not hear that data moves: each new round puts one more copy of the
+//! record behind the first, so the leader changes, or no record is ever through,
+//! and every seed is red.
 
 use std::time::Duration;
 
 use moonpool_rpc::RpcHandle;
 use moonpool_sim::{
-    LatencyDistribution, LinkLatencyConfig, LocalityConfig, SimContext, SimProviders,
-    SimulationBuilder, SimulationReport, SimulationResult,
+    DEFAULT_BUGGIFY_ACTIVATION, LatencyDistribution, LinkLatencyConfig, LocalityConfig, SimContext,
+    SimProviders, SimulationBuilder, SimulationReport, SimulationResult,
 };
 use paros_consensus::links::Moving;
 use paros_consensus::matchmaker::ToMatchmaker;
@@ -57,13 +58,17 @@ impl Leader {
         }
     }
 
-    /// The node sends `packet`: no campaign once the journal took a record.
+    /// The node sends `packet`: no campaign once the journal took a record,
+    /// before a message was lost.
     pub(super) fn sends(&self, packet: &Packet) {
         if let Some(stats) = self.transport.stats() {
             let key = lost(self.ctx.my_ip());
             self.ctx.state().publish(&key, stats.injected_overloads);
         }
-        if !matches!(self.judges, Judges::Links | Judges::DeafLinks) {
+        if !matches!(
+            self.judges,
+            Judges::Links | Judges::DeafLinks | Judges::LossyLinks
+        ) {
             return;
         }
         if let Packet::ToMatchmaker {
@@ -72,9 +77,10 @@ impl Leader {
         } = packet
         {
             let taken = self.ctx.state().get::<u64>(TAKEN);
+            let lost: u64 = lost_messages(&self.ctx).into_iter().sum();
             assert!(
-                taken.is_none(),
-                "a new round {:?} after {taken:?} records, with no fault",
+                taken.is_none() || lost > 0,
+                "a new round {:?} after {taken:?} records, with no message lost",
                 request.ballot
             );
         }
@@ -86,20 +92,19 @@ impl Leader {
     }
 }
 
-/// Judges at the end of a run that each machine lost messages, or that none did,
-/// as the run asks for.
+/// The messages that the machines refused so far, one count for each machine.
+fn lost_messages(ctx: &SimContext) -> Vec<u64> {
+    let ips = (1..=MACHINES).map(|machine| socket(machine).ip().to_string());
+    ips.map(|ip| ctx.state().get(&lost(&ip)).unwrap_or(0))
+        .collect()
+}
+
+/// Judges at the end of a run with each fault site on that every machine lost
+/// messages.
 pub(super) fn check_lost(judges: Judges, ctx: &SimContext) -> SimulationResult<()> {
-    let lossy = match judges {
-        Judges::Links | Judges::DeafLinks => false,
-        Judges::LossyLinks => true,
-        Judges::Beats | Judges::Leaders | Judges::Followers => return Ok(()),
-    };
-    for machine in 1..=MACHINES {
-        let ip = socket(machine).ip().to_string();
-        let count = ctx.state().get::<u64>(&lost(&ip));
-        if count.is_none_or(|count| (count > 0) != lossy) {
-            return Err(failed(format!("machine {machine} lost {count:?} messages")));
-        }
+    let lost = lost_messages(ctx);
+    if judges == Judges::LossyLinks && lost.contains(&0) {
+        return Err(failed(format!("a machine lost no message: {lost:?}")));
     }
     Ok(())
 }
@@ -119,7 +124,7 @@ fn run(judges: Judges, seeds: usize) -> SimulationReport {
     let fault_sites = if judges == Judges::LossyLinks {
         1.0
     } else {
-        0.0
+        DEFAULT_BUGGIFY_ACTIVATION
     };
     SimulationBuilder::new()
         .buggify_activation(fault_sites)

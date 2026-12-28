@@ -3,8 +3,8 @@
 //!
 //! - [`disk`]: a leader and its followers are never silent while they wait for a
 //!   hard disk.
-//! - [`link`]: a leader stays while large records cross slow links. One of its
-//!   runs has a fault: it loses messages, and the writes go on.
+//! - [`link`]: a leader stays while large records cross slow links, and the
+//!   writes go on when messages are lost.
 
 mod disk;
 mod link;
@@ -64,8 +64,7 @@ enum Judges {
     Links,
     /// As [`Self::Links`], and no node hears that data moves.
     DeafLinks,
-    /// Slow links that also lose messages: the leader may change, and the
-    /// program judges that the writes go on.
+    /// As [`Self::Links`], and every machine loses messages.
     LossyLinks,
 }
 
