@@ -1,7 +1,7 @@
 //! Whom the node waits for, and what it does while their data still moves
 //! ([`crate::links`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ColocatedNode, NodeRole};
 use crate::contract::message::Party;
@@ -19,6 +19,9 @@ impl ColocatedNode {
     /// - A leader waits for the votes and the answers of its members, for the
     ///   `Commit`s of the proxy leaders, and for the members that its repair
     ///   probe asks.
+    ///
+    /// The matchmakers are not in it: what they send is small, and a request to
+    /// them goes again at each beat.
     #[must_use]
     pub fn waits_for(&self) -> BTreeSet<Party> {
         let config = self.belief.config();
@@ -52,20 +55,31 @@ impl ColocatedNode {
 
     /// The pace of the next tick. A round that a proxy leader runs goes on to
     /// the acceptors over the links of the proxy leader: its answers to the
-    /// beats say if they carry data.
+    /// beats say which of them carry data. Each link has its own count: a sum
+    /// would jump each time that one of them rests between two values. A
+    /// message goes over the two links one after the other, so what can wait
+    /// on both is the bound of each.
     pub(super) fn next_pace(&mut self, moving: impl Fn(Party) -> Option<Moving>) -> Pace {
         let leads = self.role == NodeRole::Leader;
         let mut links = Vec::new();
         for peer in self.waits_for() {
-            let relay = match peer {
+            let relays = match peer {
                 Party::Proxy(proxy) if leads => self.relays.moving(proxy, self.beats),
-                _ => None,
+                _ => BTreeMap::new(),
             };
-            let link = match (moving(peer), relay) {
-                (Some(link), Some(relay)) => Some(link.then(relay)),
-                (link, relay) => link.or(relay),
+            let direct = moving(peer);
+            let on = |link: Moving, other: u64| Moving {
+                most: link.most.saturating_add(other),
+                ..link
             };
-            links.extend(link.map(|link| (peer, link)));
+            let most = relays.values().map(|link| link.most).max().unwrap_or(0);
+            links.extend(direct.map(|link| ((peer, None), on(link, most))));
+            let most = direct.map_or(0, |link| link.most);
+            links.extend(
+                relays
+                    .into_iter()
+                    .map(|(acceptor, link)| ((peer, Some(acceptor)), on(link, most))),
+            );
         }
         self.links.pace(links, self.election_timeout)
     }

@@ -61,7 +61,7 @@ pub(crate) async fn tell<N: Network>(
     for (address, held) in handles {
         probe!(
             reachable,
-            "paros-journal: a task tells a client that its call is on its way"
+            "paros-journal: a client hears that its call is on its way"
         );
         for part in held.chunks(UNDERWAY_IDS) {
             let mut requests = Vec::new();

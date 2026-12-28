@@ -25,6 +25,7 @@
 //! turns it off alone (D2 of `docs/design/paper-departures.md`).
 
 use super::{Ballot, ColocatedNode, Message, NodeId, NodeRole, Slot};
+use crate::links::Pace;
 use crate::matchmaker::RegistrationKind;
 
 /// The stall a node watches: the first unchosen slot it saw stalled and the
@@ -182,7 +183,7 @@ impl ColocatedNode {
             );
             return;
         }
-        if !self.pace.counts() {
+        if self.pace != Pace::Silent {
             // The round of the slot still moves: a new one puts a second copy
             // of its value behind the first.
             probe!(

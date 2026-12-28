@@ -5,8 +5,10 @@
 //! the peer would put the same page in the link again at each of them. A
 //! page goes again only once nothing moves on the link, or once the link
 //! carried so much since that the first copy is lost
-//! ([`Moving::most`]). A page further in the log goes at once:
-//! the learner holds the ones before it.
+//! ([`Moving::most`]). A page with another first slot goes at once: a learner
+//! that lost an old record asks for it while a later page is on its way, and
+//! can use none of the two before it has both. A page of the client table is
+//! not held back: a learner asks for one only once it jumps to a trim point.
 
 use std::collections::BTreeMap;
 
@@ -15,10 +17,10 @@ use paros_consensus::{Message, Slot};
 
 use crate::config::Address;
 
-/// For each peer, the first slot of the last page that went to it, and what
-/// its link had carried then.
+/// For each peer, the slots of the pages that went to it while its link moves,
+/// each with what the link had carried then.
 #[derive(Debug, Default)]
-pub(crate) struct Pages(BTreeMap<Address, (Slot, Option<u64>)>);
+pub(crate) struct Pages(BTreeMap<Address, BTreeMap<Slot, Option<u64>>>);
 
 impl Pages {
     /// Whether `message` goes to `to`: `moving` is the link with it, while
@@ -27,25 +29,28 @@ impl Pages {
         let Message::CatchUpResponse { entries, .. } = message else {
             return true;
         };
-        let Some(first) = entries.keys().next().copied() else {
+        let Some(first) = entries.keys().next() else {
             return true;
         };
-        if let Some(Moving { carried, most }) = moving
-            && let Some((last, sent)) = self.0.get_mut(to)
-            && first <= *last
-        {
-            let sent = *sent.get_or_insert(carried);
-            // A count that fell is a new connection: the page is lost.
-            if carried >= sent && carried - sent < most {
+        let sent = self.0.entry(to.clone()).or_default();
+        if let Some(Moving { carried, most }) = moving {
+            // A count that fell is a new connection: its pages are lost.
+            sent.retain(|_, at| {
+                let at = *at.get_or_insert(carried);
+                carried >= at && carried - at < most
+            });
+            if sent.contains_key(first) {
                 probe!(
                     reachable,
-                    "paros-journal: a page does not go again while its first copy moves"
+                    "paros-journal: no second copy of a page while the first moves"
                 );
                 return false;
             }
+        } else {
+            sent.clear();
         }
-        self.0
-            .insert(to.clone(), (first, moving.map(|link| link.carried)));
+        let carried = moving.map(|link| link.carried);
+        sent.extend(entries.keys().map(|slot| (*slot, carried)));
         true
     }
 }
@@ -72,7 +77,7 @@ mod tests {
         let mut pages = Pages::default();
         assert!(goes(&mut pages, 4, None));
         assert!(!goes(&mut pages, 4, Some(1000)));
-        assert!(!goes(&mut pages, 3, Some(1399)));
+        assert!(!goes(&mut pages, 4, Some(1399)));
         // All that could wait on the link went by: it is lost.
         assert!(goes(&mut pages, 4, Some(1400)));
         assert!(!goes(&mut pages, 4, Some(1500)));
@@ -88,5 +93,14 @@ mod tests {
         assert!(goes(&mut pages, 4, Some(10)));
         assert!(goes(&mut pages, 5, Some(20)));
         assert!(!goes(&mut pages, 5, Some(30)));
+    }
+
+    #[test]
+    fn an_old_page_goes_while_a_later_one_moves() {
+        let mut pages = Pages::default();
+        assert!(goes(&mut pages, 32, None));
+        assert!(goes(&mut pages, 6, Some(10)), "the learner lost slot 6");
+        assert!(!goes(&mut pages, 32, Some(20)));
+        assert!(!goes(&mut pages, 6, Some(30)));
     }
 }

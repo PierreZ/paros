@@ -213,7 +213,7 @@ pub struct ProxyLeader {
     forgot_at: Ballot,
     /// See [`Message::ProxyHeartbeatAck::moving`], as of the last
     /// [`ProxyLeader::hear_links`].
-    moving: Option<Moving>,
+    moving: BTreeMap<NodeId, Moving>,
     /// Outbound messages this batch, drained by [`ProxyReady`].
     pending_messages: Vec<(Audience, Message)>,
     counters: ProxyCounters,
@@ -240,7 +240,7 @@ impl ProxyLeader {
             highest: Ballot::zero(),
             watermark: Slot(0),
             forgot_at: Ballot::zero(),
-            moving: None,
+            moving: BTreeMap::new(),
             pending_messages: Vec::new(),
             counters: ProxyCounters::default(),
         };
@@ -262,8 +262,8 @@ impl ProxyLeader {
             .collect();
         self.moving = acceptors
             .into_iter()
-            .filter_map(moving)
-            .reduce(Moving::then);
+            .filter_map(|acceptor| Some((acceptor, moving(acceptor)?)))
+            .collect();
     }
 
     /// The single wire entry point: a delegated `Accept`, an `Accepted` and
@@ -330,7 +330,7 @@ impl ProxyLeader {
                             from: self.id,
                             ballot,
                             beat,
-                            moving: self.moving,
+                            moving: self.moving.clone(),
                         },
                     ));
                 }

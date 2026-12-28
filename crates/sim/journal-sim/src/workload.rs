@@ -2628,7 +2628,7 @@ fn record_pause(ctx: &SimContext, system: &dyn System, pause: Event) {
 /// The one write that [`settle`] asks for while a spare is not whole.
 #[async_trait]
 pub trait OneWrite: Send {
-    /// Tries to write to the journal, and starts nothing after `end`, in
+    /// Tries to write to the journal, and starts no new try after `end`, in
     /// milliseconds of simulated time. A write that gets no answer fails
     /// nothing.
     async fn try_write(&mut self, end: u64);

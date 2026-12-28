@@ -293,7 +293,7 @@ async fn life<P: RpcProviders, W: Watch>(
     let tunables = settings.limits.tunables();
     assert!(
         settings.election.outlives(tunables.call_timeout),
-        "the lease of the controller outlives slow calls of its journal"
+        "the lease of the controller outlives a silent call of its journal"
     );
     let limit = tunables.storage_timeout;
     let time = providers.time().clone();

@@ -4326,7 +4326,7 @@ fn a_write_with_no_answer_is_red_once_every_replica_learned_the_log() {
     assert_eq!(h.verdict("answered"), Verdict::Green);
     let mut h = with_replicas(|h| holds(h, 31, 7));
     let at = h.call(WRITER, fifth_write(), Answer::Unknown);
-    h.assert_red("answered", at, "got no answer within the call timeout");
+    h.assert_red("answered", at, "got no answer before the call timeout");
 }
 
 #[test]
@@ -4345,7 +4345,7 @@ fn a_replica_behind_the_last_write_excuses_no_other_call() {
     h.push(Event::Poll);
     h.assert_unsettled("replicas [(31, 7)]");
     let at = h.answer(WRITER, lost, fifth_write(), Answer::Unknown);
-    h.assert_red("answered", at, "got no answer within the call timeout");
+    h.assert_red("answered", at, "got no answer before the call timeout");
 }
 
 #[test]
@@ -5152,6 +5152,51 @@ fn a_silent_batcher_gets_a_copy_again_after_its_silence() {
     let mut h = silent_batcher();
     h.copy(1500 + 5 * RESEND_MS, 2, 0);
     h.assert_green();
+}
+
+/// Data of request 1 moves for three periods, so its wait at batcher 1 ends
+/// late, and batcher 0 answers. Then, `periods` after that end, batcher 0 is
+/// silent too.
+fn silent_after_a_long_wait(periods: u64) -> (History, u64) {
+    let mut h = History::default();
+    h.copy(1000, 1, 1);
+    let end = 1000 + 4 * RESEND_MS;
+    h.copy(end, 1, 0);
+    h.replied(end + 10, 1);
+    let next = end + periods * RESEND_MS;
+    h.copy(next - RESEND_MS, 2, 0);
+    let at = h.copy(next, 2, 0);
+    (h, at)
+}
+
+#[test]
+fn a_batcher_is_silent_from_the_end_of_a_long_wait() {
+    let (h, _) = silent_after_a_long_wait(10);
+    h.assert_green();
+    let (h, at) = silent_after_a_long_wait(12);
+    h.assert_red("silent batchers", at, "had no reply, and batcher 1 answers");
+}
+
+#[test]
+fn a_batcher_is_live_some_time_after_a_call_with_no_reply() {
+    let mut h = History::default();
+    h.copy(1000, 1, 1);
+    // The call ends unknown, and the client goes on with its next request.
+    let copy = |id, time_ms, batcher| Event::Copy {
+        connection: 0,
+        wire: (1, id),
+        batcher,
+        generation: 1,
+        batchers: 2,
+        resend: Duration::from_millis(RESEND_MS),
+        at: Duration::from_millis(time_ms),
+        waits: 0,
+    };
+    h.push_at(1500, copy(1, 1500, 0));
+    h.push_at(1510, Event::Replied { wire: (1, 1) });
+    h.push_at(7100, copy(2, 7100, 0));
+    let at = h.push_at(7600, copy(2, 7600, 0));
+    h.assert_red("silent batchers", at, "had no reply, and batcher 1 answers");
 }
 
 #[test]

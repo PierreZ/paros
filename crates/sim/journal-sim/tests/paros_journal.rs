@@ -1241,6 +1241,25 @@ fn a_handle_that_forgets_a_silent_batcher_turns_red() {
     }
 }
 
+/// The planted break of a handle that never gives up: it believes that data moves
+/// for ever, and its replies are lost once the faults stopped. The client counts
+/// the silence by itself, so the judge of prompt answers turns red.
+#[test]
+fn a_handle_that_waits_for_ever_turns_red() {
+    let report = Campaign::new(
+        ParosJournal::writer_break(WriterBreak::WaitsForEver),
+        Level::Calm,
+    )
+    .seeds(CERTAIN_SEEDS)
+    .run();
+    let rule = "judge answered:";
+    assert!(
+        report.red.iter().any(|red| red.cause.contains(rule)),
+        "no seed turned red on a call that never ends: {:?}",
+        report.red
+    );
+}
+
 /// The seeds of a control where the break turns almost every seed red (24 of
 /// 24 measured for two requests in flight, 22 of 24 for the stale accepts), so
 /// all of these are green in less than one run of 10,000.

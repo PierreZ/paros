@@ -17,6 +17,9 @@
 //! first send, or a send again of a call that ended `Unknown` before) that
 //! ends [`Answer::Unknown`] (nothing moved for the call timeout of its
 //! handle, and no answer came) is red: the journal was steady and still did not answer.
+//! The client measures the silence too, from the network and not from the
+//! handle (`under_test/silence.rs`), so a handle that never gives up is red. So
+//! is a call with no answer when the run ends.
 //!
 //! A call sent before the journal settled, or whose leadership ended
 //! before it was answered, is not judged: a change of leader may cost a
@@ -38,7 +41,7 @@ pub struct Answered {
     settle: Settle,
     /// The writes and the reads sent while the journal stays settled in its
     /// leadership now, with no answer to that send yet.
-    waiting: BTreeMap<CallId, &'static str>,
+    waiting: BTreeMap<CallId, (u64, &'static str)>,
     verdict: Option<Verdict>,
 }
 
@@ -63,10 +66,10 @@ impl Judge for Answered {
                 op: op @ (Operation::Write { .. } | Operation::Read { .. }),
                 ..
             } if self.settle.answers_now() => {
-                self.waiting.insert(*call, op.kind());
+                self.waiting.insert(*call, (event.seq, op.kind()));
             }
             Event::Answer { call, answer, .. } => {
-                if let Some(kind) = self.waiting.remove(call)
+                if let Some((_, kind)) = self.waiting.remove(call)
                     && matches!(answer, Answer::Unknown)
                 {
                     let verdict = red(
@@ -87,6 +90,19 @@ impl Judge for Answered {
     }
 
     fn finish(&mut self) -> Verdict {
-        self.verdict.clone().unwrap_or(Verdict::Green)
+        if let Some(verdict) = &self.verdict {
+            return verdict.clone();
+        }
+        match self.waiting.first_key_value() {
+            Some((call, (seq, kind))) => red(
+                *seq,
+                format!(
+                    "{kind} {} was sent while the journal was settled in one leadership, \
+                     and the run ended before its answer",
+                    call.0
+                ),
+            ),
+            None => Verdict::Green,
+        }
     }
 }

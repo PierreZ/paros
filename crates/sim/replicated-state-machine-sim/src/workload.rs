@@ -213,7 +213,7 @@ impl OneBlock<'_> {
 
 #[async_trait]
 impl OneWrite for OneBlock<'_> {
-    async fn try_write(&mut self, _end: u64) {
+    async fn try_write(&mut self, end: u64) {
         if self.writers == Writers::Many {
             // Zero is the unset uuid. The journal takes the write at its
             // end, whatever position it names.
@@ -223,6 +223,9 @@ impl OneWrite for OneBlock<'_> {
         // The refusal names the writer, and the next call replaces it.
         let mut old = None;
         for _ in 0..2 {
+            if self.ctx.time().now() >= Duration::from_millis(end) {
+                return;
+            }
             let lead = Operation::SetLeader {
                 new: Some(new),
                 old,

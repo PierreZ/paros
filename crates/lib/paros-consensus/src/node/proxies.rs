@@ -37,7 +37,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{ColocatedNode, NodeRole, Slot};
+use super::{ColocatedNode, NodeId, NodeRole, Slot};
 use crate::contract::message::Message;
 use crate::links::Moving;
 use crate::membership::ProxyId;
@@ -46,22 +46,26 @@ use crate::membership::ProxyId;
 #[derive(Clone, Debug, Default)]
 pub(super) struct Answered(BTreeMap<ProxyId, u64>);
 
-/// The beats for which the word of a proxy leader on its links counts. One
-/// that runs answers each beat, so one that stops holds no clock.
+/// The beats for which the word of a proxy leader on its links counts. Its
+/// answer to a beat can wait some beats behind the data that it speaks of. Half
+/// of the shortest election timeout, so that a proxy leader that stopped
+/// holds the clocks for less than one timeout.
 const RELAY_BEATS: u64 = 5;
 
 /// The links of a proxy leader to the acceptors, by its newest answer, while
 /// the data of its rounds moves on them, and the
 /// last beat of this node when that answer came. Volatile.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Relays(BTreeMap<ProxyId, (Moving, u64)>);
+pub(super) struct Relays(BTreeMap<ProxyId, (BTreeMap<NodeId, Moving>, u64)>);
 
 impl Relays {
     /// What the newest answer of `proxy` says of its links, at beat `now` of
     /// this node.
-    pub(super) fn moving(&self, proxy: ProxyId, now: u64) -> Option<Moving> {
-        let (link, at) = self.0.get(&proxy)?;
-        (now.saturating_sub(*at) <= RELAY_BEATS).then_some(*link)
+    pub(super) fn moving(&self, proxy: ProxyId, now: u64) -> BTreeMap<NodeId, Moving> {
+        match self.0.get(&proxy) {
+            Some((links, at)) if now.saturating_sub(*at) <= RELAY_BEATS => links.clone(),
+            _ => BTreeMap::new(),
+        }
     }
 }
 
@@ -75,10 +79,11 @@ impl ColocatedNode {
             ballot,
             beat,
             moving,
-        } = *answer
+        } = answer
         else {
             return;
         };
+        let (from, ballot, beat) = (*from, *ballot, *beat);
         // A node that restarted counts its beats from zero again, at a later
         // ballot: only the ballot and the number together name a beat.
         if self.role != NodeRole::Leader || ballot != self.ballot || beat > self.beats {
@@ -92,10 +97,7 @@ impl ColocatedNode {
             return;
         }
         *newest = beat;
-        match moving {
-            Some(link) => self.relays.0.insert(from, (link, self.beats)),
-            None => self.relays.0.remove(&from),
-        };
+        self.relays.0.insert(from, (moving.clone(), self.beats));
     }
 
     /// Whether the rounds of this ballot skip a proxy leader that is behind and

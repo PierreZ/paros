@@ -36,17 +36,6 @@ pub struct Moving {
     pub most: u64,
 }
 
-impl Moving {
-    /// The link that `self` and `next` make, one after the other.
-    #[must_use]
-    pub fn then(self, next: Self) -> Self {
-        Self {
-            carried: self.carried.saturating_add(next.carried),
-            most: self.most.saturating_add(next.most),
-        }
-    }
-}
-
 /// What one tick of a wait is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Pace {

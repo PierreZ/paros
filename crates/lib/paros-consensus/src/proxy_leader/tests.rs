@@ -642,7 +642,7 @@ fn a_proxy_answers_a_beat_and_no_older_one() {
             from: ProxyId(2),
             ballot: ballot(2, 1),
             beat: 1,
-            moving: None,
+            moving: BTreeMap::new(),
         };
         assert_eq!(answer.sender(), Party::Proxy(ProxyId(2)));
         assert_eq!(answer.kind(), "ProxyHeartbeatAck");
@@ -650,4 +650,28 @@ fn a_proxy_answers_a_beat_and_no_older_one() {
     }
     proxy.step(beat(0, ballot(1, 0), None));
     assert_eq!(drain(&mut proxy), []);
+}
+
+/// The answer to a beat names the acceptors of the open rounds whose links
+/// move, and no other link.
+#[test]
+fn a_proxy_says_which_links_of_its_open_rounds_move() {
+    let link = Moving {
+        carried: 7,
+        most: 400,
+    };
+    let mut proxy = ProxyLeader::new(ProxyId(2), &plain(&majority(&[0, 1, 2])));
+    let said = |proxy: &mut ProxyLeader| {
+        proxy.hear_links(|node| (node != NodeId(1)).then_some(link));
+        proxy.step(beat(1, ballot(2, 1), None));
+        let answers = drain(proxy).into_iter().filter_map(|(_, sent)| match sent {
+            Message::ProxyHeartbeatAck { moving, .. } => Some(moving),
+            _ => None,
+        });
+        answers.collect::<Vec<_>>()
+    };
+    assert_eq!(said(&mut proxy), [BTreeMap::new()], "no round is open");
+    proxy.step(delegation(2, ballot(2, 1), 0, cmd(1)));
+    let both = BTreeMap::from([(NodeId(0), link), (NodeId(2), link)]);
+    assert_eq!(said(&mut proxy), [both]);
 }

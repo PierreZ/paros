@@ -1114,11 +1114,11 @@ pub const MUST_REACH: &[Must] = &[
         "a call, a batch or a read waits while its data moves, and that time is no silence",
     ),
     mark(
-        "paros-journal: a page does not go again while its first copy moves",
+        "paros-journal: no second copy of a page while the first moves",
         "a peer asks again for a page that is still on its way, and gets no second copy",
     ),
     mark(
-        "paros-journal: a task tells a client that its call is on its way",
+        "paros-journal: a client hears that its call is on its way",
         "the task that holds a call tells the client that its data moves, so that the client does not give up",
     ),
     // The recording wrappers: the judges of the votes, of the stores and of

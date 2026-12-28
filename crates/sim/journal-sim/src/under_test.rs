@@ -102,6 +102,7 @@ pub mod planted;
 pub mod record_rot;
 pub mod recorded;
 pub mod replica;
+pub mod silence;
 pub mod slow_leaver;
 pub mod slow_watermarks;
 pub mod stale;
@@ -165,6 +166,7 @@ use lossy::{Loss, Lossy, LostBase};
 use planted::{Break, Edge, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
 use replica::{Borrowed, Relearned};
+use silence::Progress;
 use slow_leaver::Slowed;
 use slow_watermarks::{SlowWatermarks, Watermarks};
 use stale::{SharedStorage, StaleAccepts};
@@ -961,6 +963,7 @@ impl ParosJournal {
             &config,
         );
         let waits = Arc::clone(&network.waits);
+        let progress = network.progress.clone();
         let (handle, receiver) = Handle::new(
             config.clone(),
             address,
@@ -976,6 +979,7 @@ impl ParosJournal {
         Ok(Opened {
             handle,
             waits,
+            progress,
             config,
             driver: Box::pin(driver),
         })
@@ -2874,6 +2878,7 @@ impl System for ParosJournal {
         let Opened {
             handle,
             waits,
+            progress,
             config,
             driver,
         } = self.open(ctx, None).await?;
@@ -2897,6 +2902,7 @@ impl System for ParosJournal {
             strike: Strike::of(ctx.state(), self.journal),
             registry: Registry::of(ctx.state(), self.journal),
             waits,
+            progress,
         };
         Ok(Connection {
             client: Arc::new(client),
@@ -2914,6 +2920,8 @@ pub struct Opened {
     pub handle: JournalHandle,
     /// The caller counts here each time it waits on a ticket again.
     waits: Arc<AtomicU64>,
+    /// What moves on the links of the handle.
+    progress: Progress,
     /// The configuration of the journal.
     pub config: JournalConfig,
     /// The network runtime of the handle: the caller polls it beside its
@@ -2950,6 +2958,8 @@ struct ParosClient {
     /// How many times a write waited on its ticket again
     /// ([`Event::Copy`](crate::event::Event::Copy)).
     waits: Arc<AtomicU64>,
+    /// What moves on the links of the handle, as the network says it.
+    progress: Progress,
 }
 
 type Tickets = std::collections::BTreeMap<CallId, Ticket<WorkloadNetwork, WorkloadClock>>;
@@ -3505,7 +3515,11 @@ fn change_refusal(error: CallError) -> ChangeAnswer {
 #[async_trait]
 impl JournalClient for ParosClient {
     async fn call(&self, call: CallId, op: &Operation) -> Answer {
-        Box::pin(self.answer(call, op)).await
+        let answer = pin!(Box::pin(self.answer(call, op)));
+        match future::select(answer, pin!(self.progress.silent())).await {
+            Either::Left((answer, _)) => answer,
+            Either::Right(((), _)) => Answer::Unknown,
+        }
     }
 
     fn forget(&self, call: CallId) {
@@ -3515,7 +3529,11 @@ impl JournalClient for ParosClient {
     }
 
     async fn change(&self, change: &Change) -> ChangeAnswer {
-        self.change_answer(change).await
+        let answer = pin!(Box::pin(self.change_answer(change)));
+        match future::select(answer, pin!(self.progress.silent())).await {
+            Either::Left((answer, _)) => answer,
+            Either::Right(((), _)) => ChangeAnswer::Unknown,
+        }
     }
 }
 

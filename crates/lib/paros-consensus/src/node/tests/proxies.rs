@@ -28,7 +28,7 @@ fn answer(node: &mut ColocatedNode, from: u64, ballot: Ballot, age: u64) {
         from: ProxyId(from),
         ballot,
         beat,
-        moving: None,
+        moving: BTreeMap::new(),
     });
 }
 
@@ -244,7 +244,7 @@ fn a_stray_answer_changes_nothing() {
             from: ProxyId(from),
             ballot,
             beat,
-            moving: None,
+            moving: BTreeMap::new(),
         });
     }
     assert_eq!(picks(&node, 9), picked);

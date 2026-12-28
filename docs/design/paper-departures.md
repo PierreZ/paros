@@ -399,10 +399,10 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   `FlowTransport.actor.cpp`), and we take that rule. paros: a tick of a node counts only when no
   data moves on the links to the peers that it waits for (`ColocatedNode::waits_for`,
   `paros-consensus/src/links.rs`). While data moves, the clocks of the election, of the new round
-  and of the repair stand still, the beats go on, and nothing goes a second time. The network
+  and of the repair stand still, the beats go on, and no value goes a second time. The network
   tells what moves (`Network::moving` of paros-journal), and a proxy leader tells the leader of its
   own links in its answer to a beat (D14). The rule holds also for a request of a handle, a
-  batcher, a read and a page of catch-up. The task that holds a request tells the handle with a
+  batcher, a read and a page of the chosen log that a peer pulls. The task that holds a request tells the handle with a
   small packet that it is on its way (`Packet::Underway`). A lost message must still end a wait:
   messages arrive in order, so once a link carried all that can wait on it in both directions, the
   message or its answer is lost. So the clocks also go on by one tick for each share of

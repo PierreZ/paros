@@ -101,6 +101,20 @@ fn a_leader_beats_and_opens_no_round_while_the_first_moves() {
         });
     }
     assert_eq!(nodes[0].counters().recover_rounds, 0);
+    // Also in a tick that counts, because the link carried its share.
+    tick_with(&mut nodes[0], Party::Node(NodeId(1)), 7 + 100);
+    assert!(!nodes[0].stands());
+    let ballot = nodes[0].ballot();
+    nodes[0].step(Message::Recover {
+        from: NodeId(2),
+        ballot,
+        slot: Slot(0),
+    });
+    assert_eq!(
+        nodes[0].counters().recover_rounds,
+        0,
+        "the data still moves"
+    );
     for _ in 0..TIMEOUT {
         nodes[0].tick();
         pump(&mut nodes, 0);
@@ -108,25 +122,52 @@ fn a_leader_beats_and_opens_no_round_while_the_first_moves() {
     assert_eq!(nodes[0].counters().recover_rounds, 1, "silence ends it");
 }
 
-#[test]
-fn the_word_of_a_proxy_leader_holds_the_clocks_of_the_leader() {
+/// Three nodes that node 0 leads, with two proxy leaders.
+fn leader_with_proxies() -> ColocatedNode {
     let mut nodes = [0, 1, 2].map(|id| {
         let mut storage = MemStorage::for_node(id, &[0, 1, 2]);
         storage.config.proxy_count = 2;
         ColocatedNode::new(&storage, Limits::DEFAULT)
     });
     make_leader(&mut nodes, 0);
-    let leader = &mut nodes[0];
-    let answer = |leader: &mut ColocatedNode, moving| {
-        leader.step(Message::ProxyHeartbeatAck {
-            from: ProxyId(1),
-            ballot: leader.ballot(),
-            beat: leader.beats,
-            moving,
-        });
-    };
+    let [mut leader, ..] = nodes;
+    leader.set_election_timeout(TIMEOUT);
+    leader
+}
+
+/// The proxy leader 1 answers the newest beat, with the bytes that each of its
+/// links that move carried.
+fn answer(leader: &mut ColocatedNode, moving: &[(u64, u64)]) {
+    let moving = moving.iter();
+    leader.step(Message::ProxyHeartbeatAck {
+        from: ProxyId(1),
+        ballot: leader.ballot(),
+        beat: leader.beats,
+        moving: moving
+            .map(|(node, carried)| (NodeId(*node), link(*carried)))
+            .collect(),
+    });
+}
+
+#[test]
+fn a_link_of_a_proxy_leader_that_rests_between_two_values_passes_no_share() {
+    let mut leader = leader_with_proxies();
+    // Both links carried much before this wait, and one rests at every other
+    // beat.
+    for beat in 0..20 {
+        let both = [(1, 100_000 + beat), (2, 200_000 + beat)];
+        let some = if beat % 2 == 0 { &both[..] } else { &both[..1] };
+        answer(&mut leader, some);
+        leader.tick();
+        assert!(leader.stands(), "beat {beat}: no link carried its share");
+    }
+}
+
+#[test]
+fn the_word_of_a_proxy_leader_holds_the_clocks_of_the_leader() {
+    let leader = &mut leader_with_proxies();
     for _ in 0..20 {
-        answer(leader, Some(link(7)));
+        answer(leader, &[(1, 7)]);
         leader.tick();
         assert!(leader.stands(), "the round moves behind the proxy leader");
     }
@@ -137,8 +178,32 @@ fn the_word_of_a_proxy_leader_holds_the_clocks_of_the_leader() {
     });
     assert!(stands.count() < 10);
     // Its data arrived.
-    answer(leader, Some(link(7)));
-    answer(leader, None);
+    answer(leader, &[(1, 7)]);
+    answer(leader, &[]);
     leader.tick();
     assert!(!leader.stands());
+}
+
+#[test]
+fn the_word_of_a_proxy_leader_holds_no_clock_of_a_leader_that_is_deposed() {
+    let leader = &mut leader_with_proxies();
+    answer(leader, &[(1, 7)]);
+    let ballot = Ballot {
+        round: leader.ballot().round + 1,
+        node: NodeId(2),
+        ..leader.ballot()
+    };
+    leader.step(Message::Heartbeat {
+        from: NodeId(2),
+        ballot,
+        commit: None,
+        config: None,
+        fence: None,
+        gc_floor: None,
+        floor: Slot(0),
+        beat: 1,
+    });
+    assert_eq!(leader.role(), NodeRole::Follower);
+    leader.tick();
+    assert!(!leader.stands(), "it said the word to the old leadership");
 }

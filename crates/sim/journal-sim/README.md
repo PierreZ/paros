@@ -58,7 +58,8 @@ rule.
   (`src/under_test/held.rs`).
 - **silent batchers**: a handle sends no copy of a request to a batcher that
   just left one with no reply for a re-send period, while another batcher
-  left no copy of the last periods with no reply (departure D20).
+  left no copy with no reply whose wait ended in the last periods (departure
+  D20). A wait counts only silence (D22), so it can outlast a period.
 - **places**: a batcher, an unbatcher or a proxy leader that answers no
   controller for a whole window gets a new place, as a cell gives it another
   machine (`src/under_test/helpers.rs`). A task that knows the new place sends
@@ -563,8 +564,8 @@ node).
 |---|---|---|
 | mark | `links: the clocks of a node stand still while its data moves` | a node waits for a peer while large data moves on the link: it counts no tick, and sends nothing again (#2331 (large writes on a slow link)) |
 | mark | `paros-journal: a wait does not count the time while data moves` | a call, a batch or a read waits while its data moves, and that time is no silence |
-| mark | `paros-journal: a page does not go again while its first copy moves` | a peer asks again for a page that is still on its way, and gets no second copy |
-| mark | `paros-journal: a task tells a client that its call is on its way` | the task that holds a call tells the client that its data moves, so that the client does not give up |
+| mark | `paros-journal: no second copy of a page while the first moves` | a peer asks again for a page that is still on its way, and gets no second copy |
+| mark | `paros-journal: a client hears that its call is on its way` | the task that holds a call tells the client that its data moves, so that the client does not give up |
 | count | `store batch durable` | the store of a node returns for a batch |
 | count | `store read` | a node reads its store back at a boot |
 | count | `matchmaker store batch durable` | the store of a matchmaker returns for a batch |

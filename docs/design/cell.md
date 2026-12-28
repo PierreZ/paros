@@ -395,8 +395,8 @@ library in its own machine, and the journal of the election is the only server.
   clocks run at about the same speed.
   By default a lease is 14 s and the timeout is 17 s. The lease outlives one lost
   answer (3 s) when each other call takes up to three quarters of that
-  (`Config::lease_for`). What it does not cover is L39 in
-  `docs/design/known-limits.md`. The price: when the machine of the controller
+  (`Config::lease_for`). A call on a link that carries large data can take longer than
+  that. What the lease does not cover is L39 in `docs/design/known-limits.md`. The price: when the machine of the controller
   dies, the cell usually has a new one after 18 to 20 s.
   Writes to the journals go on in that time. A controller that stops in order
   resigns, and the next one does not wait.

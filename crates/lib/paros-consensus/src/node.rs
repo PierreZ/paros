@@ -393,8 +393,9 @@ pub struct ColocatedNode {
     /// Logical clock, advanced by [`ColocatedNode::tick`].
     tick_count: u64,
     /// The links to the peers that this node waits for, while they carry
-    /// data ([`crate::links`]). Volatile.
-    links: Links<Party>,
+    /// data ([`crate::links`]): the link to a peer itself, or the one from a
+    /// proxy leader to an acceptor. Volatile.
+    links: Links<(Party, Option<NodeId>)>,
     /// The pace of the last tick.
     pace: Pace,
 
