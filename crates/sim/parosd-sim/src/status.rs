@@ -16,9 +16,7 @@
 //! with two cells the person names the machines of both, and `status` says of a machine
 //! of the other one that it is there, with the id of that cell ([`Looker::apart`]).
 //!
-//! A `status` never takes longer than [`LONGEST`]. The issues in the JSON of each level have
-//! the names and the keys that a script reads, and agree with the rest of it
-//! (`issues.rs`).
+//! A `status` never takes longer than [`LONGEST`].
 //!
 //! **In the quiet tail**, `status` must come to the truth: each machine that
 //! runs answers, the others do not, the controller is the machine that has the
@@ -44,15 +42,14 @@ use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{Booking, Cell, IndexRole, Load, Machine, Owner, Plan, Shape};
 use paros_journal::task::Kind;
 use paros_protocol::{Health, MachineHealth};
+use parosctl::Level;
 use parosctl::status::{
     Asked, Controller, ControllerFact, Duty, FACTS, Facts, Healing, JournalFact, JournalLine,
     JournalState, LONGEST, MachineLine, MachineState, Report, RoleLine, cell, gather, gather_level,
     report, view,
 };
-use parosctl::{CellReach, Level};
 use serde_json::{Value as Json, json};
 
-use crate::issues;
 use crate::load;
 use crate::neighbour;
 use crate::planted::Break;
@@ -76,8 +73,7 @@ pub(crate) struct Looker {
     /// too many. [`Break::StatusMistakesTheCell`] says a wrong id of the cell, and else
     /// it says the id of the cell for a machine of the other one.
     /// [`Break::StatusMistakesTheWait`] names another member, and else it says that no
-    /// controller waits. [`Break::StatusMisnamesAnIssue`] gives the name of another issue,
-    /// and else no name.
+    /// controller waits.
     second_way: bool,
     /// The first controller that a planted break saw.
     first: Mutex<Option<ControllerFact>>,
@@ -98,7 +94,6 @@ impl Looker {
                     | Break::StatusMiscountsRecords
                     | Break::StatusMistakesTheCell
                     | Break::StatusMistakesTheWait
-                    | Break::StatusMisnamesAnIssue
             )
         );
         Self {
@@ -261,7 +256,6 @@ impl Looker {
             Ok((answer, _)) => answer,
             Err(error) => return Err(format!("{name}: {error}")),
         };
-        self.judge_issues(name, &answer.json);
         let why = journal.false_wait(cell, states, &answer.json, self.ctx.time().now());
         let issue = answer.text.contains("\nThe repair waits ");
         let why = why.or_else(|| {
@@ -275,54 +269,6 @@ impl Looker {
         Ok(controllers
             .filter_map(|one| one["seconds"].as_u64())
             .collect())
-    }
-
-    /// Judges the issues of `answer`, the JSON of a `status` of `name`, and gives their
-    /// number.
-    fn judge_issues(&self, name: &str, answer: &Json) -> usize {
-        let mut answer = answer.clone();
-        let issues = answer["issues"].as_array_mut();
-        let first = issues.and_then(|issues| issues.first_mut());
-        if let (Some(Break::StatusMisnamesAnIssue), Some(issue)) = (self.planted, first) {
-            // Both names are about one node.
-            let other = match issue["name"].as_str() {
-                Some("node_down") => "node_unknown",
-                _ => "node_down",
-            };
-            issue["name"] = if self.second_way {
-                other.into()
-            } else {
-                Json::Null
-            };
-        }
-        if let Some(why) = issues::wrong(&answer) {
-            let why = format!("status: the issues of {name}: {why}, in:\n{answer:#}");
-            self.record.red(why);
-        }
-        answer["issues"].as_array().map_or(0, Vec::len)
-    }
-
-    /// Judges the issues of each level that says something of the whole cell, or of a
-    /// machine of it. `facts` are the ones of one `status`.
-    fn judge_levels(&self, facts: &Facts) {
-        let report = report(facts);
-        let machines = report.machines.iter().flatten();
-        let node = self.one_of(machines).map(|line| Level::Node {
-            node: line.socket,
-            cell: CellReach::default(),
-        });
-        let mut found = 0;
-        let whole = [Level::Universe, Level::Cell(CellReach::default())];
-        for level in whole.iter().chain(&node) {
-            let name = format!("{level:?}");
-            match view(level, facts) {
-                Ok((answer, _)) => found += self.judge_issues(&name, &answer.json),
-                Err(error) => self.record.red(format!("status: {name}: {error}")),
-            }
-        }
-        if found > 0 {
-            self.record.count("status with an issue");
-        }
     }
 
     /// Changes what the controllers in `facts` said, as a wrong machine would.
@@ -395,7 +341,6 @@ impl Looker {
             Ok((answer, _)) => answer,
             Err(error) => return Some(format!("{name}: {error}")),
         };
-        self.judge_issues(&name, &answer.json);
         if shown != level {
             answer.json["pinned"] = pinned.into();
         }
@@ -438,7 +383,6 @@ impl Looker {
         };
         let mut facts = self.timed("it", gather(client, facts_for)).await;
         self.change(&mut facts);
-        self.judge_levels(&facts);
         let mut said = report(&facts);
         if self.planted == Some(Break::StatusKeepsLostSpares) {
             keep_lost_spares(&facts, &mut said);

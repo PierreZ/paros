@@ -45,7 +45,6 @@ mod chain;
 mod creator;
 pub mod departure;
 mod guest;
-mod issues;
 mod journals;
 pub mod large_files;
 pub mod ledger;

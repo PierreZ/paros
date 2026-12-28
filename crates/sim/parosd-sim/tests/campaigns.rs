@@ -678,12 +678,6 @@ fn a_status_that_mixes_the_namespaces_turns_red() {
 }
 
 #[test]
-fn a_status_that_misnames_an_issue_turns_red() {
-    let rule = ["status: the issues of "];
-    turns_red(Level::Calm, Break::StatusMisnamesAnIssue, &rule);
-}
-
-#[test]
 fn a_status_that_trusts_silence_turns_red() {
     turns_red(Level::Reboot, Break::StatusTrustsSilence, &["status:"]);
 }

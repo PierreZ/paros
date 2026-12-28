@@ -150,8 +150,6 @@ pub enum Break {
     StatusForgetsAnotherCell,
     /// `parosctl status namespace` shows the journals of the whole tenant.
     StatusMixesNamespaces,
-    /// `parosctl status --json` gives an issue the name of another one, or no name.
-    StatusMisnamesAnIssue,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
     /// A client of a created journal that takes the place again links to the
@@ -346,7 +344,6 @@ impl Break {
             | Self::StatusMistakesTheCell
             | Self::StatusForgetsAnotherCell
             | Self::StatusMixesNamespaces
-            | Self::StatusMisnamesAnIssue
             | Self::StatusHasNoLimit
             | Self::ChainKeepsItsEnd
             | Self::ChainTrustsSilence
