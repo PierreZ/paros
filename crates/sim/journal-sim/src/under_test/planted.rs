@@ -257,6 +257,10 @@ impl<N: Network> Network for Planted<N> {
     fn host(&self, address: &Address) -> String {
         self.inner.host(address)
     }
+
+    fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+        self.inner.moving(address)
+    }
 }
 
 /// The rule of [`Edge::NoCopy`]: a shard needs none of its copies.

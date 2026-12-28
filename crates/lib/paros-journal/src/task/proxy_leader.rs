@@ -70,6 +70,9 @@ pub async fn run_proxy_leader<N: Network>(
         if let Some(config) = message.config() {
             book.learn(config);
         }
+        if matches!(message, Message::Heartbeat { .. }) {
+            proxy.hear_links(|node| network.moving(&book.get(node)?));
+        }
         proxy.step(message);
         let ready = proxy.ready();
         let messages = ready.messages().to_vec();
@@ -153,6 +156,10 @@ mod tests {
 
         fn host(&self, address: &Address) -> String {
             address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
         }
     }
 

@@ -65,8 +65,8 @@ a rule of the role changes the model in the same PR, from the paper. The crate i
 The modules make three layers that point down only:
 **foundations** ← **roles** ← **deployments**.
 
-- **Foundations**: `probe`, `types`, `membership`, `journal`, `contract`, `retained`. A
-  foundation uses only foundations.
+- **Foundations**: `probe`, `types`, `links`, `membership`, `journal`, `contract`, `retained`.
+  A foundation uses only foundations.
 - **Roles**: `acceptor`, `proposer`, `replica`, `belief`, `quorum_read`, `reader`, `batcher`, `collector`,
   `decree`, `matchmaking`, `matchmaker`. A role uses foundations and roles, never a deployment.
 - **Deployments**: `node`, `proxy_leader`, `replica_node`. A deployment wires roles and owns
@@ -91,6 +91,7 @@ before you change the module. The table gives only the entry points.
 | every quorum question, the shape of a grid, the column and the proxy of a slot | `membership/` |
 | what the log carries, and the journal rules judged at apply (writer fence, client table) | `journal/` |
 | what a driver must honor: messages, writes, the storage port, page sizes, feedback | `contract/` |
+| the pace of a wait while data moves (slow is not dead) | `links.rs`, `node/links.rs` |
 | a map with a floor under it | `retained.rs` |
 | promise, votes, acceptor floor, faulty entries (CTRL) | `acceptor.rs`, `acceptor/` |
 | Phase 1 and the P2c merge, the repair probe, recovery, the Phase-2 rounds, the leadership fence | `proposer.rs`, `proposer/` |

@@ -102,6 +102,7 @@ pub mod planted;
 pub mod record_rot;
 pub mod recorded;
 pub mod replica;
+pub mod silence;
 pub mod slow_leaver;
 pub mod slow_watermarks;
 pub mod stale;
@@ -165,6 +166,7 @@ use lossy::{Loss, Lossy, LostBase};
 use planted::{Break, Edge, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
 use replica::{Borrowed, Relearned};
+use silence::Progress;
 use slow_leaver::Slowed;
 use slow_watermarks::{SlowWatermarks, Watermarks};
 use stale::{SharedStorage, StaleAccepts};
@@ -961,6 +963,7 @@ impl ParosJournal {
             &config,
         );
         let waits = Arc::clone(&network.waits);
+        let progress = network.progress.clone();
         let (handle, receiver) = Handle::new(
             config.clone(),
             address,
@@ -976,6 +979,7 @@ impl ParosJournal {
         Ok(Opened {
             handle,
             waits,
+            progress,
             config,
             driver: Box::pin(driver),
         })
@@ -1349,6 +1353,10 @@ impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Watched
 
     fn host(&self, address: &Address) -> String {
         self.inner.host(address)
+    }
+
+    fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+        self.inner.moving(address)
     }
 }
 
@@ -2941,6 +2949,7 @@ impl System for ParosJournal {
         let Opened {
             handle,
             waits,
+            progress,
             config,
             driver,
         } = self.open(ctx, None).await?;
@@ -2964,6 +2973,7 @@ impl System for ParosJournal {
             strike: Strike::of(ctx.state(), self.journal),
             registry: Registry::of(ctx.state(), self.journal),
             waits,
+            progress,
         };
         Ok(Connection {
             client: Arc::new(client),
@@ -2981,6 +2991,8 @@ pub struct Opened {
     pub handle: JournalHandle,
     /// The caller counts here each time it waits on a ticket again.
     waits: Arc<AtomicU64>,
+    /// What moves on the links of the handle.
+    progress: Progress,
     /// The configuration of the journal.
     pub config: JournalConfig,
     /// The network runtime of the handle: the caller polls it beside its
@@ -3017,6 +3029,8 @@ struct ParosClient {
     /// How many times a write waited on its ticket again
     /// ([`Event::Copy`](crate::event::Event::Copy)).
     waits: Arc<AtomicU64>,
+    /// What moves on the links of the handle, as the network says it.
+    progress: Progress,
 }
 
 type Tickets = std::collections::BTreeMap<CallId, Ticket<WorkloadNetwork, WorkloadClock>>;
@@ -3147,7 +3161,7 @@ impl ParosClient {
     /// The write `call` of `records` at `seq` under the unset uuid (a journal
     /// with no leader takes it at its next position, whatever `seq` names): under
     /// the ticket of `call` when it has one, or a new one. A
-    /// wait that the call timeout of the workload drops keeps the ticket.
+    /// wait that ends with no reply keeps the ticket.
     async fn unfenced(
         &self,
         call: CallId,
@@ -3533,6 +3547,10 @@ impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Declare
     fn host(&self, address: &Address) -> String {
         self.inner.host(address)
     }
+
+    fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+        self.inner.moving(address)
+    }
 }
 
 /// The answer of the simulation for a refused change.
@@ -3567,11 +3585,12 @@ fn change_refusal(error: CallError) -> ChangeAnswer {
 
 #[async_trait]
 impl JournalClient for ParosClient {
-    async fn call(&self, call: CallId, op: &Operation, timeout: Duration) -> Answer {
-        self.time
-            .timeout(timeout, Box::pin(self.answer(call, op)))
-            .await
-            .unwrap_or(Answer::Unknown)
+    async fn call(&self, call: CallId, op: &Operation) -> Answer {
+        let answer = pin!(Box::pin(self.answer(call, op)));
+        match future::select(answer, pin!(self.progress.silent())).await {
+            Either::Left((answer, _)) => answer,
+            Either::Right(((), _)) => Answer::Unknown,
+        }
     }
 
     fn forget(&self, call: CallId) {
@@ -3580,11 +3599,12 @@ impl JournalClient for ParosClient {
         self.tickets().remove(&call);
     }
 
-    async fn change(&self, change: &Change, timeout: Duration) -> ChangeAnswer {
-        self.time
-            .timeout(timeout, self.change_answer(change))
-            .await
-            .unwrap_or(ChangeAnswer::Unknown)
+    async fn change(&self, change: &Change) -> ChangeAnswer {
+        let answer = pin!(Box::pin(self.change_answer(change)));
+        match future::select(answer, pin!(self.progress.silent())).await {
+            Either::Left((answer, _)) => answer,
+            Either::Right(((), _)) => ChangeAnswer::Unknown,
+        }
     }
 }
 

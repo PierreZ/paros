@@ -2089,7 +2089,7 @@ impl Runtime {
         };
         let config = self.cell().describe(&created.entry.booking).config();
         let chain = self.chain(config.journal, created.path);
-        self.settles_with(&chain, &config, end, false, &[]).await?;
+        Box::pin(self.settles_with(&chain, &config, end, false, &[])).await?;
         self.record.count("journal created when machines came back");
         Ok(())
     }
@@ -3558,7 +3558,8 @@ impl Runtime {
                     let chain = self.chain(booking.journal, created.path);
                     let is_short = short.contains(&booking.journal);
                     let away = away(booking, back);
-                    return (self.settles_with(&chain, &config, end, is_short, &away)).await;
+                    return Box::pin(self.settles_with(&chain, &config, end, is_short, &away))
+                        .await;
                 };
                 if short.contains(&booking.journal) {
                     self.goes_on_alone(&config, pen, end).await

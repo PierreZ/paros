@@ -212,6 +212,7 @@ pub mod collector;
 pub mod contract;
 pub mod decree;
 pub mod journal;
+pub mod links;
 pub mod matchmaker;
 pub mod matchmaking;
 pub mod membership;

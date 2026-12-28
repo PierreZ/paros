@@ -35,6 +35,10 @@ impl<N: Network> Network for Borrowed<'_, N> {
     fn host(&self, address: &Address) -> String {
         self.0.host(address)
     }
+
+    fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+        self.0.moving(address)
+    }
 }
 
 /// The store of a replica. When it is a new store in place of a lost one

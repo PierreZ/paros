@@ -85,6 +85,7 @@ use paros_consensus::contract::limits::READ_TTL_TICKS;
 use paros_consensus::journal::{
     ClientId, Control, Entry, JournalView, LeaderUuid, Op, Outcome, Request, RequestId, Seq,
 };
+use paros_consensus::links::{Links, Moving};
 use paros_consensus::membership::AcceptorConfig;
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, ReaderId};
 use paros_consensus::quorum_read::ReadOpen;
@@ -95,6 +96,8 @@ use crate::config::{Address, AddressBook, JournalConfig, Role};
 use crate::ports::{Clock, Network, Random};
 use crate::race::{First, Mailbox, first};
 use crate::shard;
+use crate::silence::Silence;
+use crate::task::underway::Wanted;
 use crate::task::{after, ask_matchmakers, learn_members};
 use crate::wire::{
     ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk, RetireWait,
@@ -202,10 +205,14 @@ struct Inner<N, C> {
     /// from the `Random` of [`Handle::new`]).
     draws: Mutex<u64>,
     /// The reader of the handle (Compartmentalized Paxos §3.4), named by
-    /// an id drawn at random, and the time of its last tick.
-    reader: Mutex<(Reader, Duration)>,
+    /// an id drawn at random, the time of its last tick, and the links of
+    /// its rounds: it ticks only in silence.
+    reader: Mutex<(Reader, Duration, Links<Address>)>,
     /// The page that each open read asks for, by its token.
     pages: Mutex<BTreeMap<u64, PageAsk>>,
+    /// When a task last said that what a call waits for is on its way
+    /// ([`Packet::Underway`]), for each call that waits.
+    underway: Mutex<BTreeMap<Wanted, Duration>>,
     /// Where each node is: the nodes of `config`, each node that an
     /// operator admitted ([`Handle::admit`]), and each node that a hint, a
     /// configuration or a matchmaker named with its address (#1869 (pool
@@ -302,8 +309,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
             silent: AtomicBool::new(false),
             silent_batchers: Mutex::default(),
             draws: Mutex::new(random.between(0, u64::MAX)),
-            reader: Mutex::new((reader, started)),
+            reader: Mutex::new((reader, started, Links::default())),
             pages: Mutex::new(BTreeMap::new()),
+            underway: Mutex::default(),
             named: Mutex::default(),
         });
         let receiver = Receiver {
@@ -437,7 +445,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
     pub async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
         let inner = &self.inner;
         let tunables = inner.config.tunables;
-        let deadline = inner.clock.now() + tunables.call_timeout;
+        let mut waited = Waited::new(inner);
         // A node holds a read for one read window at most, and the page can take
         // longer: the node reads old records from its disk. So a try stays open
         // until the call ends, and its page counts whenever it comes: every try
@@ -448,15 +456,19 @@ impl<N: Network, C: Clock> Handle<N, C> {
         let mut target = start.at;
         let mut asked = Asks::on(inner.basis().map(|(since, _)| since));
         let mut tries: Vec<Try<'_, N, C>> = Vec::new();
-        let mut next_try = inner.clock.now();
+        // The silence of the call at which the next node is asked, and the time
+        // when a node that refused the read makes place for it.
+        let mut next_try = Duration::ZERO;
+        let mut hop: Option<Duration> = None;
         // Whether the last try got no answer, not a refusal.
         let mut silent = false;
         loop {
             let now = inner.clock.now();
-            if now >= deadline {
+            let silence = waited.silence(tries.iter().map(|open| Wanted::Call(open.id())));
+            if silence >= tunables.call_timeout {
                 return Err(CallError::Unknown);
             }
-            if now >= next_try {
+            if silence >= next_try || hop.is_some_and(|hop| now >= hop) {
                 if asked.any() {
                     if silent {
                         // The node may be down, or its read waits on a
@@ -472,13 +484,12 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 asked.ask(target);
                 tries.push(Try::open(inner, target, from, max));
                 inner.pump_reader().await;
-                next_try = now + every;
+                next_try = silence + every;
+                hop = None;
                 silent = true;
             }
-            let wait = tunables
-                .tick
-                .min(next_try.saturating_sub(now))
-                .min(deadline.saturating_sub(now));
+            let wait = waited.next_look(next_try.min(tunables.call_timeout));
+            let wait = hop.map_or(wait, |hop| hop.saturating_sub(now).min(wait));
             let (node, answer) = match first(any_answer(&tries), inner.clock.sleep(wait)).await {
                 First::Left((at, answer)) => (tries.swap_remove(at).target, answer),
                 First::Right(()) => {
@@ -509,9 +520,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     // reads as it keeps: read at the next node. Every node
                     // may answer at once: each hop waits one tick, so the
                     // deadline comes.
-                    let hop = inner.clock.now() + pause(inner, tunables.tick, deadline);
-                    if hop < next_try {
-                        next_try = hop;
+                    if hop.is_none() {
+                        hop = Some(inner.clock.now() + tunables.tick);
                         silent = false;
                     }
                 }
@@ -913,7 +923,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
         let inner = &self.inner;
         let mailbox = &speaking.mailbox;
         let tunables = inner.config.tunables;
-        let deadline = inner.clock.now() + tunables.call_timeout;
+        let limit = tunables.call_timeout;
+        let mut waited = Waited::new(inner);
+        let held = [Wanted::Request(request.client, request.id)];
         let nodes = inner.nodes();
         // A refusal that came after an earlier wait of a ticket ended
         // refuses no copy of this wait; a reply stays, it ends the request.
@@ -939,8 +951,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
         let mut every = copies.load(Ordering::Relaxed) > 0;
         let mut again = false;
         loop {
-            let left = deadline.saturating_sub(inner.clock.now());
-            if left.is_zero() {
+            let sent = waited.silence(held);
+            if sent >= limit {
                 return Err(CallError::Unknown);
             }
             if inner.config.batchers.is_empty() && !inner.knows(target) {
@@ -963,12 +975,13 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     if every { To::Every } else { To::One(target) },
                 )
                 .await;
-            let wait = tunables.resend.min(left);
-            let until = inner.clock.now() + wait;
+            let until = (sent + tunables.resend).min(limit);
             let mut hinted = false;
             let heard = loop {
-                let wait = until.saturating_sub(inner.clock.now());
+                let due = waited.silence(held) >= until;
+                let wait = waited.next_look(until);
                 match first(mailbox.take(), inner.clock.sleep(wait)).await {
+                    First::Right(()) if !due => {}
                     // A refusal of a copy that went to every node: a node
                     // that leads took that copy, so the handle waits for
                     // its reply, and the next call asks the node of the
@@ -1015,16 +1028,13 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     // Two nodes with stale beliefs can name each other: each
                     // hop waits one tick, so the nodes beat and the deadline
                     // comes.
-                    inner
-                        .clock
-                        .sleep(pause(inner, tunables.tick, deadline))
-                        .await;
+                    waited.pause(held).await;
                 }
                 // No reply: a batcher or its leader may be down. The next
                 // copy goes to a batcher drawn again.
                 First::Right(()) if !inner.config.batchers.is_empty() => {
                     if let Some(batcher) = batcher {
-                        speaking.heard_nothing(batcher, wait, replies);
+                        speaking.heard_nothing(batcher, until.saturating_sub(sent), replies);
                     }
                 }
                 // No reply: the node may be down or gone, or the leader
@@ -1098,11 +1108,12 @@ impl<N: Network, C: Clock> Handle<N, C> {
     ) -> Result<(NodeId, ClientAnswer), CallError> {
         let inner = &self.inner;
         let tunables = inner.config.tunables;
-        let deadline = inner.clock.now() + tunables.call_timeout;
+        let limit = tunables.call_timeout;
+        let mut waited = Waited::new(inner);
         let nodes = inner.nodes();
         loop {
-            let left = deadline.saturating_sub(inner.clock.now());
-            if left.is_zero() {
+            let sent = waited.silence([]);
+            if sent >= limit {
                 return Err(CallError::Unknown);
             }
             let Some(address) = inner.address(target) else {
@@ -1130,19 +1141,19 @@ impl<N: Network, C: Clock> Handle<N, C> {
             // it: the handle asks the matchmakers and the controllers after
             // each re-send period with no answer, so it learns the live nodes also when the
             // caller drops the call before the deadline.
-            let mut left = left;
+            let mut next_ask = sent + tunables.resend;
             let answer = loop {
-                if left.is_zero() {
-                    break None;
+                let silence = waited.silence([Wanted::Call(id)]);
+                if silence >= next_ask.min(limit) && learns {
+                    next_ask += tunables.resend;
+                    ask_matchmakers(&inner.network, inner.guides(), &inner.me).await;
                 }
-                let wait = left.min(tunables.resend);
-                left -= wait;
-                match first(mailbox.take(), inner.clock.sleep(wait)).await {
-                    First::Left(answer) => break Some(answer),
-                    First::Right(()) if learns => {
-                        ask_matchmakers(&inner.network, inner.guides(), &inner.me).await;
-                    }
-                    First::Right(()) => {}
+                if silence >= limit {
+                    break mailbox.try_take();
+                }
+                let wait = waited.next_look(limit);
+                if let First::Left(answer) = first(mailbox.take(), inner.clock.sleep(wait)).await {
+                    break Some(answer);
                 }
             };
             // A call that left and got no answer may be applied: never send
@@ -1167,10 +1178,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     // Two nodes with stale beliefs can name each other: each
                     // hop waits one tick, so the nodes beat and the deadline
                     // comes.
-                    inner
-                        .clock
-                        .sleep(pause(inner, tunables.tick, deadline))
-                        .await;
+                    waited.pause([]).await;
                 }
                 // Not the leader, or a node that holds as many calls as it
                 // keeps: it did not take the call, so a new copy under a
@@ -1186,10 +1194,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         }
                     }
                     target = next;
-                    inner
-                        .clock
-                        .sleep(pause(inner, tunables.tick, deadline))
-                        .await;
+                    waited.pause([]).await;
                 }
                 // An answer or a refusal that any node can give: the node
                 // that the next call asks stays.
@@ -1286,6 +1291,7 @@ impl<'a, N, C> Pending<'a, N, C> {
 impl<N, C> Drop for Pending<'_, N, C> {
     fn drop(&mut self) {
         self.inner.waiting().remove(&self.id);
+        self.inner.underway().remove(&Wanted::Call(self.id));
         let Some(target) = self.target.filter(|_| !self.answered) else {
             return;
         };
@@ -1433,6 +1439,8 @@ impl<N, C> Speaking<N, C> {
 impl<N, C> Drop for Speaking<N, C> {
     fn drop(&mut self) {
         self.inner.requests().remove(&(self.client, self.id));
+        let held = Wanted::Request(self.client, self.id);
+        self.inner.underway().remove(&held);
         self.inner.idle().push(Pseudonym {
             client: self.client,
             next: RequestId(self.id.0 + 1),
@@ -1541,7 +1549,7 @@ impl<N, C> Drop for Asked<'_, N, C> {
 struct Try<'a, N, C> {
     target: NodeId,
     mailbox: Mailbox<ClientAnswer>,
-    _pending: Pending<'a, N, C>,
+    pending: Pending<'a, N, C>,
     _asked: Asked<'a, N, C>,
 }
 
@@ -1558,7 +1566,7 @@ impl<'a, N: Network, C: Clock> Try<'a, N, C> {
             let mailbox = Mailbox::new();
             let opened = Self {
                 target,
-                _pending: Pending::new(inner, id, None, mailbox.clone()),
+                pending: Pending::new(inner, id, None, mailbox.clone()),
                 _asked: Asked::new(inner, PageAsk { ctx: id, from, max }),
                 mailbox,
             };
@@ -1568,6 +1576,13 @@ impl<'a, N: Network, C: Clock> Try<'a, N, C> {
                 return opened;
             }
         }
+    }
+}
+
+impl<N, C> Try<'_, N, C> {
+    /// The id of its answer.
+    fn id(&self) -> u64 {
+        self.pending.id
     }
 }
 
@@ -1662,9 +1677,44 @@ enum To {
     Every,
 }
 
-/// One tick, or less when the deadline comes first.
-fn pause<N, C: Clock>(inner: &Inner<N, C>, tick: Duration, deadline: Duration) -> Duration {
-    tick.min(deadline.saturating_sub(inner.clock.now()))
+/// The silence of one call since it began: a call ends after a time with no
+/// progress ([`Silence`]).
+struct Waited<'a, N, C> {
+    inner: &'a Inner<N, C>,
+    silence: Silence,
+}
+
+impl<'a, N: Network, C: Clock> Waited<'a, N, C> {
+    fn new(inner: &'a Inner<N, C>) -> Self {
+        Self {
+            inner,
+            silence: Silence::new(inner.clock.now()),
+        }
+    }
+
+    /// The silence now, for a call that waits for `held`.
+    fn silence(&mut self, held: impl IntoIterator<Item = Wanted>) -> Duration {
+        let inner = self.inner;
+        let (now, tunables) = (inner.clock.now(), &inner.config.tunables);
+        let told = {
+            let underway = inner.underway();
+            let mut said = held.into_iter().filter_map(|held| underway.get(&held));
+            said.any(|at| now.saturating_sub(*at) < tunables.resend)
+        };
+        self.silence.at(now, told, inner.moving(), tunables)
+    }
+
+    /// How long to wait before the next look ([`Silence::next_look`]).
+    fn next_look(&self, due: Duration) -> Duration {
+        self.silence.next_look(due, &self.inner.config.tunables)
+    }
+
+    /// Waits one tick, or less when the call for `held` ends first.
+    async fn pause(&mut self, held: impl IntoIterator<Item = Wanted>) {
+        self.silence(held);
+        let wait = self.next_look(self.inner.config.tunables.call_timeout);
+        self.inner.clock.sleep(wait).await;
+    }
 }
 
 impl<N: Network, C: Clock> Receiver<N, C> {
@@ -1714,12 +1764,37 @@ impl<N: Network, C: Clock> Inner<N, C> {
         }
     }
 
+    /// The links of the handle that carry data now: those with the nodes, the batchers and the unbatchers.
+    fn moving(&self) -> Vec<(Address, Moving)> {
+        let config = &self.config;
+        let batchers = (0..config.batchers.len()).map(Role::Batcher);
+        let unbatchers = (0..config.unbatchers.len()).map(Role::Unbatcher);
+        let helpers = batchers.chain(unbatchers);
+        let helpers = helpers.filter_map(|role| Some(config.place(role)?.address));
+        let tasks = self.addresses().into_iter().chain(helpers);
+        tasks
+            .filter_map(|address| {
+                let link = self.network.moving(&address)?;
+                Some((address, link))
+            })
+            .collect()
+    }
+
     /// Ticks the reader once for each tick of the journal that passed since
     /// its last tick: the calls that wait on reads share one clock.
     fn tick_reader(&self) {
         let tick = self.config.tunables.tick;
         let now = self.clock.now();
+        let moving = self.moving();
         let mut reader = self.reader();
+        if now.saturating_sub(reader.1) < tick {
+            return;
+        }
+        let window = self.config.tunables.reader_window();
+        if !reader.2.pace(moving, window).counts() {
+            reader.1 = now;
+            return;
+        }
         // A handle that slept long ticks a window of the reader at most: past
         // it, every read of the reader has expired.
         for _ in 0..=self.config.tunables.reader_window() {
@@ -1746,10 +1821,10 @@ impl<N: Network, C: Clock> Inner<N, C> {
         call: ClientCall,
     ) -> Result<ClientAnswer, CallError> {
         let tunables = self.config.tunables;
-        let deadline = self.clock.now() + tunables.call_timeout;
+        let limit = tunables.call_timeout;
+        let mut waited = Waited::new(self);
         loop {
-            let left = deadline.saturating_sub(self.clock.now());
-            if left.is_zero() {
+            if waited.silence([]) >= limit {
                 return Err(CallError::Unknown);
             }
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -1763,18 +1838,22 @@ impl<N: Network, C: Clock> Inner<N, C> {
                 call: call.clone(),
             };
             let _ = self.network.send(address, packet).await;
-            match first(mailbox.take(), self.clock.sleep(left)).await {
-                First::Left(ClientAnswer::Busy) => {
-                    self.clock.sleep(pause(self, tunables.tick, deadline)).await;
+            loop {
+                let due = waited.silence([Wanted::Call(id)]) >= limit;
+                let wait = waited.next_look(limit);
+                match first(mailbox.take(), self.clock.sleep(wait)).await {
+                    First::Left(ClientAnswer::Busy) => break,
+                    First::Left(answer) => return Ok(answer),
+                    First::Right(()) if due => return Err(CallError::Unknown),
+                    First::Right(()) => {}
                 }
-                First::Left(answer) => return Ok(answer),
-                First::Right(()) => return Err(CallError::Unknown),
             }
+            self.clock.sleep(tunables.tick).await;
         }
     }
 }
 
-impl<N, C> Inner<N, C> {
+impl<N, C: Clock> Inner<N, C> {
     /// Hands `packet` to the call, the request or the reader that waits for
     /// it. Only answers, replies, refused requests, the answers of nodes to
     /// the reader and the feedback of the matchmakers
@@ -1821,8 +1900,35 @@ impl<N, C> Inner<N, C> {
                     }
                 }
             }
+            Packet::Underway { requests, calls } => {
+                let now = self.clock.now();
+                let requests = {
+                    let waiting = self.requests();
+                    let mut requests = requests;
+                    requests.retain(|request| waiting.contains_key(request));
+                    requests
+                };
+                let calls = {
+                    let waiting = self.waiting();
+                    let mut calls = calls;
+                    calls.retain(|call| waiting.contains_key(call));
+                    calls
+                };
+                let requests = requests
+                    .into_iter()
+                    .map(|(client, id)| Wanted::Request(client, id));
+                let held = requests.chain(calls.into_iter().map(Wanted::Call));
+                self.underway().extend(held.map(|held| (held, now)));
+            }
             _ => {}
         }
+    }
+}
+
+impl<N, C> Inner<N, C> {
+    fn underway(&self) -> std::sync::MutexGuard<'_, BTreeMap<Wanted, Duration>> {
+        let underway = self.underway.lock();
+        underway.unwrap_or_else(PoisonError::into_inner)
     }
 
     fn waiting(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, Mailbox<ClientAnswer>>> {
@@ -1833,7 +1939,7 @@ impl<N, C> Inner<N, C> {
         *self.first_mut()
     }
 
-    fn reader(&self) -> std::sync::MutexGuard<'_, (Reader, Duration)> {
+    fn reader(&self) -> std::sync::MutexGuard<'_, (Reader, Duration, Links<Address>)> {
         self.reader.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -2123,9 +2229,10 @@ mod tests {
     use crate::config::Place;
     use crate::task::tests::feedback_naming_node_9;
 
-    /// A network that records where each packet goes and delivers nothing.
+    /// A network that records where each packet goes and delivers nothing. Its
+    /// links carry data for as many looks as its number says.
     #[derive(Default)]
-    struct Silent(Mutex<Vec<Address>>);
+    struct Silent(Mutex<Vec<Address>>, Mutex<u32>);
 
     impl Network for Silent {
         fn send(&self, to: &Address, _packet: Packet) -> impl Future<Output = io::Result<()>> {
@@ -2140,13 +2247,22 @@ mod tests {
         fn host(&self, address: &Address) -> String {
             address.0.clone()
         }
+
+        fn moving(&self, _address: &Address) -> Option<Moving> {
+            let mut left = self.1.lock().unwrap();
+            *left = left.checked_sub(1)?;
+            Some(Moving {
+                carried: 1,
+                most: 1 << 20,
+            })
+        }
     }
 
     /// A network where node 1 answers `NotLeader` with no hint at once to each call and
     /// the other nodes stay silent.
     struct Refusing {
         sent: Mutex<Vec<Address>>,
-        answers: Mutex<Option<Arc<Inner<Refusing, Still>>>>,
+        answers: Mutex<Option<Arc<Inner<Refusing, Hands>>>>,
     }
 
     impl Network for Refusing {
@@ -2168,22 +2284,39 @@ mod tests {
         fn host(&self, address: &Address) -> String {
             address.0.clone()
         }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
+        }
     }
 
-    /// A clock whose sleeps end at once, up to the longest one, and else never.
-    struct Still {
-        longest: Duration,
+    /// A clock that each sleep moves on by its length, or that only the test
+    /// moves.
+    #[derive(Default)]
+    struct Hands {
+        moves: bool,
+        now: Mutex<Duration>,
     }
 
-    impl Clock for Still {
+    impl Clock for Hands {
         fn now(&self) -> Duration {
-            Duration::ZERO
+            *self.now.lock().unwrap()
         }
 
         async fn sleep(&self, duration: Duration) {
-            if duration > self.longest {
-                std::future::pending::<()>().await;
-            }
+            let end = self.now() + duration;
+            std::future::poll_fn(|_| {
+                let mut now = self.now.lock().unwrap();
+                if self.moves {
+                    *now = end.max(*now);
+                }
+                if *now >= end {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
         }
     }
 
@@ -2196,15 +2329,7 @@ mod tests {
         }
     }
 
-    fn handle(sleeps_end: bool) -> (Handle<Silent, Still>, Receiver<Silent, Still>) {
-        handle_at(if sleeps_end {
-            Duration::MAX
-        } else {
-            Duration::ZERO
-        })
-    }
-
-    fn handle_at(longest: Duration) -> (Handle<Silent, Still>, Receiver<Silent, Still>) {
+    fn handle(moves: bool) -> (Handle<Silent, Hands>, Receiver<Silent, Hands>) {
         let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
         let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
         let config = JournalConfig::new(JournalId(7), nodes, matchmakers);
@@ -2212,7 +2337,10 @@ mod tests {
             config,
             Address::from("client"),
             Silent::default(),
-            Still { longest },
+            Hands {
+                moves,
+                ..Hands::default()
+            },
             &Zero,
         )
     }
@@ -2232,7 +2360,7 @@ mod tests {
     }
 
     /// Where each packet to a node went.
-    fn sent(handle: &Handle<Silent, Still>) -> Vec<String> {
+    fn sent(handle: &Handle<Silent, Hands>) -> Vec<String> {
         handle
             .inner
             .network
@@ -2305,6 +2433,56 @@ mod tests {
     }
 
     #[test]
+    fn a_call_waits_while_data_moves_and_ends_after_its_silence() {
+        let ends_at = |looks| {
+            let (handle, _receiver) = handle(true);
+            *handle.inner.network.1.lock().unwrap() = looks;
+            let answer = poll_once(handle.members());
+            assert!(matches!(answer, Poll::Ready(Err(CallError::Unknown))));
+            assert_eq!(sent(&handle), ["node-1"], "the call goes once");
+            handle.inner.clock.now()
+        };
+        let limit = crate::config::Tunables::DEFAULT.call_timeout;
+        assert_eq!(ends_at(0), limit);
+        assert!(ends_at(1_000) > limit * 3, "slow is not dead");
+    }
+
+    #[test]
+    fn a_call_waits_while_its_task_says_that_it_is_on_its_way() {
+        let (handle, _receiver) = handle(false);
+        let crate::config::Tunables {
+            tick,
+            call_timeout,
+            resend,
+            ..
+        } = crate::config::Tunables::DEFAULT;
+        let inner = &handle.inner;
+        let mut call = pin!(handle.members());
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut step = || {
+            *inner.clock.now.lock().unwrap() += tick;
+            call.as_mut().poll(&mut cx)
+        };
+        assert!(step().is_pending());
+        let id = *inner.waiting().keys().next().expect("the call waits");
+        let underway = |id| Packet::Underway {
+            requests: Vec::new(),
+            calls: vec![id],
+        };
+        while inner.clock.now() < call_timeout * 3 {
+            inner.deliver(underway(id));
+            assert!(step().is_pending(), "the call is on its way");
+        }
+        // The word for another call holds nothing, and the last one ends.
+        let since = inner.clock.now();
+        while step().is_pending() {
+            inner.deliver(underway(id + 1));
+        }
+        let took = inner.clock.now().saturating_sub(since);
+        assert!(took >= call_timeout && took <= call_timeout + resend + tick * 2);
+    }
+
+    #[test]
     fn a_call_that_its_caller_drops_moves_the_next_call_to_the_next_node() {
         let (handle, _receiver) = handle(false);
         assert!(poll_once(handle.members()).is_pending());
@@ -2338,8 +2516,7 @@ mod tests {
 
     #[test]
     fn a_call_to_every_node_waits_for_no_silent_one() {
-        // The beat between two hops ends, and the wait for an answer does not.
-        let (handle, _receiver) = handle_at(crate::config::Tunables::default().tick);
+        let (handle, _receiver) = handle(false);
         let mut call = Box::pin(handle.members_from_any());
         let mut cx = Context::from_waker(Waker::noop());
         let says = |at: usize, answer| {
@@ -2350,6 +2527,9 @@ mod tests {
         assert_eq!(sent(&handle), ["node-1", "node-2", "node-3"]);
         // Node 1 is silent. Node 3 names node 2, so a second call waits there.
         says(2, ClientAnswer::NotLeader(Some(NodeId(2)), None));
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        // The hop waits one tick.
+        *handle.inner.clock.now.lock().unwrap() += handle.inner.config.tunables.tick;
         assert!(call.as_mut().poll(&mut cx).is_pending());
         assert_eq!(sent(&handle)[3..], ["node-2"]);
         let members = Members {
@@ -2371,7 +2551,7 @@ mod tests {
     #[test]
     fn a_call_to_every_node_asks_the_matchmakers_once() {
         let (handle, _receiver) = self::handle(true);
-        let to_matchmakers = |handle: &Handle<Silent, Still>| {
+        let to_matchmakers = |handle: &Handle<Silent, Hands>| {
             let sent = handle.inner.network.0.lock().unwrap();
             sent.iter().filter(|to| is_guide(to)).count()
         };
@@ -2397,8 +2577,9 @@ mod tests {
             config,
             Address::from("client"),
             network,
-            Still {
-                longest: Duration::MAX,
+            Hands {
+                moves: true,
+                ..Hands::default()
             },
             &Zero,
         );
@@ -2468,6 +2649,10 @@ mod tests {
 
         fn host(&self, address: &Address) -> String {
             address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
         }
     }
 

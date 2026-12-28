@@ -12,9 +12,16 @@
 //! of the handle drifts. So it takes only what holds on both:
 //!
 //! - It calls a batcher live only when every copy that the handle sent to
-//!   it in the last [`LIVE_PERIODS`] periods had a reply within a quarter
-//!   of a period: the shortest wait after which the handle calls a batcher
-//!   silent is half of one.
+//!   it had a reply within a quarter of a period (the shortest wait after
+//!   which the handle calls a batcher silent is half of one), or when the
+//!   wait of the copy ended more than [`LIVE_PERIODS`] periods ago.
+//! - The wait of a copy ends after one period of silence, which can take
+//!   longer than a period while data moves. Each copy says how much silence
+//!   the connection had ([`Event::Copy`]), measured below the handle. So the
+//!   end needs no word of the handle, also for a call that got no reply. The
+//!   judge works it out at the next copy of the connection, so data that moves
+//!   after the end, for another call, can put it later. While data never
+//!   rests, a wait has no end that the judge knows: its batcher is not live.
 //! - It judges half of the time for which the handle passes over a silent
 //!   batcher.
 //! - A copy shows no silence when a caller may have dropped its wait, or
@@ -33,10 +40,10 @@ use crate::judge::{Judge, Verdict, red};
 /// of the handle of paros-journal.
 const SILENT_PERIODS: u32 = 5;
 
-/// How far back an unanswered copy can still make a batcher silent for the
-/// handle: the period of the copy, the ten periods of `SILENT_RESENDS`, and
-/// one for the drift of its clock.
-const LIVE_PERIODS: u32 = 12;
+/// For how many re-send periods after the wait of an unanswered copy its
+/// batcher can still be silent for the handle: the ten periods of
+/// `SILENT_RESENDS`, and one for the drift of its clock.
+const LIVE_PERIODS: u32 = 11;
 
 /// A request in flight.
 #[derive(Clone, Debug)]
@@ -48,6 +55,8 @@ struct Flight {
     generation: u64,
     /// The time of its last copy.
     sent: Duration,
+    /// The silence of the connection until its last copy.
+    quiet: Duration,
     resend: Duration,
     /// How many times the workload waited on a ticket again before its
     /// last copy.
@@ -58,14 +67,24 @@ struct Flight {
     asked: BTreeSet<(usize, u64)>,
 }
 
+/// Copies that left at one time with no reply within a quarter of a period.
+#[derive(Debug)]
+struct Open {
+    copies: usize,
+    /// The silence of the connection until then.
+    quiet: Duration,
+    /// The latest time at which their wait can have ended, once it did.
+    ended: Option<Duration>,
+}
+
 /// What a handle knows of one batcher, as the wire shows it.
 #[derive(Debug, Default)]
 struct Seen {
     /// The generation of the place that the copies went to.
     generation: u64,
-    /// The copies with no reply within a quarter of a period, by the time of the
-    /// copy.
-    open: BTreeMap<Duration, usize>,
+    /// The copies whose wait can still make the batcher silent, by the time
+    /// of the copy.
+    open: BTreeMap<Duration, Open>,
     /// The time at which a copy showed that the batcher is silent, until a
     /// reply.
     silent: Option<Duration>,
@@ -82,10 +101,33 @@ pub struct SilentBatchers {
     verdict: Option<Verdict>,
 }
 
+impl Seen {
+    /// At `now` the connection had `quiet` of silence. A copy whose wait
+    /// ended long ago makes the batcher silent no more.
+    fn pass(&mut self, now: Duration, quiet: Duration, resend: Duration) {
+        self.open.retain(|_, open| {
+            let silence = quiet.saturating_sub(open.quiet);
+            if open.ended.is_none()
+                && let Some(since) = silence.checked_sub(resend)
+            {
+                open.ended = Some(now.saturating_sub(since));
+            }
+            let ago = open.ended.map(|end| now.saturating_sub(end));
+            ago.is_none_or(|ago| ago <= resend * LIVE_PERIODS)
+        });
+    }
+}
+
 impl SilentBatchers {
     fn copy(&mut self, at: u64, wire: (u64, u64), mut copy: Flight, batchers: usize) -> Verdict {
         let (connection, batcher) = (copy.connection, copy.batcher);
         let (now, resend, generation) = (copy.sent, copy.resend, copy.generation);
+        let quiet = copy.quiet;
+        for ((of, _), seen) in &mut self.seen {
+            if *of == connection {
+                seen.pass(now, quiet, resend);
+            }
+        }
         if let Some(before) = self.flights.remove(&wire) {
             let apart = now.saturating_sub(before.sent);
             copy.shared = before.shared || apart < resend / 2;
@@ -108,10 +150,8 @@ impl SilentBatchers {
         }
         self.flights.insert(wire, copy);
         let live = |other: &usize| {
-            self.seen.get(&(connection, *other)).is_none_or(|seen| {
-                let last = seen.open.keys().next_back();
-                last.is_none_or(|sent| now.saturating_sub(*sent) > resend * LIVE_PERIODS)
-            })
+            let seen = self.seen.get(&(connection, *other));
+            seen.is_none_or(|seen| seen.open.is_empty())
         };
         let silent = self.seen.get(&(connection, batcher)).and_then(|s| s.silent);
         let verdict = silent
@@ -127,7 +167,12 @@ impl SilentBatchers {
                 ))
             });
         let seen = self.seen.entry((connection, batcher)).or_default();
-        *seen.open.entry(now).or_default() += 1;
+        let open = seen.open.entry(now).or_insert(Open {
+            copies: 0,
+            quiet,
+            ended: None,
+        });
+        open.copies += 1;
         verdict.unwrap_or(Verdict::Green)
     }
 
@@ -153,8 +198,8 @@ impl SilentBatchers {
             && now.saturating_sub(flight.sent) < flight.resend / 4
             && let Some(open) = seen.open.get_mut(&flight.sent)
         {
-            *open -= 1;
-            if *open == 0 {
+            open.copies -= 1;
+            if open.copies == 0 {
                 seen.open.remove(&flight.sent);
             }
         }
@@ -179,6 +224,7 @@ impl Judge for SilentBatchers {
                 batchers,
                 resend,
                 at,
+                quiet,
                 waits,
             } => {
                 let copy = Flight {
@@ -186,6 +232,7 @@ impl Judge for SilentBatchers {
                     batcher,
                     generation,
                     sent: at,
+                    quiet,
                     resend,
                     waits,
                     shared: false,

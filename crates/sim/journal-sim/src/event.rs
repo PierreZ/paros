@@ -603,6 +603,9 @@ pub enum Event {
         resend: Duration,
         /// The time of the copy, on the clock of the simulation.
         at: Duration,
+        /// How long nothing of the connection moved, in all, until this copy
+        /// ([`crate::under_test::silence`]).
+        quiet: Duration,
         /// How many times the workload waited again on a ticket before this
         /// copy: a copy of a later wait shows no silence, because the caller
         /// may have dropped the wait before it.

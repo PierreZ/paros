@@ -49,6 +49,8 @@ use paros_consensus::journal::{ClientId, Request, RequestId};
 use crate::config::{Address, AddressBook, JournalConfig, Place as Home, Role};
 use crate::ports::{Clock, Network};
 use crate::race::{First, first};
+use crate::silence::Silence;
+use crate::task::underway::{self, Underway, Wanted};
 use crate::task::{TaskError, after, ask_matchmakers, learn_members, next_beat_after, send_alive};
 use crate::wire::Packet;
 
@@ -133,12 +135,26 @@ struct Lane<'a> {
     /// The node that the batcher believes leads.
     leader: NodeId,
     /// Each request that the batcher holds, or sent within the last call
-    /// timeout: where it is, and the highest number of a copy of it that
-    /// the batcher took.
-    requests: BTreeMap<(ClientId, RequestId), (Place, u32)>,
+    /// timeout.
+    requests: BTreeMap<(ClientId, RequestId), Known>,
+    /// The time of the batcher for the age of a request. It stands while a
+    /// batch moves on a link to a node.
+    silence: Silence,
+    /// The word to the handles meanwhile.
+    underway: Underway,
     /// Whether the batcher sent a copy to every node since its belief last
     /// moved: it follows the first hint of a refusal of such a copy.
     asking: bool,
+}
+
+/// A request that a batcher took lately.
+struct Known {
+    /// Where it is.
+    place: Place,
+    /// The highest number of a copy of it that the batcher took.
+    copy: u32,
+    /// The handle that waits for it, and its name there.
+    asked: Option<(Address, Wanted)>,
 }
 
 /// Where a request of a batcher is.
@@ -190,11 +206,14 @@ impl<'a> Lane<'a> {
             leader: config.members[0],
             book: AddressBook::new(config),
             requests: BTreeMap::new(),
+            silence: Silence::new(Duration::ZERO),
+            underway: Underway::default(),
             asking: false,
         }
     }
 
     async fn take<N: Network>(&mut self, network: &N, packet: Packet, now: Duration) {
+        let age = self.age(network, now);
         match packet {
             Packet::Submit { request, copy } => {
                 // A request that no node takes would sink the batch it
@@ -209,12 +228,16 @@ impl<'a> Lane<'a> {
                 }
                 match self.copy_goes(&request, copy) {
                     Route::Drop => return,
-                    Route::Ask => return self.ask_every_node(network, request, copy, now).await,
+                    Route::Ask => return self.ask_every_node(network, request, copy, age).await,
                     Route::Lane => {}
                 }
                 self.requests.insert(
                     (request.client, request.id),
-                    (Place::Held { since: now }, copy),
+                    Known {
+                        place: Place::Held { since: age },
+                        copy,
+                        asked: underway::asked(&request),
+                    },
                 );
                 let batches = self.batcher.push(self.config.journal, request);
                 // A lane that went out leaves at most this request behind.
@@ -224,7 +247,7 @@ impl<'a> Lane<'a> {
                     Some(first) if batches.is_empty() => Some(first),
                     _ => Some(due),
                 };
-                self.send(network, batches, now).await;
+                self.send(network, batches, age).await;
             }
             Packet::NotLeader {
                 from,
@@ -235,13 +258,22 @@ impl<'a> Lane<'a> {
                 if let (Some(hint), Some(at)) = (hint, at) {
                     self.book.admit(hint, at);
                 }
-                self.given_back(from, hint, requests, now);
+                self.given_back(from, hint, requests, age);
             }
             Packet::Feedback { feedback, .. } => learn_members(&mut self.book, &feedback),
             // Only requests, refused batches and the feedback of the
             // matchmakers come to the lane; anything else is not for it.
             _ => {}
         }
+    }
+
+    /// The time at `now` for the age of a request ([`Lane::silence`]).
+    fn age<N: Network>(&mut self, network: &N, now: Duration) -> Duration {
+        let nodes = self.book.nodes().values();
+        let moving = nodes.filter_map(|node| Some((node.clone(), network.moving(node)?)));
+        let moving = moving.collect();
+        let tunables = &self.config.tunables;
+        self.silence.at(now, false, moving, tunables)
     }
 
     /// Where copy `copy` of a request that a handle submitted goes. A copy
@@ -255,10 +287,12 @@ impl<'a> Lane<'a> {
         match self.requests.get_mut(&(request.client, request.id)) {
             None if copy > 1 => Route::Ask,
             None => Route::Lane,
-            Some((Place::Sent { .. }, seen)) if copy > *seen => Route::Ask,
-            Some((_, seen)) => {
+            Some(known) if matches!(known.place, Place::Sent { .. }) && copy > known.copy => {
+                Route::Ask
+            }
+            Some(known) => {
                 probe!(reachable, "paros-journal: a batcher drops a repeated copy");
-                *seen = (*seen).max(copy);
+                known.copy = known.copy.max(copy);
                 Route::Drop
             }
         }
@@ -273,7 +307,7 @@ impl<'a> Lane<'a> {
         network: &N,
         request: Request,
         copy: u32,
-        now: Duration,
+        age: Duration,
     ) {
         probe!(
             reachable,
@@ -281,13 +315,14 @@ impl<'a> Lane<'a> {
         );
         self.requests.insert(
             (request.client, request.id),
-            (
-                Place::Sent {
+            Known {
+                place: Place::Sent {
                     to: To::Every,
-                    at: now,
+                    at: age,
                 },
                 copy,
-            ),
+                asked: underway::asked(&request),
+            },
         );
         self.asking = true;
         let packet = Packet::Propose {
@@ -313,11 +348,14 @@ impl<'a> Lane<'a> {
         from: NodeId,
         hint: Option<NodeId>,
         requests: Vec<Request>,
-        now: Duration,
+        age: Duration,
     ) {
-        let sent_to = |request: &Request| match self.requests.get(&(request.client, request.id)) {
-            Some((Place::Sent { to, .. }, _)) => Some(*to),
-            _ => None,
+        let sent_to = |request: &Request| {
+            let known = self.requests.get(&(request.client, request.id))?;
+            match known.place {
+                Place::Sent { to, .. } => Some(to),
+                Place::Held { .. } => None,
+            }
         };
         let asked = requests
             .iter()
@@ -348,7 +386,7 @@ impl<'a> Lane<'a> {
             return;
         }
         for request in &requests {
-            self.move_to((request.client, request.id), Place::Held { since: now });
+            self.move_to((request.client, request.id), Place::Held { since: age });
         }
         self.batcher.not_leader(Batch {
             journal: self.config.journal,
@@ -376,26 +414,33 @@ impl<'a> Lane<'a> {
     /// Sends the requests of the lane, whose first one waited its delay.
     async fn flush<N: Network>(&mut self, network: &N, now: Duration) {
         self.due = None;
+        let age = self.age(network, now);
         let batches = self.batcher.tick();
-        self.send(network, batches, now).await;
+        self.send(network, batches, age).await;
     }
 
     /// The beat: flush the lane, and send the held batches again to the
-    /// node that the batcher now believes leads.
+    /// node that the batcher now believes leads. While a batch moves to a
+    /// node, the handles hear that their requests are on their way.
     async fn beat<N: Network>(&mut self, network: &N, now: Duration) {
         let keep = self.config.tunables.call_timeout;
-        self.requests.retain(|_, (place, _)| match place {
+        let age = self.age(network, now);
+        self.requests.retain(|_, known| match known.place {
             Place::Held { .. } => true,
-            Place::Sent { at, .. } => now.saturating_sub(*at) <= keep,
+            Place::Sent { at, .. } => age.saturating_sub(at) <= keep,
         });
+        if self.silence.stands() && self.underway.is_due(now, &self.config.tunables) {
+            let held = self.requests.values();
+            underway::tell(network, held.filter_map(|known| known.asked.clone())).await;
+        }
         self.due = None;
         let mut batches = self.batcher.tick();
         batches.extend(self.batcher.leader_changed());
-        self.send(network, batches, now).await;
+        self.send(network, batches, age).await;
         assert!(
             self.requests
                 .values()
-                .all(|(place, _)| matches!(place, Place::Sent { .. })),
+                .all(|known| matches!(known.place, Place::Sent { .. })),
             "a beat sends every request that the batcher holds"
         );
     }
@@ -403,11 +448,12 @@ impl<'a> Lane<'a> {
     /// Moves a request that the batcher took to `place`, and keeps the
     /// highest number of a copy of it.
     fn move_to(&mut self, key: (ClientId, RequestId), place: Place) {
-        let entry = self.requests.entry(key).or_insert((place, 0));
-        entry.0 = place;
+        if let Some(known) = self.requests.get_mut(&key) {
+            known.place = place;
+        }
     }
 
-    async fn send<N: Network>(&mut self, network: &N, batches: Vec<Batch>, now: Duration) {
+    async fn send<N: Network>(&mut self, network: &N, batches: Vec<Batch>, age: Duration) {
         let address = self
             .book
             .get(self.leader)
@@ -417,9 +463,9 @@ impl<'a> Lane<'a> {
             probe!(reachable, "paros-journal: a batcher sends a batch");
             for request in &batch.requests {
                 let key = (request.client, request.id);
-                let at = match self.requests.get(&key) {
-                    Some((Place::Held { since }, _)) => *since,
-                    _ => now,
+                let at = match self.requests.get(&key).map(|known| known.place) {
+                    Some(Place::Held { since }) => since,
+                    _ => age,
                 };
                 self.move_to(
                     key,
@@ -453,9 +499,10 @@ mod tests {
     use super::*;
     use crate::task::tests::feedback_naming_node_9;
 
-    /// A network that keeps what it sent and never receives.
+    /// A network that keeps what it sent and never receives. Data moves on
+    /// its links while its flag is set.
     #[derive(Default)]
-    struct Sent(Mutex<Vec<(Address, Packet)>>);
+    struct Sent(Mutex<Vec<(Address, Packet)>>, Mutex<bool>);
 
     impl Sent {
         /// The node of each batch sent since the last call, and the
@@ -482,6 +529,14 @@ mod tests {
         }
         fn host(&self, address: &Address) -> String {
             address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            let moving = self.1.lock().unwrap();
+            moving.then_some(paros_consensus::links::Moving {
+                carried: 1,
+                most: 1 << 20,
+            })
         }
     }
 
@@ -547,6 +602,39 @@ mod tests {
         now(lane.take(&network, refusal, BEAT * 2));
         now(lane.beat(&network, BEAT * 3));
         assert_eq!(network.take(), []);
+    }
+
+    #[test]
+    fn a_batcher_tells_the_handle_while_its_batch_moves() {
+        let config = config();
+        let network = Sent::default();
+        let mut lane = Lane::new(&config, Address::from("batcher-0"));
+        let handle = Address::from("handle");
+        let mut one = request(1);
+        one.reply_to = handle.to_client();
+        let submit = Packet::Submit {
+            request: one,
+            copy: 1,
+        };
+        now(lane.take(&network, submit, Duration::ZERO));
+        now(lane.beat(&network, BEAT));
+        assert_eq!(network.take(), [("node-1".to_owned(), 1)]);
+        *network.1.lock().unwrap() = true;
+        for beat in 2..=11 {
+            now(lane.beat(&network, BEAT * beat));
+        }
+        let word = Packet::Underway {
+            requests: vec![(ClientId(1), RequestId(0))],
+            calls: Vec::new(),
+        };
+        // Ten beats are one re-send period: two words.
+        let sent = std::mem::take(&mut *network.0.lock().unwrap());
+        assert_eq!(sent, vec![(handle, word); 2]);
+        *network.1.lock().unwrap() = false;
+        for beat in 12..=21 {
+            now(lane.beat(&network, BEAT * beat));
+        }
+        assert_eq!(network.take(), [], "a silent link is no word");
     }
 
     #[test]
@@ -637,6 +725,10 @@ mod tests {
         }
         fn host(&self, address: &Address) -> String {
             address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
         }
     }
 

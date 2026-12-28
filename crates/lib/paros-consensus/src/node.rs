@@ -18,6 +18,7 @@ mod gc;
 mod helpers;
 mod invariants;
 mod learn;
+mod links;
 mod matchmaking;
 mod phase2;
 mod policy;
@@ -51,6 +52,7 @@ use crate::contract::reply::ResultBatch;
 use crate::contract::storage::Storage;
 use crate::contract::write::{MustSync, RetireMark, StoredConfig, WriteOp};
 use crate::journal::{Command, Request, Seq, command_fingerprint};
+use crate::links::{Links, Moving, Pace};
 use crate::matchmaker::{GcRequest, MatchRequest};
 use crate::matchmaking::Matchmaking;
 use crate::matchmaking::RetiredHeard;
@@ -406,6 +408,12 @@ pub struct ColocatedNode {
 
     /// Logical clock, advanced by [`ColocatedNode::tick`].
     tick_count: u64,
+    /// The links to the peers that this node waits for, while they carry
+    /// data ([`crate::links`]): the link to a peer itself, or the one from a
+    /// proxy leader to an acceptor. Volatile.
+    links: Links<(Party, Option<NodeId>)>,
+    /// The pace of the last tick.
+    pace: Pace,
 
     // ---- leadership / election (all volatile) ----
     /// Current role.
@@ -456,6 +464,9 @@ pub struct ColocatedNode {
     /// The newest beat that each proxy leader answered (`node/proxies.rs`). It
     /// outlives a leadership. Volatile.
     answered: proxies::Answered,
+    /// The proxy leaders whose links to the acceptors carry data
+    /// (`node/links.rs`). Volatile.
+    relays: proxies::Relays,
     /// The newest beat that each member of the configuration answered
     /// (`node/columns.rs`). It outlives a leadership. Volatile.
     heard: columns::Heard,
@@ -625,9 +636,7 @@ impl ColocatedNode {
                 chosen_watermark,
                 beat,
             } => self.on_heartbeat_ack(from, ballot, (floor, watermark, chosen_watermark), beat),
-            Message::ProxyHeartbeatAck { from, ballot, beat } => {
-                self.on_proxy_heartbeat_ack(from, ballot, beat);
-            }
+            msg @ Message::ProxyHeartbeatAck { .. } => self.on_proxy_heartbeat_ack(&msg),
             Message::ChosenWatermark {
                 from,
                 replica,
@@ -878,9 +887,24 @@ impl ColocatedNode {
         rewritten
     }
 
+    /// [`Self::tick_over`] links that carry no data: the tick counts.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::tick_over`].
+    pub fn tick(&mut self) {
+        self.tick_over(|_| None);
+    }
+
     /// Advance logical time by one tick: a leader beats and a non-leader
     /// checks on its leader when the heartbeat / election counters cross their
     /// thresholds.
+    ///
+    /// `moving` gives the link to a peer while data moves on it, and `None`
+    /// while nothing does. While data
+    /// moves between this node and a peer that it waits for
+    /// ([`Self::waits_for`]), its clocks stand still and it sends nothing
+    /// again ([`crate::links`]): only the beats go on.
     ///
     /// A leader never sends an `Accept` again. When the log stalls for an
     /// election timeout at the same first unchosen slot, a leader opens a new
@@ -892,10 +916,21 @@ impl ColocatedNode {
     /// If an internal invariant is broken (a programmer error, never an
     /// operating condition).
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0)))]
-    pub fn tick(&mut self) {
+    pub fn tick_over(&mut self, moving: impl Fn(Party) -> Option<Moving>) {
         self.assert_landed();
         let marks = self.durable_marks();
         let ticks = self.tick_count;
+        self.pace = self.next_pace(moving);
+        if !self.pace.counts() {
+            self.stand_still();
+            assert!(
+                self.tick_count == ticks,
+                "the clocks stand still while data moves"
+            );
+            self.assert_marks_monotone(marks);
+            self.assert_invariants();
+            return;
+        }
         self.tick_count += 1;
         self.replica.tick_held_points();
         if self.role == NodeRole::Leader {
@@ -1044,7 +1079,7 @@ impl ColocatedNode {
                     self.proposer.probe().is_none(),
                     "a resigned leader holds no probe"
                 );
-            } else {
+            } else if self.pace == Pace::Silent {
                 let query = {
                     let probe = self.proposer.probe().expect("checked above");
                     let query = probe.requery(self.config.id);
@@ -1099,7 +1134,9 @@ impl ColocatedNode {
         // The fold's hole covers every faulty slot under the chosen prefix
         // (`assert_invariants`, #343): a faulty chosen record is a slot the
         // fold does not hold, so the fold stops at or below it.
-        if let Some(first_faulty) = self.replica.fold_hole() {
+        if self.pace == Pace::Silent
+            && let Some(first_faulty) = self.replica.fold_hole()
+        {
             // The hole is inside the retained, chosen-or-faulty prefix.
             assert!(
                 first_faulty >= self.learned.floor(),

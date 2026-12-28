@@ -555,6 +555,13 @@ impl<N: Network> Network for Seen<N> {
             Self::Lost(network, _) | Self::Mute(network, _) => network.host(address),
         }
     }
+
+    fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+        match self {
+            Self::Runs(network) => network.inner.moving(address),
+            Self::Lost(network, _) | Self::Mute(network, _) => network.moving(address),
+        }
+    }
 }
 
 /// A store whose refusal on damage loses its task.

@@ -370,4 +370,20 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   write takes no turn from it. But it leads only while a read of the journal of the election shows its
   turn, one time in each lease (14 s). The lease covers one lost answer when each other call takes up
   to three quarters of the call timeout (3 s). Two lost answers in a row, or slower reads, can end the
-  term of a live leader, and another machine then takes the turn.
+  term of a live leader, and another machine then takes the turn. The call timeout counts only silence
+  (D22 of `paper-departures.md`), so a read behind large data on a slow link can also outlast the lease.
+- **L40. The last megabytes of a sender count as passed** (#2331 (large writes on a slow link)). A
+  wait stands still while data moves (D22 of `paper-departures.md`). The kernel takes bytes into the
+  buffer of the socket before the link carries them, and the sender counts them as passed. So a
+  sender on a slow link can count silence while its last megabytes are still on their way, and send
+  once more. The receiver sees them come, so its own waits stand. The simulation does not model
+  this buffer beyond `tcp_send_window_bytes`. What would decide it: a run on real sockets with a
+  slow link, or a read of the bytes that the kernel still holds.
+- **L41. Large writes on a slow disk can leave the journal with no leader** (#2333 (large writes on a
+  slow disk)). D22 looks at the links only. A write of 9 MiB on a disk of 6 MB/s takes longer than
+  the election timeout, and no data moves on a link in that time.
+- **L42. A lost message on a slow link that never rests heals late** (#2331 (large writes on a slow
+  link)). While other data moves on the link, the clocks go on only as the link carries its shares, and a
+  whole wait takes all that can wait on the link: two frames in each direction, 40 MB or more with writes
+  of 10 MB. At 640 KB/s that is a minute, where a silent link heals in 1 s. All journals between two machines share the
+  link. What would decide it: a sign from the network that one message was lost.

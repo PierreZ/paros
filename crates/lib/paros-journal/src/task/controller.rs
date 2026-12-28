@@ -1565,6 +1565,10 @@ mod tests {
         fn host(&self, address: &Address) -> String {
             address.0.split('/').next().unwrap_or_default().to_owned()
         }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
+        }
     }
 
     /// Five nodes, members 1, 2 and 3; nodes 4 and 5 are spares.
@@ -1712,6 +1716,10 @@ mod tests {
 
         fn host(&self, address: &Address) -> String {
             self.record.host(address)
+        }
+
+        fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+            self.record.moving(address)
         }
     }
 
