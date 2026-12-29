@@ -270,32 +270,41 @@ module Log {
   def stuck(x: int): bool =
     sets.keys().forall(gen => not(most(gen, sets.get(gen).filter(m => answering(gen, m, x)))))
 
+  /// The floors that the matchmakers `who` can have told the ballot `b`: the highest
+  /// one of their answers, and each higher one that they have now. An answer comes in
+  /// pages, so a late page can have the floor that its matchmaker has now.
+  def toldFloors(b: int, who: Set[Seat]): Set[int] = {
+    val least = max(who.map(seat => answers.get(b).get(seat).floor), 0)
+    val later = who.map(seat => forgot.get(seat)).filter(f => least < f and f <= b)
+    later.union(Set(least))
+  }
+
   /// The ballot `b` does not need the promises of the group `g`: each ballot that
   /// told it of the group is stuck, or its owner is in `who`, the nodes that
   /// promised `b`, and it never led. So none of them ever chose a value, and none
-  /// will.
+  /// will. A ballot below a floor does not count, as in `matched`: the matchmakers
+  /// forget it only after a leader above it covered it. The code is stricter: its
+  /// pages leave records out, so it keeps a group that it knows from a ballot below
+  /// the floor.
   def unused(b: int, g: Group, who: Set[int]): bool = and {
     not(alone),
-    answers.get(b).keys().map(seat => answers.get(b).get(seat).held).flatten()
-      .filter(x => ballots.get(x).group == g)
+    val told = answers.get(b).keys()
+    val floor = max(toldFloors(b, told), 0)
+    told.map(seat => answers.get(b).get(seat).held).flatten()
+      .filter(x => floor <= x and ballots.get(x).group == g)
       .forall(x => stuck(x) or (not(ballots.get(x).won) and who.contains(ballots.get(x).owner))),
   }
 
   /// `prior` has the group of each ballot that some majority of one set of
   /// matchmakers answered to the ballot `b`. It may leave out a group that `spare`
-  /// allows. A ballot below the highest floor of the answers does not count. An
-  /// answer comes in pages, so a late page can have the floor that its matchmaker
-  /// has now.
+  /// allows. A ballot below a floor of the answers does not count.
   def matched(b: int, prior: Set[Group], spare: Group => bool): bool =
     sets.keys().exists(gen =>
       answers.get(b).keys().filter(seat => seat._1 == gen).powerset().exists(who => {
-        val told = who.map(seat => answers.get(b).get(seat))
-        val least = max(told.map(t => t.floor), 0)
-        val later = who.map(seat => forgot.get(seat)).filter(f => least < f and f <= b)
         and {
           most(gen, who.map(seat => seat._2)),
-          later.union(Set(least)).exists(floor => {
-            val named = told.map(t => t.held).flatten().filter(x => floor <= x)
+          toldFloors(b, who).exists(floor => {
+            val named = who.map(seat => answers.get(b).get(seat).held).flatten().filter(x => floor <= x)
               .map(x => ballots.get(x).group)
             prior.subseteq(named) and named.exclude(prior).forall(g => spare(g))
           }),

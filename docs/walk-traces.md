@@ -61,7 +61,10 @@ The model judges the core together with the driver of the walk.
   and calls the acceptor in the order of its contract (`admit`, `set_promise`, `record_accepted`).
   The matchmaker handover has its own copy of these steps
   (`paros-consensus/src/matchmaker/generation.rs` and `reconfigurer.rs`). `Handover.qnt` follows only
-  its votes: one set for each ballot, and one set chosen. It does not see a promise of that decree.
+  its votes: one set for each ballot, no vote below the last one of the member, the set of the highest
+  vote that some majority has below the ballot, and one set chosen. It does not see a promise of that
+  decree. So it takes a vote below a promise, and a vote that chooses a set below a vote for another
+  one, as long as no second set is chosen.
 - For the cell, the driver gives each message to the production `ColocatedNode`, and drops no refusal.
   The models have no proxy leader and no read, and a replica is only a learner: the events of those take no
   step in it, and the oracles judge them. The model does not know what an fsync covered, so a disk that loses its

@@ -211,7 +211,8 @@ fn each_rule_of_a_vote_has_its_control() {
         run.takes(&boot(1, 1, &set, state))
             .takes(&boot(2, 1, &set, state))
             .takes(&vote(1, 0, 1, &set))
-            .takes(&vote(2, 0, 1, &set));
+            .takes(&vote(2, 0, 1, &set))
+            .takes(&vote(1, 0, 3, &set));
     };
     let mut run = start(&set);
     run.takes(&register(1, 1))
@@ -231,13 +232,75 @@ fn each_rule_of_a_vote_has_its_control() {
             &boot(4, 2, &[4], (0, &[1, 3])),
             "the generation before stopped",
         );
-    // One of three votes in generation 1. The votes of generation 0 do not count.
+    // One of three votes in generation 1. The votes of generation 0 do not count, and
+    // its ballots neither.
     run.takes(&serve(1, 1, &set, (0, &[1, 3])))
         .takes(&stop(1, 1))
         .takes(&stop(3, 1))
         .takes(&boot(4, 2, &[4], (2, &[3])))
-        .takes(&vote(3, 1, 1, &[4]))
+        .takes(&vote(1, 1, 1, &[4]))
+        .takes(&vote(1, 1, 4, &[4]))
         .refuses(&serve(4, 2, &[4], (2, &[3])), "one of three is no majority");
+}
+
+/// A vote that comes after the choice of a later ballot: it is a legal step of Paxos,
+/// and it chooses nothing.
+#[test]
+fn each_rule_of_a_late_vote_has_its_control() {
+    let (next, other) = ([4], [5]);
+    let ready = || {
+        let mut run = start(&[1, 2, 3]);
+        run.takes(&stop(1, 0))
+            .takes(&stop(2, 0))
+            .takes(&boot(4, 1, &next, (0, &[])))
+            .takes(&boot(5, 1, &other, (0, &[])));
+        run
+    };
+    let mut run = ready();
+    run.takes(&vote(1, 0, 2, &next))
+        .refuses(&vote(1, 0, 1, &other), "a member votes at no lower ballot")
+        .takes(&vote(2, 0, 2, &next))
+        .refuses(&vote(3, 0, 3, &other), "a later ballot has the chosen set")
+        .takes(&vote(3, 0, 1, &other))
+        .refuses(&serve(5, 1, &other, (0, &[])), "the other set is chosen")
+        .takes(&vote(3, 0, 3, &next))
+        .takes(&serve(4, 1, &next, (0, &[])));
+    // Each majority has a vote for the set below ballot 3, and none of them chose it.
+    for chosen in [false, true] {
+        let mut run = ready();
+        run.takes(&vote(1, 0, 1, &next))
+            .takes(&vote(2, 0, 2, &next));
+        if chosen {
+            run.takes(&vote(1, 0, 4, &next))
+                .takes(&vote(2, 0, 4, &next));
+        }
+        run.refuses(&vote(3, 0, 3, &other), "ballot 3 hears of the set");
+    }
+    // The highest vote counts, not each one: the members 1 and 3 have both sets.
+    let mut run = ready();
+    run.takes(&vote(1, 0, 1, &next))
+        .takes(&vote(1, 0, 2, &other))
+        .takes(&vote(2, 0, 3, &next))
+        .takes(&vote(3, 0, 4, &other));
+    // A ballot between two that chose has the set too.
+    let mut run = ready();
+    run.takes(&vote(1, 0, 1, &next))
+        .takes(&vote(2, 0, 1, &next))
+        .takes(&vote(1, 0, 3, &next))
+        .takes(&vote(2, 0, 3, &next))
+        .refuses(&vote(3, 0, 2, &other), "ballot 1 chose a set");
+    // A minority at a higher ballot chooses nothing: the choice is at ballot 1.
+    let mut run = ready();
+    run.takes(&vote(1, 0, 1, &next))
+        .takes(&vote(1, 0, 3, &next))
+        .takes(&vote(2, 0, 1, &next))
+        .refuses(&vote(3, 0, 2, &other), "the choice was at ballot 1");
+    // Two sets with a majority of votes each: Phase 1 keeps the second from it.
+    let mut run = ready();
+    run.takes(&vote(1, 0, 1, &other))
+        .takes(&vote(1, 0, 2, &next))
+        .takes(&vote(2, 0, 2, &next))
+        .refuses(&vote(3, 0, 1, &other), "one set is chosen");
 }
 
 /// The rules of the model that are no guard, and a wrong text in their place.
@@ -263,14 +326,26 @@ const CHANGES: &[(&str, &str)] = &[
         "v.bal == b implies v.members",
     ),
     (
-        "now.filter(v => v.gen == gen and v.bal == b)",
-        "now.filter(v => v.gen == gen)",
+        "cast.filter(v => v.gen == gen and v.bal == b)",
+        "cast.filter(v => v.gen == gen)",
     ),
     (
-        "now.filter(v => v.gen == gen and v.bal == b)",
-        "now.filter(v => v.bal == b)",
+        "cast.filter(v => v.gen == gen and v.bal == b)",
+        "cast.filter(v => v.bal == b)",
     ),
     ("stopped.filter(s => s.gen == gen - 1)", "stopped"),
+    ("v.gen == gen and v.m == m implies", "v.m == m implies"),
+    ("v.gen == gen and v.bal < b and who", "v.bal < b and who"),
+    ("v.gen == gen and v.bal < b and who", "v.gen == gen and who"),
+    (" and v.bal < b and who.contains(v.m)", " and v.bal < b"),
+    ("majority(sets.get(gen), who) and seen", "seen"),
+    ("v.members == members or seen", "seen"),
+    (" or seen.exists(w => v.bal < w.bal))", ")"),
+    ("v.bal < w.bal", "v.bal <= w.bal"),
+    (
+        "choosesAt(now, gen, b) and sets.keys().contains(gen + 1) implies",
+        "sets.keys().contains(gen + 1) implies",
+    ),
 ];
 
 /// Without any one of the rules of the model, one of the scripts fails.
@@ -283,6 +358,7 @@ fn each_rule_of_the_model_has_a_script() {
             each_rule_of_a_matchmaker_has_its_control,
             each_rule_of_a_boot_has_its_control,
             each_rule_of_a_vote_has_its_control,
+            each_rule_of_a_late_vote_has_its_control,
         ],
     );
 }

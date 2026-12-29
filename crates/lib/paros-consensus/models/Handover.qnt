@@ -126,20 +126,32 @@ module Handover {
     votes' = votes, registered' = registered, raised' = raised,
   }
 
+  /// The votes `cast` choose the next set at the ballot `b` of the generation `gen`.
+  def choosesAt(cast: Set[Voted], gen: int, b: int): bool =
+    majority(sets.get(gen), cast.filter(v => v.gen == gen and v.bal == b).map(v => v.m))
+
   /// The matchmaker `m` of the generation `gen` votes at the ballot `b` of the
-  /// decree that `members` are the next one.
+  /// decree that `members` are the next one. It votes at no ballot below its last one.
+  /// A ballot proposes the set of the highest vote that some majority of the members
+  /// has below it, or any set when they have none (P2c of Paxos Made Simple). So a vote
+  /// at a ballot below the choice can still come, for another set, and it chooses
+  /// nothing.
   action Vote(m: int, gen: int, b: int, members: Set[int]): bool = all {
     gens.get(m) == gen,
     sets.get(gen).contains(m),
     majority(members, boots.filter(boot => boot.gen == gen + 1 and boot.members == members).map(boot => boot.m)),
     votes.forall(v => v.gen == gen and v.bal == b implies v.members == members),
-    sets.keys().contains(gen + 1) implies sets.get(gen + 1) == members,
+    votes.forall(v => v.gen == gen and v.m == m implies v.bal <= b),
+    sets.get(gen).powerset().exists(who => {
+      val seen = votes.filter(v => v.gen == gen and v.bal < b and who.contains(v.m))
+      majority(sets.get(gen), who) and seen.forall(v =>
+        v.members == members or seen.exists(w => v.bal < w.bal))
+    }),
     val now = votes.union(Set({ m: m, gen: gen, bal: b, members: members }))
     all {
+      choosesAt(now, gen, b) and sets.keys().contains(gen + 1) implies sets.get(gen + 1) == members,
       votes' = now,
-      sets' = if (majority(sets.get(gen),
-          now.filter(v => v.gen == gen and v.bal == b).map(v => v.m))) sets.put(gen + 1, members)
-        else sets,
+      sets' = if (choosesAt(now, gen, b)) sets.put(gen + 1, members) else sets,
     },
     gens' = gens, serving' = serving, states' = states, stopped' = stopped, boots' = boots,
     registered' = registered, raised' = raised,
