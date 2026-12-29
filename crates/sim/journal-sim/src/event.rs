@@ -534,6 +534,9 @@ pub enum Event {
     /// The quiet tail looked at the journal: the judge of the quiet tail
     /// reads its state at this time.
     Poll,
+    /// The quiet tail looked at the journal beside its last reads. It is a
+    /// [`Event::Poll`], but what it finds open excuses no read from an answer.
+    Look,
     /// The operator made a change of members, and got this answer. No
     /// judge reads it: the chain and the votes judge the journal across
     /// every change. A campaign counts the answers.
@@ -692,6 +695,7 @@ impl Event {
             | Event::Writers(_)
             | Event::Pace { .. }
             | Event::Poll
+            | Event::Look
             | Event::Change { .. }
             | Event::Input(_) => None,
         }

@@ -124,7 +124,7 @@
 //! same ballot, the same configuration and the same matchmaker set in
 //! force (generation and members), for [`STEADY_WINDOWS`] windows of beats
 //! ([`Event::Pace`]), as the polls of the quiet tail see it
-//! ([`Event::Poll`]). A report of a node or a matchmaker that changes one
+//! ([`Event::Poll`], [`Event::Look`]). A report of a node or a matchmaker that changes one
 //! of them starts the count again, and so does a poll that finds the
 //! journal not settled. The polls and the window come from
 //! the workload, on its clock, so a drifting clock of a process does not
@@ -663,13 +663,14 @@ impl Settle {
     }
 
     /// The quiet tail looks at the journal at `now`: is it settled, and since
-    /// when in this leadership?
-    fn poll(&mut self, now: u64) {
+    /// when in this leadership? What is open `excuses` a call from an answer, or
+    /// not ([`Event::Look`]).
+    fn poll(&mut self, now: u64, excuses: bool) {
         self.polled = Some(now);
         let open = self.unsettled();
         let replicas_alone = open.len() == 1 && self.replicas_behind().is_some();
         self.waited_for_a_replica |= replicas_alone;
-        if !open.is_empty() && !replicas_alone {
+        if excuses && !open.is_empty() && !replicas_alone {
             self.answers = None;
         }
         self.steady = if open.is_empty() {
@@ -847,7 +848,8 @@ impl Judge for Settle {
             // A window of no time is no window: a journal is never steady
             // over it.
             Event::Pace { window_ms } => self.window_ms = (*window_ms > 0).then_some(*window_ms),
-            Event::Poll if self.quiet.is_some() => self.poll(event.time_ms),
+            Event::Poll if self.quiet.is_some() => self.poll(event.time_ms, true),
+            Event::Look if self.quiet.is_some() => self.poll(event.time_ms, false),
             Event::NodeReport { acceptor, report } => {
                 // Only a leader names a configuration that a campaign won
                 // (#1718 (a spare stays a spare)).

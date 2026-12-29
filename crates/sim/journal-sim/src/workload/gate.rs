@@ -10,7 +10,7 @@ use crate::judge::settle::Settle;
 /// Is the journal of `registry` settled and steady now, as the judge of the
 /// quiet tail reads its stream?
 #[must_use]
-pub fn stays_settled(registry: &Registry) -> bool {
+fn stays_settled(registry: &Registry) -> bool {
     let judge = registry.read(0, Settle::of);
     judge.unsettled().is_empty() && judge.steady()
 }
