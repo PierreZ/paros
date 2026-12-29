@@ -639,6 +639,8 @@ fn a_page_read_one_record_at_a_time_still_comes() {
         .seeds(HARD_DISK_SEEDS)
         .run();
     assert!(report.is_green(), "{}\n{report:#?}", report.red_lines());
+    let mark = "journal-sim: a read gets its answer after the call timeout";
+    assert!(report.reached(mark), "no seed reached {mark:?}");
 }
 
 /// Stores with the file sizes that parosd ships: the journal loses nothing and

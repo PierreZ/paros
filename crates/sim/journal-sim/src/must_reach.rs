@@ -541,6 +541,10 @@ pub const MUST_REACH: &[Must] = &[
         "the quiet tail reads old records from hard disks beside steady small writes",
     ),
     mark(
+        "journal-sim: a read gets its answer after the call timeout",
+        "a read takes longer than `Tunables::call_timeout`, but its data or a disk moves, so it is answered",
+    ),
+    mark(
         "journal-sim: a store writes a file of 1 MiB",
         "a store has the file sizes of parosd: the other stores start a new file after 64 KiB",
     ),

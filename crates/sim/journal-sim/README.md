@@ -151,7 +151,10 @@ journal beside it. The walk
 `readers_beside_a_writer_get_their_pages_from_hard_disks` runs it. The walk
 `a_page_read_one_record_at_a_time_still_comes` runs it on a store that reads each old
 record with a disk call of its own: a page then takes longer than the call timeout, but
-the disk works, so each reader must get its page.
+the disk works, so each reader must get its page. Neither
+walk has a red control: a store that reads one by one is caught by the unit test
+`a_page_of_old_records_takes_few_disk_calls` of `paros-journal-moonpool`, and a page that
+asks its store more than once by `a_page_asks_its_store_once` of `paros-journal`.
 
 The stores of a run have files of 64 KiB, so that a run fills and merges many of them.
 A journal on the stores that parosd ships (`ParosJournal::with_shipped_stores`) has the
@@ -415,6 +418,7 @@ node).
 | mark | `paros-journal: a page needs records on disk` | a reader asks for records that left the memory of its learner |
 | mark | `paros-journal: packets go between two pages of readers` | the votes and the commits of the writes do not wait for all readers of old records |
 | mark | `journal-sim: a reader reads the journal while a program writes` | the quiet tail reads old records from hard disks beside steady small writes |
+| mark | `journal-sim: a read gets its answer after the call timeout` | a read takes longer than `Tunables::call_timeout`, but its data or a disk moves, so it is answered |
 | mark | `journal-sim: a store writes a file of 1 MiB` | a store has the file sizes of parosd: the other stores start a new file after 64 KiB |
 | mark | `window: a fold waits for an old record` | a client writes again at an old position, and the verdict needs the record that is there |
 | mark | `window: a truncation waits for old records` | a truncation keeps slots below the window, so the client table at its floor comes from the disk |

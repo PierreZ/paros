@@ -46,6 +46,10 @@ impl Progress {
         }
     }
 
+    pub(super) fn now(&self) -> Duration {
+        self.time.now()
+    }
+
     fn seen(&self) -> std::sync::MutexGuard<'_, Seen> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }

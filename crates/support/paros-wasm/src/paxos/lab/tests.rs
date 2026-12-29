@@ -890,14 +890,17 @@ fn a_majority_of_votes_is_chosen_before_a_proposer_learns_it() {
     assert!(!lab.goal());
 }
 
-/// Alpha is chosen before a vote is lost: proxy leader 1 closes slot 0, so
-/// no vote for it comes again, and the first line is a dead end.
+/// Alpha is chosen before a vote is lost, and node 0 knows it: it opens slot 0
+/// no more, so the first line is a dead end.
 #[test]
 fn votes_that_choose_alpha_first_are_a_dead_end() {
     let mut lab = Lab::new("lost-votes").expect("lost-votes exists");
     lab.extra("The client writes alpha");
     lab.settle(|_| true);
-    let stuck = lab.view().stuck.expect("no vote for slot 0 comes again");
+    let stuck = lab
+        .view()
+        .stuck
+        .expect("no vote for slot 0 is left to lose");
     assert_eq!(stuck.part, 0);
     assert!(
         stuck.says.starts_with("Node 0 knows that slot 0 is chosen"),

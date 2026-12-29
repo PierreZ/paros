@@ -168,7 +168,7 @@ use lossy::{Loss, Lossy, LostBase};
 use planted::{Break, Edge, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
 use replica::{Borrowed, Relearned};
-use silence::Progress;
+use silence::{CALL_TIMEOUT, Progress};
 use slow_leaver::Slowed;
 use slow_watermarks::{SlowWatermarks, Watermarks};
 use stale::{SharedStorage, StaleAccepts};
@@ -3625,11 +3625,19 @@ fn change_refusal(error: CallError) -> ChangeAnswer {
 #[async_trait]
 impl JournalClient for ParosClient {
     async fn call(&self, call: CallId, op: &Operation) -> Answer {
+        let asked = self.progress.now();
         let answer = pin!(Box::pin(self.answer(call, op)));
-        match future::select(answer, pin!(self.progress.silent())).await {
+        let answer = match future::select(answer, pin!(self.progress.silent())).await {
             Either::Left((answer, _)) => answer,
             Either::Right(((), _)) => Answer::Unknown,
-        }
+        };
+        assert_sometimes!(
+            matches!(op, Operation::Read { .. })
+                && !matches!(answer, Answer::Unknown)
+                && self.progress.now().saturating_sub(asked) > CALL_TIMEOUT,
+            "journal-sim: a read gets its answer after the call timeout"
+        );
+        answer
     }
 
     fn forget(&self, call: CallId) {

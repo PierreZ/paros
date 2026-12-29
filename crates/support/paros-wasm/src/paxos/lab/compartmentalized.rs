@@ -235,8 +235,8 @@ const LOST_VOTES_PARTS: &[Part] = &[
             let desk = lab.desk();
             let too_few = votes_lost(lab) + desk.votes_to_come(0) < 2;
             (desk.closed(0) && too_few).then_some(
-                "Node 0 knows that slot 0 is chosen, so no vote for slot 0 \
-                 comes again. Undo to before a majority's votes arrived.",
+                "Node 0 knows that slot 0 is chosen, and too few votes for it \
+                 are left to lose. Undo to before a majority's votes arrived.",
             )
         },
     },
