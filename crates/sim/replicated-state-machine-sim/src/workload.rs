@@ -301,6 +301,7 @@ impl Workload for MembersWorkload {
             _ = ctx.time().sleep(work::tail_for(ctx, end)) => Ok(()),
         };
         if ended.is_ok() {
+            // A tail that its limit cuts records the limit.
             self.tally.since_last_fault(ctx, WHOLE_END);
         }
         let events = registry.events();

@@ -147,7 +147,8 @@ top level in waves, and its red control is a move that never ends
 The report of a campaign prints how long the end of its runs took, in simulated time: the
 longest time from the last fault to a settled journal, to the end of the run, and in waves from
 the end of each window but the last to a settled journal, each with its seed (`src/longest.rs`). Nothing
-judges these times.
+judges these times. The night runs no campaign in waves: `nightly replay-waves <level> <seed>`
+prints the times of the gaps of one seed.
 
 A journal on hard disks (`ParosJournal::on_hard_disks`) gives every machine a disk
 of 100 operations each second and keeps no old record in memory. In its quiet

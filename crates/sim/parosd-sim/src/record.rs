@@ -478,15 +478,15 @@ impl Record {
         self.lock().longest.keep(what, time, current_sim_seed());
     }
 
-    /// The quiet tail stopped healthy machines at `now`. [`Record::waited`] keeps the
+    /// The quiet tail stopped healthy machines at `now`. [`Record::waits_ended`] keeps the
     /// time from now on as `what`. A stop before this one ends here.
     pub(crate) fn stops_healthy(&self, what: &'static str, now: Duration) {
-        self.waited(now);
+        self.waits_ended(now);
         self.lock().stop = Some((what, now));
     }
 
     /// The waits that follow the last [`Record::stops_healthy`] ended at `now`.
-    pub(crate) fn waited(&self, now: Duration) {
+    pub(crate) fn waits_ended(&self, now: Duration) {
         let stop = self.lock().stop.take();
         if let Some((what, since)) = stop {
             self.took(what, now.saturating_sub(since));
@@ -2034,12 +2034,12 @@ mod tests {
     fn a_stop_ends_the_time_of_the_stop_before() {
         let at = Duration::from_secs;
         let record = Record::default();
-        record.waited(at(1));
+        record.waits_ended(at(1));
         assert_eq!(record.longest(), Longest::default(), "nothing stopped");
         record.stops_healthy("first", at(2));
         record.stops_healthy("second", at(5));
-        record.waited(at(12));
-        record.waited(at(30));
+        record.waits_ended(at(12));
+        record.waits_ended(at(30));
         let mut times = Longest::default();
         times.keep("first", at(3), current_sim_seed());
         times.keep("second", at(7), current_sim_seed());

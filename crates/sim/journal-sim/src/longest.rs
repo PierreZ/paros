@@ -3,8 +3,10 @@
 //! them, so that a system that gets slower to settle shows before it reaches a
 //! limit. A measure judges nothing.
 //!
-//! A measure counts only when the run reached its end: a journal that did not
-//! settle has no time to settled.
+//! [`SETTLED`] and [`GAP_SETTLED`] are kept when the journal settled, also when the run
+//! fails later. [`WHOLE_END`] is kept when no part of the quiet tail gave an error, also
+//! when a judge then turns the seed red. parosd-sim also keeps each step of its quiet
+//! tail, red or green.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -14,7 +16,9 @@ use std::time::Duration;
 /// settled and steady.
 pub const SETTLED: &str = "from the last fault to a settled journal";
 
-/// From the last fault until the last write, read and wait of the run ended.
+/// From the last fault until the last write, read and wait of the run ended. In
+/// election-sim and replicated-state-machine-sim, a tail that its limit cuts records
+/// the limit.
 pub const WHOLE_END: &str = "from the last fault to the end of the run";
 
 /// In a run in waves, from the end of a window of faults until the journal was

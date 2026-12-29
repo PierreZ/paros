@@ -49,7 +49,6 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use journal_sim::event::{AcceptorId, Event, MatchmakerRef, Registry, Stamped};
 use journal_sim::judge::{Judge, settle::Settle};
 use journal_sim::level::Level;
-use journal_sim::longest::WHOLE_END;
 use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
 use moonpool_sim::{
@@ -1450,15 +1449,15 @@ impl Runtime {
     }
 
     /// The harness stops healthy machines now. The report gives the longest time from
-    /// here until the waits after the stop ended ([`Runtime::waited`]), or until the
+    /// here until the waits after the stop ended ([`Runtime::waits_ended`]), or until the
     /// next stop. The time that the harness keeps the machines away is a part of it.
     fn stops_healthy(&self, what: &'static str) {
         self.record.stops_healthy(what, self.ctx.time().now());
     }
 
     /// The waits after the last stop, if there was one, ended.
-    fn waited(&self) {
-        self.record.waited(self.ctx.time().now());
+    fn waits_ended(&self) {
+        self.record.waits_ended(self.ctx.time().now());
     }
 
     /// The far limit of a step that starts now, once the cell was healthy.
@@ -1699,10 +1698,12 @@ impl Runtime {
         };
         let creator = self.creator();
         Box::pin(self.is_healthy(&plan, &creator, end)).await?;
+        // The last fault or attack, later by the wait for the other cell, or the start
+        // of the tail when the run failed before (`Program::settle`).
         let since = end.saturating_sub(QUIET_FOR);
         let took = self.ctx.time().now().saturating_sub(since);
         self.record
-            .took("from the last fault to a healthy cell", took);
+            .took("from the last fault or attack to a healthy cell", took);
         if took > QUIET_FOR {
             let took = took.as_secs();
             return Err(failed(format!(
@@ -1714,7 +1715,7 @@ impl Runtime {
         }
         // Only now: a machine that starts again loses what a judge above looks for.
         let cell = Box::pin(self.starts_again(&creator)).await?;
-        self.waited();
+        self.waits_ended();
         // For `true_health`: the two journals of the cell settled before.
         for booking in [cell.control(), cell.election()] {
             let journal = cell.describe(booking);
@@ -1728,7 +1729,7 @@ impl Runtime {
         let two = Box::pin(self.two_stop_at_one_time());
         self.step(Part::Journals, "two machines stop at one time", two)
             .await?;
-        self.waited();
+        self.waits_ended();
         let moved = Box::pin(self.replicas_move());
         self.step(
             Part::Journals,
@@ -1736,12 +1737,12 @@ impl Runtime {
             moved,
         )
         .await?;
-        self.waited();
+        self.waits_ended();
         let cell = self.cell();
         let health = self.true_health(&cell);
         self.step(Part::Health, "the health check says the truth", health)
             .await?;
-        self.waited();
+        self.waits_ended();
         self.record.count(Part::Health.line());
         self.all_declared()?;
         self.record.seal(&self.ctx);
@@ -1758,7 +1759,8 @@ impl Runtime {
                 .await?;
         }
         let took = self.ctx.time().now().saturating_sub(since);
-        self.record.took(WHOLE_END, took);
+        self.record
+            .took("from the last fault or attack to the end of the run", took);
         Ok(())
     }
 
@@ -2821,7 +2823,7 @@ impl Runtime {
             if (self.lose_one_store(cell, &bookings, &truth, replicas)).await? {
                 self.true_status(&truth).await?;
                 self.true_waits(&truth).await?;
-                self.waited();
+                self.waits_ended();
             }
         }
         let end = self.ctx.time().now() + HEALTH_FOR;
