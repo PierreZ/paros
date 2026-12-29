@@ -26,8 +26,8 @@ use paros_journal::wire::Members;
 use paros_protocol::Health;
 use paros_replicated_state_machine::StateMachine as _;
 use parosctl::status::{
-    Asked, Controller, ControllerFact, Facts, Healing, JournalFact, JournalLine, JournalState,
-    MachineFact, MachineState, NamespaceFact, Report, cell, report, view,
+    Asked, Controller, ControllerFact, Facts, Healing, IssueName, JournalFact, JournalLine,
+    JournalState, MachineFact, MachineState, NamespaceFact, Report, Subject, cell, report, view,
 };
 use parosctl::{CellReach, CommandError, JournalPath, Level};
 use serde_json::{Value as Json, json};
@@ -280,6 +280,35 @@ fn is(available: bool, state: &str, tolerance: &str) -> (bool, String, String) {
     (available, state.to_owned(), tolerance.to_owned())
 }
 
+/// The messages of the issues of `json`. Each issue has a name of the page, and the key
+/// that its name asks for.
+fn messages(json: &Json) -> Vec<String> {
+    let issues = json["issues"].as_array().expect("the issues");
+    let message = |issue: &Json| {
+        let name = name_of(issue);
+        let mut keys = vec!["message", "name"];
+        match name.subject() {
+            Subject::Cell => {}
+            Subject::Node => keys.push("node"),
+            Subject::Journals => keys.push("journals"),
+        }
+        keys.sort_unstable();
+        let has = issue.as_object().expect("an object").keys();
+        assert!(has.eq(keys), "{issue}");
+        if let Some(journals) = issue.get("journals") {
+            assert_ne!(*journals, json!([]), "{issue}");
+        }
+        issue["message"].as_str().expect("a message").to_owned()
+    };
+    issues.iter().map(message).collect()
+}
+
+fn name_of(issue: &Json) -> IssueName {
+    let mut all = IssueName::ALL.iter();
+    let name = all.find(|name| issue["name"] == name.word());
+    *name.unwrap_or_else(|| panic!("no such name: {issue}"))
+}
+
 /// The lines between the first sentence and the sections.
 fn issues(facts: &Facts) -> Vec<String> {
     let (text, json) = answer(facts);
@@ -295,7 +324,7 @@ fn issues(facts: &Facts) -> Vec<String> {
         first.ends_with("has issues."),
         !issues.is_empty() && json["available"] == true
     );
-    assert_eq!(json["issues"], json!(issues));
+    assert_eq!(messages(&json), issues);
     issues
 }
 
@@ -309,6 +338,231 @@ fn row(facts: &Facts, start: &str) -> String {
 }
 
 const SLOW: &str = "Some writes are slow: a replica or an unbatcher of 1 journal is down.";
+
+/// `status` of `level` has the issue `name` after `change`, about the nodes or the
+/// journals `about`.
+fn gives(name: IssueName, level: &Level, about: &[&str], change: impl Fn(&mut Facts)) -> IssueName {
+    let mut facts = well();
+    change(&mut facts);
+    let (answer, _) = view(level, &facts).expect("an answer");
+    messages(&answer.json);
+    let issues = answer.json["issues"].as_array().expect("the issues");
+    let of_name = issues.iter().filter(|issue| name_of(issue) == name);
+    let key = |issue: &Json| match name.subject() {
+        Subject::Cell => json!([]),
+        Subject::Node => json!([issue["node"]]),
+        Subject::Journals => issue["journals"].clone(),
+    };
+    let said: Vec<Json> = of_name.map(key).collect();
+    assert_eq!(said, [json!(about)], "{name:?}: {issues:?}");
+    name
+}
+
+/// The names of the page about `subject`.
+fn names_about(subject: Subject) -> Vec<IssueName> {
+    let all = IssueName::ALL.iter().copied();
+    all.filter(|name| name.subject() == subject).collect()
+}
+
+/// Another machine answers at the address of machine 4, which lost its disk.
+fn replace_four(facts: &mut Facts) {
+    facts.asked.insert(socket(4), Asked::Is(id(6)));
+}
+
+/// No leader of `users` answered.
+fn silence_users(facts: &mut Facts) {
+    let users = users(facts);
+    users.members = None;
+    users.silent = true;
+}
+
+const USERS: &str = "acme/default/users";
+
+#[test]
+fn each_issue_of_a_node_names_it() {
+    let (cell, four) = (&of_cell(), &["10.0.0.4:4500"]);
+    let names = [
+        gives(IssueName::NodeDown, cell, four, |facts| kill(facts, 4)),
+        gives(IssueName::NodeNew, cell, four, replace_four),
+        gives(IssueName::NodeLostDisk, &users_level(), four, replace_four),
+        gives(IssueName::NodeUnknown, cell, four, |facts| {
+            facts.controller = None;
+            facts.asked.insert(socket(4), Asked::Late);
+        }),
+        gives(IssueName::NodeNoAnswer, cell, four, |facts| {
+            kill(facts, 4);
+            facts.machines = None;
+        }),
+        gives(IssueName::NodeNotHeard, cell, four, |facts| {
+            set_health(facts, 4, Health::Silent);
+            facts.heard.insert(id(4), BTreeSet::new());
+        }),
+        gives(
+            IssueName::NodeInOtherCell,
+            cell,
+            &["10.0.0.6:4500"],
+            |facts| move_away(facts, 6),
+        ),
+        gives(IssueName::TasksLostStore, &users_level(), four, |facts| {
+            lose(facts, Role::Node(NodeId(4)));
+        }),
+        gives(
+            IssueName::ControllerDown,
+            cell,
+            &["10.0.0.2:4500"],
+            |facts| {
+                facts.controller = None;
+                facts.named = Controller::Silent(socket(2));
+            },
+        ),
+    ];
+    assert_eq!(names.to_vec(), names_about(Subject::Node));
+}
+
+#[test]
+fn each_issue_of_journals_names_all_of_them() {
+    let (cell, users) = (&of_cell(), &[USERS]);
+    let every = [
+        "paros/cell-00000000000000ce/control",
+        "paros/cell-00000000000000ce/election",
+        "acme/default/orders",
+        USERS,
+        "bank/default/ledger",
+    ];
+    let others = every.into_iter().filter(|name| *name != USERS);
+    let others: Vec<&str> = others.collect();
+    let names = [
+        // The other journals have no task on machine 4 but spares.
+        gives(IssueName::JournalShort, cell, users, |facts| {
+            users_now(facts).members = [1, 3, 5, 2].map(NodeId).to_vec();
+            let set = [11, 13, 15].map(MatchmakerId).to_vec();
+            users_now(facts).matchmakers = MatchmakerSet::new(MatchmakerGeneration::default(), set);
+            kill(facts, 4);
+        }),
+        gives(IssueName::JournalHealing, cell, users, |facts| {
+            kill(facts, 4);
+        }),
+        // The message names three of them.
+        gives(IssueName::JournalStuck, cell, &every, |facts| {
+            kill(facts, 3);
+            kill(facts, 4);
+        }),
+        gives(IssueName::JournalUnavailable, cell, &every, |facts| {
+            for index in 0..3 {
+                lose(facts, Role::Replica(index));
+            }
+        }),
+        gives(IssueName::JournalNoAnswer, cell, users, silence_users),
+        gives(IssueName::JournalUnknown, cell, users, |facts| {
+            users_now(facts).members[0] = NodeId(77);
+        }),
+        gives(IssueName::WritesSlow, cell, users, |facts| kill(facts, 4)),
+        // The spare of `users` is on machine 3.
+        gives(IssueName::NoSpareLeft, cell, &others, replace_four),
+        gives(IssueName::RepairWaits, &users_level(), users, |facts| {
+            let waits = decided(Kind::NoSpare, &[4]);
+            self::users(facts).decided.insert(id(1), waits);
+        }),
+        gives(
+            IssueName::RolesUnknown,
+            &users_level(),
+            users,
+            silence_users,
+        ),
+    ];
+    assert_eq!(names.to_vec(), names_about(Subject::Journals));
+}
+
+#[test]
+fn each_issue_of_the_cell_has_its_name() {
+    let cell = &of_cell();
+    let names = [
+        gives(IssueName::NoController, cell, &[], |facts| {
+            facts.controller = None;
+        }),
+        gives(IssueName::ControllerUnknown, cell, &[], |facts| {
+            facts.controller = None;
+            facts.named = Controller::Unknown;
+        }),
+        gives(IssueName::CreateWaits, cell, &[], |facts| {
+            kill(facts, 4);
+            kill(facts, 5);
+        }),
+        gives(IssueName::NodesNotListed, cell, &[], |facts| {
+            facts.machines = None;
+        }),
+        gives(IssueName::JournalsNotListed, cell, &[], |facts| {
+            facts.tenants = None;
+        }),
+        gives(IssueName::CellHasIssues, &Level::Universe, &[], |facts| {
+            kill(facts, 4);
+        }),
+    ];
+    assert_eq!(names.to_vec(), names_about(Subject::Cell));
+}
+
+/// One thing that is wrong has the same name at each level that says it.
+#[test]
+fn an_issue_has_one_name_at_every_level() {
+    let four = &["10.0.0.4:4500"];
+    gives(IssueName::NodeDown, &users_level(), four, |facts| {
+        kill(facts, 4);
+    });
+    gives(IssueName::NodeUnknown, &users_level(), four, |facts| {
+        facts.controller = None;
+        facts.asked.insert(socket(4), Asked::Late);
+    });
+    // Nobody has the address of machine 4 since it lost its disk.
+    gives(IssueName::NodeLostDisk, &of_cell(), four, |facts| {
+        let machines = facts.machines.as_mut().expect("the machines");
+        machines.get_mut(&id(4)).expect("machine 4").in_service = false;
+        facts.asked.remove(&socket(4));
+    });
+    gives(IssueName::NodeNotHeard, &of_node(4), four, |facts| {
+        set_health(facts, 4, Health::Silent);
+        facts.heard.insert(id(4), BTreeSet::new());
+    });
+    gives(
+        IssueName::RolesUnknown,
+        &of_node(4),
+        &[USERS],
+        silence_users,
+    );
+    gives(
+        IssueName::JournalHealing,
+        &users_level(),
+        &[USERS],
+        |facts| {
+            users_now(facts).moving = true;
+        },
+    );
+    gives(IssueName::JournalsNotListed, &of_node(4), &[], |facts| {
+        facts.tenants = None;
+    });
+}
+
+/// `ISSUES.md` has each name once, in the order of the code, with its key.
+#[test]
+fn the_page_of_the_issues_lists_each_name() {
+    let page = include_str!("../ISSUES.md");
+    let rows = page.lines().filter_map(|line| line.strip_prefix("| `"));
+    let rows: Vec<(&str, &str)> = rows
+        .map(|row| {
+            let (name, rest) = row.split_once("` |").expect("a name");
+            let (about, _) = rest.split_once('|').expect("a key");
+            (name, about.trim())
+        })
+        .collect();
+    let names = IssueName::ALL.iter().map(|name| {
+        let key = match name.subject() {
+            Subject::Cell => "",
+            Subject::Node => "`node`",
+            Subject::Journals => "`journals`",
+        };
+        (name.word(), key)
+    });
+    assert_eq!(rows, names.collect::<Vec<_>>());
+}
 
 #[test]
 fn a_cell_with_one_dead_node() {
@@ -1427,7 +1681,7 @@ Nodes that were asked:
     assert_eq!(json["cell"], "00000000000000ce");
     assert_eq!(json["asked"], json!(["10.0.0.1:4500"]));
     let other = "The address 10.0.0.2:4500 is in another cell: 00000000000000cf.";
-    assert_eq!(json["issues"], json!([other]));
+    assert_eq!(messages(&json), [other]);
     facts.asked.remove(&socket(1));
     let expected = "\
 The cell 00000000000000ce is unavailable: none of its nodes was asked.
@@ -1578,13 +1832,13 @@ fn a_node_whose_address_another_cell_has() {
     assert!(!available);
     assert!(node.text.starts_with(&format!("{down}\n")), "{}", node.text);
     assert_eq!(node.json["address_in_cell"], "00000000000000cf");
-    assert_eq!(node.json["issues"], json!([]));
+    assert_eq!(messages(&node.json), [""; 0]);
     let (users, _) = view(&users_level(), &facts).expect("an answer");
     let lines = [
         "Node 10.0.0.4:4500 is DOWN: parosctl status node 10.0.0.4:4500",
         "The address 10.0.0.4:4500 is in another cell: 00000000000000cf.",
     ];
-    assert_eq!(users.json["issues"], json!(lines));
+    assert_eq!(messages(&users.json), lines);
 }
 
 #[test]
@@ -1600,7 +1854,7 @@ fn every_level_says_that_an_address_is_in_another_cell() {
         let (answer, available) = view(&level, &facts).expect("an answer");
         assert!(available, "{level:?}");
         assert!(answer.text.contains(other), "{level:?}: {}", answer.text);
-        assert_eq!(answer.json["issues"], json!([other]), "{level:?}");
+        assert_eq!(messages(&answer.json), [other], "{level:?}");
     }
     // What the cell does not have can be in the other one.
     let missing = [
@@ -1634,7 +1888,7 @@ fn a_cell_that_nobody_named() {
     kill(&mut facts, 4);
     let (universe, _) = view(&Level::Universe, &facts).expect("an answer");
     let line = "The cell 10.0.0.2:4500 has issues: parosctl status cell";
-    assert_eq!(universe.json["issues"], json!([line]));
+    assert_eq!(messages(&universe.json), [line]);
     assert!(universe.json["cells"][0]["cell"].is_null());
 }
 
@@ -1852,7 +2106,7 @@ Controller details:
   10.0.0.5:4500          (has nothing to do)
 ";
     assert_eq!(users.text, expected);
-    assert_eq!(users.json["issues"], json!([]));
+    assert_eq!(messages(&users.json), [""; 0]);
 
     // The new machine has its own roles, and none of the old one.
     let (node, up) = view(&of_node(4), &facts).expect("an answer");

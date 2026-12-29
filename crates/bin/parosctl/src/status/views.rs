@@ -13,6 +13,7 @@ use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{CellId, IndexRole, Shape};
 use serde_json::{Value as Json, json};
 
+use super::issue::{self, Issue, IssueName};
 use super::layout::Page;
 use super::{
     Controller, Duty, Facts, Healing, JournalFact, JournalLine, JournalState, MachineLine,
@@ -137,17 +138,21 @@ fn no_answer(report: &Report) -> Answer {
             "state": state,
             "cell": cell,
             "asked": nodes,
-            "issues": issues,
+            "issues": issue::json(&issues),
         }),
     }
 }
 
 /// One line for each address that was asked, and that another cell has.
-fn in_other_cells(report: &Report) -> Vec<String> {
+fn in_other_cells(report: &Report) -> Vec<Issue> {
     let others = report.others.iter();
-    others
-        .map(|(node, cell)| in_other_cell(*node, *cell))
-        .collect()
+    others.map(|(node, cell)| in_other(*node, *cell)).collect()
+}
+
+/// The issue of one address that another cell has.
+fn in_other(node: SocketAddr, cell: CellId) -> Issue {
+    let line = in_other_cell(node, cell);
+    Issue::of_node(IssueName::NodeInOtherCell, node, line)
 }
 
 /// The line of one address that another cell has.
@@ -250,7 +255,7 @@ fn word_of_all(state: JournalState) -> &'static str {
 
 /// The first sentence on a `thing` that has the journals `lines`, which are
 /// `all` of them or not. An answer that is not there is never an outage.
-fn verdict(thing: &str, lines: &[JournalLine], all: bool, issues: &[String]) -> String {
+fn verdict(thing: &str, lines: &[JournalLine], all: bool, issues: &[Issue]) -> String {
     let of = |state| lines.iter().filter(|line| line.state == state).count();
     let dead = of(JournalState::Unavailable);
     let silent = of(JournalState::NoAnswer);
@@ -281,7 +286,7 @@ fn verdict(thing: &str, lines: &[JournalLine], all: bool, issues: &[String]) -> 
 }
 
 /// The sentence on the levels that show the whole cell.
-fn cell_verdict(thing: &str, report: &Report, issues: &[String]) -> String {
+fn cell_verdict(thing: &str, report: &Report, issues: &[Issue]) -> String {
     verdict(thing, &report.journals, report.count.is_some(), issues)
 }
 
@@ -360,7 +365,8 @@ fn universe(report: &Report) -> Answer {
     let issues = if issues(report).is_empty() && state == JournalState::Healthy {
         Vec::new()
     } else {
-        vec![format!("The cell {name} has issues: parosctl status cell")]
+        let line = format!("The cell {name} has issues: parosctl status cell");
+        vec![Issue::of_cell(IssueName::CellHasIssues, line)]
     };
     let mut details = vec![
         word_of_all(state).to_owned(),
@@ -405,7 +411,7 @@ fn universe(report: &Report) -> Answer {
             "journals": report.count,
             "can_lose_nodes": report.tolerance,
         }],
-        "issues": issues,
+        "issues": issue::json(&issues),
     });
     Answer {
         text: page.end(),
@@ -539,7 +545,7 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
         "nodes": report.machines.as_ref().map(|_| each),
         "journals": journals.collect::<Vec<_>>(),
         "every_journal_is_known": report.count.is_some(),
-        "issues": issues,
+        "issues": issue::json(&issues),
     });
     Answer {
         text: page.end(),
@@ -613,40 +619,57 @@ fn cell_nodes(report: &Report) -> String {
     }
 }
 
-/// What is wrong in the cell, one line for each issue.
-fn issues(report: &Report) -> Vec<String> {
+/// What is wrong in the cell.
+fn issues(report: &Report) -> Vec<Issue> {
     let mut issues = Vec::new();
     for line in shown(report) {
         let node = line.socket;
+        let of = |name, message| Some(Issue::of_node(name, node, message));
         issues.extend(match line.state {
-            MachineState::Silent => Some(down(report, node)),
-            MachineState::New => Some(format!("Node {node} is new. The cell did not take it yet.")),
-            MachineState::Unknown => Some(format!("Nobody could say if node {node} is up.")),
-            MachineState::Lost => Some(format!("Node {node} lost its disk.")),
+            MachineState::Silent => of(IssueName::NodeDown, down(report, node)),
+            MachineState::New => of(
+                IssueName::NodeNew,
+                format!("Node {node} is new. The cell did not take it yet."),
+            ),
+            MachineState::Unknown => Some(node_unknown(node)),
+            MachineState::Lost => of(
+                IssueName::NodeLostDisk,
+                format!("Node {node} lost its disk."),
+            ),
             MachineState::Answers => unheard(line),
         });
     }
     if report.machines.is_none() {
-        issues.push("Nobody could list the nodes of the cell.".to_owned());
+        issues.push(Issue::of_cell(
+            IssueName::NodesNotListed,
+            "Nobody could list the nodes of the cell.",
+        ));
         let silent = report.asked.iter();
         let silent = silent.filter(|(at, answered)| !**answered && !report.others.contains_key(at));
-        issues.extend(silent.map(|(node, _)| format!("Node {node} did not answer.")));
+        issues.extend(silent.map(|(node, _)| {
+            let line = format!("Node {node} did not answer.");
+            Issue::of_node(IssueName::NodeNoAnswer, *node, line)
+        }));
     }
     if report.count.is_none() {
-        issues.push("Nobody could list all the journals of the cell.".to_owned());
+        issues.push(journals_not_listed());
     }
     issues.extend(sick(report));
     match report.controller {
         Controller::At(_) => {}
-        Controller::Silent(_) => issues.push(
-            "The controller is down. Another node takes its place, and a create waits.".to_owned(),
-        ),
-        Controller::None => {
-            issues.push("The cell has no controller now. A create waits.".to_owned());
-        }
-        Controller::Unknown => {
-            issues.push("Nobody could say which node is the controller.".to_owned());
-        }
+        Controller::Silent(node) => issues.push(Issue::of_node(
+            IssueName::ControllerDown,
+            node,
+            "The controller is down. Another node takes its place, and a create waits.",
+        )),
+        Controller::None => issues.push(Issue::of_cell(
+            IssueName::NoController,
+            "The cell has no controller now. A create waits.",
+        )),
+        Controller::Unknown => issues.push(Issue::of_cell(
+            IssueName::ControllerUnknown,
+            "Nobody could say which node is the controller.",
+        )),
     }
     let machines = report.machines.as_deref().unwrap_or_default();
     let of = |state| machines.iter().filter(|line| line.state == state).count();
@@ -661,8 +684,9 @@ fn issues(report: &Report) -> Vec<String> {
         } else {
             count(up, "node is up", "nodes are up")
         };
-        issues.push(format!(
-            "A create waits: {up}, and a new journal needs {needed}."
+        issues.push(Issue::of_cell(
+            IssueName::CreateWaits,
+            format!("A create waits: {up}, and a new journal needs {needed}."),
         ));
     }
     // Nobody passes over a silent replica or a silent unbatcher: the client
@@ -676,13 +700,22 @@ fn issues(report: &Report) -> Vec<String> {
     };
     let slow = report.journals.iter();
     let slow = slow.filter(|line| line.state != JournalState::Unavailable);
-    let slow = slow.map(waits).filter(|down| *down != [None; 2]);
-    let slow: Vec<_> = slow.collect();
+    let slow = slow.map(|line| (line.name.as_str(), waits(line)));
+    let slow: Vec<_> = slow.filter(|(_, down)| *down != [None; 2]).collect();
     if !slow.is_empty() {
         let who = count(slow.len(), "journal", "journals");
-        let down: BTreeSet<&str> = slow.into_iter().flatten().flatten().collect();
+        let down: BTreeSet<&str> = slow
+            .iter()
+            .flat_map(|(_, down)| down)
+            .flatten()
+            .copied()
+            .collect();
         let down = down.into_iter().collect::<Vec<_>>().join(" or ");
-        issues.push(format!("Some writes are slow: {down} of {who} is down."));
+        issues.push(Issue::of_journals(
+            IssueName::WritesSlow,
+            slow.into_iter().map(|(name, _)| name),
+            format!("Some writes are slow: {down} of {who} is down."),
+        ));
     }
     issues.extend(no_spare_left(report));
     // The line of a node that is down says it already.
@@ -691,20 +724,34 @@ fn issues(report: &Report) -> Vec<String> {
         machines.any(|line| line.socket == *at && line.state == MachineState::Silent)
     };
     let others = report.others.iter().filter(|(at, _)| !is_down(at));
-    issues.extend(others.map(|(at, cell)| in_other_cell(*at, *cell)));
+    issues.extend(others.map(|(at, cell)| in_other(*at, *cell)));
     issues
 }
 
-/// The line of a node that answers here, and that the controller does not hear.
-fn unheard(line: &MachineLine) -> Option<String> {
+/// The issue of a node, when nobody could say its state.
+fn node_unknown(node: SocketAddr) -> Issue {
+    let line = format!("Nobody could say if node {node} is up.");
+    Issue::of_node(IssueName::NodeUnknown, node, line)
+}
+
+fn journals_not_listed() -> Issue {
+    Issue::of_cell(
+        IssueName::JournalsNotListed,
+        "Nobody could list all the journals of the cell.",
+    )
+}
+
+/// The issue of a node that answers here, and that the controller does not hear.
+fn unheard(line: &MachineLine) -> Option<Issue> {
     let node = line.socket;
     let why = if line.controller {
         "It is the controller, so it can be slow."
     } else {
         "If this stays, look at the network between them."
     };
-    let says = || format!("Node {node} is up, but the controller does not hear it. {why}");
-    line.is_unheard().then(says)
+    let says = format!("Node {node} is up, but the controller does not hear it. {why}");
+    let issue = || Issue::of_node(IssueName::NodeNotHeard, node, says);
+    line.is_unheard().then(issue)
 }
 
 /// The line of a node that does not answer. When a node of another cell has its
@@ -716,9 +763,9 @@ fn down(report: &Report, node: SocketAddr) -> String {
     }
 }
 
-/// One line for each state but the healthy one, the worst first, with the
-/// first journals in it.
-fn sick(report: &Report) -> Vec<String> {
+/// One issue for each state but the healthy one, the worst first. Its message names
+/// the first journals.
+fn sick(report: &Report) -> Vec<Issue> {
     const NAMED: usize = 3;
     let mut states: BTreeMap<u8, Vec<&JournalLine>> = BTreeMap::new();
     for line in &report.journals {
@@ -726,9 +773,9 @@ fn sick(report: &Report) -> Vec<String> {
             states.entry(rank(line.state)).or_default().push(line);
         }
     }
-    let line = |lines: &Vec<&JournalLine>| {
-        let names = lines.iter().take(NAMED).map(|line| line.name.as_str());
-        let names: Vec<&str> = names.collect();
+    let issue = |lines: &Vec<&JournalLine>| {
+        let all = lines.iter().map(|line| line.name.as_str());
+        let names: Vec<&str> = all.clone().take(NAMED).collect();
         let more = match lines.len().saturating_sub(NAMED) {
             0 => String::new(),
             more => format!(" and {more} more"),
@@ -740,13 +787,15 @@ fn sick(report: &Report) -> Vec<String> {
             let state = lines[0].state.word();
             format!("{} {state}", count(n, "journal is", "journals are"))
         };
-        format!("{what}: {}{more}.", names.join(", "))
+        let message = format!("{what}: {}{more}.", names.join(", "));
+        let name = IssueName::of_state(lines[0].state)?;
+        Some(Issue::of_journals(name, all, message))
     };
-    states.values().rev().map(line).collect()
+    states.values().rev().filter_map(issue).collect()
 }
 
 /// The issue of the journals that cannot replace one more node.
-fn no_spare_left(report: &Report) -> Option<String> {
+fn no_spare_left(report: &Report) -> Option<Issue> {
     // A spare on a node that is away comes back with it. Without the list of
     // the nodes, nobody knows whether one is.
     let machines = report.machines.as_ref()?;
@@ -755,14 +804,16 @@ fn no_spare_left(report: &Report) -> Option<String> {
             && line.journals.is_none_or(|(_, spares)| spares > 0)
     };
     let bare = report.journals.iter();
-    let bare = bare.filter(|line| line.spares == Some(0)).count();
-    if bare == 0 || machines.iter().any(holds_a_spare) {
+    let bare = bare.filter(|line| line.spares == Some(0));
+    let bare: Vec<&str> = bare.map(|line| line.name.as_str()).collect();
+    if bare.is_empty() || machines.iter().any(holds_a_spare) {
         return None;
     }
-    let who = count(bare, "journal has", "journals have");
-    Some(format!(
+    let who = count(bare.len(), "journal has", "journals have");
+    let message = format!(
         "{who} no spare left: the next node that loses its disk must join again before they heal."
-    ))
+    );
+    Some(Issue::of_journals(IssueName::NoSpareLeft, bare, message))
 }
 
 /// The roles of the machine of `line` in each journal where it has one. `None`
@@ -816,20 +867,25 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
         MachineState::Lost => format!("The node {node} lost its disk."),
         MachineState::Unknown => format!("Nobody could say if the node {node} is up."),
     };
-    let mut issues: Vec<String> = unheard(line).into_iter().collect();
+    let mut issues: Vec<Issue> = unheard(line).into_iter().collect();
     if !unknown.is_empty() {
-        let unknown = unknown.join(", ");
-        issues.push(format!("Nobody could say its roles in: {unknown}."));
+        let message = format!("Nobody could say its roles in: {}.", unknown.join(", "));
+        let journals = unknown.iter().copied();
+        issues.push(Issue::of_journals(
+            IssueName::RolesUnknown,
+            journals,
+            message,
+        ));
     }
     if report.count.is_none() && !new {
-        issues.push("Nobody could list all the journals of the cell.".to_owned());
+        issues.push(journals_not_listed());
     }
     let mut others = report.others.clone();
     if line.state == MachineState::Silent {
         // The sentence says it.
         others.remove(&node);
     }
-    issues.extend(others.iter().map(|(at, cell)| in_other_cell(*at, *cell)));
+    issues.extend(others.iter().map(|(at, cell)| in_other(*at, *cell)));
     let every = held(report, line).map(|held| held.len());
     let journals = match every {
         Some(every) => every.to_string(),
@@ -871,7 +927,7 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
         "controller_state": controller_word(report.controller),
         "load": load::json(line),
         "every_journal_is_known": every.is_some(),
-        "issues": issues,
+        "issues": issue::json(&issues),
         "journals": known.iter().map(|(name, roles)| json!({
             "journal": name,
             "roles": roles,
@@ -964,7 +1020,7 @@ fn part(part: &Part<'_>, facts: &Facts, report: &Report) -> (Answer, bool) {
         "state": worst.map(|_| word_of_all(state)),
         "reason": worst.and_then(reason),
         "can_lose_nodes": least.flatten(),
-        "issues": issues,
+        "issues": issue::json(&issues),
         "records": records,
         "journals": lines.iter().map(|line| json!({
             "journal": line.name,
@@ -980,14 +1036,15 @@ fn part(part: &Part<'_>, facts: &Facts, report: &Report) -> (Answer, bool) {
     (Answer { text, json }, available)
 }
 
-/// The line of a journal on a node of it that does not answer.
-fn down_node(node: SocketAddr) -> String {
-    format!("Node {node} is DOWN: parosctl status node {node}")
+/// The issue of a journal on a node of it that does not answer.
+fn down_node(node: SocketAddr) -> Issue {
+    let line = format!("Node {node} is DOWN: parosctl status node {node}");
+    Issue::of_node(IssueName::NodeDown, node, line)
 }
 
-/// What is wrong with the nodes of `roles`: one line for each node and state,
+/// What is wrong with the nodes of `roles`: one issue for each node and state,
 /// with the tasks in it.
-fn away(roles: &[RoleLine]) -> Vec<String> {
+fn away(roles: &[RoleLine]) -> Vec<Issue> {
     let mut nodes: BTreeMap<(SocketAddr, &str), Vec<&RoleLine>> = BTreeMap::new();
     for role in roles {
         if role.lost || role.state != MachineState::Answers {
@@ -995,21 +1052,25 @@ fn away(roles: &[RoleLine]) -> Vec<String> {
             at.push(role);
         }
     }
-    let line = |((node, _), roles): (&(SocketAddr, &str), &Vec<&RoleLine>)| {
+    let issue = |((node, _), roles): (&(SocketAddr, &str), &Vec<&RoleLine>)| {
         let tasks: Vec<&str> = roles.iter().map(|role| title(role.duty)).collect();
         let tasks = tasks.join(", ");
         match roles[0].state {
             MachineState::Silent => down_node(*node),
-            MachineState::Unknown => format!("Nobody could say if node {node} is up."),
-            MachineState::Lost | MachineState::New => {
-                format!("Node {node} lost its disk, and these tasks of the journal: {tasks}.")
-            }
-            MachineState::Answers => {
-                format!("Node {node} is up, and these tasks on it lost their store: {tasks}.")
-            }
+            MachineState::Unknown => node_unknown(*node),
+            MachineState::Lost | MachineState::New => Issue::of_node(
+                IssueName::NodeLostDisk,
+                *node,
+                format!("Node {node} lost its disk, and these tasks of the journal: {tasks}."),
+            ),
+            MachineState::Answers => Issue::of_node(
+                IssueName::TasksLostStore,
+                *node,
+                format!("Node {node} is up, and these tasks on it lost their store: {tasks}."),
+            ),
         }
     };
-    nodes.iter().map(line).collect()
+    nodes.iter().map(issue).collect()
 }
 
 /// What the calls answered for the journal `path`.
@@ -1064,11 +1125,17 @@ fn journal(
                 && booked.is_some_and(|booked| booked.contains_key(&machine.id))
         });
         issues.extend(down.map(|machine| down_node(machine.socket)));
-        issues.push("Nobody could say which nodes have its roles.".to_owned());
+        issues.push(Issue::of_journals(
+            IssueName::RolesUnknown,
+            [&name],
+            "Nobody could say which nodes have its roles.",
+        ));
     }
-    issues.extend(waits::issues(&controllers));
-    if issues.is_empty() && line.state != JournalState::Healthy {
-        issues.push(health(Some(line)));
+    issues.extend(waits::issues(&name, &controllers));
+    if issues.is_empty()
+        && let Some(state) = IssueName::of_state(line.state)
+    {
+        issues.push(Issue::of_journals(state, [&name], health(Some(line))));
     }
     issues.extend(in_other_cells(report));
     let sentence = match line.state {
@@ -1113,7 +1180,7 @@ fn journal(
         "available": works(std::slice::from_ref(line), true),
         "state": line.state.word(),
         "reason": reason(line),
-        "issues": issues,
+        "issues": issue::json(&issues),
         "writer": if path.is_own() { Some("paros") } else { fact.claimed.map(crate::data::writer) },
         "can_lose_nodes": line.tolerance,
         "spares": line.spares,

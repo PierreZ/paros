@@ -15,6 +15,8 @@
 
 use std::fmt::Write as _;
 
+use super::issue::Issue;
+
 const TAKES: &str = "a String takes every text";
 
 /// The columns of a name, as in `fdbcli`.
@@ -25,10 +27,11 @@ pub(super) struct Page(String);
 
 impl Page {
     /// `sentence`, then the issues.
-    pub(super) fn says(sentence: &str, issues: &[String]) -> Self {
+    pub(super) fn says(sentence: &str, issues: &[Issue]) -> Self {
         let mut text = format!("{sentence}\n");
         if !issues.is_empty() {
-            writeln!(text, "\n{}", issues.join("\n")).expect(TAKES);
+            let lines: Vec<&str> = issues.iter().map(Issue::message).collect();
+            writeln!(text, "\n{}", lines.join("\n")).expect(TAKES);
         }
         Self(text)
     }

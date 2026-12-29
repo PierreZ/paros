@@ -10,6 +10,7 @@ use paros_control::cell::{Decided, MachineId};
 use paros_journal::task::Kind;
 use serde_json::{Value as Json, json};
 
+use super::issue::{Issue, IssueName};
 use super::views::node_word;
 use super::{JournalFact, MachineState, Report};
 
@@ -71,9 +72,9 @@ pub(super) fn lines(fact: &JournalFact, report: &Report) -> Vec<Line> {
     lines
 }
 
-/// One line for each thing that a controller of `lines` waits for, with the longest
-/// time.
-pub(super) fn issues(lines: &[Line]) -> Vec<String> {
+/// One issue of `journal` for each thing that a controller of `lines` waits for, with
+/// the longest time.
+pub(super) fn issues(journal: &str, lines: &[Line]) -> Vec<Issue> {
     let mut waits: BTreeMap<String, Duration> = BTreeMap::new();
     for names in lines.iter().filter_map(|line| line.decided.as_ref()) {
         if names.kind.waits() {
@@ -81,7 +82,10 @@ pub(super) fn issues(lines: &[Line]) -> Vec<String> {
             *lasts = names.lasts.max(*lasts);
         }
     }
-    let issue = |(sentence, lasts)| format!("The repair {sentence}, for {}.", time(lasts));
+    let issue = |(sentence, lasts)| {
+        let message = format!("The repair {sentence}, for {}.", time(lasts));
+        Issue::of_journals(IssueName::RepairWaits, [journal], message)
+    };
     waits.into_iter().map(issue).collect()
 }
 

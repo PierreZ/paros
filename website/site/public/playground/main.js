@@ -332,7 +332,7 @@ function drawPicture() {
     if (silent) return [chip("no answer", "gap"), el("span", { textContent: silent })];
     if (!cell) return [el("span", { textContent: "The nodes are in no cell." })];
     if (old) return [chip("asking again"), el("span", { textContent: "You changed a node, and the cell did not answer since." })];
-    return [chip(cell.state, HEALTH[cell.state]), el("span", { textContent: cell.issues.join(" ") })];
+    return [chip(cell.state, HEALTH[cell.state]), el("span", { textContent: cell.issues.map((issue) => issue.message).join(" ") })];
   });
   // The state of a journal from before a fault says nothing of it now.
   const known = !old && !silent;
