@@ -200,6 +200,10 @@ impl Network for Echo {
     fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
         None
     }
+
+    fn is_dead(&self, _address: &Address) -> bool {
+        false
+    }
 }
 
 #[test]

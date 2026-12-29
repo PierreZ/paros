@@ -14,8 +14,8 @@ use paros_journal::measured::{MeasuredNetwork, MeasuredStorage};
 use paros_journal::ports::{Network, Storage};
 use paros_journal::shard;
 use paros_journal::task::{
-    Observer, Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker,
-    run_node, run_proxy_leader, run_replica, run_unbatcher,
+    Observer, Policy, TaskError, run_batcher, run_controller, run_lost, run_matchmaker, run_node,
+    run_proxy_leader, run_replica, run_unbatcher,
 };
 use paros_journal_moonpool::storage::{self, JournalConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
@@ -89,8 +89,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
     }
 
     /// Runs one task. It returns when the task has nothing more to do: a
-    /// node that retired, a matchmaker whose store is lost, or a replica that has
-    /// another machine now. A replica whose store is lost runs again.
+    /// node that retired, or a replica that has another machine now. A replica whose store is lost runs again.
     fn one(
         &self,
         job: Job,
@@ -149,20 +148,23 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                         return Ok(());
                     }
                 }
-                Ok(run_lost_node(&config, id, network()?).await?)
+                Ok(run_lost(&config, task.role, network()?).await?)
             }
             Role::Matchmaker(id) => {
-                let _runs = runs();
                 let of = journal_id(task.journal, StoreKind::Matchmaker, id.0);
-                let kept = MatchmakerStore::new(storage, &dir, of, store);
-                let kept = self.watch.matchmaker(task, self.measures(task, kept));
-                let matchmaker = run_matchmaker(&config, id, kept, network()?, clock);
-                let ended = Box::pin(matchmaker).await;
-                // It never serves again, and the journal replaces it.
-                if self.is_lost(task, &journal, &dir, &ended).await? {
-                    return Ok(());
+                if !lost {
+                    let kept = MatchmakerStore::new(storage, &dir, of, store);
+                    let kept = self.watch.matchmaker(task, self.measures(task, kept));
+                    let matchmaker = run_matchmaker(&config, id, kept, network()?, clock);
+                    let runs = runs();
+                    let ended = Box::pin(matchmaker).await;
+                    drop(runs);
+                    if !self.is_lost(task, &journal, &dir, &ended).await? {
+                        return Ok(ended?);
+                    }
                 }
-                Ok(ended?)
+                // It never serves again, and the journal replaces it.
+                Ok(run_lost(&config, task.role, network()?).await?)
             }
             Role::Controller(id) => {
                 let _runs = runs();

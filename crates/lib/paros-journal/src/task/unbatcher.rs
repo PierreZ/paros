@@ -7,7 +7,7 @@ use paros_consensus::batcher::Unbatcher;
 
 use crate::config::{JournalConfig, Role};
 use crate::ports::Network;
-use crate::task::{TaskError, send_alive, send_reply};
+use crate::task::{TaskError, send_reply};
 use crate::wire::Packet;
 
 /// Runs unbatcher `index` of the journal ([`JournalConfig::unbatchers`])
@@ -23,27 +23,21 @@ pub async fn run_unbatcher<N: Network>(
     network: N,
 ) -> Result<(), TaskError> {
     let role = Role::Unbatcher(index);
-    let Some(place) = config.place(role) else {
+    if config.place(role).is_none() {
         return Err(TaskError::NotInJournal(role));
-    };
+    }
     loop {
         let packet = network.receive().await.map_err(TaskError::Network)?;
-        match packet {
-            Packet::Results(batch) => {
-                probe!(
-                    reachable,
-                    "paros-journal: an unbatcher scatters the results of a slot"
-                );
-                for reply in Unbatcher::scatter(batch) {
-                    send_reply(&network, reply).await;
-                }
+        // A controller asks each task, and an unbatcher has nothing to report. Anything
+        // else is not for it.
+        if let Packet::Results(batch) = packet {
+            probe!(
+                reachable,
+                "paros-journal: an unbatcher scatters the results of a slot"
+            );
+            for reply in Unbatcher::scatter(batch) {
+                send_reply(&network, reply).await;
             }
-            Packet::AskFeedback { reply_to, ask } => {
-                send_alive(&network, &reply_to, ask, (role, place.generation)).await;
-            }
-            // Only the results of a slot and the asks of a controller come to
-            // an unbatcher; anything else is not for it.
-            _ => {}
         }
     }
 }

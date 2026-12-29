@@ -37,8 +37,8 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use moonpool_rpc::protocol::request_envelope_len;
 use moonpool_rpc::{
-    AccessClass, IncomingRequest, RequestStream, RpcConfig, RpcError, RpcHandle, RpcMethod,
-    RpcProviders, WellKnownRef,
+    AccessClass, AddressState, IncomingRequest, RequestStream, RpcConfig, RpcError, RpcHandle,
+    RpcMethod, RpcProviders, WellKnownRef,
 };
 use paros_consensus::journal::JournalId;
 use paros_consensus::links::Moving;
@@ -560,6 +560,14 @@ impl<P: RpcProviders> Network for RpcNetwork<P> {
         let carried = self.rpc.moving(socket)?;
         let most = self.queue_bytes.saturating_mul(2);
         Some(Moving { carried, most })
+    }
+
+    fn is_dead(&self, address: &Address) -> bool {
+        let Ok((socket, _)) = address::parse(address) else {
+            return false;
+        };
+        let monitor = self.rpc.failure_monitor();
+        monitor.is_some_and(|monitor| monitor.address_state(socket) == AddressState::Failed)
     }
 
     async fn receive(&self) -> io::Result<Packet> {

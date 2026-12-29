@@ -438,7 +438,6 @@ node).
 | mark | `paros-journal: a follower repeats its answer in a disk wait` | a call of the storage of a follower outlasts a tick (`Tunables::repeated_beats`) |
 | mark | `paros-journal: a task keeps a packet that comes in a disk wait` | a packet comes while a node or a replica waits for its disk (`task::disk_wait`) |
 | mark | `paros-journal: a client hears of its call in a disk wait` | a task tells the handles of the packets that it keeps that it works on them |
-| mark | `paros-journal: a replica answers in a disk wait that it runs` | a controller asks a replica that waits for its disk |
 
 ### Each step of a matchmaker handover (MMP §5)
 
@@ -490,10 +489,11 @@ node).
 | mark | `paros-journal: controller: a quorum of the target answers` | a controller calls a move only once all but the failures that its target tolerates answered |
 | mark | `paros-journal: controller: a chosen spare takes its report back` | an answer that proves a move takes back the report that chose its spare, and the move waits (departure M12) |
 | mark | `paros-journal: a lost node answers it is lost` | a node whose store is lost answers the controller that it is lost |
+| mark | `paros-journal: a lost matchmaker answers it is lost` | a matchmaker whose store is lost answers the controller that it is lost |
 | mark | `paros-journal: a floor ends the shard of a registration` | the protection of a registration ends once a floor passes its ballot |
 | mark | `paros-journal: handover: a node learns the set it is told` | a node learns a set that no refusal named to it, a steady leader too (#1762) |
 | mark | `paros-journal: handover: a reply of another phase is ignored` | a late reply changes nothing |
-| mark | `paros-journal: handover: a stalled handover is given up` | a handover with no progress is given up |
+| mark | `paros-journal: handover: a wait for a dead member ends` | a handover that only a dead member can end is given up |
 | mark | `paros-journal: handover: a stale member learns the set` | a member that missed a publication learns the set when it refuses a stop, so the stop can close |
 | mark | `paros-journal: handover: a stop tells the set a member serves` | a stop that meets a member of the chosen set tells the other members of that set |
 | mark | `paros-journal: handover: a stop tells the set in a feedback` | a stop tells the chosen set that a feedback shows, before a refusal names it |

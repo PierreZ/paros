@@ -80,7 +80,6 @@ use paros_client::election::{self, Leader};
 use paros_client::{CallError, Calls, Patience, forming, rpc_config};
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::reign::Rules;
-use paros_control::cell::replace::CONTROLLER_SILENT_AFTER;
 use paros_control::cell::{
     Cell, CellId, Description, IndexSeat, News, Plan, Start, Task, Work, WriteLimits, lost, stops,
     work,
@@ -164,12 +163,9 @@ pub struct Settings {
     /// The time between two asks of one machine by the health check of the
     /// controller. An ask that is open has no end.
     pub health: Duration,
-    /// The cell gives the tasks of a silent machine that keep nothing on disk to other
-    /// machines. A machine loses its controllers of journals when it was silent
-    /// for this long, and its helpers when a controller of the journal calls them
-    /// silent. `None`: the tasks wait for their
-    /// machine.
-    pub replace_after: Option<Duration>,
+    /// The cell gives the tasks of a silent machine to other machines
+    /// ([`paros_control::cell::replace`]). `false`: the tasks wait for their machine.
+    pub replaces: bool,
     /// How long a request waits for a newer description of its journal before the
     /// machine answers with the one that it knows (`OpenRequest::known`). The machine
     /// does not hear that a client is gone, and one that is cut from the cell never has
@@ -211,7 +207,7 @@ impl Settings {
             checkpoint_every: 256,
             truncate_again: election::Config::DEFAULT.lease,
             health: Duration::from_secs(1),
-            replace_after: Some(CONTROLLER_SILENT_AFTER),
+            replaces: true,
             news: Duration::from_secs(2),
             maps: Maps::default(),
         }
@@ -947,9 +943,10 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             forming::formatted(journal, manifest.socket());
         }
         let mut answered = Vec::new();
-        let nodes = lost.into_iter();
-        let nodes = nodes.filter(|(task, _)| matches!(task.role, Role::Node(_)));
-        for (task, journal) in nodes {
+        let voters = lost.into_iter();
+        let voters =
+            voters.filter(|(task, _)| matches!(task.role, Role::Node(_) | Role::Matchmaker(_)));
+        for (task, journal) in voters {
             if !self.running.contains_key(&task) {
                 self.run(task, journal, true);
                 answered.push(task);

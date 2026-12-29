@@ -494,21 +494,14 @@ mod tests {
             },
             Feedback::Matchmaker(Box::new(matchmaker_feedback())),
             Feedback::Lost(paros_consensus::NodeId(4)),
-            Feedback::Proxy {
-                proxy: paros_consensus::contract::ProxyFeedback {
-                    id: paros_consensus::membership::ProxyId(1),
-                    ballot: paros_consensus::Ballot {
-                        round: 3,
-                        node: paros_consensus::NodeId(2),
-                        step: 0,
-                    },
+            Feedback::Proxy(paros_consensus::contract::ProxyFeedback {
+                id: paros_consensus::membership::ProxyId(1),
+                ballot: paros_consensus::Ballot {
+                    round: 3,
+                    node: paros_consensus::NodeId(2),
+                    step: 0,
                 },
-                generation: 2,
-            },
-            Feedback::Alive {
-                role: paros_journal::config::Role::Batcher(1),
-                generation: 2,
-            },
+            }),
         ]
         .into_iter()
         .zip(4..)

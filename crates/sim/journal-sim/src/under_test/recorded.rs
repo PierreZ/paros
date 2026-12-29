@@ -607,6 +607,10 @@ impl<N: Network> Network for RecordedNetwork<N> {
     fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
         self.inner.moving(address)
     }
+
+    fn is_dead(&self, address: &Address) -> bool {
+        self.inner.is_dead(address)
+    }
 }
 
 /// The network of a journal controller, with a coverage mark for each kind
@@ -646,6 +650,10 @@ impl<N: Network> Network for Ordered<N> {
     fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
         self.inner.moving(address)
     }
+
+    fn is_dead(&self, address: &Address) -> bool {
+        self.inner.is_dead(address)
+    }
 }
 
 /// The network of a task or a client, checked: a packet larger than one
@@ -684,5 +692,9 @@ impl<N: Network> Network for Framed<N> {
 
     fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
         self.inner.moving(address)
+    }
+
+    fn is_dead(&self, address: &Address) -> bool {
+        self.inner.is_dead(address)
     }
 }

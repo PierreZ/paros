@@ -1,5 +1,5 @@
 //! What the controllers of the journals of this machine decided last, and which
-//! tasks do not answer them. A person sees it in `parosctl status journal`, and the
+//! tasks they find on a dead machine. A person sees it in `parosctl status journal`, and the
 //! controller of the cell gives their seats to another machine because of it.
 
 use std::collections::BTreeMap;

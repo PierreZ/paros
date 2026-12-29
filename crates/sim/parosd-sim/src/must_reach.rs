@@ -199,6 +199,7 @@ const WANTED: [Wanted; 13] = [
             "empty machine ran a task of the machine before it",
             "lost node answers",
             "lost node of a created journal answers",
+            "lost matchmaker answers",
             "journals went on without one machine",
             "journals went on without two machines",
             "health of a machine that did not register",

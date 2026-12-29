@@ -554,7 +554,7 @@ fn task(journal: &Description, role: Role) -> Task {
 /// of the machine of `manifest`: `cell` or the
 /// disk of the machine books them on another id at the address of this
 /// machine. That id lost its disk, so they never run again. The machine
-/// answers that the nodes are lost, and their journals heal at once.
+/// answers that the nodes and the matchmakers are lost, and their journals heal at once.
 /// The others have no such answer: they stay silent.
 ///
 /// The replicas of these earlier lives are there too, when this machine has no store of

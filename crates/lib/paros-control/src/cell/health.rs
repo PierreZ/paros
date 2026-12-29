@@ -99,12 +99,24 @@ pub struct Report {
     pub load: Load,
 }
 
+/// The first ask that found another machine at an address, and the last ask since then. The
+/// address can also be dead in that time: a process that starts again and again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Taken {
+    first: Duration,
+    last: Duration,
+}
+
 /// What the controller knows about one machine.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
-    /// The first and the last ask that found it silent, with no answer of it since the
-    /// first one, on the clock of the controller.
-    silent: Option<(Duration, Duration)>,
+    /// The first ask that found it silent, with no answer of it since, on the clock of
+    /// the controller.
+    silent: Option<Duration>,
+    /// For how long another machine has its address, between two asks.
+    taken: Option<Taken>,
+    /// An ask found it silent since the last [`View::resumes`].
+    found: bool,
     /// An ask of it ended.
     asked: bool,
     /// When the last ask brought `last`. `None` when it brought nothing.
@@ -119,12 +131,22 @@ impl Seen {
         match heard {
             Heard::Nothing => {}
             Heard::Report(report) if report.machine == machine => {
-                (self.silent, self.fresh) = (None, Some(now));
+                (self.silent, self.taken, self.fresh) = (None, None, Some(now));
+                self.found = false;
                 self.last = Some(*report);
             }
-            // Another machine has the address, or nobody.
-            Heard::Report(_) | Heard::OtherCell | Heard::Dead => {
-                self.silent.get_or_insert((now, now)).1 = now;
+            Heard::Report(_) | Heard::OtherCell => {
+                self.silent.get_or_insert(now);
+                self.found = true;
+                let first = self.taken.map_or(now, |taken| taken.first);
+                self.taken = Some(Taken { first, last: now });
+            }
+            Heard::Dead => {
+                self.silent.get_or_insert(now);
+                self.found = true;
+                if let Some(taken) = &mut self.taken {
+                    taken.last = now;
+                }
             }
         }
     }
@@ -142,15 +164,22 @@ impl Seen {
     /// The time of the first ask that found the machine silent, while it is.
     #[must_use]
     pub fn silent_since(&self) -> Option<Duration> {
-        self.silent.map(|(first, _)| first)
+        self.silent
     }
 
-    /// Whether the asks found the machine silent for `lasts`, from the first one to the
-    /// last one.
+    /// As [`Self::silent_since`], when an ask found it since the last
+    /// [`View::resumes`]. An older word moves nothing.
     #[must_use]
-    pub fn silent_for(&self, lasts: Duration) -> bool {
-        let silent = self.silent;
-        silent.is_some_and(|(first, last)| last.saturating_sub(first) >= lasts)
+    pub fn found_silent(&self) -> Option<Duration> {
+        self.silent.filter(|_| self.found)
+    }
+
+    /// For how long another machine has the address of this one. The machine lost its
+    /// disk, or its place, and never comes back there by itself.
+    #[must_use]
+    pub fn taken_for(&self) -> Option<Duration> {
+        let taken = self.taken?;
+        Some(taken.last.saturating_sub(taken.first))
     }
 
     /// The last report. It stays when the machine is silent.
@@ -208,14 +237,11 @@ impl View {
     }
 
     /// The asks go on at `now`, after a time in which nobody asked: each silence counts
-    /// from here again.
+    /// from here again, and moves nothing before an ask finds it again.
     pub fn resumes(&mut self, now: Duration) {
-        for silent in self
-            .machines
-            .values_mut()
-            .filter_map(|seen| seen.silent.as_mut())
-        {
-            *silent = (now, now);
+        for seen in self.machines.values_mut() {
+            seen.silent = seen.silent.map(|_| now);
+            (seen.taken, seen.found) = (None, false);
         }
     }
 

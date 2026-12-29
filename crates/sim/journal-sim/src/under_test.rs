@@ -62,7 +62,7 @@
 //! its nodes finds its store gone ([`Disks::wiped`]), records
 //! [`Recorder::wiped`] once, and never runs again under its id: a node with
 //! no identity mark does not run. It answers that it is lost instead
-//! ([`run_lost_node`]), and so does a node whose store refused on damage.
+//! ([`run_lost`]), and so does a node whose store refused on damage.
 //! The controller then moves the journal onto a spare at once. Two planted
 //! breaks:
 //! [`ParosJournal::rebooking_wiped`] formats the blank disk again under the
@@ -141,8 +141,8 @@ use paros_journal::config::{
 use paros_journal::handle::{CallError, Handle, Ticket};
 use paros_journal::numbers::NoMetrics;
 use paros_journal::task::{
-    Observer, Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker,
-    run_node, run_proxy_leader, run_replica, run_unbatcher,
+    Observer, Policy, TaskError, run_batcher, run_controller, run_lost, run_matchmaker, run_node,
+    run_proxy_leader, run_replica, run_unbatcher,
 };
 use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
@@ -313,30 +313,6 @@ fn learned_late(report_beats: u64) -> Duration {
     (tunables.tick.saturating_mul(beats)).min(tunables.learned_wait + tunables.tick)
 }
 
-/// The key of the handover stall of a seed in its state.
-const STALL: &str = "journal-sim handover stall";
-
-/// How many beats with no progress a journal controller of this seed lets
-/// a handover of the matchmakers run before it gives it up, drawn on the
-/// first call: half of the seeds keep the default, the others give up
-/// after 2 to 20 beats. A handover given up in its decree leaves the set
-/// stopped; a controller finishes it on a new decree ballot (item M1 of
-/// its rules), and that ballot adopts the vote of the one before it
-/// (P2c).
-fn handover_stall(ctx: &SimContext, default: u64) -> u64 {
-    if let Some(stall) = ctx.state().get::<u64>(STALL) {
-        return stall;
-    }
-    let random = ctx.random();
-    let stall = if random.random_bool(0.5) {
-        default
-    } else {
-        random.random_range(2..21u64)
-    };
-    ctx.state().publish(STALL, stall);
-    stall
-}
-
 /// The key of the call bound of a seed in its state.
 const HELD: &str = "journal-sim held calls";
 
@@ -381,15 +357,15 @@ fn batch_delay(ctx: &SimContext, default: Duration, beat: Duration) -> Duration 
     delay
 }
 
-/// The key of the silence window of the tasks with an index of a seed in its state.
-const HELPER_SILENCE: &str = "journal-sim helper silence";
+/// The key of the silence window of the replicas of a seed in its state.
+const REPLICA_SILENCE: &str = "journal-sim replica silence";
 
-/// For how long a batcher, an unbatcher, a proxy leader or a replica of this seed
-/// answers no controller before another one takes its place, drawn on the first call:
-/// half of the seeds keep the windows of the tunables, and the others draw one
-/// from a second up, so that a cut or a pause moves a task that runs still.
-fn helper_silence(ctx: &SimContext, default: Duration) -> Duration {
-    if let Some(silence) = ctx.state().get::<Duration>(HELPER_SILENCE) {
+/// For how long the machine of a replica of this seed is dead before another one takes
+/// its place, drawn on the first call: half of the seeds keep the window of the
+/// tunables, and the others draw one up to 5 seconds, so that a cut or a pause
+/// moves a replica that runs still.
+fn replica_silence(ctx: &SimContext, default: Duration) -> Duration {
+    if let Some(silence) = ctx.state().get::<Duration>(REPLICA_SILENCE) {
         return silence;
     }
     let random = ctx.random();
@@ -398,7 +374,7 @@ fn helper_silence(ctx: &SimContext, default: Duration) -> Duration {
     } else {
         Duration::from_millis(random.random_range(1_000..5_000u64))
     };
-    ctx.state().publish(HELPER_SILENCE, silence);
+    ctx.state().publish(REPLICA_SILENCE, silence);
     silence
 }
 
@@ -1383,6 +1359,10 @@ impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Watched
     fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
         self.inner.moving(address)
     }
+
+    fn is_dead(&self, address: &Address) -> bool {
+        self.inner.is_dead(address)
+    }
 }
 
 /// Runs the controller `task` until its network fails. The task logs each
@@ -1560,17 +1540,10 @@ fn journal_config(ctx: &SimContext, journal: JournalId, topology: &Topology) -> 
     .with_proxy_leaders(tasks(&[PROXY_LEADER]).map(|(_, address)| address));
     config.tunables.write_records = usize::try_from(limits.records).expect("a limit of a seed");
     config.tunables.write_bytes = usize::try_from(limits.bytes).expect("a limit of a seed");
-    config.tunables.handover_stall_ticks =
-        handover_stall(ctx, config.tunables.handover_stall_ticks);
     config.tunables.held_calls = held_calls(ctx, config.tunables.held_calls);
     config.tunables.batch_delay =
         batch_delay(ctx, config.tunables.batch_delay, config.tunables.tick);
-    let helper = config.tunables.helper_silence;
-    config.tunables.helper_silence = helper_silence(ctx, helper);
-    // The other half also moves its replicas while the faults run.
-    if config.tunables.helper_silence != helper {
-        config.tunables.replica_silence = config.tunables.helper_silence;
-    }
+    config.tunables.replica_silence = replica_silence(ctx, config.tunables.replica_silence);
     config.limits = core_limits(ctx);
     config
 }
@@ -2430,7 +2403,7 @@ impl ParosJournal {
             // A store that refused on damage lost its task, a node or a
             // matchmaker alike, at a level that damages disks; at a level
             // with honest disks, and for any other refusal, it is a
-            // finding (`task_stopped`). A node then answers that it is lost.
+            // finding (`task_stopped`). A node or a matchmaker then answers that it is lost.
             damaged(&disks, task, node, &recorder);
         } else {
             return ran.map_err(task_stopped).map(|()| Ended::Rests);
@@ -2510,19 +2483,7 @@ impl ParosJournal {
                     }
                     self.run_one(&node, topology, ctx, recorder, &config).await
                 });
-                // The nodes that lost their store answer meanwhile; each one
-                // answers until the iteration ends, so one that ends first
-                // ended on an error.
-                let serving = std::pin::pin!(async {
-                    while let Some(served) = lost.next().await {
-                        served?;
-                    }
-                    future::pending::<Result<(), Stop>>().await
-                });
-                match future::select(run, serving).await {
-                    Either::Left((ended, _)) => ended?,
-                    Either::Right((error, _)) => return error,
-                }
+                beside_lost(run, &mut lost).await?
             };
             match ended {
                 Ended::Lost if !self.rebook_wiped => {
@@ -2534,13 +2495,13 @@ impl ParosJournal {
                         .entry(node_id(node.id))
                         .or_insert_with(|| ctx.shards().events().len());
                     paros_journal::shard::lose_node(&config, node_id(node.id), host);
-                    lost.push(serve_lost(ctx, config, node));
+                    lost.push(serve_lost(ctx, config, Role::Node(node_id(node.id)), node));
                 }
                 // The planted break formats the blank disk again under the
                 // old id, so the machine runs no new node; a node that
                 // retired ends the machine.
                 Ended::Lost => {
-                    lost.push(serve_lost(ctx, config, node));
+                    lost.push(serve_lost(ctx, config, Role::Node(node_id(node.id)), node));
                     break;
                 }
                 Ended::Rests => break,
@@ -2561,7 +2522,8 @@ impl ParosJournal {
     /// again (#1869 (pool refills)). The new matchmaker runs with the
     /// `JournalConfig` of the journal and its own id and address, and
     /// announces itself to the controllers, which offer it as a spare
-    /// matchmaker. A matchmaker that lost its store answers nothing.
+    /// matchmaker. A matchmaker that lost its store answers that it is lost
+    /// ([`serve_lost`]).
     async fn run_matchmaker_machine(
         &self,
         task: &Task,
@@ -2572,6 +2534,7 @@ impl ParosJournal {
         let host = paros_journal_moonpool::address::host;
         let base = self.config(ctx, topology);
         let joined = Joined::of(ctx.state(), self.journal);
+        let mut lost = FuturesUnordered::new();
         for n in 0.. {
             assert!(
                 n < INCARNATIONS,
@@ -2601,26 +2564,57 @@ impl ParosJournal {
                 let address = task_address(&matchmaker);
                 paros_journal::shard::join_matchmaker(&config, id, address, host);
             }
-            match self
-                .run_one(&matchmaker, topology, ctx, recorder, &config)
-                .await?
-            {
-                Ended::Lost => paros_journal::shard::lose_matchmaker(&config, id),
+            let ended = {
+                let run = self.run_one(&matchmaker, topology, ctx, recorder, &config);
+                beside_lost(std::pin::pin!(run), &mut lost).await?
+            };
+            match ended {
+                Ended::Lost => {
+                    paros_journal::shard::lose_matchmaker(&config, id);
+                    let role = Role::Matchmaker(id);
+                    lost.push(serve_lost(ctx, config, role, matchmaker));
+                }
                 Ended::Rests => break,
             }
+        }
+        while let Some(served) = lost.next().await {
+            served?;
         }
         ctx.shutdown().cancelled().await;
         Ok(())
     }
 }
 
-/// Runs the answer of the node of `task` whose store is lost
-/// ([`run_lost_node`]) on a runtime of its own, until the iteration ends:
+/// Runs `run`. The tasks of the machine that lost their store answer meanwhile:
+/// each one answers until the iteration ends, so one that ends first ended on an
+/// error.
+async fn beside_lost(
+    run: impl Future<Output = Result<Ended, Stop>> + Unpin,
+    lost: &mut FuturesUnordered<impl Future<Output = Result<(), Stop>>>,
+) -> Result<Ended, Stop> {
+    let serving = std::pin::pin!(async {
+        while let Some(served) = lost.next().await {
+            served?;
+        }
+        future::pending::<Result<Ended, Stop>>().await
+    });
+    match future::select(run, serving).await {
+        Either::Left((ended, _)) | Either::Right((ended, _)) => ended,
+    }
+}
+
+/// Runs the answer of `role`, the node or the matchmaker of `task` whose store is lost
+/// ([`run_lost`]) on a runtime of its own, until the iteration ends:
 /// the journal controllers learn at once that it is lost.
-async fn serve_lost(ctx: &SimContext, config: JournalConfig, task: Task) -> Result<(), Stop> {
+async fn serve_lost(
+    ctx: &SimContext,
+    config: JournalConfig,
+    role: Role,
+    task: Task,
+) -> Result<(), Stop> {
     let (driver, network) = runtime(ctx, &config, &task.address, &task_address(&task)).await?;
-    let lost = run_lost_node(&config, node_id(task.id), network);
-    // The lost node answers until the iteration ends: a failure of its
+    let lost = run_lost(&config, role, network);
+    // The lost task answers until the iteration ends: a failure of its
     // runtime or of its network breaks its contract, as for every task.
     beside(driver, lost)
         .await
@@ -3589,6 +3583,10 @@ impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Declare
 
     fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
         self.inner.moving(address)
+    }
+
+    fn is_dead(&self, address: &Address) -> bool {
+        self.inner.is_dead(address)
     }
 }
 

@@ -26,7 +26,9 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
     ///
     /// [`Settings::health`]: crate::machine::Settings::health
     pub(super) fn move_of(&mut self) -> Option<Command> {
-        let after = self.on.settings.replace_after?;
+        if !self.on.settings.replaces {
+            return None;
+        }
         let (position, pause) = (self.member.position(), self.on.settings.health);
         let now = self.on.providers.time().now();
         let again = |(at, looked): (_, Duration)| at != position || now >= looked + pause;
@@ -34,7 +36,7 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
             return None;
         }
         let cell = self.cell()?;
-        let command = self.checks.look(|view| cell.replace(view, after));
+        let command = self.checks.look(|view| cell.replace(view));
         let command = command.flatten();
         if command.is_none() {
             self.still_at = Some((position, now));

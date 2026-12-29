@@ -365,9 +365,9 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     (`Controller::tell_served_set`), since no `Publish` of M3 goes out while the run lives. A
     member that holds the bootstrap needs nothing more. A member of the set before that is not
     frozen yet is not told: it may still need its bootstrap of that set. The run itself does not
-    see that the set serves. It ends when the controller gives it up
-    (`Tunables::handover_stall_ticks`), and an item M2 or a handover of the operator waits for
-    that.
+    see that the set serves. It ends when the controller gives it up: at the first beat where only
+    dead members could end its step (`Controller::waits_for_the_dead`). A member that is slow is
+    waited for. An item M2 or a handover of the operator waits for that end.
     [`specs/tla/handover-rebuild/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-rebuild/) checks it: `knower` passes when the engine keeps a frozen majority
     of the set before, and the control `norebuild` leaves the set unserved.
   - **M2, a stuck member** (#1736 (no component replaces a matchmaker that stays Inactive in

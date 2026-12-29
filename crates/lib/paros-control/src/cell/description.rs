@@ -151,7 +151,7 @@ impl Description {
 
     /// The configuration that the task `role` runs with: [`Self::config`], and
     /// the task itself when that leaves it out. A machine answers for the nodes
-    /// that an earlier life of it lost, a machine that was replaced runs its
+    /// and the matchmakers that an earlier life of it lost, a machine that was replaced runs its
     /// tasks until it knows, and a machine that was silent goes on with a node whose
     /// seat another one has.
     ///

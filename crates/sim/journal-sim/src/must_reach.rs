@@ -596,10 +596,6 @@ pub const MUST_REACH: &[Must] = &[
         "paros-journal: a client hears of its call in a disk wait",
         "a task tells the handles of the packets that it keeps that it works on them",
     ),
-    mark(
-        "paros-journal: a replica answers in a disk wait that it runs",
-        "a controller asks a replica that waits for its disk",
-    ),
     // Each step of a matchmaker handover (MMP §5).
     mark(
         "paros-journal: handover: the operator starts one",
@@ -788,6 +784,10 @@ pub const MUST_REACH: &[Must] = &[
         "a node whose store is lost answers the controller that it is lost",
     ),
     mark(
+        "paros-journal: a lost matchmaker answers it is lost",
+        "a matchmaker whose store is lost answers the controller that it is lost",
+    ),
+    mark(
         "paros-journal: a floor ends the shard of a registration",
         "the protection of a registration ends once a floor passes its ballot",
     ),
@@ -800,8 +800,8 @@ pub const MUST_REACH: &[Must] = &[
         "a late reply changes nothing",
     ),
     mark(
-        "paros-journal: handover: a stalled handover is given up",
-        "a handover with no progress is given up",
+        "paros-journal: handover: a wait for a dead member ends",
+        "a handover that only a dead member can end is given up",
     ),
     mark(
         "paros-journal: handover: a stale member learns the set",

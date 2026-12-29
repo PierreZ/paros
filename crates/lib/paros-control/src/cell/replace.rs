@@ -18,9 +18,13 @@
 //!   finds the task silent ([`Decided::silent`](super::Decided::silent)), and the controller of the
 //!   cell finds the machine silent. A slow machine, or a cut between two machines
 //!   alone, moves nothing.
+//! - **The controller of the cell alone when another machine has the address.** That
+//!   machine answers, so the failure detector of a journal never says that the address is dead. The
+//!   new machine takes the seats itself when it registers
+//!   ([`Command::Seat`]). When it did not for
+//!   [`Tunables::replica_silence`], the tasks move.
 //! - **The controller of the cell alone for a controller of a journal.** No other
-//!   task judges it, so its machine must be silent for longer
-//!   ([`CONTROLLER_SILENT_AFTER`]).
+//!   task judges it. It keeps nothing, so it moves as soon as its machine is silent.
 //! - **One record for a journal and a lost machine**, the control journal first,
 //!   then the journal of the election: the others need both.
 //! - The new machine answers, and has no task of the same role in the journal. A
@@ -28,7 +32,7 @@
 //!   tasks. When there is no such machine, the task waits.
 //!
 //! A task with a store waits for longer than a helper
-//! ([`Tunables::replica_silence`](paros_journal::config::Tunables::replica_silence)):
+//! ([`Tunables::replica_silence`]):
 //! a new replica copies the whole log.
 //!
 //! [`Start::Former`]: super::Start::Former
@@ -41,10 +45,10 @@ use std::time::Duration;
 
 use paros_consensus::NodeId;
 use paros_consensus::membership::MatchmakerId;
-use paros_journal::config::Role;
+use paros_journal::config::{Role, Tunables};
 
 use super::command::Command;
-use super::health::View;
+use super::health::{Seen, View};
 use super::id::MachineId;
 use super::machine::Task;
 use super::placement::Booking;
@@ -52,26 +56,17 @@ use super::shape::IndexSeat;
 use super::state::Cell;
 use super::team::{Loads, Now};
 
-/// A machine loses its controllers of journals after it was silent for this long. It
-/// is the window in which a journal calls a helper silent
-/// ([`Tunables::helper_silence`](paros_journal::config::Tunables::helper_silence)).
-pub const CONTROLLER_SILENT_AFTER: Duration = Duration::from_secs(10);
-
 impl Cell {
     /// The record that gives the tasks of a silent machine to others, as `view`
-    /// shows the machines: see the module. A machine loses its controllers when it
-    /// was silent for `after`, [`CONTROLLER_SILENT_AFTER`] in a cell. `None`
-    /// when no task must move, or when no machine is free for one.
+    /// shows the machines: see the module. `None` when no task must move, or when no
+    /// machine is free for one.
     ///
     /// The controller writes one, then looks again.
     #[must_use]
-    pub fn replace(&self, view: &View, after: Duration) -> Option<Command> {
+    pub fn replace(&self, view: &View) -> Option<Command> {
         let machines = view.machines().iter();
-        let silent: Vec<(MachineId, Gone)> = machines
-            .filter_map(|(id, seen)| {
-                let (since, is_long) = (seen.silent_since()?, seen.silent_for(after));
-                Some((*id, Gone { since, is_long }))
-            })
+        let silent: Vec<(MachineId, Duration)> = machines
+            .filter_map(|(id, seen)| Some((*id, seen.found_silent()?)))
             .collect();
         if silent.is_empty() {
             return None;
@@ -86,8 +81,8 @@ impl Cell {
         };
         let of = |booking| {
             let mut silent = silent.iter();
-            silent.find_map(|(gone, silent)| {
-                let tasks = self.tasks_to_move(booking, *gone, *silent, view);
+            silent.find_map(|(gone, since)| {
+                let tasks = self.tasks_to_move(booking, *gone, *since, view);
                 if tasks.is_empty() {
                     return None;
                 }
@@ -127,18 +122,22 @@ impl Cell {
     }
 
     /// The tasks of `booking` that must run in place of the ones of the machine `gone`:
-    /// for each one that a controller of the journal finds silent, the same one, or a
-    /// node or a matchmaker with a new id. And a new controller when `gone` is
-    /// `silent` for long.
+    /// for each one that a controller of the journal finds silent, or for each one when
+    /// another machine has the address for long, the same one, or a
+    /// node or a matchmaker with a new id. And a new controller. The machine is silent
+    /// `since` then.
     fn tasks_to_move(
         &self,
         booking: &Booking,
         gone: MachineId,
-        silent: Gone,
+        since: Duration,
         view: &View,
     ) -> Vec<Role> {
-        let Gone { since, is_long } = silent;
-        let is_silent = |role, generation| is_silent(booking, view, since, role, generation);
+        let seen = view.machines().get(&gone);
+        let taken = seen.and_then(Seen::taken_for);
+        let is_taken = taken.is_some_and(|taken| taken >= Tunables::DEFAULT.replica_silence);
+        let is_silent =
+            |role, generation| is_taken || is_silent(booking, view, since, role, generation);
         let silent = booking
             .holders()
             .filter(|(seat, on, generation)| *on == gone && is_silent(seat.task(), *generation));
@@ -147,7 +146,7 @@ impl Cell {
         let mut matchmakers = booking.matchmakers.held();
         let matchmaker =
             matchmakers.any(|(id, on)| on == gone && is_silent(Role::Matchmaker(id), 1));
-        let controller = is_long && booking.controllers.values().any(|on| *on == gone);
+        let controller = booking.controllers.values().any(|on| *on == gone);
         let new = [
             node.then_some(Role::Node(NodeId(self.next_id))),
             matchmaker.then_some(Role::Matchmaker(MatchmakerId(self.next_id + 1))),
@@ -156,14 +155,6 @@ impl Cell {
         let silent = silent.map(|(seat, ..)| seat.task());
         silent.chain(new.into_iter().flatten()).collect()
     }
-}
-
-/// The silence of a machine.
-#[derive(Clone, Copy)]
-struct Gone {
-    since: Duration,
-    /// Its controllers of journals move too.
-    is_long: bool,
 }
 
 /// Whether a controller of the journal of `booking`, on a machine that answers now,

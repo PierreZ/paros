@@ -318,6 +318,10 @@ impl Network for Judged {
     fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
         self.inner.moving(address)
     }
+
+    fn is_dead(&self, address: &Address) -> bool {
+        self.inner.is_dead(address)
+    }
 }
 
 /// The stores of the node and the matchmaker of one journal, on the disk of

@@ -349,4 +349,8 @@ impl<N: Network> Network for Writers<N> {
         }
         moving
     }
+
+    fn is_dead(&self, address: &Address) -> bool {
+        self.inner.is_dead(address)
+    }
 }

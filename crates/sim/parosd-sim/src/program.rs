@@ -2896,11 +2896,12 @@ impl Runtime {
             };
             let tasks = cell.bookings();
             let tasks = tasks.flat_map(|one| one.tasks().map(move |task| (one, task)));
-            // The nodes of the earlier lives of a machine are at its address, and
+            // The nodes and the matchmakers of the earlier lives of a machine are at its address, and
             // it says that they are lost.
             let at = |id: MachineId| cell.machines()[&id].socket;
             let here = tasks.filter(|(_, (role, on))| {
-                on.0 == id || (matches!(role, Role::Node(_)) && at(*on) == at(MachineId(id)))
+                let votes = matches!(role, Role::Node(_) | Role::Matchmaker(_));
+                on.0 == id || (votes && at(*on) == at(MachineId(id)))
             });
             here.map(|(one, (role, _))| name(one, role)).collect()
         };

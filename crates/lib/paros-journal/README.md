@@ -17,7 +17,7 @@ handover that an owner left, replaces a matchmaker that does not serve the
 set, and tells the set in force to each party that missed it.
 A wiped node never runs again under its id: its storage holds no identity
 mark, and `run_node` refuses it. It answers that it is lost instead
-(`task::run_lost_node`, `Feedback::Lost`), and the controller replaces it
+(`task::run_lost`, `Feedback::Lost`), and the controller replaces it
 before a node that may only restart.
 
 The library does no I/O. `paros-journal-moonpool` implements its four traits

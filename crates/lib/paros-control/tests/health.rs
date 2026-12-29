@@ -139,20 +139,23 @@ fn a_dead_machine_is_silent_until_it_answers() {
     );
     let second = Duration::from_secs;
     assert_eq!(seen.silent_since(), Some(second(10)));
-    // Nobody asked after second 14.
-    assert!(seen.silent_for(second(4)) && !seen.silent_for(second(5)));
-    // Nor does a longer time with no ask count.
+    // A time with no ask does not count.
     let mut later = view.clone();
     later.resumes(second(50));
+    // What was silent before the pause still shows, and moves nothing yet. An ask that says
+    // nothing does not change that.
+    hears_at(&mut later, 5, Heard::Nothing, 51);
+    let seen = &later.machines()[&MachineId(5)];
+    assert_eq!((seen.health(), seen.found_silent()), (Health::Silent, None));
     hears_at(&mut later, 5, Heard::Dead, 52);
     let seen = &later.machines()[&MachineId(5)];
-    assert!(seen.silent_for(second(2)) && !seen.silent_for(second(3)));
+    assert_eq!(seen.found_silent(), Some(second(50)));
     // The first answer brings the machine back.
     answer(&mut view, &ALL);
     let seen = &view.machines()[&MachineId(5)];
     assert_eq!(health(&view, 5), Some(Health::Answers));
     assert!(seen.fresh(Duration::ZERO).is_some() && seen.fresh(second(1)).is_none());
-    assert!(seen.silent_since().is_none() && !seen.silent_for(Duration::ZERO));
+    assert_eq!(seen.silent_since(), None);
 }
 
 #[test]
@@ -187,4 +190,28 @@ fn the_view_holds_the_machines_in_service() {
     hears(&mut view, 5, says(5));
     assert_eq!(health(&view, 5), None);
     assert!(view.ready(), "four machines answer");
+}
+
+#[test]
+fn the_time_of_another_machine_ends_only_when_the_old_one_answers() {
+    let mut view = View::new(&cell());
+    let taken = |view: &View| view.machines()[&MachineId(5)].taken_for();
+    let second = Duration::from_secs;
+    for (heard, at, lasts) in [
+        (says(50), 10, Some(0)),
+        (Heard::Nothing, 20, Some(0)),
+        (Heard::OtherCell, 30, Some(20)),
+        // The new process stops and starts again. The old machine is still gone.
+        (Heard::Dead, 40, Some(30)),
+        (says(50), 50, Some(40)),
+        (says(5), 60, None),
+        // A dead address alone says nothing of another machine.
+        (Heard::Dead, 65, None),
+        (says(50), 70, Some(0)),
+    ] {
+        hears_at(&mut view, 5, heard, at);
+        assert_eq!(taken(&view), lasts.map(second), "at {at} s");
+    }
+    view.resumes(second(200));
+    assert_eq!(taken(&view), None, "nobody asked for that time");
 }
