@@ -338,6 +338,10 @@ pub const MUST_REACH: &[Must] = &[
         "clients write while helpers move",
     ),
     mark(
+        "journal-sim: a write lands with one proxy leader of three",
+        "one proxy leader is enough: a client sends a write and gets its answer while the two others of its journal do not run (Compartmentalized Paxos §3.1, `f + 1` for `f` failures)",
+    ),
+    mark(
         "journal-sim: a helper that was replaced runs beside the new one",
         "the old helper of an index still runs when the new one starts: the judges hold with both",
     ),

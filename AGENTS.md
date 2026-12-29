@@ -165,6 +165,37 @@ Each line points to the file that owns the detail.
 - **paros keeps its own state in paros.** Cell, universe and tenant data live in journals of
   the tenant `paros`, like the data of a user.
 
+## Waits and timers
+
+Each timer is one more way to fail on a slow disk or a slow link. Before you add one, look
+for a state to wait for. New code follows these rules; the code that does not follow them yet
+is the work of #2373 (one end-of-run check), #2374 (wait audit) and #2378 (timers in one
+place).
+
+In the product:
+
+- **A request has no clock of its own.** It waits for an answer, or for the news that the
+  peer is dead. A caller that owes an answer to a person (`parosctl`) may hold one limit
+  around its whole operation.
+- **One failure detector says that a peer is dead**, for every role. Do not add a window of
+  silence to a role.
+- **A wait counts only silence.** It stands still while the data that it waits for moves. A
+  disk or a link that works is not silent.
+- **A long delay stays only where a repair is expensive** (a replica with data). A role
+  without data is replaced as soon as its machine is dead.
+- **A timer lives with the tunables of its crate**, never as a literal at the place of the
+  wait. A rule between two timers is a check at start, not a comment.
+
+In a simulation:
+
+- **The end of a run waits for a state.** One budget covers the whole end of the run. It is a
+  stall detector: when it ends, the red message names each condition that is not true. A
+  later step never gets a new budget.
+- **"The state holds" means that it is seen several times in a row.** One miss starts the
+  count again. Do not add a new hold time.
+- **An allowance of a judge follows a value drawn for the run**, never a fixed number of
+  seconds. A new window or allowance in a judge is Pierre's call.
+
 ## Where to look
 
 Each crate has its own `AGENTS.md`; read it before you change the crate. What the code does

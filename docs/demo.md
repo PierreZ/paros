@@ -45,7 +45,8 @@ A command is a thing and what to do with it: `parosctl journal create`. `status`
 is a question on the health, at six levels: `universe`, `cell`, `node`, `tenant`,
 `namespace` and `journal`, with the layout of `status` in `fdbcli`. `parosctl` alone lists
 the things, and `parosctl journal` the commands of one. With `--json`, each command prints
-JSON for a script, its errors too.
+JSON for a script, its errors too. `crates/bin/parosctl/ISSUES.md` lists the names of the
+problems that `status` can find.
 
 A machine of the cell is a node. `status cell` lists the nodes and names the
 controller of the cell. Node 2 is the container `parosd2`, at the address

@@ -35,6 +35,7 @@
 //!   journal that is unavailable has none left, in a move too.
 
 pub mod gather;
+mod issue;
 mod layout;
 mod load;
 mod views;
@@ -56,6 +57,7 @@ use crate::JournalPath;
 
 pub(crate) use gather::{About, Limits, gather_about};
 pub use gather::{FACTS, LONGEST, gather, gather_level};
+pub use issue::{IssueName, Subject};
 pub(crate) use views::in_other_cell;
 pub use views::{cell, view};
 

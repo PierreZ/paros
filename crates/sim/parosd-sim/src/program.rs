@@ -3066,8 +3066,9 @@ impl Runtime {
 
     /// In a cell of more than five machines, two machines that have a proxy leader of
     /// one created journal stop at one time, and stay away until a client wrote to it.
-    /// So the journal takes a write with one proxy leader, or with the new ones that the
-    /// cell gives it when the write comes late. The two start again, and the cell is
+    /// The journal takes that write with the proxy leader that is left, or with the new
+    /// ones that the cell gives it when the write comes late: journal-sim proves that one
+    /// proxy leader is enough. The two start again, and the cell is
     /// whole again. The control journal goes on too: a client needs it to open a journal.
     async fn two_stop_at_one_time(&self) -> SimulationResult<()> {
         let cell = self.cell();
@@ -3112,7 +3113,7 @@ impl Runtime {
             self.record.hold(ip);
         }
         let end = self.far();
-        while chain.one_proxy_leader().is_none() {
+        while two.iter().any(|ip| self.record.is_up(ip)) {
             if self.over(end) {
                 return Err(failed("whole: two machines stopped, and they run"));
             }
@@ -3132,6 +3133,8 @@ impl Runtime {
                 return Err(failed(why));
             }
         }
+        self.record
+            .count("journal took a write while two machines with its proxy leaders were away");
         for ip in &two {
             self.record.give_back(ip);
         }
