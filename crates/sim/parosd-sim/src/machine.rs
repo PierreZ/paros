@@ -72,7 +72,6 @@ impl Machine {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Pace {
     pub(crate) election: Config,
-    pub(crate) reign: Rules,
     /// See `Settings::checkpoint_every`.
     pub(crate) checkpoint_every: u64,
     /// How the program calls the cell while the faults run. On half of the seeds a call
@@ -89,10 +88,6 @@ impl Pace {
         // outlives slow calls and one lost answer.
         let call = Tunables::DEFAULT.call_timeout;
         let lease = Config::lease_for(poll, call) + millis(0..2_000);
-        // Above one call with no answer, and the time to take the journal and
-        // to read it. Half of the runs give up after the lease, so a takeover
-        // can also outlive it.
-        let takeover = lease.mul_f64(random.random_range(0.5..1.5));
         // Small pages: a member then reads several of them at once, and a later one
         // can show first.
         let read_max = if random.random_bool(0.5) {
@@ -113,10 +108,6 @@ impl Pace {
                     ..Config::DEFAULT.member
                 },
             },
-            reign: Rules {
-                takeover,
-                ..Rules::DEFAULT
-            },
             checkpoint_every: random.random_range(1..16),
             patience: Patience {
                 total,
@@ -135,20 +126,20 @@ fn settings(
 ) -> Settings {
     let Pace {
         election,
-        mut reign,
         mut checkpoint_every,
         ..
     } = record.pace(ctx);
+    let mut reign = Rules::DEFAULT;
     if planted == Some(Break::NeverTruncates) {
         checkpoint_every = u64::MAX;
     }
     if planted == Some(Break::NeverResigns) {
-        reign.takeover = NEVER;
+        reign.silent_calls = u32::MAX;
     }
     if planted == Some(Break::StopsOnRefusal) {
         reign = Rules {
-            takeover: NEVER,
             pause: NEVER,
+            ..reign
         };
     }
     let me = ctx.my_ip();

@@ -68,6 +68,8 @@ enum Line {
     Well,
     /// Not at all.
     Cut,
+    /// Each call takes this long, and gets its answer.
+    Slow(Duration),
     /// Each second call of a register gets no answer, and its caller learns that
     /// after this long. Each other call takes three quarters of it.
     Crawls(Duration),
@@ -220,6 +222,9 @@ impl Registers for TestJournal {
             });
             (inner.line, is_lost, reply)
         };
+        if let Line::Slow(call) = line {
+            self.sleep(call).await;
+        }
         if let Line::Crawls(call) = line {
             self.sleep(if is_lost { call } else { call * 3 / 4 }).await;
             return reply.filter(|_| !is_lost);
@@ -743,6 +748,22 @@ fn the_default_lease_outlives_the_calls_of_the_cell() {
     assert!(Config { lease, ..config }.outlives(call));
     let lease = lease.mul_f64(0.999);
     assert!(!Config { lease, ..config }.outlives(call));
+}
+
+/// A register answers each beat after most of a lease. The next beats do not wait
+/// for that answer, so a leader keeps its term.
+#[test]
+fn a_slow_answer_delays_no_beat() {
+    run(|journal| {
+        Box::pin(async move {
+            let mut a = journal.election("a");
+            let mut term = a.lead().await.expect("nobody else leads");
+            journal.line(Line::Slow(config().lease * 3 / 4));
+            let time = journal.ctx.time().clone();
+            let lost = time.timeout(20 * config().timeout, term.lost()).await;
+            assert!(lost.is_err(), "{lost:?}");
+        })
+    });
 }
 
 /// Every call is slow, and each second one has no answer. A leader keeps

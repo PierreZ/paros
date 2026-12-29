@@ -9,13 +9,29 @@ use paros_journal_moonpool::storage::NodeImage;
 use paros_metrics::Metrics;
 use paros_replicated_state_machine::journal::Journal;
 
-/// One of the two journals that a cell keeps for itself.
+/// A handle that a machine opens on one of the two journals that a cell keeps
+/// for itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CellJournal {
-    /// The one that holds the state of the cell. The controller leads it.
-    Control,
-    /// The one that elects the controller. Nobody leads it.
-    Election,
+pub enum CellHandle {
+    /// Reads the control journal, which holds the state of the cell. Every
+    /// machine has one.
+    Reader,
+    /// The one of the controller on the control journal. It leads that journal.
+    Controller,
+    /// The one of the candidate on the journal that elects the controller. Nobody
+    /// leads that journal.
+    Candidate,
+}
+
+impl CellHandle {
+    /// Its name in the address of the handle.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Reader => "reader",
+            Self::Controller => "controller",
+            Self::Candidate => "candidate",
+        }
+    }
 }
 
 /// What a machine found on its disk when it started.
@@ -100,12 +116,11 @@ pub trait Watch {
     /// before it only answers that its store is lost.
     fn network<N: Network>(&self, task: Task, network: N) -> Self::Network<N>;
 
-    /// The machine calls `journal`, which `description` describes, through
-    /// `handle`: its reader of the control journal, its candidate or its
-    /// controller.
+    /// The machine calls the journal that `description` describes through
+    /// `handle`, for the part `who`.
     fn journal<J: Journal>(
         &self,
-        journal: CellJournal,
+        who: CellHandle,
         description: &Description,
         handle: J,
     ) -> Self::Journal<J>;
@@ -193,7 +208,7 @@ impl<F: Fn(MachineId, Found), M: Metrics> Watch for Reports<F, M> {
         network
     }
 
-    fn journal<J: Journal>(&self, _: CellJournal, _: &Description, handle: J) -> J {
+    fn journal<J: Journal>(&self, _: CellHandle, _: &Description, handle: J) -> J {
         handle
     }
 
