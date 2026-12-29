@@ -3,16 +3,15 @@
 //!
 //! The faults run beside the work for [`FAULTS_FOR`], and the library goes on
 //! for [`ATTACKS_FOR`] at least after them. A system that did not end its work
-//! by then does the rest with no fault. A system that does not end it at all is
-//! red, and the error names what is left.
+//! by then does the rest with no fault, within the [`Budget`] of the end of the run. A
+//! system that does not end it at all is red, and the error names what is left.
 
 use std::time::Duration;
 
-use moonpool_sim::{
-    SimContext, SimulationError, SimulationResult, TimeProvider, chaos_ended_at, in_chaos,
-};
+use moonpool_sim::{SimContext, SimulationError, SimulationResult, TimeProvider, in_chaos};
 
-use super::{QUIET_FOR, record_quiet};
+use super::record_quiet;
+use crate::end::{Budget, QUIET_FOR};
 use crate::event::Registry;
 use crate::system::System;
 
@@ -25,9 +24,6 @@ pub const FAULTS_FOR: Duration = Duration::from_secs(45);
 /// moves and the attacks of a library that need many calls happen here.
 pub const ATTACKS_FOR: Duration = Duration::from_secs(15);
 
-/// How much longer than its limit the quiet tail runs.
-const LATE: Duration = Duration::from_secs(10);
-
 /// The time between two looks at the work.
 const POLL: Duration = Duration::from_millis(200);
 
@@ -37,31 +33,33 @@ const POLL: Duration = Duration::from_millis(200);
 ///
 /// # Errors
 ///
-/// Work is left at the far limit: [`QUIET_FOR`] after the faults stopped.
+/// Work is left at the end of the budget of the run: [`QUIET_FOR`] after the last fault.
 pub async fn until_done(
     ctx: &SimContext,
     system: &dyn System,
     left: impl Fn() -> Vec<String>,
 ) -> SimulationResult<bool> {
     let mut under_faults = false;
-    let mut stopped = None;
+    let mut quiet: Option<(Duration, Budget)> = None;
     loop {
         let faults = in_chaos();
         let now = ctx.time().now();
-        if !faults && stopped.is_none() {
+        if !faults && quiet.is_none() {
             record_quiet(ctx, system);
-            stopped = Some(now);
+            quiet = Some((now, Budget::from_last_fault(ctx)));
         }
         let open = left();
         under_faults |= faults && open.is_empty();
-        if open.is_empty() && stopped.is_some_and(|stopped| now >= stopped + ATTACKS_FOR) {
-            return Ok(under_faults);
-        }
-        if stopped.is_some_and(|stopped| now > stopped + QUIET_FOR) {
-            return Err(SimulationError::InvalidState(format!(
-                "liveness: the work did not end within {QUIET_FOR:?} after the faults stopped: {}",
-                open.join(", ")
-            )));
+        if let Some((stopped, budget)) = quiet {
+            if budget.is_spent(ctx) {
+                return Err(SimulationError::InvalidState(format!(
+                    "liveness: the work did not end within {QUIET_FOR:?} after the last fault: {}",
+                    open.join(", ")
+                )));
+            }
+            if open.is_empty() && now >= stopped + ATTACKS_FOR {
+                return Ok(under_faults);
+            }
         }
         let _ = ctx.time().sleep(POLL).await;
     }
@@ -73,26 +71,4 @@ pub fn quiet(ctx: &SimContext, system: &dyn System) {
     if !Registry::of(ctx.state(), system.journal()).quiet() {
         record_quiet(ctx, system);
     }
-}
-
-/// The far limit of the quiet tail that starts now, in milliseconds of simulated
-/// time: [`QUIET_FOR`] after the faults stopped. The work that was left then costs
-/// a part of it. After a run that `failed` to end its work the library still gets
-/// the time of a whole tail, so the judges say more: the seed is red all the
-/// same.
-#[must_use]
-pub fn tail_end(ctx: &SimContext, failed: bool) -> u64 {
-    let end = if failed {
-        ctx.time().now() + QUIET_FOR.saturating_sub(ATTACKS_FOR)
-    } else {
-        chaos_ended_at().map_or(Duration::MAX, |stopped| stopped + QUIET_FOR)
-    };
-    u64::try_from(end.as_millis()).unwrap_or(u64::MAX)
-}
-
-/// How long a tail with the far limit `end` runs at most: a little past it, so
-/// that the last calls of a journal that did not settle end.
-#[must_use]
-pub fn tail_for(ctx: &SimContext, end: u64) -> Duration {
-    Duration::from_millis(end).saturating_sub(ctx.time().now()) + LATE
 }

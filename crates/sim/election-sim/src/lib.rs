@@ -16,6 +16,7 @@
 //!   answers, late writes, slow checkpoints, cuts, members that cannot read, lost
 //!   and old beats.
 //! - [`planted`]: the planted breaks, each of which a judge must turn red.
+//! - [`settled`]: what a settled election is, for the end of a run.
 //! - [`workload`]: the phases of a run, and the new candidate at its end.
 //! - [`system`]: the journal and the members, as one system of journal-sim.
 
@@ -25,6 +26,7 @@ pub mod judge;
 pub mod line;
 pub mod planted;
 pub mod register;
+pub mod settled;
 pub mod system;
 pub mod truth;
 pub mod workload;

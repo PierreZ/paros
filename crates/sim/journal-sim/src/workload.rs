@@ -120,7 +120,6 @@
 //! tail ends for all of them at one instant (`gate.rs`), so the judges also
 //! read what a journal does while a slower one settles.
 
-pub mod gate;
 pub mod work;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -130,18 +129,18 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use moonpool_sim::{
-    RandomProvider, SIM_FAULT_EVENT_NAME, SimContext, SimulationError, SimulationResult,
-    TimeProvider, TraceQuery, Workload, assert_sometimes, current_sim_seed, in_chaos,
-    swarm_op_enabled,
+    RandomProvider, SimContext, SimulationError, SimulationResult, TimeProvider, Workload,
+    assert_sometimes, current_sim_seed, in_chaos, swarm_op_enabled,
 };
 
 use crate::edges::{Edge, Edges};
+use crate::end::journals::{Journal, Journals, OneWrite};
+use crate::end::{AGAIN, Budget, End, Left};
 use crate::event::{
     AcceptorId, Ask, CallId, ClientId, Event, JournalRef, Registry, Stamped, journal_key,
 };
 use crate::inputs;
 use crate::judge;
-use crate::judge::settle::Settle;
 use crate::level::Level;
 use crate::longest::{GAP_SETTLED, Longest, SETTLED, WHOLE_END};
 use crate::operation::{
@@ -151,7 +150,6 @@ use crate::operation::{
 use crate::system::{JournalClient, System};
 use crate::topology::{TaskId, Topology};
 use crate::writes::WriteLimits;
-use gate::Gate;
 
 /// How long the clients make calls while the faults run.
 pub const RUN_FOR: Duration = Duration::from_secs(30);
@@ -170,11 +168,10 @@ pub mod waves {
     pub const COUNT: u32 = 3;
     /// The least and the most time with no fault between two windows. The
     /// journal has the least of them to settle, as long as the quiet tail
-    /// gives it ([`super::QUIET_FOR`]).
+    /// gives it ([`QUIET_FOR`](crate::end::QUIET_FOR)).
     pub const GAP: [Duration; 2] = [Duration::from_secs(120), Duration::from_secs(150)];
 
-    // The error of a gap that does not settle names `QUIET_FOR` as its time.
-    const _: () = assert!(GAP[0].as_secs() == super::QUIET_FOR.as_secs());
+    const _: () = assert!(GAP[0].as_secs() == crate::end::QUIET_FOR.as_secs());
 
     /// Did the last window start?
     #[must_use]
@@ -202,23 +199,6 @@ impl Until {
         }
     }
 }
-
-/// How long the journal may take, once the faults stop, to settle and take
-/// writes again (the liveness rule of the quiet tail). The last reads come
-/// after it and are bounded only by [`LAST_READS_STALL`].
-pub const QUIET_FOR: Duration = Duration::from_secs(120);
-
-/// The limit of the last reads of the quiet tail: how long they may go with
-/// no answered read. The reads end when they read the whole journal, however
-/// long that takes, as long as reads are answered: each read is sent again
-/// until it is answered. Only a journal that stops answering them meets
-/// this limit, and the run then names the blocks that are left.
-const LAST_READS_STALL: Duration = Duration::from_secs(60);
-
-/// The pause of the quiet tail before it tries again: a call that ended
-/// unknown, or a change that cannot start yet. It is the default resend
-/// period of the handle (`Tunables::resend` of paros-journal).
-const PAUSE: Duration = Duration::from_millis(500);
 
 /// The kinds of call the swarm draws from. Each seed turns on a subset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -264,52 +244,139 @@ pub struct JournalWorkload {
     tally: Tally,
     /// The run comes in waves ([`waves`]).
     in_waves: bool,
-    /// In waves, the quiet tails that `run()` ran ([`Tails`]).
-    tails: Option<Tails>,
+    /// In waves, the quiet tail that `run()` ran ([`Tail`]).
+    tail: Option<Tail>,
 }
 
-/// The end of each journal's quiet tail, and the events of every journal.
+/// How the quiet tail of the run ended, and the events of every journal at that instant.
 ///
 /// A run in waves has no chaos at its end, so moonpool stops the processes
 /// before `check()`: its quiet tail runs at the end of `run()`, on the live
 /// processes, and `check()` judges what it left. A run of one window ends
 /// its chaos with the run, and its tail runs in `check()`.
-type Tails = (
-    Vec<SimulationResult<()>>,
-    BTreeMap<JournalRef, Vec<Stamped>>,
-);
+type Tail = (SimulationResult<()>, BTreeMap<JournalRef, Vec<Stamped>>);
 
 impl JournalWorkload {
-    /// Runs the quiet tail of each journal, all at once.
-    async fn tails(&self, ctx: &SimContext) -> Tails {
-        let gate = Gate::new(
-            ctx.state(),
-            self.journals.iter().map(|system| system.journal()),
-        );
-        let tails = self
-            .journals
-            .iter()
-            .map(|system| tail(ctx, system.as_ref(), &gate, &self.tally));
-        let ended = futures::future::join_all(tails).await;
+    /// The quiet tail of the run, for all of its journals at once: the judges read what each
+    /// journal did until the last one was done.
+    async fn tail(&self, ctx: &SimContext) -> Tail {
+        for system in &self.journals {
+            record_quiet(ctx, system.as_ref());
+        }
+        let ended = self.ends(ctx, Budget::from_last_fault(ctx)).await;
         // The judges come after it, and take no simulated time.
-        if ended.iter().all(Result::is_ok) {
+        if ended.is_ok() {
             self.tally.since_last_fault(ctx, WHOLE_END);
         }
-        (ended, gate.streams())
+        (ended, self.streams(ctx))
     }
 
-    /// The streams of each journal as they are, with no quiet tail: the
-    /// end of a run in waves whose gap failed.
-    fn unended(&self, ctx: &SimContext) -> Tails {
-        let gate = Gate::new(
-            ctx.state(),
-            self.journals.iter().map(|system| system.journal()),
-        );
-        for system in &self.journals {
-            gate.failed(system.journal());
+    /// The stream of each journal as it is now.
+    fn streams(&self, ctx: &SimContext) -> BTreeMap<JournalRef, Vec<Stamped>> {
+        let journals = self.journals.iter().map(|system| system.journal());
+        journals
+            .map(|journal| (journal, Registry::of(ctx.state(), journal).since(0)))
+            .collect()
+    }
+
+    /// The work of [`Self::tail`], within `budget`.
+    async fn ends(&self, ctx: &SimContext, budget: Budget) -> SimulationResult<()> {
+        let connections = self.journals.iter().map(|system| system.connect(ctx));
+        let connections = futures::future::try_join_all(connections).await?;
+        let (clients, drivers): (Vec<_>, Vec<_>) = connections
+            .into_iter()
+            .map(|connection| (connection.client, connection.driver))
+            .unzip();
+        let calls: Vec<AtomicU64> = self
+            .journals
+            .iter()
+            .map(|system| {
+                let next = ctx.state().get(&journal_key(CALLS, system.journal()));
+                AtomicU64::new(next.unwrap_or(1 << 32))
+            })
+            .collect();
+        let registries: Vec<Registry> = self
+            .journals
+            .iter()
+            .map(|system| Registry::of(ctx.state(), system.journal()))
+            .collect();
+        let mut last: Vec<Last> = Vec::new();
+        for (at, system) in self.journals.iter().enumerate() {
+            last.push(Last {
+                ctx,
+                registry: &registries[at],
+                system: system.as_ref(),
+                journal: clients[at].as_ref(),
+                calls: &calls[at],
+            });
         }
-        let ended = self.journals.iter().map(|_| Ok(())).collect();
-        (ended, gate.streams())
+        let mut helpers: Vec<Client> = last.iter().map(|one| one.client(TAIL_HELPER)).collect();
+        let journals = last
+            .iter()
+            .zip(&mut helpers)
+            .map(|(one, helper)| Journal::new(ctx, one.system, one.journal, helper, judge::all()));
+        let mut journals = Journals::new(journals.collect());
+        let mut readers: Vec<Client> = last.iter().map(|one| one.client(u32::MAX)).collect();
+        let quiet = async {
+            let mut end = End::new(ctx, &mut journals, budget);
+            let ended = self.steps(&mut end, &last, &mut readers).await;
+            if ended.is_err() {
+                // The run is red. The judge of the chain still reads each block that the
+                // journal gives, so that it names only the ones that are missing.
+                let reads = readers
+                    .iter_mut()
+                    .map(|reader| reader.read_up_to(Seq(u64::MAX), Reads::WhileAnswered));
+                futures::future::join_all(reads).await;
+            }
+            ended
+        };
+        moonpool_sim::select! {
+            _ = futures::future::select_all(drivers) => Err(SimulationError::IoError(
+                "the network runtime of a client stopped".into(),
+            )),
+            ended = quiet => ended,
+        }
+    }
+
+    /// The steps of the quiet tail: the journals settle, take the last writes, settle, and
+    /// give the last reads. They end settled.
+    async fn steps(
+        &self,
+        end: &mut End<'_>,
+        last: &[Last<'_>],
+        readers: &mut [Client<'_>],
+    ) -> SimulationResult<()> {
+        end.settle().await?;
+        let Some(ctx) = last.first().map(|one| one.ctx) else {
+            return Ok(());
+        };
+        self.tally.since_last_fault(ctx, SETTLED);
+        let left = Left::default();
+        let writes = last
+            .iter()
+            .zip(readers.iter_mut())
+            .map(|(one, reader)| one.write(reader, &left));
+        let writes = async { futures::future::try_join_all(writes).await.map(drop) };
+        end.beside(&left, writes).await?;
+        // The check can write too while a spare is not whole, so the last
+        // reads come after it: they read every block that the tail wrote.
+        end.settle().await?;
+        loop {
+            let started = ctx.time().now();
+            let reads = readers
+                .iter_mut()
+                .map(|reader| reader.read_up_to(Seq(u64::MAX), Reads::UntilDone(&left)));
+            let reads = async { futures::future::try_join_all(reads).await.map(drop) };
+            end.beside(&left, reads).await?;
+            end.settle().await?;
+            // A report that came during the last reads (a late message of
+            // the faults, as a `Stop` that freezes a matchmaker of the old
+            // set, or a change of leadership) starts the looks again: a
+            // journal that changed is read again as it is now.
+            if end.settled_since().is_some_and(|since| since <= started) {
+                return Ok(());
+            }
+        }
     }
 
     /// A workload of `system` at `level`. At the end of each seed it adds
@@ -329,7 +396,7 @@ impl JournalWorkload {
             level,
             tally,
             in_waves: false,
-            tails: None,
+            tail: None,
         }
     }
 
@@ -532,7 +599,7 @@ fn disk_losses_with_tasks(ctx: &SimContext) -> DiskLosses {
 }
 
 /// The time now, in milliseconds of simulated time.
-fn now_ms(ctx: &SimContext) -> u64 {
+pub(crate) fn now_ms(ctx: &SimContext) -> u64 {
     u64::try_from(ctx.time().now().as_millis()).unwrap_or(u64::MAX)
 }
 
@@ -1272,29 +1339,27 @@ impl Client<'_> {
         }
     }
 
-    /// The last reads of the quiet tail: the whole journal from its
-    /// `first_seq`, each read sent again until it is answered. Each read
-    /// asks for a full page under the write limits of the run, the most
-    /// that a node returns: a client that reads a journal back reads it in
-    /// the largest pages it can. The reads end when they are done, not at a
-    /// time; only [`LAST_READS_STALL`] bounds a journal that stops answering.
-    async fn read_all(&mut self) -> SimulationResult<()> {
-        self.read_up_to(Seq(u64::MAX)).await
+    /// The name of this client in the error of a run that does not end.
+    fn who(&self) -> String {
+        format!(
+            "journal {}, client {}",
+            self.registry.journal().0,
+            self.id.0
+        )
     }
 
-    /// Reads the journal from its start as [`Client::read_all`], and stops at `end`
-    /// when the journal goes on past it.
-    async fn read_up_to(&mut self, end: Seq) -> SimulationResult<()> {
-        let mut answered = now_ms(self.ctx);
+    /// Reads the journal from its `first_seq` to its end, or to `end` when it goes on past
+    /// it. Each read asks for a full page under the write limits of the run, the most
+    /// that a node returns: a client that reads a journal back reads it in
+    /// the largest pages it can.
+    async fn read_up_to(&mut self, end: Seq, reads: Reads<'_>) -> SimulationResult<()> {
         let mut from = Seq(0);
         let mut call = self.new_call();
         loop {
-            if now_ms(self.ctx) > answered + millis(LAST_READS_STALL) {
-                return Err(SimulationError::InvalidState(format!(
-                    "liveness: the last reads got no answer for {LAST_READS_STALL:?}: the \
-                     blocks from {} to {} are left to read",
-                    from.0, self.view.next_seq.0
-                )));
+            if let Reads::UntilDone(left) = reads {
+                let next = self.view.next_seq.min(end).0;
+                let what = format!("the blocks from {} to {next} are left to read", from.0);
+                left.says(self.who(), what);
             }
             let op = Operation::Read {
                 from,
@@ -1302,19 +1367,19 @@ impl Client<'_> {
             };
             match self.send(call, &op, false).await {
                 Answer::Records { blocks, view, .. } => {
-                    answered = now_ms(self.ctx);
                     from = Seq(from.0 + blocks.len() as u64);
                     if from >= view.next_seq.min(end) {
+                        if let Reads::UntilDone(left) = reads {
+                            left.done(self.who());
+                        }
                         return Ok(());
                     }
                 }
-                Answer::Truncated(view) => {
-                    answered = now_ms(self.ctx);
-                    from = view.first_seq;
-                }
+                Answer::Truncated(view) => from = view.first_seq,
+                Answer::Unknown if matches!(reads, Reads::WhileAnswered) => return Ok(()),
                 Answer::Unknown => {
                     // The same read again, under the same call id.
-                    let _ = self.ctx.time().sleep(PAUSE).await;
+                    let _ = self.ctx.time().sleep(AGAIN).await;
                     continue;
                 }
                 answer => {
@@ -1326,6 +1391,16 @@ impl Client<'_> {
             call = self.new_call();
         }
     }
+}
+
+/// When the reads of a client end before they read all.
+#[derive(Clone, Copy)]
+enum Reads<'a> {
+    /// Never: each read is sent again until it is answered. The blocks that are left go
+    /// here.
+    UntilDone(&'a Left),
+    /// At the first read with no answer.
+    WhileAnswered,
 }
 
 /// The size of a write of the quiet tail.
@@ -1355,8 +1430,8 @@ impl Client<'_> {
     /// acknowledged. With many writers, this client first releases the
     /// journal from a leader that the run left, the write goes under the
     /// unset uuid, and a write sent again is the same request of the client
-    /// table. A settled journal still takes writes.
-    async fn write_once(&mut self, end: u64, size: Size) -> SimulationResult<()> {
+    /// table. A settled journal still takes writes. It starts no new try after `end`.
+    async fn write_once(&mut self, end: Duration, size: Size) {
         // An ordinary write: the tail takes no edge.
         let plain = Edges {
             on: Vec::new(),
@@ -1364,13 +1439,7 @@ impl Client<'_> {
             weights: vec![(Kind::Write, 1)],
         };
         let mut unknown: Option<(CallId, Operation)> = None;
-        loop {
-            if now_ms(self.ctx) > end {
-                return Err(SimulationError::InvalidState(format!(
-                    "liveness: no write was acknowledged before the end of the quiet tail \
-                     ({QUIET_FOR:?})"
-                )));
-            }
+        while self.ctx.time().now() <= end {
             let (first, next) = (self.view.first_seq.0, self.view.next_seq.0);
             if !self.many
                 && first == next
@@ -1400,9 +1469,9 @@ impl Client<'_> {
             match self.send(call, &op, again).await {
                 Answer::Unknown => {
                     unknown = Some((call, op));
-                    let _ = self.ctx.time().sleep(PAUSE).await;
+                    let _ = self.ctx.time().sleep(AGAIN).await;
                 }
-                Answer::Written { .. } | Answer::Duplicate { .. } => return Ok(()),
+                Answer::Written { .. } | Answer::Duplicate { .. } => return,
                 _ => {}
             }
         }
@@ -2298,28 +2367,23 @@ impl Workload for JournalWorkload {
             .map(|system| drive(ctx, system.as_ref(), self.level, self.in_waves, &self.tally));
         let ran = futures::future::try_join_all(runs).await;
         if self.in_waves {
-            self.tails = Some(match ran {
-                Ok(_) => self.tails(ctx).await,
+            self.tail = Some(match ran {
+                Ok(_) => self.tail(ctx).await,
                 // A gap failed and the run is red with its error. moonpool
                 // stops the processes before `check()`, so no tail runs:
                 // the judges read the streams as the gap left them.
-                Err(_) => self.unended(ctx),
+                Err(_) => (Ok(()), self.streams(ctx)),
             });
         }
         ran.map(drop)
     }
 
     async fn check(&mut self, ctx: &SimContext) -> SimulationResult<()> {
-        let (ended, streams) = match self.tails.take() {
-            Some(tails) => tails,
-            None => self.tails(ctx).await,
+        let (ended, streams) = match self.tail.take() {
+            Some(tail) => tail,
+            None => self.tail(ctx).await,
         };
-        let mut unended = Vec::new();
-        for (system, ended) in self.journals.iter().zip(ended) {
-            if let Err(error) = ended {
-                unended.push(format!("journal {}: {error}", system.journal().0));
-            }
-        }
+        let mut unended: Vec<String> = ended.err().iter().map(ToString::to_string).collect();
         for events in streams.values() {
             self.tally.add(events);
         }
@@ -2414,189 +2478,50 @@ async fn drive(
     }
 }
 
-/// The quiet tail of the journal of `system`: it waits until the journal
-/// settled, writes, and reads the whole journal back.
-///
-/// # Errors
-///
-/// The journal did not settle or did not answer in time.
-async fn tail(
-    ctx: &SimContext,
-    system: &dyn System,
-    gate: &Gate,
-    tally: &Tally,
-) -> SimulationResult<()> {
-    let ended = settle_and_read(ctx, system, gate, tally).await;
-    if ended.is_err() {
-        gate.failed(system.journal());
-    }
-    ended
+/// One journal in the quiet tail, for its last writes and its last reads.
+struct Last<'a> {
+    ctx: &'a SimContext,
+    registry: &'a Registry,
+    system: &'a dyn System,
+    journal: &'a dyn JournalClient,
+    calls: &'a AtomicU64,
 }
 
-/// The work of [`tail`].
-async fn settle_and_read(
-    ctx: &SimContext,
-    system: &dyn System,
-    gate: &Gate,
-    tally: &Tally,
-) -> SimulationResult<()> {
-    let registry = Registry::of(ctx.state(), system.journal());
-    record_quiet(ctx, system);
-    let connection = system.connect(ctx).await?;
-    let calls = AtomicU64::new(
-        ctx.state()
-            .get::<u64>(&journal_key(CALLS, system.journal()))
-            .unwrap_or(1 << 32),
-    );
-    let end = now_ms(ctx) + millis(QUIET_FOR);
-    let writers = system.writers(ctx);
-    let mut reader = Client::new(
-        ClientId(u32::MAX),
-        ctx,
-        &registry,
-        connection.client.as_ref(),
-        &calls,
-        writers,
-    );
-    reader.classify = false;
-    // The last reads run also when the journal did not settle, so that
-    // the judge of the chain still reads every acknowledged block. The
-    // tail settles once more at the end, and again after the last reads
-    // for as long as a report that came meanwhile unsettles it: the
-    // judge reads the last reports, and a report that came after a
-    // settle (a member that misses a window after a cut heals) must
-    // settle again, so the run ends in a state that stays.
-    let quiet = async {
-        // One tail for both waits: a node that served as a member after
-        // the faults stopped stays proven, so the second wait books it
-        // no more.
-        let mut tail = Tail::default();
-        let settled = match settle(
-            ctx,
-            &registry,
-            system,
-            connection.client.as_ref(),
-            &mut reader,
-            &mut tail,
-            end,
-        )
-        .await
-        {
-            Ok(()) => {
-                tally.since_last_fault(ctx, SETTLED);
-                last_writes(&mut reader, writers, end).await
-            }
-            Err(error) => Err(error),
-        };
-        // The time that the reads of a slow disk take is not a time to
-        // settle: every later settle has one common end, from here on.
-        let (settled, end) = match settled {
-            Ok(()) if system.reads_beside_writes() => {
-                let journal = connection.client.as_ref();
-                let read = read_beside_writes(ctx, &registry, journal, &calls, writers).await;
-                (read, now_ms(ctx) + millis(QUIET_FOR))
-            }
-            settled => (settled, end),
-        };
-        // The second settle can write too (a spare that is not whole
-        // again), so the last reads come after it: they read every
-        // block that the tail wrote.
-        let mut settled = match settled {
-            Ok(()) => {
-                settle(
-                    ctx,
-                    &registry,
-                    system,
-                    connection.client.as_ref(),
-                    &mut reader,
-                    &mut tail,
-                    end,
-                )
-                .await
-            }
-            failed => failed,
-        };
-        // The last reads run to their end also when the journal did not
-        // settle: with none, the judge of the chain names each block
-        // missing, also when the journal holds them all.
-        let mut started = now_ms(ctx);
-        let mut read = watched_reads(ctx, &registry, &mut reader).await;
-        // A report that came during the last reads (a late message of
-        // the faults, as a `Stop` that freezes a matchmaker of the old
-        // set, or a change of leadership) leaves the journal unsettled
-        // or not steady: the tail settles and reads once more, so the
-        // judges read a state that stays. It does so for as long as
-        // another journal of the run still settles ([`Gate`]).
-        while settled.is_ok() && read.is_ok() && !gate.closed() {
-            let looked = now_ms(ctx);
-            gate.reopened(system.journal());
-            settled = settle(
-                ctx,
-                &registry,
-                system,
-                connection.client.as_ref(),
-                &mut reader,
-                &mut tail,
-                end,
-            )
-            .await;
-            // The journal changed since the last reads started, or the tail
-            // waited for it: it is read again as it is now.
-            let steady = registry.read(0, Settle::of).steady_ms();
-            let since = steady.map(|steady| looked.saturating_sub(steady));
-            if now_ms(ctx) > looked || since.is_none_or(|since| since > started) {
-                started = now_ms(ctx);
-                read = watched_reads(ctx, &registry, &mut reader).await;
-                continue;
-            }
-            if gate.ready(system.journal()) {
-                break;
-            }
-            let _ = ctx.time().sleep(PAUSE).await;
+impl<'a> Last<'a> {
+    /// A client of this journal. The nonce of a block names its client, so no other client
+    /// of the run has `id`.
+    fn client(&self, id: u32) -> Client<'a> {
+        let mut client = Client::new(
+            ClientId(id),
+            self.ctx,
+            self.registry,
+            self.journal,
+            self.calls,
+            self.system.writers(self.ctx),
+        );
+        client.classify = false;
+        client
+    }
+
+    /// The last writes, once the journal settled: one of `reader`, then those of
+    /// [`Self::writers_answered`] on a journal with many writers, then those of
+    /// [`Self::read_beside_writes`] on hard disks.
+    async fn write(&self, reader: &mut Client<'_>, left: &Left) -> SimulationResult<()> {
+        left.says(reader.who(), "the last write is not acknowledged");
+        reader.write_once(FOREVER, Size::Drawn).await;
+        left.done(reader.who());
+        if self.system.writers(self.ctx) == Writers::Many {
+            self.writers_answered(left).await?;
         }
-        settled.and(read)
-    };
-    moonpool_sim::select! {
-        () = connection.driver => Err(SimulationError::IoError(
-            "the network runtime of the client stopped".into(),
-        )),
-        result = quiet => result,
-    }
-}
-
-/// The writes of the quiet tail once the journal settled: one of `reader`, then
-/// those of [`writers_answered`] on a journal with many writers.
-async fn last_writes(reader: &mut Client<'_>, writers: Writers, end: u64) -> SimulationResult<()> {
-    reader.write_once(end, Size::Drawn).await?;
-    if writers == Writers::Many {
-        let (registry, journal) = (reader.registry, reader.journal);
-        writers_answered(reader.ctx, registry, journal, reader.calls, end).await?;
-    }
-    Ok(())
-}
-
-/// The last reads, with a look at the journal every [`PAUSE`] beside them
-/// ([`Event::Look`]). On a slow disk the reads take minutes, and a late repair
-/// can change the leadership meanwhile: the looks count from then how long the
-/// journal stays settled. [`settle`] still looks once more after the reads, with
-/// all its checks, and that look decides.
-async fn watched_reads(
-    ctx: &SimContext,
-    registry: &Registry,
-    reader: &mut Client<'_>,
-) -> SimulationResult<()> {
-    let looks = async {
-        while ctx.time().sleep(PAUSE).await.is_ok() {
-            registry.record(now_ms(ctx), Event::Look);
+        if self.system.reads_beside_writes() {
+            self.read_beside_writes(left).await?;
         }
-        // The run stops, and the reads end with it.
-        std::future::pending::<()>().await;
-    };
-    moonpool_sim::select! {
-        read = reader.read_all() => read,
-        () = looks => unreachable!("the looks end with the reads"),
+        Ok(())
     }
 }
+
+/// The end of a try that only the budget of the run ends.
+const FOREVER: Duration = Duration::MAX;
 
 /// `duration` in whole milliseconds.
 fn millis(duration: Duration) -> u64 {
@@ -2628,14 +2553,18 @@ pub fn record_drawn(ctx: &SimContext, system: &dyn System) {
 }
 
 /// The client of the judge of each quiet gap: it makes the one write that
-/// [`settle`] asks for while a spare is not whole. Its id is below the
+/// the check of the end asks for while a spare is not whole. Its id is below the
 /// reader of the quiet tail (`u32::MAX`) and its [`TAIL_WRITERS`], because
 /// the nonce of a block names its client.
 const GAP_CLIENT: u32 = u32::MAX - 1 - TAIL_WRITERS;
 
+/// The client that makes this write in the quiet tail. Its id is below the ones of
+/// [`Last::read_beside_writes`].
+const TAIL_HELPER: u32 = GAP_CLIENT - 2 - BESIDE_READERS;
+
 /// The quiet gaps of a run in waves: at the end of each window but the
 /// last, it records [`Event::Gap`] and waits until the journal settles, as
-/// the quiet tail does ([`settle`]), but lets a disk be late
+/// the quiet tail does ([`End::settle`]), but lets a disk be late
 /// ([`System::learned_late`]) because the clients still write, within the
 /// shortest gap
 /// ([`waves::GAP`]); then it records [`Event::Resume`] when the next window
@@ -2664,7 +2593,7 @@ async fn gaps(
     reader.classify = false;
     loop {
         while in_chaos() {
-            if ctx.time().sleep(PAUSE).await.is_err() {
+            if ctx.time().sleep(AGAIN).await.is_err() {
                 return Ok(());
             }
         }
@@ -2675,9 +2604,10 @@ async fn gaps(
         let learned_late_ms = millis(system.learned_late(ctx));
         record_pause(ctx, system, Event::Gap { learned_late_ms });
         let ended = moonpool_sim::chaos_ended_at().map_or_else(|| now_ms(ctx), millis);
-        let end = ended + millis(waves::GAP[0]);
-        let mut tail = Tail::default();
-        settle(ctx, registry, system, journal, &mut reader, &mut tail, end)
+        let one = Journal::new(ctx, system, journal, &mut reader, judge::all());
+        let mut journals = Journals::new(vec![one]);
+        End::new(ctx, &mut journals, Budget::from_last_fault(ctx))
+            .settle()
             .await
             .map_err(|error| {
                 SimulationError::InvalidState(format!(
@@ -2690,7 +2620,7 @@ async fn gaps(
         tally.took(GAP_SETTLED, Duration::from_millis(took));
         assert_sometimes!(true, "journal-sim: the journal settles in a quiet gap");
         while !in_chaos() {
-            if ctx.time().sleep(PAUSE).await.is_err() {
+            if ctx.time().sleep(AGAIN).await.is_err() {
                 return Ok(());
             }
         }
@@ -2712,433 +2642,17 @@ fn record_pause(ctx: &SimContext, system: &dyn System, pause: Event) {
     registry.record(now_ms(ctx), pause);
 }
 
-/// The one write that [`settle`] asks for while a spare is not whole.
-#[async_trait]
-pub trait OneWrite: Send {
-    /// Tries to write to the journal, and starts no new try after `end`, in
-    /// milliseconds of simulated time. A write that gets no answer fails
-    /// nothing.
-    async fn try_write(&mut self, end: u64);
-}
-
 #[async_trait]
 impl OneWrite for Client<'_> {
-    async fn try_write(&mut self, end: u64) {
-        let _ = self.write_once(end, Size::Drawn).await;
+    async fn try_write(&mut self, end: Duration) {
+        self.write_once(end, Size::Drawn).await;
     }
-}
-
-/// The coverage marks of a journal that settled: what it healed from.
-fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judge: &Settle) {
-    // The place in the stream of the last wipe of a node or a
-    // matchmaker: the number of events up to the strike that came
-    // before its boot, so that a run that started at or past it started
-    // after the wipe.
-    let last_wipe = events
-        .iter()
-        .filter(|event| matches!(event.event, Event::Wiped { .. }))
-        .map(|event| event.time_ms)
-        .max()
-        .map(|booted| {
-            let struck = crate::under_test::disks::last_wipe_ms(ctx, booted).unwrap_or(booted);
-            events
-                .iter()
-                .filter(|event| event.time_ms <= struck)
-                .count() as u64
-        });
-    if events
-        .iter()
-        .any(|event| matches!(event.event, Event::Damaged { .. }))
-    {
-        assert_sometimes!(true, "journal-sim: the journal healed after a damage");
-    }
-    if judge.retired_any() {
-        assert_sometimes!(true, "journal-sim: a node retired");
-    }
-    if judge.waited_for_a_replica() {
-        assert_sometimes!(true, "journal-sim: the journal waits for a replica alone");
-    }
-    if crate::helix::reached(events) {
-        assert_sometimes!(true, "journal-sim: every node holds a faulty slot at once");
-    }
-    if let Some(last_wipe) = last_wipe {
-        assert_sometimes!(true, "journal-sim: the journal healed after a wipe");
-        if judge.no_spare_left() {
-            assert_sometimes!(true, "journal-sim: no spare is left after a wipe");
-        }
-        // The configuration in force came from a run of a
-        // controller that started after the last wipe struck: a
-        // restart that remembered nothing of the journal before it.
-        let members: Vec<TaskId> = judge
-            .members()
-            .into_iter()
-            .filter_map(|node| u16::try_from(node.0).ok().map(TaskId))
-            .collect();
-        if system
-            .controllers(ctx)
-            .moved_by_a_run_after(&members, last_wipe.saturating_sub(1))
-        {
-            assert_sometimes!(
-                true,
-                "journal-sim: controllers restarted, then a heal ended"
-            );
-        }
-    }
-}
-
-/// The shards of `journal` that keep fewer clean copies than their rule needs
-/// now, and how many. The name of a shard of a journal starts with the journal,
-/// so a journal does not wait for the shards of another one on its machines.
-fn below_rule(ctx: &SimContext, journal: JournalRef) -> Vec<String> {
-    let own = format!("journal {} ", journal.0);
-    let below = ctx.shards().below_rule();
-    let below = below.iter().filter(|below| below.shard.starts_with(&own));
-    below.map(ToString::to_string).collect()
-}
-
-/// The processes that moonpool's faults took down and did not start again:
-/// a process is down from its shutdown or kill until its next restart. A
-/// process that moonpool retires never comes back, and nothing waits for it.
-fn down_processes(ctx: &SimContext) -> Vec<String> {
-    let mut down: BTreeMap<&str, bool> = BTreeMap::new();
-    let events = ctx.observability().snapshot(SIM_FAULT_EVENT_NAME);
-    for event in &events {
-        let (Some(kind), Some(ip)) = (event.str("kind"), event.str("ip")) else {
-            continue;
-        };
-        match kind {
-            "process_graceful_shutdown" | "process_force_kill" => {
-                down.insert(ip, true);
-            }
-            "process_restart" | "process_spawn" | "process_retire" => {
-                down.insert(ip, false);
-            }
-            _ => {}
-        }
-    }
-    down.into_iter()
-        .filter(|(_, down)| *down)
-        .map(|(ip, _)| ip.to_owned())
-        .collect()
-}
-
-/// Waits until the journal settled, with nobody watching, until `end`: the
-/// judge of the quiet tail ([`Settle`]) reads the event stream at each poll
-/// and says what is still open. The judge decides; the tail waits, and
-/// acts only as an operator or a client of the journal does.
-///
-/// The tail books spares: a node that left is a spare again, whether it
-/// voted or not (departure M3): the journal controller offers it. A spare
-/// is settled only if the journal can use it, so the tail waits until each
-/// such node served as a member of a settled configuration since the
-/// faults stopped, and books it until then: once no move and no handover
-/// runs, it moves the journal onto the configuration in force with its
-/// lowest member replaced by that node. The replaced member then left and
-/// is a spare again; it served as a member, so it is proven, and two nodes
-/// do not take turns for ever. A matchmaker that holds the node retired
-/// refuses the move (`retired member`): the node is no spare, and it
-/// settles only by its retirement (the controller reads the retired nodes
-/// from the matchmakers and finishes it, rule 6). A node that the operator
-/// asked to retire is no spare: the tail asks it again until it retires.
-/// While a spare is not whole, the tail also tries one write per poll, as a
-/// client does ([`Settle::spares_not_whole`] says why).
-/// The tail waits until every shard of the journal keeps the clean copies that
-/// its rule needs ([`below_rule`]), which moonpool asserts for each
-/// shard at the end of the run. A leader that declares nodes which tolerate
-/// fewer failures asks more clean copies of the replicas, so damage that the
-/// faults were allowed to do leaves the tier below its rule until the scrub of
-/// the replicas finds each damaged record and they learn it again. The judge
-/// does not see it: a damaged record is learned.
-/// The tail waits until every process that moonpool took down is up again
-/// ([`down_processes`]) and every failed disk is replaced
-/// ([`failed_disks`](crate::runner::failed_disks)): the faults stopped
-/// only then. A disk fails on an I/O, which parks; the process meets the
-/// failure when that I/O passes its time limit (`Tunables::storage_timeout`)
-/// and crashes itself onto a replacement disk. A node that a wipe
-/// left blank answers that it is lost only once its process runs, and the
-/// journal controllers count it as gone only once they hear that.
-///
-/// # Errors
-///
-/// The journal did not settle before `end`: the error names what is still
-/// open.
-pub async fn settle(
-    ctx: &SimContext,
-    registry: &Registry,
-    system: &dyn System,
-    journal: &dyn JournalClient,
-    writer: &mut dyn OneWrite,
-    tail: &mut Tail,
-    end: u64,
-) -> SimulationResult<()> {
-    loop {
-        registry.record(now_ms(ctx), Event::Poll);
-        let judge = registry.read(0, Settle::of);
-        let mut open = judge.unsettled();
-        if open.is_empty() {
-            let stale = system.stale_shards(ctx);
-            if !stale.is_empty() {
-                open.push(format!(
-                    "a view beyond the configuration in force: {stale:?}"
-                ));
-            }
-        }
-        if open.is_empty() {
-            open.extend(below_rule(ctx, system.journal()));
-        }
-        let down = down_processes(ctx);
-        if !down.is_empty() {
-            open.push(format!("processes {down:?} are down"));
-        }
-        let failed = crate::runner::failed_disks(ctx);
-        if !failed.is_empty() {
-            open.push(format!("processes {failed:?} have a failed disk"));
-        }
-        if open.is_empty() {
-            // The journal settled: what it healed from counts now, also
-            // when the tail then moves it onto a node that left (the move
-            // of the heal is then no longer the configuration in force).
-            settled_marks(ctx, system, &registry.since(0), &judge);
-            tail.proven.extend(
-                judge
-                    .members()
-                    .into_iter()
-                    .filter_map(|node| u16::try_from(node.0).ok().map(TaskId)),
-            );
-        }
-        // A node whose disk the fault engine took is no spare, also before
-        // the node reads the loss at its next boot or load
-        // (`System::may_book`): its store is gone for good.
-        let unproven: Vec<TaskId> = judge
-            .spares_again()
-            .into_iter()
-            .filter_map(|node| u16::try_from(node.0).ok().map(TaskId))
-            .filter(|node| !tail.proven.contains(node) && system.may_book(ctx, &[*node]))
-            .collect();
-        if open.is_empty() && unproven.is_empty() && judge.steady() {
-            settled_marks(ctx, system, &registry.since(0), &judge);
-            return Ok(());
-        }
-        if !unproven.is_empty() {
-            open.push(format!(
-                "nodes {unproven:?} left and no settled configuration took them since the \
-                 faults stopped"
-            ));
-        }
-        if now_ms(ctx) > end {
-            let steady = judge
-                .steady_ms()
-                .map_or_else(|| "not settled".into(), |ms| format!("settled for {ms} ms"));
-            return Err(SimulationError::InvalidState(format!(
-                "liveness: the journal did not settle and stay settled within {QUIET_FOR:?} \
-                 ({steady}; booked again: {:?}; not booked, a decided wipe leaves no \
-                 majority: {:?}): {}",
-                tail.booked,
-                tail.declined,
-                open.join("; ")
-            )));
-        }
-        // A node that the operator asked to retire is asked again: a
-        // restart forgets the check of a node.
-        let mut unknown = false;
-        for node in judge.to_retire() {
-            if let Ok(node) = u16::try_from(node.0) {
-                let change = Change::Retire(TaskId(node));
-                let answer = journal.change(&change).await;
-                unknown |= answer == ChangeAnswer::Refused("unknown member");
-                registry.record(now_ms(ctx), Event::Change { change, answer });
-            }
-        }
-        // A handle knows a node that joined after its `JournalConfig` only
-        // once it read the pool from the leader (`Handle::members`): the
-        // operator reads it, and asks again at the next poll.
-        if unknown {
-            let change = Change::Members;
-            let answer = journal.change(&change).await;
-            registry.record(now_ms(ctx), Event::Change { change, answer });
-        }
-        // A move names a spare only once it reports a whole store
-        // (departure M12); rule 5 waits for each spare to report one.
-        if let Some(&spare) = unproven
-            .iter()
-            .find(|node| judge.whole(AcceptorId(u64::from(node.0))))
-            && let Some(replaced) = book_again(ctx, registry, system, journal, spare, tail).await
-        {
-            tail.proven.insert(replaced);
-        }
-        // A spare that is not whole may wait for the journal to choose
-        // more slots ([`Settle::spares_not_whole`]): the tail tries one
-        // write, for the time of one silent call. A write that gets no answer fails
-        // nothing here: the next poll names what is still open, and the
-        // write after the settle must be acknowledged.
-        if !judge.spares_not_whole().is_empty() {
-            let call = paros_journal::config::Tunables::DEFAULT
-                .call_timeout
-                .as_millis();
-            let call = u64::try_from(call).unwrap_or(u64::MAX);
-            writer.try_write(end.min(now_ms(ctx) + call)).await;
-        }
-        let _ = ctx.time().sleep(PAUSE).await;
-    }
-}
-
-/// Moves the journal onto the configuration in force with its lowest
-/// member replaced by `spare`, once no move runs ([`settle`]). Returns the
-/// replaced member when the move started: it served as a member of the
-/// configuration in force, so it is proven.
-async fn book_again(
-    ctx: &SimContext,
-    registry: &Registry,
-    system: &dyn System,
-    journal: &dyn JournalClient,
-    spare: TaskId,
-    tail: &mut Tail,
-) -> Option<TaskId> {
-    let answer = journal.change(&Change::Members).await;
-    registry.record(
-        now_ms(ctx),
-        Event::Change {
-            change: Change::Members,
-            answer: answer.clone(),
-        },
-    );
-    if let ChangeAnswer::Members {
-        since,
-        members,
-        moving: false,
-        ..
-    } = answer
-        && let Some(&replaced) = members.first()
-    {
-        let mut chosen: Vec<TaskId> = members
-            .iter()
-            .copied()
-            .filter(|id| *id != replaced)
-            .chain([spare])
-            .collect();
-        chosen.sort();
-        // No move onto a target that a decided wipe leaves with no
-        // quorum. No spare is kept in reserve: no wipe comes now.
-        if !system.keeps_quorum(ctx, &chosen) {
-            tail.declined.insert(spare);
-            return None;
-        }
-        tail.booked.insert(spare);
-        let change = Change::Reconfigure {
-            since,
-            members: chosen,
-        };
-        let answer = journal.change(&change).await;
-        let started = matches!(answer, ChangeAnswer::Started(_));
-        if started {
-            assert_sometimes!(true, "journal-sim: a node that left is booked again");
-        }
-        registry.record(now_ms(ctx), Event::Change { change, answer });
-        return started.then_some(replaced);
-    }
-    None
-}
-
-/// What the quiet tail booked ([`settle`]).
-#[derive(Default)]
-pub struct Tail {
-    /// The nodes that served as members of a settled configuration since
-    /// the faults stopped: each one is a usable spare once it leaves.
-    proven: BTreeSet<TaskId>,
-    /// The nodes that it booked again.
-    booked: BTreeSet<TaskId>,
-    /// The nodes that it did not book: a decided wipe leaves the target
-    /// with no quorum.
-    declined: BTreeSet<TaskId>,
 }
 
 /// How many of many writers write at once in the quiet
 /// tail, and how many writes each one makes there.
 const TAIL_WRITERS: u32 = 3;
 const TAIL_WRITES: u32 = 2;
-
-/// The many writers in the quiet tail, once the journal
-/// settled and took a write: [`TAIL_WRITERS`] writers write at once, and
-/// each one must see [`TAIL_WRITES`] of its writes acknowledged before
-/// `end`. A write that ends [`Answer::Unknown`] is sent again, as the same
-/// request of the client table, until it is answered, as
-/// [`Client::write_once`] does. The tail checks that writes are acknowledged
-/// again once the faults stop; the judge of the writers holds that each
-/// write lands once and the rule of one request in flight for each client
-/// ([`crate::judge::writers`]).
-async fn writers_answered(
-    ctx: &SimContext,
-    registry: &Registry,
-    journal: &dyn JournalClient,
-    calls: &AtomicU64,
-    end: u64,
-) -> SimulationResult<()> {
-    let writers = (0..TAIL_WRITERS).map(|k| async move {
-        let mut writer = Client::new(
-            ClientId(u32::MAX - 1 - k),
-            ctx,
-            registry,
-            journal,
-            calls,
-            Writers::Many,
-        );
-        writer.classify = false;
-        let mut written = 0;
-        let mut unknown: Option<(CallId, Operation)> = None;
-        while written < TAIL_WRITES {
-            if now_ms(ctx) > end {
-                return Err(SimulationError::InvalidState(format!(
-                    "liveness: writer {} of the quiet tail saw {written} of its {TAIL_WRITES} \
-                     writes acknowledged before the end of the quiet tail ({QUIET_FOR:?}): \
-                     every writer gets its answers once the faults stop",
-                    writer.id.0
-                )));
-            }
-            let again = unknown.is_some();
-            let (call, op) = unknown.take().unwrap_or_else(|| {
-                let blocks = writer.blocks(0, Digest::EMPTY, 1, writer.limits.pad());
-                let op = Operation::Write {
-                    leader: LeaderUuid(0),
-                    seq: Seq(0),
-                    blocks,
-                };
-                (writer.new_call(), op)
-            });
-            match writer.send(call, &op, again).await {
-                Answer::Written { .. } => written += 1,
-                Answer::Unknown => {
-                    unknown = Some((call, op));
-                    let _ = ctx.time().sleep(PAUSE).await;
-                }
-                // A claim of the run that landed late: open the journal
-                // again, then write.
-                Answer::Refused(_) if writer.view.leader.is_some() => {
-                    let release = writer.release_other().expect("another writer leads");
-                    writer.send(writer.new_call(), &release, false).await;
-                }
-                answer => {
-                    return Err(SimulationError::InvalidState(format!(
-                        "writer {} of the quiet tail got {} to call {}: a write under no \
-                         leader is acknowledged, unknown, or refused by a leader",
-                        writer.id.0,
-                        answer.kind(),
-                        call.0
-                    )));
-                }
-            }
-        }
-        assert_sometimes!(
-            true,
-            "journal-sim: every writer of the quiet tail is answered"
-        );
-        Ok(())
-    });
-    futures::future::join_all(writers)
-        .await
-        .into_iter()
-        .collect::<SimulationResult<Vec<()>>>()
-        .map(|_| ())
-}
 
 /// How many blocks the program of [`read_beside_writes`] writes before the reads
 /// start: more than a node reads one by one from a hard disk before a call ends.
@@ -3151,60 +2665,114 @@ const BESIDE_ROUNDS: u32 = 3;
 /// disks serve several pages at once.
 const BESIDE_READERS: u32 = 3;
 
-/// A program writes one block after the other, and beside it a few readers read
-/// all that the journal held at the start, again and again. The writes never stop
-/// before the readers are done, and the program ends its last write. So a journal that answers reads only once nobody
-/// writes is red: a reader waits [`LAST_READS_STALL`] at most for an answer
-/// ([`Client::read_all`]), each write [`QUIET_FOR`], and the judge of prompt
-/// answers ([`crate::judge::answered`]) holds each call to its timeout.
-async fn read_beside_writes(
-    ctx: &SimContext,
-    registry: &Registry,
-    journal: &dyn JournalClient,
-    calls: &AtomicU64,
-    writers: Writers,
-) -> SimulationResult<()> {
-    // The nonce of a block names its client: no other client has these ids.
-    let client = |below| {
-        let id = ClientId(GAP_CLIENT - below);
-        let mut client = Client::new(id, ctx, registry, journal, calls, writers);
-        client.classify = false;
-        client
-    };
-    let mut writer = client(1);
-    let readers: Vec<Client> = (0..BESIDE_READERS).map(|at| client(2 + at)).collect();
-    for _ in 0..BESIDE_BLOCKS {
-        let end = now_ms(ctx) + millis(QUIET_FOR);
-        writer.write_once(end, Size::OneBlock).await?;
+impl Last<'_> {
+    /// The many writers in the quiet tail, once the journal
+    /// settled and took a write: [`TAIL_WRITERS`] writers write at once, and
+    /// each one must see [`TAIL_WRITES`] of its writes acknowledged. A write that ends [`Answer::Unknown`] is sent again, as the same
+    /// request of the client table, until it is answered, as
+    /// [`Client::write_once`] does. The tail checks that writes are acknowledged
+    /// again once the faults stop; the judge of the writers holds that each
+    /// write lands once and the rule of one request in flight for each client
+    /// ([`crate::judge::writers`]).
+    async fn writers_answered(&self, left: &Left) -> SimulationResult<()> {
+        let writers = (0..TAIL_WRITERS).map(|k| async move {
+            let mut writer = self.client(u32::MAX - 1 - k);
+            let mut written = 0;
+            let mut unknown: Option<(CallId, Operation)> = None;
+            while written < TAIL_WRITES {
+                let what = format!("{written} of {TAIL_WRITES} writes are acknowledged");
+                left.says(writer.who(), what);
+                let again = unknown.is_some();
+                let (call, op) = unknown.take().unwrap_or_else(|| {
+                    let blocks = writer.blocks(0, Digest::EMPTY, 1, writer.limits.pad());
+                    let op = Operation::Write {
+                        leader: LeaderUuid(0),
+                        seq: Seq(0),
+                        blocks,
+                    };
+                    (writer.new_call(), op)
+                });
+                match writer.send(call, &op, again).await {
+                    Answer::Written { .. } => written += 1,
+                    Answer::Unknown => {
+                        unknown = Some((call, op));
+                        let _ = self.ctx.time().sleep(AGAIN).await;
+                    }
+                    // A claim of the run that landed late: open the journal
+                    // again, then write.
+                    Answer::Refused(_) if writer.view.leader.is_some() => {
+                        let release = writer.release_other().expect("another writer leads");
+                        writer.send(writer.new_call(), &release, false).await;
+                    }
+                    answer => {
+                        return Err(SimulationError::InvalidState(format!(
+                            "writer {} of the quiet tail got {} to call {}: a write under no \
+                             leader is acknowledged, unknown, or refused by a leader",
+                            writer.id.0,
+                            answer.kind(),
+                            call.0
+                        )));
+                    }
+                }
+            }
+            left.done(writer.who());
+            assert_sometimes!(
+                true,
+                "journal-sim: every writer of the quiet tail is answered"
+            );
+            Ok(())
+        });
+        futures::future::try_join_all(writers).await.map(drop)
     }
-    // A reader whose pages hold one block is no faster than the writer, so it
-    // never reaches an end that moves.
-    let written = writer.view.next_seq;
-    let read = AtomicBool::new(false);
-    let writing = async {
-        while !read.load(Ordering::Relaxed) {
-            let end = now_ms(ctx) + millis(QUIET_FOR);
-            writer.write_once(end, Size::OneBlock).await?;
+
+    /// A program writes one block after the other, and beside it a few readers read
+    /// all that the journal held at the start, again and again. The writes never stop
+    /// before the readers are done, and the program ends its last write. So a journal that answers reads only once nobody
+    /// writes is red when the budget of the run is spent, and the judge of prompt
+    /// answers ([`crate::judge::answered`]) holds each call to its timeout.
+    async fn read_beside_writes(&self, left: &Left) -> SimulationResult<()> {
+        let mut writer = self.client(GAP_CLIENT - 1);
+        let readers: Vec<Client> = (0..BESIDE_READERS)
+            .map(|at| self.client(GAP_CLIENT - 2 - at))
+            .collect();
+        let program = writer.who();
+        for written in 0..BESIDE_BLOCKS {
+            left.says(
+                &program,
+                format!("{written} of {BESIDE_BLOCKS} blocks are written"),
+            );
+            writer.write_once(FOREVER, Size::OneBlock).await;
         }
-        Ok::<(), SimulationError>(())
-    };
-    let reading = readers.into_iter().map(|mut reader| async move {
-        for _ in 0..BESIDE_ROUNDS {
-            reader.read_up_to(written).await?;
-        }
-        Ok::<(), SimulationError>(())
-    });
-    let reading = async {
-        futures::future::try_join_all(reading).await?;
-        read.store(true, Ordering::Relaxed);
+        left.says(&program, "it writes while the others read");
+        // A reader whose pages hold one block is no faster than the writer, so it
+        // never reaches an end that moves.
+        let written = writer.view.next_seq;
+        let read = AtomicBool::new(false);
+        let writing = async {
+            while !read.load(Ordering::Relaxed) {
+                writer.write_once(FOREVER, Size::OneBlock).await;
+            }
+            left.done(&program);
+            Ok::<(), SimulationError>(())
+        };
+        let reading = readers.into_iter().map(|mut reader| async move {
+            for _ in 0..BESIDE_ROUNDS {
+                reader.read_up_to(written, Reads::UntilDone(left)).await?;
+            }
+            Ok::<(), SimulationError>(())
+        });
+        let reading = async {
+            futures::future::try_join_all(reading).await?;
+            read.store(true, Ordering::Relaxed);
+            Ok(())
+        };
+        futures::future::try_join(writing, reading).await?;
+        assert_sometimes!(
+            true,
+            "journal-sim: a reader reads the journal while a program writes"
+        );
         Ok(())
-    };
-    futures::future::try_join(writing, reading).await?;
-    assert_sometimes!(
-        true,
-        "journal-sim: a reader reads the journal while a program writes"
-    );
-    Ok(())
+    }
 }
 
 /// The key under which the run phase leaves its next call id for the quiet

@@ -5,14 +5,15 @@
 //! The seed draws the work of the run: some terms and some truncates. The faults
 //! of the journal stop first, and the members go on for a while, and until that
 //! work is done ([`journal_sim::workload::work`]). Then the quiet tail starts:
-//! every candidate only leads when it has the turn. The tail waits until the journal settled, as journal-sim does
-//! ([`journal_sim::workload::settle`]), and starts a new candidate. It ends
-//! when one leader stayed, the journal got shorter and no record is missing
-//! below one that a read showed ([`judge::may_end`]), or at its last second.
+//! every candidate only leads when it has the turn. The tail waits until the journal
+//! settled, as journal-sim does ([`journal_sim::end`]), and starts a new candidate. It ends
+//! when the election and the journal are settled ([`crate::settled`]).
 
 use std::time::Duration;
 
 use async_trait::async_trait;
+use journal_sim::end::journals::{Journal, Journals, OneWrite};
+use journal_sim::end::{Budget, End, Left};
 use journal_sim::event::{CallId, Registry as JournalRegistry};
 use journal_sim::judge as below_judge;
 use journal_sim::longest::{SETTLED, WHOLE_END};
@@ -20,7 +21,7 @@ use journal_sim::operation::{Block, Digest, LeaderUuid, Operation, Seq};
 use journal_sim::system::{Connection, JournalClient, System};
 use journal_sim::under_test::{JournalHandle, Opened, ParosJournal};
 use journal_sim::workload::{
-    OneWrite, Tail, Tally, record_drawn, settle,
+    Tally, record_drawn,
     work::{self, ATTACKS_FOR, until_done},
 };
 use moonpool_sim::{
@@ -36,6 +37,7 @@ use crate::event::{Event, OLD_LEADER, Registry};
 use crate::judge::{self, Run};
 use crate::planted::Break;
 use crate::register;
+use crate::settled::Elected;
 use crate::truth::Truth;
 use crate::{CUT_UNDER_FAULTS, DONE_UNDER_FAULTS, WON_UNDER_FAULTS};
 
@@ -101,71 +103,78 @@ impl ElectionWorkload {
         }
     }
 
-    /// The quiet tail, until `end`. An error says why the journal did not
-    /// settle; an election that does not settle is left to the judges.
+    /// The quiet tail, within the one budget of the end of the run. It ends when the
+    /// election and the journal are settled.
     async fn tail(
         &self,
         ctx: &SimContext,
         registry: &Registry,
         count: usize,
-        end: u64,
     ) -> SimulationResult<()> {
+        let budget = Budget::from_last_fault(ctx);
         let Connection { client, driver } = self.journal.connect(ctx).await?;
-        let below = JournalRegistry::of(ctx.state(), self.journal.journal());
-        let mut tail = Tail::default();
+        let journal = client.as_ref();
         let mut one = OneBlock {
             ctx,
-            journal: client.as_ref(),
+            journal,
             calls: 0,
         };
-        moonpool_sim::select! {
-            () = driver => return Err(SimulationError::IoError(
-                "the network runtime of the workload stopped".into(),
-            )),
-            settled = settle(
-                ctx,
-                &below,
-                &self.journal,
-                client.as_ref(),
-                &mut one,
-                &mut tail,
-                end,
-            ) => settled?,
-        }
-        self.tally.since_last_fault(ctx, SETTLED);
-        // A new candidate learns more from a journal that let records go.
-        while registry.floor() == 0 {
-            let _ = ctx.time().sleep(POLL).await;
-        }
-        let first = registry.floor();
-        let opened = self.journal.open(ctx, call_timeout(ctx)).await?;
-        let ends = async {
-            let learned =
-                |event: &Event| matches!(event, Event::Leader { member, .. } if *member == count);
-            while !registry.events().iter().any(learned) {
-                let _ = ctx.time().sleep(POLL).await;
-            }
-            registry.record(Event::NewCandidate { first });
-            loop {
-                let (events, records) = (registry.events(), registry.records());
-                let seen = registry.seen();
-                let run = Run {
-                    events: &events,
-                    records: &records,
-                    seen: &seen,
-                };
-                if judge::may_end(run) {
-                    return;
+        let below = Journal::new(ctx, &self.journal, journal, &mut one, below_judges());
+        let mut journals = Journals::new(vec![below]);
+        let steps = async {
+            let left = Left::default();
+            let mut end = End::new(ctx, &mut journals, budget);
+            end.settle().await?;
+            self.tally.since_last_fault(ctx, SETTLED);
+            // A new candidate learns more from a journal that let records go.
+            left.says("the journal", "it let no record go");
+            let shorter = async {
+                while registry.floor() == 0 {
+                    let _ = ctx.time().sleep(POLL).await;
                 }
-                let _ = ctx.time().sleep(POLL).await;
+                left.done("the journal");
+                Ok(())
+            };
+            end.beside(&left, shorter).await?;
+            let first = registry.floor();
+            let opened = self.journal.open(ctx, call_timeout(ctx)).await?;
+            let pace = Pace::of(ctx, opened.config.tunables.write_bytes).config;
+            let mut elected = Elected::new(journals, registry, pace.timeout);
+            let mut end = End::new(ctx, &mut elected, budget);
+            let ends = async {
+                left.says("the new candidate", "it did not learn who leads");
+                let learned = |event: &Event| matches!(event, Event::Leader { member, .. } if *member == count);
+                let learns = async {
+                    while !registry.events().iter().any(learned) {
+                        let _ = ctx.time().sleep(POLL).await;
+                    }
+                    registry.record(Event::NewCandidate { first });
+                    Ok(())
+                };
+                end.beside(&left, learns).await?;
+                end.settle().await
+            };
+            moonpool_sim::select! {
+                ended = candidate::run(ctx, opened, self.planted, count) => ended,
+                ended = ends => ended,
             }
         };
         moonpool_sim::select! {
-            ended = candidate::run(ctx, opened, self.planted, count) => ended?,
-            () = ends => {},
+            () = driver => Err(SimulationError::IoError(
+                "the network runtime of the workload stopped".into(),
+            )),
+            ended = steps => ended,
         }
-        Ok(())
     }
+}
+
+/// The judges of the promises, the votes and the client table of the journal below: a
+/// break there explains a red judge above it.
+fn below_judges() -> Vec<Box<dyn below_judge::Judge>> {
+    vec![
+        Box::new(below_judge::votes::Votes::default()),
+        Box::new(below_judge::once::Once::default()),
+    ]
 }
 
 /// At times, a leader from before the run put a small set of registers in force, and the
@@ -229,7 +238,7 @@ struct OneBlock<'a> {
 
 #[async_trait]
 impl OneWrite for OneBlock<'_> {
-    async fn try_write(&mut self, _end: u64) {
+    async fn try_write(&mut self, _end: Duration) {
         let block = Block {
             n: 1,
             prev: Digest::EMPTY,
@@ -327,16 +336,9 @@ impl Workload for ElectionWorkload {
         let below = JournalRegistry::of(ctx.state(), self.journal.journal());
         work::quiet(ctx, &self.journal);
         let count = ctx.topology().ips_in_group(GROUP).len();
-        let end = work::tail_end(ctx, self.early.is_some());
         registry.record(Event::Quiet);
-        let ended = moonpool_sim::select! {
-            ended = self.tail(ctx, &registry, count, end) => ended,
-            // A settle that fails says why just after its end. The judges
-            // `stays` and `short` say what the election did not do.
-            _ = ctx.time().sleep(work::tail_for(ctx, end)) => Ok(()),
-        };
+        let ended = self.tail(ctx, &registry, count).await;
         if ended.is_ok() {
-            // A tail that its limit cuts records the limit.
             self.tally.since_last_fault(ctx, WHOLE_END);
         }
         let (events, records) = (registry.events(), registry.records());
@@ -376,18 +378,12 @@ impl Workload for ElectionWorkload {
             .count();
         let restarts = boots.saturating_sub(count) as u64;
         self.tally.count("candidate restarted", restarts);
-        // The promises, the votes and the client table of the journal
-        // below: a break there explains a red judge above it.
-        let journal: Vec<Box<dyn below_judge::Judge>> = vec![
-            Box::new(below_judge::votes::Votes::default()),
-            Box::new(below_judge::once::Once::default()),
-        ];
         let mut red = judge::reds(Run {
             events: &events,
             records: &records,
             seen: &seen,
         });
-        for (name, verdict) in below_judge::judge(journal, &below.since(0)) {
+        for (name, verdict) in below_judge::judge(below_judges(), &below.since(0)) {
             if let below_judge::Verdict::Red { at, why } = verdict {
                 red.push(format!(
                     "judge {name} of the journal: red at event {at}: {why}"
