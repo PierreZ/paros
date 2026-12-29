@@ -40,7 +40,7 @@ use moonpool_sim::{
     FaultContext, FaultInjector, RandomProvider, RebootKind, SimulationResult, assert_sometimes,
 };
 
-use super::starvation::{Hunger, Nodes, TRY_MS, has_room, outlives, pause};
+use super::starvation::{Hunger, Nodes, TRY_MS, has_room, marks_move, outlives, pause};
 use crate::event::{AcceptorId, Event, JournalRef, Registry};
 use crate::level::Level;
 use crate::topology::{TaskId, Topology};
@@ -160,7 +160,7 @@ async fn strike(ctx: &FaultContext, journal: JournalRef) -> SimulationResult<boo
         return Ok(true);
     }
     hunger.quiet(true);
-    let beats = ctx.random().random_range(300..1_500u64);
+    let beats = marks_move(ctx) + ctx.random().random_range(300..1_500u64);
     pause(ctx, beats).await?;
     if ctx.chaos_shutdown().is_cancelled() || ctx.is_dead(lost) || !has_room(ctx, &[lost]) {
         return Ok(true);

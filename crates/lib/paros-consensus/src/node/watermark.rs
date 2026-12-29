@@ -16,20 +16,27 @@
 //! point never passes the prefix that the leader itself knows chosen
 //! ([`ColocatedNode::floor_point`]): above it, a later ballot may have chosen
 //! the slots, and the learners that hold them may retire.
+//!
+//! A report and a raise of the floor are each a sync, so they come on few
+//! beats (`Limits::mark`). On the other beats a learner repeats its last
+//! synced report, and the leader its last floor.
 
-use super::{ColocatedNode, NodeId, NodeRole, Slot};
+use super::{Ballot, ColocatedNode, NodeId, NodeRole, Slot};
 use crate::contract::write::WriteOp;
-use crate::membership::{MAX_ROLE_COUNT, ReplicaId};
+use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReplicaId};
 use crate::replica::report::TierReport;
 
 impl ColocatedNode {
     /// The watermark this node's replica reports: its first slot that it
     /// does not hold readable (the fold's hole, or the first unchosen
-    /// slot). When it rose since the last report, a [`WriteOp::Report`]
-    /// joins the batch, so the fsync covers the learned log below it before
-    /// the report leaves (`301b57d:specs/tla/replica-watermark/`, `Report`).
-    pub(super) fn report_watermark(&mut self) -> Slot {
-        let watermark = self.catch_up_need();
+    /// slot). When a rise is due on this beat (`Limits::mark`), a
+    /// [`WriteOp::Report`] joins the batch, so the fsync covers the learned
+    /// log below it before the report leaves
+    /// (`301b57d:specs/tla/replica-watermark/`, `Report`). Else the report
+    /// stays the last synced one.
+    pub(super) fn report_watermark(&mut self, beat: u64, waits: bool) -> Slot {
+        let need = self.catch_up_need();
+        let watermark = self.limits.mark(self.reported, need, beat, waits);
         if watermark > self.reported {
             self.pending_writes.push(WriteOp::Report(watermark));
             self.reported = watermark;
@@ -100,6 +107,28 @@ impl ColocatedNode {
             "watermark: a leader's floor point stops at its own prefix"
         );
         held.min(own)
+    }
+
+    /// Whether something at this node waits for a report and a floor on the
+    /// next beat, whatever `Limits::report_beats` says: the GC of the
+    /// leadership whose beat carries `config` and `gc_floor`, or the memory of
+    /// this node, when the records that stay until both cover them fill it.
+    pub(super) fn marks_wait(
+        &self,
+        config: Option<&AcceptorConfig>,
+        gc_floor: Option<Ballot>,
+    ) -> bool {
+        (config.is_some() && gc_floor.is_none())
+            || (self.learned).is_full(self.limits.window_bytes, self.durable_mark())
+    }
+
+    /// The floor that this leader carries on the beat `beat`, which its own
+    /// acceptor takes too: its floor point when a rise is due
+    /// (`Limits::mark`), else the last one that it carried, or its point when
+    /// that is lower.
+    pub(super) fn floor_to_carry(&self, beat: u64, waits: bool) -> Slot {
+        let carried = self.acceptor.first_slot();
+        self.limits.mark(carried, self.floor_point(), beat, waits)
     }
 
     /// The floor of this node's leader work: the higher of the acceptor

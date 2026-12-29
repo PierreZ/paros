@@ -1,13 +1,14 @@
-//! The guard of the operator's moves, and the rule that the judge of the
-//! declared nodes expects, on hand-written lost nodes.
+//! The time that a disk may be late, the guard of the operator's moves, and the
+//! rule that the judge of the declared nodes expects, on hand-written lost nodes.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use moonpool_sim::Keep;
 use paros_consensus::NodeId;
 use paros_consensus::membership::QuorumSystem;
 
-use super::{Asked, quorum_kept, rules_due};
+use super::{Asked, learned_late, quorum_kept, rules_due};
 use crate::topology::TaskId;
 
 #[test]
@@ -117,4 +118,12 @@ fn a_second_set_with_the_hosts_in_force_is_a_target() {
 #[should_panic(expected = "the run asked for")]
 fn a_set_that_nobody_asked_for_is_a_fault() {
     due(&[&[0, 1, 2]], &[&[0, 1, 2]], &[&[0, 1, 2], &[3, 4, 5]]);
+}
+
+/// A learned record goes to the disk with the next report, and after a second
+/// without one.
+#[test]
+fn a_learned_record_is_late_by_one_report_period_or_a_second() {
+    let late = [1, 5, 100, u64::MAX].map(learned_late);
+    assert_eq!(late, [50, 250, 1050, 1050].map(Duration::from_millis));
 }

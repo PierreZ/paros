@@ -4015,8 +4015,8 @@ mod tests {
             },
         };
         // The node stores the decisions in a few persists, since learned slots
-        // wait for a sync, then applies them in 60 pages: a report at each beat
-        // makes a page a persist. The leader beats once in each of the
+        // wait for a sync, then applies them in 60 pages: a page of slots brings
+        // a report, so a page is a persist. The leader beats once in each of the
         // first `BEATS` persists, so until then the node may not campaign.
         let slots = 60 * 64;
         let packets = (0..slots).rev().flat_map(|slot| {

@@ -164,7 +164,9 @@ flight.
   In paros-journal, where each write to the store is synced, a node and a replica keep such a batch
   in memory and write it in front of the next batch that needs a sync, once 1,024 writes wait, or at
   the first beat after `Tunables::learned_wait` (`paros-journal/src/task/relaxed.rs`). A watermark report is a sync, so the
-  learned records that it names are on disk before it leaves.
+  learned records that it names are on disk before it leaves. A learner reports about once in five
+  seconds (`Limits::report_beats`), not on each beat: on a disk of 100 calls a second, a report and a new
+  acceptor floor for each write took more of the disk than the votes.
 
 ## 9. In paros
 

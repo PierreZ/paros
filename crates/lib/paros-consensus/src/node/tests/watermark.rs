@@ -3,7 +3,7 @@
 //! `301b57d:specs/tla/replica-watermark/`).
 
 use super::*;
-use crate::contract::write::MustSync;
+use crate::contract::write::{AcceptorWrite, MustSync};
 use crate::membership::{MAX_ROLE_COUNT, ReplicaId};
 
 /// One batch of `n`: what it sends and what it writes.
@@ -369,4 +369,161 @@ fn a_chosen_slot_survives_the_loss_of_two_stores_of_five() {
             .map(|n| n.acceptor().first_slot())
             .collect::<Vec<_>>()
     );
+}
+
+/// The syncs of a cell of three that chooses one command on each of `writes`
+/// beats, under `limits`: the batches of all nodes that hold no vote.
+fn syncs_with_no_vote(limits: Limits, writes: u64) -> usize {
+    let mut nodes: [ColocatedNode; 3] = std::array::from_fn(|i| {
+        ColocatedNode::new(&MemStorage::for_node(i as u64, &[0, 1, 2]), limits)
+    });
+    make_leader(&mut nodes, 0);
+    let mut syncs = 0;
+    let mut run = |nodes: &mut [ColocatedNode; 3]| {
+        let mut queue = vec![];
+        loop {
+            for node in nodes.iter_mut() {
+                let (sent, batch) = batch(node);
+                queue.extend(sent);
+                let vote = |w: &WriteOp| {
+                    matches!(w, WriteOp::Acceptor(AcceptorWrite::AppendAccepted { .. }))
+                };
+                if MustSync::for_batch(&batch) == MustSync::Sync && !batch.iter().any(vote) {
+                    syncs += 1;
+                }
+            }
+            if queue.is_empty() {
+                return;
+            }
+            for (to, message) in queue.drain(..) {
+                node_at(nodes, to).step(message);
+            }
+        }
+    };
+    for seq in 1..=writes {
+        let _ = nodes[0].propose_entry(entry(1, seq, 10));
+        run(&mut nodes);
+        nodes[0].tick();
+        run(&mut nodes);
+    }
+    for node in &nodes {
+        assert_eq!(node.replica().first_unchosen(), Slot(writes));
+        assert!(node.acceptor().first_slot() > Slot(0), "the floor rises");
+    }
+    syncs
+}
+
+/// The reports and the floor of a steady journal cost a few syncs for many
+/// writes. The control reports on each beat, and pays them for each write
+/// (#2302 (a cell on slow disks)).
+#[test]
+fn few_reports_cost_few_syncs() {
+    let limits = Limits {
+        report_beats: 20,
+        ..Limits::DEFAULT
+    };
+    // Three nodes, one sync each on the beats 20 and 40 (and 60 at most).
+    let few = syncs_with_no_vote(limits, 60);
+    assert!(few <= 9, "{few} syncs");
+    let each = syncs_with_no_vote(Limits::DEFAULT, 60);
+    assert!(each >= 3 * 59, "{each} syncs on each beat");
+}
+
+/// Records leave the memory only below the report and the floor, so a memory
+/// past its limit brings both on the next beats, and then goes down.
+#[test]
+fn a_full_memory_waits_for_no_reporting_beat() {
+    let limits = Limits {
+        report_beats: u64::MAX,
+        window_bytes: 0,
+        ..Limits::DEFAULT
+    };
+    let mut nodes: [ColocatedNode; 3] = std::array::from_fn(|i| {
+        ColocatedNode::new(&MemStorage::for_node(i as u64, &[0, 1, 2]), limits)
+    });
+    make_leader(&mut nodes, 0);
+    let _ = nodes[0].propose_entry(entry(1, 1, 10));
+    pump(&mut nodes, 0);
+    assert!(nodes.iter().all(|n| n.learned.footprint() > 0));
+    // The first beat brings the reports, the second one the floor.
+    for _ in 0..2 {
+        nodes[0].tick();
+        pump(&mut nodes, 0);
+    }
+    for node in &nodes {
+        assert_eq!(node.acceptor().first_slot(), Slot(1));
+        assert_eq!(node.learned.footprint(), 0);
+    }
+}
+
+/// A memory at its limit whose old records are all below the marks waits for no
+/// mark: the next durable batch lets them go (#2302 (a cell on slow disks)).
+#[test]
+fn a_full_memory_that_can_shrink_brings_no_report() {
+    let mut nodes: [ColocatedNode; 3] = std::array::from_fn(|i| {
+        ColocatedNode::new(&MemStorage::for_node(i as u64, &[0, 1, 2]), Limits::DEFAULT)
+    });
+    make_leader(&mut nodes, 0);
+    for seq in 1..=3 {
+        let _ = nodes[0].propose_entry(entry(1, seq, 10));
+        pump(&mut nodes, 0);
+        for _ in 0..2 {
+            nodes[0].tick();
+            pump(&mut nodes, 0);
+        }
+    }
+    let node = &mut nodes[1];
+    assert_eq!(node.durable_mark(), Slot(3));
+    // The memory is at its limit, and one more record comes before the beat.
+    node.limits.window_bytes = node.learned.footprint();
+    node.limits.report_beats = u64::MAX;
+    let _ = nodes[0].propose_entry(entry(1, 4, 10));
+    pump(&mut nodes, 0);
+    assert!(nodes[1].learned.footprint() <= nodes[1].limits.window_bytes);
+    nodes[1].limits.window_bytes = nodes[1].learned.footprint() - 1;
+    assert!(!nodes[1].marks_wait(None, None), "slot 1 can leave");
+    // Only slot 3 stays, and a memory that holds just that is not full.
+    let (_, last) = nodes[1].learned_record(Slot(3)).expect("a held slot");
+    let last = last.footprint();
+    nodes[1].limits.window_bytes = last;
+    assert!(!nodes[1].marks_wait(None, None), "slot 3 fits");
+    nodes[1].limits.window_bytes = last - 1;
+    assert!(nodes[1].marks_wait(None, None), "slot 3 needs both marks");
+}
+
+/// Between two reports a learner repeats its last synced one, and a page of
+/// slots that waits brings the next one early.
+#[test]
+fn a_learner_repeats_its_report_until_a_page_waits() {
+    let limits = Limits {
+        report_beats: u64::MAX,
+        promise_page: 2,
+        ..Limits::DEFAULT
+    };
+    let mut nodes: [ColocatedNode; 3] = std::array::from_fn(|i| {
+        ColocatedNode::new(&MemStorage::for_node(i as u64, &[0, 1, 2]), limits)
+    });
+    make_leader(&mut nodes, 0);
+    let report = |nodes: &mut [ColocatedNode; 3], seq| {
+        let _ = nodes[0].propose_entry(entry(1, seq, 10));
+        pump(nodes, 0);
+        let leading = nodes[0].ballot();
+        let mut beat = beat(0, leading);
+        if let Message::Heartbeat { beat: number, .. } = &mut beat {
+            *number = seq;
+        }
+        nodes[1].step(beat);
+        let (sent, writes) = batch(&mut nodes[1]);
+        let synced = writes.iter().any(|w| matches!(w, WriteOp::Report(_)));
+        let said = sent.iter().find_map(|(_, m)| match m {
+            Message::HeartbeatAck {
+                chosen_watermark, ..
+            } => Some(*chosen_watermark),
+            _ => None,
+        });
+        (said.expect("the node acks the beat"), synced)
+    };
+    assert_eq!(report(&mut nodes, 1), (Slot(0), false), "one slot waits");
+    assert_eq!(report(&mut nodes, 2), (Slot(2), true), "a page waits");
+    assert_eq!(report(&mut nodes, 3), (Slot(2), false), "it repeats");
 }

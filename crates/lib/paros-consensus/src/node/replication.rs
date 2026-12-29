@@ -54,12 +54,13 @@ impl ColocatedNode {
         // removed member outside the configuration stops answering only on
         // that evidence (`may_retire`), and the beat is what reaches it.
         let gc_floor = self.gc_effective().map(|(floor, _)| floor);
-        // The floor point rides every beat: this leader's own replica
-        // reports first, and its own acceptor takes the point too, as each
-        // follower's does.
-        let own = self.report_watermark();
+        self.beats += 1;
+        // A floor rides every beat: this leader's own replica reports first,
+        // and its own acceptor takes the floor too, as each follower's does.
+        let waits = self.marks_wait(config.as_ref(), gc_floor);
+        let own = self.report_watermark(self.beats, waits);
         self.hear_report(self.config.id, own);
-        let floor = self.floor_point();
+        let floor = self.floor_to_carry(self.beats, waits);
         self.raise_acceptor_floor(floor);
         if gc_floor.is_some() {
             assert!(
@@ -67,7 +68,6 @@ impl ColocatedNode {
                 "only a matchmaker deployment's beat carries a floor"
             );
         }
-        self.beats += 1;
         self.expect_answers();
         let beat = Message::Heartbeat {
             from: self.config.id,
@@ -117,6 +117,7 @@ impl ColocatedNode {
         // reader on any won basis is safe (`crate::quorum_read`): the
         // answers of the acceptors stop a read that a newer leadership
         // passed.
+        let waits = self.marks_wait(config.as_ref(), gc_floor);
         if let Some(basis) = config.as_ref() {
             self.learn_read_basis(basis, ballot, fence);
         }
@@ -160,7 +161,7 @@ impl ColocatedNode {
             // this node waits on, and only the leader can fill it
             // (`on_heartbeat_ack`).
             // The replica's report rides the ack, synced before it leaves.
-            let chosen_watermark = self.report_watermark();
+            let chosen_watermark = self.report_watermark(beat, waits);
             self.send(
                 from,
                 Message::HeartbeatAck {

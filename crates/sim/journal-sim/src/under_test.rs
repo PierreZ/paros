@@ -135,7 +135,9 @@ use paros_consensus::journal::{
 };
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, QuorumSystem};
 use paros_consensus::{NodeId, Value};
-use paros_journal::config::{Address, JournalConfig, Place, Places, Role, WINDOW_BYTES};
+use paros_journal::config::{
+    Address, JournalConfig, Place, Places, REPORT_BEATS, Role, WINDOW_BYTES,
+};
 use paros_journal::handle::{CallError, Handle, Ticket};
 use paros_journal::numbers::NoMetrics;
 use paros_journal::task::{
@@ -255,6 +257,11 @@ const LIMITS: &str = "journal-sim core limits";
 /// The window is drawn alone too: a third of the seeds keep the default, which
 /// no run fills, and the others keep at most 16 blocks in memory, or none. So
 /// readers, peers and the core itself read old records from the disk.
+///
+/// The beats from one watermark report to the next are drawn alone too: a
+/// quarter of the seeds keep the default, the others report on one beat of 1 to
+/// 5. The aimed strikes wait for two reports (`starvation::marks_move`), and with
+/// the default a run has time for one or two of them.
 fn core_limits(ctx: &SimContext) -> Limits {
     if let Some(limits) = ctx.state().get::<Limits>(LIMITS) {
         return limits;
@@ -278,6 +285,11 @@ fn core_limits(ctx: &SimContext) -> Limits {
             // Room for up to 16 writes of one block.
             _ => one_block.footprint() * random.random_range(0..17u64),
         },
+        report_beats: if random.random_bool(0.25) {
+            REPORT_BEATS
+        } else {
+            random.random_range(1..6u64)
+        },
         ..default
     };
     if random.random_bool(0.5) {
@@ -289,6 +301,16 @@ fn core_limits(ctx: &SimContext) -> Limits {
     }
     ctx.state().publish(LIMITS, limits);
     limits
+}
+
+/// How long a task keeps a learned record in memory, with a report on one beat
+/// of `report_beats`: the record goes to the disk with the next report, or at
+/// the first beat after
+/// [`Tunables::learned_wait`](paros_journal::config::Tunables::learned_wait).
+fn learned_late(report_beats: u64) -> Duration {
+    let tunables = paros_journal::config::Tunables::DEFAULT;
+    let beats = u32::try_from(report_beats).unwrap_or(u32::MAX);
+    (tunables.tick.saturating_mul(beats)).min(tunables.learned_wait + tunables.tick)
 }
 
 /// The key of the handover stall of a seed in its state.
@@ -2773,6 +2795,10 @@ impl System for ParosJournal {
     fn window(&self) -> Duration {
         let tunables = paros_journal::config::Tunables::DEFAULT;
         tunables.tick * u32::try_from(tunables.election_ticks.1).expect("a few beats")
+    }
+
+    fn learned_late(&self, ctx: &SimContext) -> Duration {
+        learned_late(core_limits(ctx).report_beats)
     }
 
     fn pool(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {

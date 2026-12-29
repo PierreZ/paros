@@ -200,7 +200,8 @@ Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure
 - **The acceptor floor follows the floor point** (Compartmentalized Paxos §3.3): each learner
   reports a watermark that an fsync covers (`WriteOp::Report`), the leader takes the `f + 1`-th
   highest report (`AcceptorConfig::floor_point`) and carries it on its beats, and an acceptor drops
-  its votes below it. On a matchmaker deployment the floor point stops at the leader's own chosen
+  its votes below it. Reports and floors rise on one beat of `Limits::report_beats`, or sooner for a
+  page of slots, a full memory or a GC that waits (`Limits::mark`). On a matchmaker deployment the floor point stops at the leader's own chosen
   prefix. Nothing else raises an acceptor floor: a compaction or a trim-point jump
   moves the floor of one learner, and one learner is not `f + 1`. Phase 1 asks from the acceptor
   floor; the learners serve the slots below it.

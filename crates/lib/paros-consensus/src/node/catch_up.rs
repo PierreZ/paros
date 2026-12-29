@@ -189,13 +189,18 @@ impl ColocatedNode {
         }
     }
 
+    /// The slot below which a learned record may leave the memory.
+    pub(super) fn durable_mark(&self) -> Slot {
+        self.reported.min(self.acceptor.first_slot())
+    }
+
     /// Let go of the oldest learned records past the memory limit
     /// ([`Limits::window_bytes`](crate::contract::limits::Limits::window_bytes)).
     /// Called when a batch is durable: the last report covers every slot below
     /// it. A slot at or above the acceptor floor stays, because the vote
     /// paths compare a vote with its learned record.
     pub(crate) fn shrink_window(&mut self) {
-        let durable = self.reported.min(self.acceptor.first_slot());
+        let durable = self.durable_mark();
         self.replica
             .shrink(&mut self.learned, self.limits.window_bytes, durable);
     }

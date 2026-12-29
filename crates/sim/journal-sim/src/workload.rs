@@ -2555,7 +2555,9 @@ const GAP_CLIENT: u32 = u32::MAX - 1 - TAIL_WRITERS;
 
 /// The quiet gaps of a run in waves: at the end of each window but the
 /// last, it records [`Event::Gap`] and waits until the journal settles, as
-/// the quiet tail does ([`settle`]), within the shortest gap
+/// the quiet tail does ([`settle`]), but lets a disk be late
+/// ([`System::learned_late`]) because the clients still write, within the
+/// shortest gap
 /// ([`waves::GAP`]); then it records [`Event::Resume`] when the next window
 /// starts.
 ///
@@ -2589,7 +2591,8 @@ async fn gaps(
             return Ok(());
         }
         let window = moonpool_sim::chaos_window();
-        record_pause(ctx, system, Event::Gap);
+        let learned_late_ms = millis(system.learned_late(ctx));
+        record_pause(ctx, system, Event::Gap { learned_late_ms });
         let ended = moonpool_sim::chaos_ended_at().map_or_else(|| now_ms(ctx), millis);
         let end = ended + millis(waves::GAP[0]);
         let mut tail = Tail::default();

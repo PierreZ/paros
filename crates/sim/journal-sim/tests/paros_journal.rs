@@ -997,11 +997,10 @@ fn a_replica_tier_that_never_has_its_copies_turns_red() {
     }
 }
 
-/// The seeds of the control of the aimed loss and of its green twin, and the
-/// seeds of one batch. 18 of 80 seeds named a lost block when measured, so 60
-/// seeds miss it about one run in four million. In 80 seeds of the twin, 38
-/// strikes took the only two learners of a slot. The green twin of the late
-/// move runs as many seeds: each of them makes its strike.
+/// The seeds of the green twins of the aimed loss and of the late move, and the
+/// seeds of one batch of a control. In 21 of 80 seeds of the first twin, a strike
+/// took the only two learners of a slot when measured, so 60 seeds miss it about
+/// one run in eighty million.
 const LEARNER_SEEDS: usize = 60;
 const LEARNER_BATCH: usize = 20;
 
@@ -1017,7 +1016,7 @@ fn a_floor_point_of_two_learners_turns_red() {
     let red = red_until(
         ParosJournal::planted(Break::TwoLearners).of_five(Aim::Learners),
         Level::Wipe,
-        (LEARNER_SEEDS, LEARNER_BATCH),
+        (TWO_LEARNERS_SEEDS, LEARNER_BATCH),
         "is missing from",
     );
     assert!(
@@ -1034,7 +1033,7 @@ fn a_floor_point_of_two_learners_turns_red() {
     }
 }
 
-/// As many seeds of a journal of five members as its control
+/// A journal of five members under the strike of its control
 /// [`a_floor_point_of_two_learners_turns_red`], without the break: the
 /// strike wipes the only two learners of a slot, and every seed is green.
 #[test]
@@ -1047,8 +1046,13 @@ fn a_slot_outlives_its_two_learners() {
     assert!(report.reached(mark), "no seed reached {mark:?}");
 }
 
-/// The most seeds of the control of the late move. 9 of 80 seeds named a lost
-/// block when measured, so 160 seeds miss it about one run in a hundred
+/// The most seeds of the control of the aimed loss. 5 of 80 seeds named a lost
+/// block when measured, so 240 seeds miss it about one run in five million. The
+/// control stops at the first batch that has one.
+const TWO_LEARNERS_SEEDS: usize = 240;
+
+/// The most seeds of the control of the late move. 8 of 80 seeds named a lost
+/// block when measured, so 160 seeds miss it about one run in twenty
 /// million. The control stops at the first batch that has one.
 const LATE_SEEDS: usize = 160;
 
@@ -1084,8 +1088,8 @@ fn a_floor_taken_for_learned_slots_turns_red() {
 /// A journal of five members under the strike of its control
 /// [`a_floor_taken_for_learned_slots_turns_red`], without the break: each
 /// move waits for its members, and every seed is green.
-/// 80 of 427 seeds made the last wipe when measured, so [`LEARNER_SEEDS`] seeds
-/// miss it about one run in two hundred thousand.
+/// 18 of 80 seeds made the last wipe when measured, so [`LEARNER_SEEDS`] seeds
+/// miss it about one run in four million.
 #[test]
 fn a_move_waits_for_members_that_lag() {
     let report = Campaign::new(ParosJournal::default().of_five(Aim::LateMove), Level::Wipe)

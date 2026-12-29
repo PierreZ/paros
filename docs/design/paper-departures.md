@@ -120,6 +120,20 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   A leader opens no round and no repair below the floor of its own replica
   (`ColocatedNode::settled_floor`): those slots are chosen, and its replica holds only what they
   folded to. This has no control, because it proposes less and changes no vote.
+  Each report and each raise of a floor is a sync, so neither moves on every beat (`Limits::mark`).
+  They move on one beat of `Limits::report_beats` (100 in paros-journal, five seconds), and sooner
+  when a promise page of slots waits, when the memory cannot get below `Limits::window_bytes`
+  without them, or when the leadership still waits for its GC (a beat with no `gc_floor`). Between
+  two moves a learner repeats its last synced report, and the leader its last floor. The leader makes
+  its floor before the reports of the same beat come, so a floor follows one move later. The price: a
+  vote stays for up to two periods or two pages, and a new store of a replica counts as whole a
+  period later. frankenpaxos spaces the reports of its Multi-Paxos replicas by entries
+  (`sendChosenWatermarkEveryNEntries`: 1,000), and the leader of its Matchmaker Multi-Paxos asks for
+  the watermarks when a GC starts (`ExecutedWatermarkRequest`). paros also counts beats, because a quiet
+  journal must drop its last votes too. This moves a floor later, never higher. Check:
+  `few_reports_cost_few_syncs` and `a_gc_that_waits_needs_no_reporting_beat` in `node/tests/`, and
+  the flavors of consensus-sim, which report on one beat of three (`LIMITS`), or sooner with small pages or no memory: the oracle `FLOOR_HELD` still
+  catches `Mutant::FloorOfTwo` there, and `Cluster::converged` still sees each GC end.
   A replica of a tier can lose its disk and be seated again, empty, under its `ReplicaId`. So the
   leader counts each place of the tier at its answer to the latest beat, also when that report is
   lower, and only answers to beats of its own ballot (`Heartbeat::beat`, `ChosenWatermark`). A

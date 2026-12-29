@@ -41,7 +41,7 @@ use moonpool_sim::{
 };
 
 use super::aimed_rot::last_leading;
-use super::starvation::{Hunger, Nodes, TRY_MS, has_room, outlives, pause};
+use super::starvation::{Hunger, Nodes, TRY_MS, has_room, marks_move, outlives, pause};
 use crate::event::JournalRef;
 use crate::level::Level;
 use crate::topology::{TaskId, Topology};
@@ -150,9 +150,9 @@ async fn strike(ctx: &FaultContext, journal: JournalRef) -> SimulationResult<Str
     if nodes.await_learned_alone(&picked, &[]).await?.is_empty() {
         return Ok(Strike::GaveUp);
     }
-    // Some beats, so that each picked member reports its watermark and the
-    // leader sends the floor point that it makes of the reports.
-    let beats = ctx.random().random_range(200..1_500u64);
+    // Each picked member reports its watermark, and the leader sends the floor
+    // point that it makes of the reports.
+    let beats = marks_move(ctx) + ctx.random().random_range(200..1_500u64);
     pause(ctx, beats).await?;
     let alone = nodes.await_learned_alone(&picked, &aimed).await?;
     if alone.is_empty() {

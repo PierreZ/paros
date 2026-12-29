@@ -134,7 +134,9 @@ runs three windows of faults with a quiet gap of 120 to 150 s between two
 of them (moonpool's `chaos_rounds`). At the end of each window but the
 last, the workload waits until the journal settles, by the rules of the
 settle judge, within the shortest gap; the next window then starts on the
-journal that settled. The other rules of the quiet tail (the last write,
+journal that settled. The clients still write in a gap, so the judge lets a disk
+be late there by the time that the code keeps a learned record in memory
+(`System::learned_late`: one report period, 1.05 s at most). The other rules of the quiet tail (the last write,
 the many writers, the last reads) run only in the tail of the last
 window. The quiet tail of the last window is the one of
 every run. The walk `the_journal_settles_between_waves_of_faults` runs the
