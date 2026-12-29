@@ -254,6 +254,10 @@ mod tests {
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
         }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
+        }
     }
 
     /// A journal of `nodes` nodes.
@@ -326,7 +330,6 @@ mod tests {
         });
         {
             let around = Around {
-                alive: || None,
                 book: &mut book,
                 network: &world,
                 clock: &world,
@@ -394,7 +397,6 @@ mod tests {
         world.ends.set(TICK * 3);
         let mut wait = DiskWait::default();
         let around = Around {
-            alive: || None,
             book: &mut book,
             network: &world,
             clock: &world,

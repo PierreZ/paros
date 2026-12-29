@@ -56,7 +56,7 @@ use crate::task::reads::{Reads, Taken, page, page_in_memory};
 use crate::task::relaxed::Relaxed;
 use crate::task::rests::Rests;
 use crate::task::underway::{self, Wanted};
-use crate::task::{TAKE_AT_ONCE, TaskError, next_beat_after, send_alive, send_results};
+use crate::task::{TAKE_AT_ONCE, TaskError, next_beat_after, send_results};
 use crate::wire::{ClientAnswer, Feedback, Packet};
 
 /// Runs replica `index` of the journal ([`JournalConfig::replicas`]) on
@@ -186,18 +186,11 @@ fn boot<I: paros_consensus::Storage>(
 macro_rules! in_disk_wait {
     ($replica:ident, $clock:expr, $held:expr, $work:expr) => {{
         let held = $held;
-        let (config, me) = ($replica.config, $replica.me);
-        let role = Role::Replica($replica.index);
         let around = Around {
-            // A former replica does not run at the place that the controller asks.
-            alive: || {
-                let place = config.place(role).filter(|place| place.address == *me)?;
-                Some((role, place.generation))
-            },
             book: &mut $replica.book,
             network: &$replica.network,
             clock: $clock,
-            config,
+            config: $replica.config,
             progress: $replica.storage.progress(),
         };
         $replica.disk_wait.during(around, None, held, $work).await
@@ -518,12 +511,6 @@ where
                         }
                     }
                     Taken::Drop => {}
-                }
-            }
-            Packet::AskFeedback { reply_to, ask } => {
-                if let Some(place) = self.place() {
-                    let alive = (Role::Replica(self.index), place.generation);
-                    send_alive(&self.network, &reply_to, ask, alive).await;
                 }
             }
             Packet::FormerHolds {
@@ -849,6 +836,10 @@ mod tests {
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
         }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
+        }
     }
 
     /// A journal whose nodes are `nodes`: the first three are its members.
@@ -992,6 +983,10 @@ mod tests {
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
         }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
+        }
     }
 
     fn first_missing(disk: &Disk) -> Slot {
@@ -1121,6 +1116,10 @@ mod tests {
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
         }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
+        }
     }
 
     /// The command of `slot`: a leader takes the journal, then each slot writes
@@ -1211,28 +1210,6 @@ mod tests {
             catch_up_pages(&sent),
             (0..4).map(|slot| vec![Slot(slot)]).collect::<Vec<_>>()
         );
-    }
-
-    /// The controller counts a replica that answers none of its asks as silent.
-    #[test]
-    fn a_replica_answers_a_controller() {
-        let config = journal([1, 2, 3]);
-        let image = MemStorage::new(config.replica_config(0));
-        let disk = Disk(Rc::new(RefCell::new(image.clone())));
-        let network = Sent(RefCell::default());
-        let mut replica = booted(&config, &image, (disk, &network));
-        ended(replica.take(Packet::AskFeedback {
-            reply_to: Address::from("controller"),
-            ask: 7,
-        }));
-        let answer = Packet::Feedback {
-            ask: 7,
-            feedback: Feedback::Alive {
-                role: Role::Replica(0),
-                generation: 1,
-            },
-        };
-        assert_eq!(network.0.take(), [answer]);
     }
 
     /// The packets that left, and what `replica` sends once it took `packets`.
@@ -1389,6 +1366,10 @@ mod tests {
                 carried,
                 most: MOST,
             })
+        }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
         }
     }
 
@@ -1593,6 +1574,10 @@ mod tests {
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
         }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
+        }
     }
 
     fn is_page(packet: &Packet) -> bool {
@@ -1629,9 +1614,9 @@ mod tests {
         };
         let network = Inbox {
             asks: RefCell::new([0, 1, 2].map(read).into()),
-            late: RefCell::new(Some(Packet::AskFeedback {
-                reply_to: Address::from("controller"),
-                ask: 7,
+            late: RefCell::new(Some(Packet::Peer {
+                from: NodeId(1),
+                message: heartbeat(3, 2),
             })),
             sent: RefCell::default(),
         };
@@ -1653,8 +1638,16 @@ mod tests {
         assert!(run.as_mut().poll(&mut cx).is_pending(), "the replica runs");
         let sent = network.sent.borrow();
         assert_eq!(sent.iter().filter(|packet| is_page(packet)).count(), 3);
-        let is_feedback = |packet: &Packet| matches!(packet, Packet::Feedback { .. });
-        let told = sent.iter().position(is_feedback).expect("it answers");
+        let is_answer = |packet: &Packet| {
+            matches!(
+                packet,
+                Packet::Peer {
+                    message: Message::ChosenWatermark { beat: 2, .. },
+                    ..
+                }
+            )
+        };
+        let told = sent.iter().position(is_answer).expect("it answers");
         let pages = sent.iter().take(told).filter(|packet| is_page(packet));
         assert_eq!(pages.count(), 1, "the packet went after the first page");
     }

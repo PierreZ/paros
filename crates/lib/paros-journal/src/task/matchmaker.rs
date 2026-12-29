@@ -284,6 +284,10 @@ mod tests {
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
         }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
+        }
     }
 
     impl Clock for Idle {
@@ -316,6 +320,10 @@ mod tests {
 
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
+        }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
         }
     }
 
@@ -426,6 +434,10 @@ mod tests {
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
         }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
+        }
     }
 
     impl Network for &Queued {
@@ -443,6 +455,10 @@ mod tests {
 
         fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
             (*self).moving(address)
+        }
+
+        fn is_dead(&self, address: &Address) -> bool {
+            (*self).is_dead(address)
         }
     }
 

@@ -370,7 +370,7 @@ fn outcome(ok: bool) -> &'static str {
 pub struct Counted<N> {
     inner: N,
     role: Role,
-    /// A node that only answers that its store is lost is no task.
+    /// A node or a matchmaker that only answers that its store is lost is no task.
     is_task: bool,
     numbers: Arc<Numbers>,
 }
@@ -420,5 +420,9 @@ impl<N: Network> Network for Counted<N> {
 
     fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
         self.inner.moving(address)
+    }
+
+    fn is_dead(&self, address: &Address) -> bool {
+        self.inner.is_dead(address)
     }
 }

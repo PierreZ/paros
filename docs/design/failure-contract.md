@@ -155,8 +155,9 @@ A change to the behaviour of a role on a failure must keep its row. Each row get
 judge, with a control without the rule that turns the judge red. A row whose judge does not
 exist yet is a gap of L36.
 
-One point is open: the values of the windows. A role with no data is silent after 10 s
-(`Tunables::helper_silence`), and a replica, a node and a matchmaker after 60 s
+One point is open: the values of the windows. A role with no data moves as soon as the failure
+detector of the network finds its machine dead (`Network::is_dead`: 4 s after a crash, up to
+14 s after a cut), and a replica, a node and a matchmaker once the machine is dead for 60 s
 (`Tunables::replica_silence`): the last two get a new spare then, long after the journal moved its
 votes. FoundationDB
 also waits 60 s before it copies the data of a silent machine

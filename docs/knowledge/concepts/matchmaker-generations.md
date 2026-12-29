@@ -111,8 +111,10 @@ sequenceDiagram
 - **A straggler.** A member that never heard `Chosen` is told again by the owner: the journal
   controller sees it in the feedback of the matchmakers (item M3 of `paros-controller`), and a
   node that believes an older set is told the same way. A node relays nothing.
-- **A stalled handover.** After a stall budget the owner abandons it (`abandon`), and the owner
-  that meets the frozen set finishes it.
+- **A stalled handover.** A member that is only slow is waited for, with no limit. The owner
+  abandons the handover (`abandon`) when only members that are dead, or that lost their store, can
+  end its step, or when a matchmaker reports a later set. The owner that meets the frozen set
+  finishes it.
 - **A proposer at the old generation.** A frozen matchmaker refuses its registration and names the
   successor once one is chosen; the node adopts only a chosen set.
 

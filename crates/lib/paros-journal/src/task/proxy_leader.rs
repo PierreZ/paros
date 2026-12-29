@@ -53,13 +53,10 @@ pub async fn run_proxy_leader<N: Network>(
         let message = match packet {
             Packet::Peer { message, .. } => message,
             Packet::AskFeedback { reply_to, ask } => {
-                let feedback = Feedback::Proxy {
-                    proxy: ProxyFeedback {
-                        id,
-                        ballot: proxy.highest(),
-                    },
-                    generation: me.generation,
-                };
+                let feedback = Feedback::Proxy(ProxyFeedback {
+                    id,
+                    ballot: proxy.highest(),
+                });
                 let _ = network
                     .send(&reply_to, Packet::Feedback { ask, feedback })
                     .await;
@@ -160,6 +157,10 @@ mod tests {
 
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
+        }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
         }
     }
 
@@ -325,11 +326,7 @@ mod tests {
             panic!("one answer to one ask: {sent:?}");
         };
         assert_eq!((to.0.as_str(), *ask), ("controller", 7));
-        let Feedback::Proxy {
-            proxy: feedback,
-            generation: 1,
-        } = feedback
-        else {
+        let Feedback::Proxy(feedback) = feedback else {
             panic!("a proxy leader answers with proxy feedback: {feedback:?}");
         };
         assert_eq!(feedback.id, ProxyId(1));

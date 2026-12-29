@@ -160,12 +160,11 @@ A machine can be gone for good, with no new machine at its address. Then the cel
 gives its tasks to other machines
 (`crates/lib/paros-control/src/cell/replace.rs`, #2286 (replace dead roles)).
 
-- **Two witnesses.** A controller of the journal finds a batcher, an unbatcher, a
-  proxy leader, a replica, a node or a matchmaker silent, and the machine that runs this
-  controller says so in a report that came after the machine was silent. The cell controller must find the machine silent too. So a cut
+- **Two witnesses.** The failure detector says that the machine of a task is dead: to a
+  controller of the journal, for a batcher, an unbatcher, a proxy leader, a replica, a node
+  or a matchmaker, and the machine that runs this controller says so in a report that came after the machine was silent. The cell controller must find the machine silent too. So a cut
   between two machines moves none of them, and a slow machine is not silent. Nobody asks a controller of a journal
-  from its journal, so the cell controller alone judges it, when its machine was silent
-  for ten seconds (`CONTROLLER_SILENT_AFTER`), from the first ask that found it so to the last one. A machine that is cut
+  from its journal, so the cell controller alone judges it. A machine that is cut
   from the cell controller alone loses its controllers of journals. That costs one record
   for each journal, and two controllers of a journal at once are safe.
 - **One record** (`Command::Replace`) for a journal and a silent machine, the control
@@ -191,8 +190,8 @@ gives its tasks to other machines
 ## The replica of a silent machine
 
 A replica holds the log, so it moves with two rules more (D15 of
-`docs/design/paper-departures.md`). It waits for 60 seconds of silence
-(`Tunables::replica_silence`), where a helper waits for 10: the new one copies the
+`docs/design/paper-departures.md`). It waits until its machine is dead for 60 seconds
+(`Tunables::replica_silence`), where a helper moves at once: the new one copies the
 whole log, and a machine that restarts comes back before that.
 
 1. **The former replica stops its answers at once.** When its machine reads that the
@@ -223,6 +222,14 @@ machines, one after the other, while enough of them are left.
   when to use them. A journal then has as many copies that run as at its birth.
 - **The two witnesses, after 60 seconds.** It is the window of a replica: a machine that
   restarts comes back before that.
+- **One witness when another machine has the address.** That machine answers, so no
+  controller of a journal finds a dead address. A machine that registers takes the seats of
+  the old one at once (decision 4). When it did not register for 60 seconds, also
+  when its process starts again and again, the
+  controller of the cell alone moves every task of the old machine. No cut looks
+  like this: a process answered, and gave another id.
+- **A matchmaker or a node that lost its store says so**, as long as its machine
+  runs (`run_lost` of `paros-journal`). Its journal then replaces it at once.
 - **The old seat is left, not withdrawn** (`Seats::left`). The old node can still be a member
   in force, or hold a vote that a later election needs. So a machine that comes back
   goes on with it. It announces itself to the journal and is then a spare more. The
@@ -277,7 +284,8 @@ The judges are "whole again" and "seats" of parosd-sim, red with the control
    machine in service for its report, at most once a second. An ask has no clock. A
    machine is silent when the failure detector of the transport says that nobody
    answers at its address: 4 s after a crash, and up to 14 s after a cut. An address
-   that gives another id makes the old machine silent at once. A machine that is only
+   that gives another id makes the old machine silent at once. A controller that has the
+   turn again after a pause moves nothing before it finds the machine silent again. A machine that is only
    slow is not silent: it gives its report beside the loop that waits for its disk
    (`crates/bin/parosd/src/shown.rs`). A new controller knows nothing: it creates no journal before it
    asked every machine. `health` gives what it knows, for a person to see. A journal moves its

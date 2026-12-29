@@ -156,6 +156,10 @@ impl<N: Network> Network for Watched<N> {
     fn moving(&self, address: &Address) -> Option<Moving> {
         self.leader.hears(self.network.moving(address))
     }
+
+    fn is_dead(&self, address: &Address) -> bool {
+        self.network.is_dead(address)
+    }
 }
 
 /// One machine: one disk, with a node and a matchmaker.

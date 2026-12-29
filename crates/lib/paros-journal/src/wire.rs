@@ -53,7 +53,7 @@ use paros_consensus::membership::{
 use paros_consensus::types::Weigh;
 use paros_consensus::{Ballot, Message, NodeId, Slot, Value};
 
-use crate::config::{Address, Place, Role};
+use crate::config::{Address, Place};
 
 /// One packet of the protocol.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -305,7 +305,7 @@ pub enum Feedback {
     },
     /// The answer of a node whose store is lost: it holds no identity mark
     /// (a wiped disk, or a store that refused on damage), so it never runs
-    /// under its id again ([`crate::task::run_lost_node`]).
+    /// under its id again ([`crate::task::run_lost`]).
     Lost(NodeId),
     /// A matchmaker that no controller asked for feedback for
     /// [`Tunables::announce_ticks`](crate::config::Tunables::announce_ticks)
@@ -330,24 +330,9 @@ pub enum Feedback {
         /// Its place.
         place: Place,
     },
-    /// The feedback of a proxy leader. It tells that the proxy leader is
-    /// alive too, as [`Feedback::Alive`] does.
-    Proxy {
-        /// The highest ballot it heard. A controller reads it in rule 2 (a
-        /// proxy that works above the leader).
-        proxy: ProxyFeedback,
-        /// The generation of its place ([`Place::generation`]).
-        generation: u64,
-    },
-    /// The answer of a batcher, an unbatcher or a replica, which has nothing
-    /// to report: it is alive. A controller tells its program which of them
-    /// do not answer ([`crate::task::Observer`]).
-    Alive {
-        /// The role that answers.
-        role: Role,
-        /// The generation of its place ([`Place::generation`]).
-        generation: u64,
-    },
+    /// The feedback of a proxy leader: the highest ballot it heard. A controller
+    /// reads it in rule 2 (a proxy that works above the leader).
+    Proxy(ProxyFeedback),
 }
 
 /// The page that one read of a handle asks for: at most `max` records from

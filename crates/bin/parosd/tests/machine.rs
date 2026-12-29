@@ -569,9 +569,11 @@ async fn lost_disks(
 
     machines.start(ctx, one, new_disk).await?;
     let (new, _) = machines.found(ctx, one).await?;
-    // Before its seats: the nodes are lost, and it runs what keeps nothing on
-    // disk and has an index.
-    let lost = tasks(plan, old, |role| matches!(role, Role::Node(_)));
+    // Before its seats: the nodes and the matchmakers are lost, and it runs what
+    // keeps nothing on disk and has an index.
+    let lost = tasks(plan, old, |role| {
+        matches!(role, Role::Node(_) | Role::Matchmaker(_))
+    });
     let lost = lost.map(|task| (task, TaskHealth::Lost));
     let index = tasks(plan, old, |role| {
         matches!(

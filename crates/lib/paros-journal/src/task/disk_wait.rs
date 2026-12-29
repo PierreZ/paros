@@ -37,15 +37,11 @@ use crate::config::{Address, AddressBook, JournalConfig, Role, Tunables};
 use crate::ports::{Clock, DiskProgress, Network};
 use crate::race::{First, first};
 use crate::task::node::repeat::LastBeat;
-use crate::task::send_alive;
 use crate::task::underway::{self, Underway, Wanted};
 use crate::wire::{Feedback, Packet};
 
 /// The parts of a task that its disk wait uses.
-pub(crate) struct Around<'a, N, C, A> {
-    /// The role and the generation that the task answers with when a controller asks
-    /// if it runs, `None` for a task that answers more than that, or nothing.
-    pub(super) alive: A,
+pub(crate) struct Around<'a, N, C> {
     pub(super) book: &'a mut AddressBook,
     pub(super) network: &'a N,
     pub(super) clock: &'a C,
@@ -114,13 +110,12 @@ impl DiskWait {
     /// until the disk moves again.
     pub(super) async fn during<T>(
         &mut self,
-        around: Around<'_, impl Network, impl Clock, impl Fn() -> Option<(Role, u64)>>,
+        around: Around<'_, impl Network, impl Clock>,
         mut last_beat: Option<&mut LastBeat>,
         mut held: BTreeSet<(Address, Wanted)>,
         work: impl Future<Output = T>,
     ) -> T {
         let Around {
-            alive,
             book,
             network,
             clock,
@@ -171,16 +166,6 @@ impl DiskWait {
                 First::Right(First::Right(Ok(packet))) => {
                     // What the task says next must go to the new place.
                     learn_places(config, book, &packet);
-                    if let (false, Packet::AskFeedback { reply_to, ask }, Some(alive)) =
-                        (silent, &packet, alive())
-                    {
-                        probe!(
-                            reachable,
-                            "paros-journal: a replica answers in a disk wait that it runs"
-                        );
-                        send_alive(network, reply_to, *ask, alive).await;
-                        continue;
-                    }
                     // The one who sent a lost packet must not hear that it is on its way.
                     if !self.loses(&packet, tunables) {
                         held.extend(underway::wanted(&packet));
@@ -372,6 +357,10 @@ mod tests {
         fn moving(&self, _address: &Address) -> Option<Moving> {
             None
         }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
+        }
     }
 
     /// Runs one call of the disk of a replica, which ends at `World::ends`. The disk
@@ -393,7 +382,6 @@ mod tests {
             }
         });
         let around = Around {
-            alive: || Some((Role::Replica(0), 7)),
             book: &mut book,
             network: &world,
             clock: &world,
@@ -410,61 +398,6 @@ mod tests {
             world.now.set(world.ends);
         }
         panic!("the call never ended");
-    }
-
-    fn feedback_ask(ask: u64) -> Packet {
-        Packet::AskFeedback {
-            reply_to: Address::from("controller"),
-            ask,
-        }
-    }
-
-    /// The numbers of the asks that got an answer.
-    fn answered(world: &World) -> Vec<u64> {
-        let sent = world.sent.borrow();
-        let answers = sent.iter().filter_map(|(_, to, packet)| match packet {
-            Packet::Feedback {
-                ask,
-                feedback:
-                    Feedback::Alive {
-                        role: Role::Replica(0),
-                        generation: 7,
-                    },
-            } if *to == Address::from("controller") => Some(*ask),
-            _ => None,
-        });
-        answers.collect()
-    }
-
-    /// A replica says that it runs for as long as its disk moves, whatever the length
-    /// of the call.
-    #[test]
-    fn a_replica_whose_disk_moves_answers_the_controller() {
-        let world = World {
-            ends: TICK * 200,
-            comes: RefCell::new([(TICK, feedback_ask(1)), (TICK * 150, feedback_ask(2))].into()),
-            ..World::default()
-        };
-        let mut wait = DiskWait::default();
-        call(&world, &mut wait, true);
-        assert_eq!(answered(&world), [1, 2]);
-        assert!(wait.kept.is_empty(), "an answered ask is not kept");
-    }
-
-    /// The controller must replace a replica whose disk hangs: the replica keeps the
-    /// ask, and answers it only after the call.
-    #[test]
-    fn a_replica_whose_disk_hangs_goes_silent() {
-        let silent = u32::try_from(Tunables::DEFAULT.repeated_beats).expect("a small count");
-        let late = TICK * (silent + 1);
-        let world = World {
-            ends: TICK * 200,
-            comes: RefCell::new([(TICK, feedback_ask(1)), (late, feedback_ask(2))].into()),
-            ..World::default()
-        };
-        let mut wait = DiskWait::default();
-        call(&world, &mut wait, false);
-        assert_eq!(answered(&world), [1]);
     }
 
     /// A read that comes during a call is kept for the loop, and its handle hears

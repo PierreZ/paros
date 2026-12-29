@@ -422,7 +422,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   §3.1 says that failures are "mitigated by fast reconfiguration", and gives no way to replace a
   machine of these three roles; frankenpaxos has fixed lists. paros-journal: the **generation** of a place counts the
   machines that had it, and the highest one wins (`config/places.rs`). The journal controller
-  names a helper that answered no ask for `Tunables::helper_silence`. The program that runs the
+  names a helper whose machine is dead for the failure detector of the network
+  (`Network::is_dead`). The program that runs the
   journal starts the next one elsewhere and tells its tasks and its handles, which change the
   address while they run (`JournalConfig::move_task`). A message of a proxy leader also carries
   its place (`Packet::FromProxy`), so that an acceptor answers the sender, as in the paper, also when

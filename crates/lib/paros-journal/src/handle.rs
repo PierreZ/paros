@@ -2270,6 +2270,10 @@ mod tests {
                 most: 1 << 20,
             })
         }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
+        }
     }
 
     /// A network where node 1 answers `NotLeader` with no hint at once to each call and
@@ -2301,6 +2305,10 @@ mod tests {
 
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
+        }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
         }
     }
 
@@ -2669,6 +2677,10 @@ mod tests {
 
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
+        }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
         }
     }
 

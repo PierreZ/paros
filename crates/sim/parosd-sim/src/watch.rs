@@ -332,7 +332,8 @@ impl Watch for Watched {
 
     fn network<N: Network>(&self, task: Task, network: N) -> Seen<Counted<N>> {
         let store = lock(&self.stores).get(&task).copied();
-        let is_lost = matches!(task.role, Role::Node(_)) && store != Some(true);
+        let votes = matches!(task.role, Role::Node(_) | Role::Matchmaker(_));
+        let is_lost = votes && store != Some(true);
         let numbers = Arc::clone(&self.numbers);
         let network = Counted::new(network, task.role, !is_lost, numbers);
         let inherits = self.record.inherits(task, &self.ctx);
@@ -369,12 +370,12 @@ impl Watch for Watched {
                 self.record
                     .lose_with_disk(task, self.ctx.my_ip(), &self.ctx);
             }
-            self.record
-                .count(if self.record.created(task.journal).is_some() {
-                    "lost node of a created journal answers"
-                } else {
-                    "lost node answers"
-                });
+            let is_created = self.record.created(task.journal).is_some();
+            self.record.count(match (task.role, is_created) {
+                (Role::Matchmaker(_), _) => "lost matchmaker answers",
+                (_, true) => "lost node of a created journal answers",
+                (_, false) => "lost node answers",
+            });
             return Seen::Lost(network, run);
         }
         let recorder = self.record.recorder(task, &self.ctx);
@@ -568,6 +569,13 @@ impl<N: Network> Network for Seen<N> {
         match self {
             Self::Runs(network) => network.inner.moving(address),
             Self::Lost(network, _) | Self::Mute(network, _) => network.moving(address),
+        }
+    }
+
+    fn is_dead(&self, address: &Address) -> bool {
+        match self {
+            Self::Runs(network) => network.inner.is_dead(address),
+            Self::Lost(network, _) | Self::Mute(network, _) => network.is_dead(address),
         }
     }
 }

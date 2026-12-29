@@ -1,99 +1,70 @@
-//! Which tasks of the journal do not answer: the journal
-//! controller is the one judge of their silence (#2286 (replace dead
-//! roles)). It moves nothing itself, because it knows no machine: it tells
-//! its program ([`super::Observer`]), and the cell books another one.
+//! Which tasks of the journal run on a dead machine (#2286 (replace dead roles), #2374
+//! (every wait counts only silence)). The journal controller moves none of them
+//! itself, because it knows no machine: it tells its program ([`super::Observer`]), and
+//! the cell books another one.
 //!
-//! The controller asks each of them for its feedback at each beat, as it
-//! asks a node, and counts the asks since the last one that the task
-//! answered. It counts asks and reads no clock: a controller that did not
-//! run for a while sent no ask, so the tasks owe it no answer for that time.
-//! A run that starts counts from its first ask, so it calls nothing silent
-//! before a whole window of its own.
+//! The failure detector of the network says it ([`Network::is_dead`]), and nothing else
+//! does: a task that is only slow is never silent. The asks of each beat keep the
+//! detector awake, because it knows nothing of an address that gets no packet.
+//!
+//! A task with no store moves at the first beat that finds its machine dead. One with a store
+//! waits for [`Tunables::replica_silence`]: its machine can come back with the data. The
+//! controller counts the beats in a row that find the machine dead, so a
+//! controller that did not run counts nothing for that time.
+//!
+//! [`Network::is_dead`]: crate::ports::Network::is_dead
 
 use std::collections::BTreeMap;
 
-use crate::config::{JournalConfig, Role, Tunables};
+use crate::config::{Role, Tunables};
 
 /// The tasks that a journal controller finds silent, each with the generation of its
 /// place ([`Place::generation`](crate::config::Place::generation)): the machine
 /// that a new one replaces. A node and a matchmaker have one place for ever.
 pub type Silent = BTreeMap<Role, u64>;
 
-/// The last sign of life of one task.
+/// A task whose machine is dead.
 #[derive(Clone, Copy, Debug)]
-struct Heard {
-    /// The generation of the place that the asks go to.
+struct Dead {
+    /// The generation of its place.
     generation: u64,
-    /// The newest ask that the task there answered, or the ask before the
-    /// first one that went there.
-    ask: u64,
+    /// The beats in a row that found it dead.
+    beats: u64,
 }
 
-/// What a controller heard of each task that it judges.
+/// The tasks whose machine was dead at the last beat.
 #[derive(Debug, Default)]
-pub(super) struct Silence(BTreeMap<Role, Heard>);
+pub(super) struct Silence(BTreeMap<Role, Dead>);
 
-/// The asks with no answer after which `role` is silent: those of its window
-/// ([`Tunables::helper_silence`], [`Tunables::replica_silence`]).
-fn asks(tunables: &Tunables, role: Role) -> u64 {
-    let window = match role {
-        Role::Replica(_) | Role::Node(_) | Role::Matchmaker(_) => tunables.replica_silence,
-        _ => tunables.helper_silence,
-    };
-    let beat = tunables.controller_tick.as_nanos();
-    u64::try_from(window.as_nanos().div_ceil(beat)).unwrap_or(u64::MAX)
+/// The beats that find the machine of `role` dead before `role` is silent.
+fn beats(tunables: &Tunables, role: Role) -> u64 {
+    match role {
+        Role::Replica(_) | Role::Node(_) | Role::Matchmaker(_) => {
+            let beat = tunables.controller_tick.as_nanos();
+            let beats = tunables.replica_silence.as_nanos().div_ceil(beat);
+            u64::try_from(beats).unwrap_or(u64::MAX)
+        }
+        _ => 1,
+    }
 }
 
 impl Silence {
-    /// `role` answered the ask `ask` from its place of `generation`. An
-    /// answer from an older place says nothing of the task that has the place
-    /// now, and a late answer to an old ask says nothing of now.
-    pub(super) fn heard(&mut self, role: Role, generation: u64, ask: u64) {
-        if let Some(heard) = self.0.get_mut(&role)
-            && generation >= heard.generation
-        {
-            heard.ask = heard.ask.max(ask);
+    /// One beat finds the machine of `role`, at its place of `generation`, dead or not.
+    pub(super) fn finds(&mut self, role: Role, generation: u64, is_dead: bool) {
+        let before = self.0.remove(&role);
+        if is_dead {
+            let before = before.filter(|dead| dead.generation == generation);
+            let beats = before.map_or(1, |dead| dead.beats.saturating_add(1));
+            self.0.insert(role, Dead { generation, beats });
         }
     }
 
-    /// Every task whose place can move ([`Role::moves`]). The ask `ask` goes to each of
-    /// them next, at the place that it has when the packet leaves. A task at
-    /// a new place gets a whole window.
-    pub(super) fn asks(&mut self, config: &JournalConfig, ask: u64) -> Vec<Role> {
-        let tasks = config.tasks().into_iter().map(|(role, _)| role);
-        let places = tasks
-            .filter(|role| role.moves())
-            .filter_map(|role| Some((role, config.place(role)?)));
-        let mut to = Vec::new();
-        for (role, place) in places {
-            self.asked(role, place.generation, ask);
-            to.push(role);
-        }
-        to
-    }
-
-    /// The ask `ask` goes to `role` next, at its place of `generation`.
-    pub(super) fn asked(&mut self, role: Role, generation: u64, ask: u64) {
-        let new = Heard {
-            generation,
-            ask: ask.saturating_sub(1),
-        };
-        let heard = self.0.entry(role).or_insert(new);
-        if heard.generation < generation {
-            *heard = new;
-        }
-    }
-
-    /// The tasks that left a whole window of asks with no answer, when
-    /// `asked` is the last ask that went out. The answers to that one are
-    /// still on their way.
-    pub(super) fn silent(&self, tunables: &Tunables, asked: u64) -> Silent {
-        let silent = self.0.iter().filter(|(role, heard)| {
-            let owed = asked.saturating_sub(1).saturating_sub(heard.ask);
-            owed >= asks(tunables, **role)
-        });
+    /// The tasks whose machine is dead for long enough.
+    pub(super) fn silent(&self, tunables: &Tunables) -> Silent {
+        let silent = self.0.iter();
+        let silent = silent.filter(|(role, dead)| dead.beats >= beats(tunables, **role));
         silent
-            .map(|(role, heard)| (*role, heard.generation))
+            .map(|(role, dead)| (*role, dead.generation))
             .collect()
     }
 }
@@ -103,89 +74,58 @@ mod tests {
     use std::time::Duration;
 
     use paros_consensus::NodeId;
-    use paros_consensus::journal::JournalId;
-    use paros_consensus::membership::MatchmakerId;
 
     use super::*;
-    use crate::config::{Address, Place};
 
     const BATCHER: Role = Role::Batcher(0);
     const REPLICA: Role = Role::Replica(1);
 
-    /// A journal with two of each role, whose helpers are silent after 4
-    /// asks and whose replicas are silent after 10.
-    fn journal() -> JournalConfig {
-        let two = |name: &str| [0, 1].map(|index| Address(format!("{name}-{index}")));
-        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
-        let matchmakers = [(MatchmakerId(0), Address::from("mm-0"))];
-        let mut config = JournalConfig::new(JournalId(1), nodes, matchmakers)
-            .with_batchers(two("batcher"), two("unbatcher"))
-            .with_proxy_leaders(two("proxy"))
-            .with_replicas(two("replica"));
-        config.tunables.controller_tick = Duration::from_millis(250);
-        config.tunables.helper_silence = Duration::from_secs(1);
-        config.tunables.replica_silence = Duration::from_millis(2500);
-        config
+    /// A replica is silent after 10 beats.
+    fn tunables() -> Tunables {
+        Tunables {
+            controller_tick: Duration::from_millis(250),
+            replica_silence: Duration::from_millis(2500),
+            ..Tunables::DEFAULT
+        }
     }
 
     #[test]
-    fn a_task_is_silent_after_its_window_of_asks() {
-        let config = journal();
+    fn a_task_with_no_store_is_silent_at_once_and_one_with_a_store_later() {
+        let roles = [
+            BATCHER,
+            REPLICA,
+            Role::Node(NodeId(1)),
+            Role::ProxyLeader(0),
+        ];
         let mut silence = Silence::default();
         let mut first = BTreeMap::new();
-        for ask in 100..120 {
-            assert_eq!(
-                silence.asks(&config, ask).len(),
-                8,
-                "the nodes are not here"
-            );
-            for role in silence.silent(&config.tunables, ask).into_keys() {
-                first.entry(role).or_insert(ask - 100);
+        for beat in 1..=12 {
+            for role in roles {
+                silence.finds(role, 1, role != Role::ProxyLeader(0));
             }
-            for role in [Role::Batcher(1), Role::Replica(0)] {
-                silence.heard(role, 1, ask);
+            for role in silence.silent(&tunables()).into_keys() {
+                first.entry(role).or_insert(beat);
             }
         }
-        // Asks 0 to 3 had no answer when ask 4 goes out.
-        let silent = [
-            BATCHER,
-            Role::Unbatcher(0),
-            Role::Unbatcher(1),
-            Role::ProxyLeader(0),
-            Role::ProxyLeader(1),
-        ];
-        let mut expected: BTreeMap<Role, u64> = silent.map(|role| (role, 4)).into();
-        expected.insert(REPLICA, 10);
-        assert_eq!(first, expected);
+        let expected = [(BATCHER, 1), (REPLICA, 10), (Role::Node(NodeId(1)), 10)];
+        assert_eq!(first, expected.into());
     }
 
     #[test]
-    fn a_task_at_a_new_place_gets_a_whole_window() {
-        let config = journal();
+    fn a_machine_that_comes_back_and_a_new_place_start_the_count_again() {
         let mut silence = Silence::default();
-        for ask in 1..=5 {
-            silence.asks(&config, ask);
-        }
-        assert_eq!(silence.silent(&config.tunables, 5).get(&BATCHER), Some(&1));
-
-        let place = Place {
-            generation: 2,
-            address: Address::from("another machine"),
+        let mut finds = |beats, generation, is_dead| {
+            for _ in 0..beats {
+                silence.finds(REPLICA, generation, is_dead);
+            }
+            silence.silent(&tunables()).get(&REPLICA).copied()
         };
-        assert!(config.move_task(BATCHER, place));
-        assert!(silence.asks(&config, 6).contains(&BATCHER));
-        for ask in 7..=9 {
-            silence.asks(&config, ask);
-            // The old task runs still: it does not hide the new one.
-            silence.heard(BATCHER, 1, ask);
-            assert_eq!(silence.silent(&config.tunables, ask).get(&BATCHER), None);
-        }
-        silence.asks(&config, 10);
-        assert_eq!(silence.silent(&config.tunables, 10).get(&BATCHER), Some(&2));
-        silence.heard(BATCHER, 2, 10);
-        assert_eq!(silence.silent(&config.tunables, 10).get(&BATCHER), None);
-        // A late answer to an older ask takes nothing back.
-        silence.heard(BATCHER, 2, 3);
-        assert_eq!(silence.silent(&config.tunables, 10).get(&BATCHER), None);
+        assert_eq!(finds(9, 1, true), None);
+        assert_eq!(finds(1, 1, false), None);
+        assert_eq!(finds(9, 1, true), None);
+        assert_eq!(finds(1, 1, true), Some(1));
+        assert_eq!(finds(9, 2, true), None, "another machine has the place");
+        assert_eq!(finds(1, 2, true), Some(2));
+        assert_eq!(finds(1, 2, false), None);
     }
 }

@@ -132,4 +132,8 @@ impl<N: Network> Network for SlowWatermarks<N> {
     fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
         self.inner.moving(address)
     }
+
+    fn is_dead(&self, address: &Address) -> bool {
+        self.inner.is_dead(address)
+    }
 }

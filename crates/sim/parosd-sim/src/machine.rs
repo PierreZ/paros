@@ -14,7 +14,6 @@ use moonpool_sim::{
 use paros_client::Patience;
 use paros_client::election::Config;
 use paros_control::cell::reign::Rules;
-use paros_control::cell::replace::CONTROLLER_SILENT_AFTER;
 use paros_journal::config::Tunables;
 use paros_journal_moonpool::storage::{JournalConfig, clear};
 use paros_replicated_state_machine::Tunables as Reads;
@@ -190,10 +189,7 @@ fn settings(
             _ => settings.follow,
         },
         // Else a journal that lost both proxy leaders gets a new one.
-        replace_after: match planted {
-            Some(Break::NeverReplaces | Break::TwoProxyLeaders) => None,
-            _ => Some(CONTROLLER_SILENT_AFTER),
-        },
+        replaces: !matches!(planted, Some(Break::NeverReplaces | Break::TwoProxyLeaders)),
         ..settings
     }
 }
