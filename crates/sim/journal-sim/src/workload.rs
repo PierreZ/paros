@@ -150,7 +150,7 @@ use crate::operation::{
 use crate::system::{JournalClient, System};
 use crate::topology::{TaskId, Topology};
 use crate::writes::WriteLimits;
-use gate::{Gate, stays_settled};
+use gate::Gate;
 
 /// How long the clients make calls while the faults run.
 pub const RUN_FOR: Duration = Duration::from_secs(30);
@@ -2480,7 +2480,8 @@ async fn settle_and_read(
         // The last reads run to their end also when the journal did not
         // settle: with none, the judge of the chain names each block
         // missing, also when the journal holds them all.
-        let mut read = reader.read_all().await;
+        let mut started = now_ms(ctx);
+        let mut read = watched_reads(ctx, &registry, &mut reader).await;
         // A report that came during the last reads (a late message of
         // the faults, as a `Stop` that freezes a matchmaker of the old
         // set, or a change of leadership) leaves the journal unsettled
@@ -2488,13 +2489,7 @@ async fn settle_and_read(
         // judges read a state that stays. It does so for as long as
         // another journal of the run still settles ([`Gate`]).
         while settled.is_ok() && read.is_ok() && !gate.closed() {
-            if stays_settled(&registry) {
-                if gate.ready(system.journal()) {
-                    break;
-                }
-                let _ = ctx.time().sleep(PAUSE).await;
-                continue;
-            }
+            let looked = now_ms(ctx);
             gate.reopened(system.journal());
             settled = settle(
                 ctx,
@@ -2506,7 +2501,19 @@ async fn settle_and_read(
                 end,
             )
             .await;
-            read = reader.read_all().await;
+            // The journal changed since the last reads started, or the tail
+            // waited for it: it is read again as it is now.
+            let steady = registry.read(0, Settle::of).steady_ms();
+            let since = steady.map(|steady| looked.saturating_sub(steady));
+            if now_ms(ctx) > looked || since.is_none_or(|since| since > started) {
+                started = now_ms(ctx);
+                read = watched_reads(ctx, &registry, &mut reader).await;
+                continue;
+            }
+            if gate.ready(system.journal()) {
+                break;
+            }
+            let _ = ctx.time().sleep(PAUSE).await;
         }
         settled.and(read)
     };
@@ -2515,6 +2522,29 @@ async fn settle_and_read(
             "the network runtime of the client stopped".into(),
         )),
         result = quiet => result,
+    }
+}
+
+/// The last reads, with a look at the journal every [`PAUSE`] beside them
+/// ([`Event::Look`]). On a slow disk the reads take minutes, and a late repair
+/// can change the leadership meanwhile: the looks count from then how long the
+/// journal stays settled. [`settle`] still looks once more after the reads, with
+/// all its checks, and that look decides.
+async fn watched_reads(
+    ctx: &SimContext,
+    registry: &Registry,
+    reader: &mut Client<'_>,
+) -> SimulationResult<()> {
+    let looks = async {
+        while ctx.time().sleep(PAUSE).await.is_ok() {
+            registry.record(now_ms(ctx), Event::Look);
+        }
+        // The run stops, and the reads end with it.
+        std::future::pending::<()>().await;
+    };
+    moonpool_sim::select! {
+        read = reader.read_all() => read,
+        () = looks => unreachable!("the looks end with the reads"),
     }
 }
 

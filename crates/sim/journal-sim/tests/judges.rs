@@ -4425,6 +4425,37 @@ fn a_replica_behind_the_last_write_excuses_no_other_call() {
     h.assert_red("answered", at, "got no answer before the call timeout");
 }
 
+/// A look beside the last reads counts the steady windows as a poll does, but
+/// what it finds open excuses no call.
+#[test]
+fn a_look_beside_the_last_reads_excuses_no_read() {
+    let stops = |look: Event| {
+        let mut h = with_replicas(|h| {
+            h.push(Event::WritePath(vec![TaskId(20)]));
+            h.push(Event::Serves { task: TaskId(20) });
+            holds(h, 31, 7);
+        });
+        assert!(Settle::of(&h.events).steady());
+        h.push(Event::Stops { task: TaskId(20) });
+        h.push(look);
+        assert_eq!(Settle::of(&h.events).steady_ms(), None);
+        let at = h.call(WRITER, fifth_write(), Answer::Unknown);
+        (h, at)
+    };
+    let (h, _) = stops(Event::Poll);
+    assert_eq!(h.verdict("answered"), Verdict::Green);
+    let (h, at) = stops(Event::Look);
+    h.assert_red("answered", at, "got no answer before the call timeout");
+    // The looks alone count the steady windows again.
+    let (mut h, _) = stops(Event::Look);
+    h.push(Event::Serves { task: TaskId(20) });
+    for _ in 0..=STEADY_WINDOWS {
+        assert!(!Settle::of(&h.events).steady());
+        h.push(Event::Look);
+    }
+    assert!(Settle::of(&h.events).steady());
+}
+
 #[test]
 fn a_batcher_that_stops_and_does_not_run_again_is_red() {
     let h = quiet(&Journal::new(), &Journal::new(), |h| {
