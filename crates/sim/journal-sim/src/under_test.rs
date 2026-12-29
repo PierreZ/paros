@@ -163,7 +163,7 @@ use agreement::Agreement;
 use crossed::{Crossed, Crossing, Strike};
 use disks::{Disks, MatchmakerDisk, NodeDisk};
 use held::{HeldBack, HeldSlots, Late};
-use helpers::{Booked, Program};
+use helpers::{Booked, Found, Program};
 use lossy::{Loss, Lossy, LostBase};
 use planted::{Break, Edge, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
@@ -589,7 +589,10 @@ impl ParosJournal {
         let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
         match role {
             Role::Batcher(index) => run_batcher(config, index, network, clock).await,
-            Role::ProxyLeader(index) => run_proxy_leader(config, index, network).await,
+            Role::ProxyLeader(index) => {
+                let _runs = Booked::of(ctx.state(), self.journal).proxy_runs();
+                run_proxy_leader(config, index, network).await
+            }
             Role::Unbatcher(index) => run_unbatcher(config, index, network).await,
             _ => unreachable!("a helper has one of these roles"),
         }
@@ -1436,6 +1439,7 @@ async fn controller<N: paros_journal::ports::Network>(
                 .filter(|planted| *planted == Break::MemberIsSpare)
                 .map(|_| Mutex::default()),
         };
+        let found = Found::new(ctx);
         let run = run_controller(
             &config,
             node_id(task.id),
@@ -1447,7 +1451,8 @@ async fn controller<N: paros_journal::ports::Network>(
                 metrics: NoMetrics,
                 decided: |_: &_, silent: &_| {
                     let now = u64::try_from(ctx.time().now().as_millis()).unwrap_or(u64::MAX);
-                    booked.replace(silent, topology, &registry, now);
+                    let due = found.due(silent, now, registry.quiet());
+                    booked.replace(&due, topology, &registry, now);
                 },
             },
         );
