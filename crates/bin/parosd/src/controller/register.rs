@@ -21,6 +21,7 @@ use paros_replicated_state_machine::journal::Journal;
 
 use super::Reigning;
 use super::create::{Asked, Next, What};
+use super::health;
 use crate::metrics::Caller;
 use crate::watch::Watch;
 use crate::{answer, events};
@@ -59,8 +60,7 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
             Ok(None) => return Next::Answer(Ok(Done::Registered)),
             Err(refusal) => return Next::Answer(Err(refusal)),
         };
-        let within = self.on.settings.health;
-        match self.on.calls.report(socket, within).await {
+        match health::report(self.on, socket).await {
             Some(there) if there.machine == machine => Next::Write(Box::new(command)),
             Some(_) => {
                 self.on.watch.late(machine);

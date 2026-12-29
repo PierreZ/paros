@@ -39,7 +39,7 @@ use super::{Asked, Controller, ControllerFact, Facts, JournalFact, MachineFact, 
 const ANSWER: Duration = Duration::from_secs(2);
 
 /// How long the calls for the facts can take, all together, in `parosctl`.
-/// Floor: above the longest wait for one answer ([`Patience::call`]).
+/// Floor: above the usual wait for one answer.
 pub const FACTS: Duration = Duration::from_secs(8);
 
 /// The longest time of a [`gather()`] with [`FACTS`]: the addresses of the
@@ -69,6 +69,11 @@ impl Limits {
     fn usual(facts: Duration) -> Self {
         let answer = ANSWER;
         Self { answer, facts }
+    }
+
+    /// The limits of a gather for a caller with this patience.
+    pub(crate) fn of(patience: Patience) -> Self {
+        Self::within(patience.total.unwrap_or(LONGEST))
     }
 
     /// The limits of a gather that ends in `total`. With less time than [`LONGEST`],
@@ -531,7 +536,7 @@ async fn reports<P: RpcProviders>(
         until.get(async move {
             // The network can refuse a try with no fault of the machine.
             loop {
-                if let Some(report) = calls.report(at, until.left()).await {
+                if let Some(report) = calls.report(at).await {
                     return (id, report);
                 }
                 let _ = time.sleep(TRY.pause).await;

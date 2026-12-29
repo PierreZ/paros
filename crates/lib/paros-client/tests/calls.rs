@@ -3,6 +3,8 @@
 
 use std::net::SocketAddr;
 use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -15,13 +17,16 @@ use moonpool_sim::{
 };
 use paros_client::{CallError, Calls, CellId, Patience, Who};
 use paros_protocol::{
-    CatalogRequest, CatalogServer, ListReply, ListTenantsRequest, Status, WHERE_IS, WhereIs,
-    WhereReply,
+    CatalogRequest, CatalogServer, ListReply, ListTenantsRequest, OpenReply, OpenRequest, Status,
+    WHERE_IS, WhereIs, WhereReply,
 };
 
-/// The time that a machine takes for a late answer: more than
-/// [`Patience::next`], and less than [`Patience::call`].
-const LATE: Duration = Duration::from_millis(500);
+/// The time that a machine takes for a late answer: longer than any silence of a
+/// connection that lives, which a call must not count.
+const LATE: Duration = Duration::from_secs(8);
+
+/// How long a machine keeps a request that waits for news.
+const NEWS: Duration = Duration::from_secs(2);
 
 fn failed(error: impl std::fmt::Display) -> SimulationError {
     SimulationError::InvalidState(error.to_string())
@@ -36,8 +41,7 @@ async fn listen(
     listening.await.map_err(failed)
 }
 
-/// A machine that is silent for the first question, and answers each later
-/// one after [`LATE`].
+/// A machine that answers each question after [`LATE`].
 struct Machine;
 
 #[async_trait]
@@ -51,7 +55,6 @@ impl Process for Machine {
         let known = rpc.register_well_known::<WhereIs>(WHERE_IS, AccessClass::Public);
         let (_, mut asked) = known.map_err(failed)?;
         let answers = async {
-            let _silent = asked.recv().await;
             while let Some(question) = asked.recv().await {
                 let _ = ctx.time().sleep(LATE).await;
                 // A caller that left does not read its answer.
@@ -64,7 +67,7 @@ impl Process for Machine {
     }
 }
 
-/// Asks the machine in two rounds, and the time is over in the second one.
+/// Asks the machine, and the time is over long before the answer.
 struct Asks;
 
 #[async_trait]
@@ -76,10 +79,8 @@ impl Workload for Asks {
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let (driver, rpc) = listen(ctx, 6000).await?;
         let machine = SocketAddr::from(([10, 0, 1, 1], 4500));
-        let call = Patience::DEFAULT.call;
         let patience = Patience {
-            pause: Duration::from_millis(1),
-            total: call + LATE / 5,
+            total: Some(LATE / 8),
             ..Patience::DEFAULT
         };
         let calls = Calls::new(ctx.providers().clone(), rpc, vec![machine], patience);
@@ -110,19 +111,41 @@ enum Plays {
     Forms,
     /// The first machine is in [`OTHER`], and every later one is silent.
     IsElsewhere,
+    /// Each machine is in [`MINE`]. It says at once where its services are, and
+    /// answers each other call after [`LATE`].
+    IsSlow,
+    /// Each machine is in [`MINE`], and keeps a request that waits for news for [`NEWS`].
+    Keeps,
+    /// The first machine takes connections and never says a word, as one that is frozen.
+    /// Every later one is in [`MINE`].
+    IsFrozen,
+}
+
+/// One machine of the cell.
+struct Member {
+    plays: Plays,
+    /// The requests that wait for news that the machines got.
+    kept: Arc<AtomicUsize>,
 }
 
 #[async_trait]
-impl Process for Plays {
+impl Process for Member {
     fn name(&self) -> &'static str {
         "machine"
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
-        let mut cell = match self {
-            Self::Forms => None,
-            Self::IsElsewhere if ctx.my_ip() == "10.0.1.1" => Some(OTHER.0),
-            Self::IsElsewhere => {
+        let mut cell = match self.plays {
+            Plays::Forms => None,
+            Plays::IsSlow | Plays::Keeps => Some(MINE.0),
+            Plays::IsFrozen if ctx.my_ip() != "10.0.1.1" => Some(MINE.0),
+            Plays::IsFrozen => {
+                let _silent = listen(ctx, 4500).await?;
+                ctx.shutdown().cancelled().await;
+                return Ok(());
+            }
+            Plays::IsElsewhere if ctx.my_ip() == "10.0.1.1" => Some(OTHER.0),
+            Plays::IsElsewhere => {
                 ctx.shutdown().cancelled().await;
                 return Ok(());
             }
@@ -145,6 +168,9 @@ impl Process for Plays {
                     }
                     Either::Right((Some(CatalogRequest::ListTenants(asked)), _)) => {
                         let mine = *cell.get_or_insert(MINE.0);
+                        if matches!(self.plays, Plays::IsSlow) {
+                            let _ = ctx.time().sleep(LATE).await;
+                        }
                         let status = if asked.request.cell == mine {
                             Status::Done
                         } else {
@@ -153,6 +179,14 @@ impl Process for Plays {
                         let _ = asked.reply.send(&ListReply {
                             status: status.into(),
                             ..ListReply::default()
+                        });
+                    }
+                    Either::Right((Some(CatalogRequest::Open(asked)), _)) => {
+                        self.kept.fetch_add(1, Ordering::Relaxed);
+                        let _ = ctx.time().sleep(NEWS).await;
+                        let _ = asked.reply.send(&OpenReply {
+                            status: Status::Done.into(),
+                            ..OpenReply::default()
                         });
                     }
                     _ => return,
@@ -166,7 +200,7 @@ impl Process for Plays {
 }
 
 /// Lists the tenants of a cell of two machines.
-struct Lists(Plays);
+struct Lists(Plays, Arc<AtomicUsize>);
 
 #[async_trait]
 impl Workload for Lists {
@@ -178,7 +212,10 @@ impl Workload for Lists {
         let (driver, rpc) = listen(ctx, 6000).await?;
         let machines = [1, 2].map(|n| SocketAddr::from(([10, 0, 1, n], 4500)));
         let patience = Patience {
-            total: Patience::DEFAULT.call * 2,
+            total: match self.0 {
+                Plays::IsElsewhere => Some(Duration::from_secs(6)),
+                _ => None,
+            },
             ..Patience::DEFAULT
         };
         let calls = Calls::new(ctx.providers().clone(), rpc, machines.to_vec(), patience);
@@ -190,11 +227,44 @@ impl Workload for Lists {
                     assert!(answer.is_ok(), "{answer:?}");
                     assert_eq!(calls.cell(), Some(MINE));
                 }
+                Plays::IsSlow => {
+                    let began = ctx.time().now();
+                    let answer = calls.catalog(|at| at.list_tenants(), &request).await;
+                    assert!(answer.is_ok(), "{answer:?}");
+                    let took = ctx.time().now().saturating_sub(began);
+                    assert!((LATE..LATE * 2).contains(&took), "{took:?}");
+                }
+                Plays::IsFrozen => {
+                    // It holds up nothing: the other machine answers.
+                    let began = ctx.time().now();
+                    let answer = calls.catalog(|at| at.list_tenants(), &request).await;
+                    assert!(answer.is_ok(), "{answer:?}");
+                    let took = ctx.time().now().saturating_sub(began);
+                    assert!(took < Duration::from_secs(3), "{took:?}");
+                    // A question to it ends, because its connection is lost.
+                    assert!(calls.report(machines[0]).await.is_none());
+                }
+                Plays::Keeps => {
+                    let request = OpenRequest {
+                        known: Some(1),
+                        ..OpenRequest::default()
+                    };
+                    self.1.store(0, Ordering::Relaxed);
+                    for _ in 0..10 {
+                        let answer = calls.catalog(|at| at.open(), &request).await;
+                        assert!(answer.is_ok(), "{answer:?}");
+                    }
+                    // The network can cut a machine that has the request, and then another
+                    // one gets it. That is rare. With no rule, another machine gets each request
+                    // after 200 ms, so the count is 20.
+                    let kept = self.1.load(Ordering::Relaxed);
+                    assert!(kept < 15, "the machines got 10 requests {kept} times");
+                }
                 Plays::IsElsewhere => {
                     calls.keep_to(MINE).expect("new calls have no cell");
                     let answer = calls.catalog(|at| at.list_tenants(), &request).await;
                     assert_eq!(answer.err(), Some(CallError::NoneOfCell(OTHER)));
-                    let who = calls.who(machines[0], patience.call).await;
+                    let who = calls.who(machines[0], LATE).await;
                     assert_eq!(who, Who::OtherCell(OTHER));
                 }
             }
@@ -207,9 +277,15 @@ impl Workload for Lists {
 }
 
 fn lists(plays: Plays) {
+    let kept = Arc::new(AtomicUsize::new(0));
+    let counts = Arc::clone(&kept);
+    let member = move || Member {
+        plays,
+        kept: Arc::clone(&counts),
+    };
     let report = SimulationBuilder::new()
-        .processes(2, move || Box::new(plays))
-        .workload(Lists(plays))
+        .processes(2, move || Box::new(member()))
+        .workload(Lists(plays, kept))
         .set_iterations(20)
         .run()
         .expect("the simulation is configured");
@@ -225,6 +301,21 @@ fn a_machine_that_takes_its_plan_before_the_call_is_asked_again() {
 #[test]
 fn a_machine_of_another_cell_is_named_beside_a_silent_one() {
     lists(Plays::IsElsewhere);
+}
+
+#[test]
+fn a_machine_that_answers_late_is_not_taken_for_a_dead_one() {
+    lists(Plays::IsSlow);
+}
+
+#[test]
+fn a_request_that_waits_for_news_goes_to_one_machine() {
+    lists(Plays::Keeps);
+}
+
+#[test]
+fn a_frozen_machine_holds_up_no_call() {
+    lists(Plays::IsFrozen);
 }
 
 #[test]

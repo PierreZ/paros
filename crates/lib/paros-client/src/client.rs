@@ -287,6 +287,10 @@ impl<P: RpcProviders> Client<P> {
     /// A run that finds a plan goes on with it, so a run that stopped in the
     /// middle is finished by the next one with the same machines.
     ///
+    /// It waits for every machine, and for the cell to heal when a machine lost its disk. A
+    /// person waits for its end, so give this client a [`Patience::total`]: init then stops after
+    /// the try that runs at that time.
+    ///
     /// # Errors
     ///
     /// [`InitError`]

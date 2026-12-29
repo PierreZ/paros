@@ -576,7 +576,7 @@ impl Writer<'_> {
 /// journal again and makes the call one time more.
 pub(crate) fn without_patience(client: &Client<SimProviders>) -> Client<SimProviders> {
     let patience = Patience {
-        total: Duration::ZERO,
+        total: Some(Duration::ZERO),
         ..Patience::DEFAULT
     };
     client.reaching(client.calls().machines().to_vec(), patience)

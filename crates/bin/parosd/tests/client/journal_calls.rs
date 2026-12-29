@@ -313,7 +313,7 @@ async fn append_with(
     records: Vec<Value>,
 ) -> SimulationResult<Said> {
     let once = Patience {
-        total: Duration::ZERO,
+        total: Some(Duration::ZERO),
         ..Patience::DEFAULT
     };
     with_client(ctx, Patience::DEFAULT, async |opens| {
@@ -950,7 +950,6 @@ async fn deposed(ctx: &SimContext, again: bool) -> SimulationResult<()> {
 /// machine `back` runs its tasks again, and no move of the members is on its
 /// way.
 async fn is_whole(ctx: &SimContext, back: SocketAddr) -> SimulationResult<()> {
-    let call = Patience::DEFAULT.call;
     with_client(ctx, Patience::DEFAULT, async |client| {
         on_journal(
             &client.namespace(NamespacePath::default_of(acme())),
@@ -958,7 +957,7 @@ async fn is_whole(ctx: &SimContext, back: SocketAddr) -> SimulationResult<()> {
             async |journal| {
                 let end = ctx.time().now() + HEALS;
                 loop {
-                    let report = client.calls().report(back, call).await;
+                    let report = client.calls().report(back).await;
                     let runs = report.as_ref().is_some_and(|one| {
                         let runs = one.tasks.values().all(|task| *task == TaskHealth::Runs);
                         one.position.is_some() && !one.tasks.is_empty() && runs
@@ -980,15 +979,17 @@ async fn is_whole(ctx: &SimContext, back: SocketAddr) -> SimulationResult<()> {
     .await
 }
 
+/// `parosctl --timeout`, by default.
+const COMMAND: Duration = Duration::from_secs(30);
+
 /// Each machine with a first node of the journal dies in turn. The commands
-/// go on, and each one ends before its patience does.
+/// go on, and each one ends in the time that `parosctl` has by default.
 async fn one_machine_dies(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     let of = with_client(ctx, Patience::DEFAULT, async |client| {
         let tenant = client.namespace(NamespacePath::default_of(acme()));
         tenant.describe(&orders()).await.map_err(failed)
     })
     .await?;
-    let total = Patience::DEFAULT.total;
     let mut typed = Typed::default();
     for (n, node) in of.booking().nodes.members.values().enumerate() {
         let at = of.machines()[node];
@@ -1008,7 +1009,7 @@ async fn one_machine_dies(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
                 typed.0.push((records, said));
                 typed.judge(&read_all(ctx).await?).map_err(failed)?;
                 let took = ctx.time().now().saturating_sub(began);
-                assert!(took < total, "{took:?}");
+                assert!(took < COMMAND, "{took:?}");
             }
             Ok::<_, SimulationError>(())
         };
@@ -1055,10 +1056,8 @@ fn is_unanswered(error: &JournalError) -> bool {
 
 /// What a write does when its answers do not come.
 async fn no_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
-    // A call of the cell is short here, so that a round over its machines is.
     let once = Patience {
-        call: Duration::from_secs(1),
-        total: Duration::ZERO,
+        total: Some(Duration::ZERO),
         ..Patience::DEFAULT
     };
     with_client(ctx, once, async |client| {
@@ -1096,7 +1095,7 @@ async fn no_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
 
                 // Nothing answers for longer than the patience: the program does
                 // not know, and it is no writer.
-                let long = Duration::from_secs(20);
+                let long = Duration::from_mins(1);
                 cut(ctx, &run.machines, long).await?;
                 let unknown = journal.write(vec![value("three")]).await;
                 assert!(matches!(unknown, Err(JournalError::NoAnswer)));
@@ -1136,8 +1135,7 @@ async fn no_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
 async fn command_without_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     // Short, so that a command gives up soon.
     let once = Patience {
-        call: Duration::from_secs(1),
-        total: Duration::ZERO,
+        total: Some(Duration::ZERO),
         ..Patience::DEFAULT
     };
     let mut typed = Typed::default();
@@ -1194,8 +1192,7 @@ async fn command_without_answer(ctx: &SimContext, run: &Run) -> SimulationResult
 /// still be on its way, and it must not name the writer.
 async fn released_claim(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     let once = Patience {
-        call: Duration::from_secs(1),
-        total: Duration::ZERO,
+        total: Some(Duration::ZERO),
         ..Patience::DEFAULT
     };
     let handle_waits = WriteLimits::DEFAULT.tunables().call_timeout;
@@ -1381,8 +1378,7 @@ async fn claimed_command(ctx: &SimContext) -> SimulationResult<()> {
 /// each one. Then a release whose answer does not come.
 async fn unsettled_append(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     let once = Patience {
-        call: Duration::from_secs(1),
-        total: Duration::ZERO,
+        total: Some(Duration::ZERO),
         ..Patience::DEFAULT
     };
     with_client(ctx, once, async |client| {
@@ -1479,7 +1475,8 @@ async fn silent_machine(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
             Ok(format!("TENANT  NOTE\n{TENANT}\nparos   used by paros\n"))
         );
         let took = ctx.time().now().saturating_sub(began);
-        if took >= Patience::DEFAULT.call {
+        // A silent machine is dead for the client after a longer time.
+        if took >= Duration::from_secs(3) {
             return Err(failed(format!("silent: the command took {took:?}")));
         }
     }
