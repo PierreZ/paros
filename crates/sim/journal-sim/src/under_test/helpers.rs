@@ -14,8 +14,11 @@
 //!   process restarts. The faults of the network and of the processes make a
 //!   helper silent that is not lost, and then two of them run at once for a
 //!   while;
-//! - **the booking** ([`Booked`]): the first controller that reports a
-//!   helper silent wins, and the others name a generation that is gone. The
+//! - **the booking** ([`Booked`]): a cell books the new place at once, some seconds
+//!   after a controller finds the helper silent, or only when the faults stop, as
+//!   the seed draws it ([`BooksAfter`]). Meanwhile the journal goes on with the
+//!   helpers that are left. The first controller whose wait ends wins, and the
+//!   others name a generation that is gone. The
 //!   new task runs at a port of its own of the same process
 //!   ([`super::incarnation`]), as the later nodes of a machine do;
 //! - **the news** ([`Program`]): each program (a task with its runtime, or a
@@ -23,7 +26,7 @@
 //!   `JournalConfig::move_task`. No task restarts for it. An old task stops
 //!   when its own program reads the booking.
 //!
-//! A replica moves in the same way, when it is silent for the window of the seed, and
+//! A replica moves in the same way, at once when it is silent for the window of the seed, and
 //! no replica is lost for good here. Its new place is a store of its own on the same
 //! process. The old one runs until the new one holds as much.
 //!
@@ -79,6 +82,82 @@ pub(super) const LOOK_MS: u64 = 20;
 /// clients write after a loss.
 const LIFE_MS: std::ops::Range<u64> = 100..20_000;
 
+/// The key of the wait before a booking of a seed in its state.
+const BOOKS_AFTER: &str = "journal-sim books after";
+
+/// The wait before a booking, in milliseconds, in the seeds that draw one: up to half
+/// of the faulty phase.
+const BOOKING_MS: std::ops::Range<u64> = 1_000..15_000;
+
+/// How long after a controller finds a helper silent a cell books its new place. The
+/// booking always comes, at the latest when the faults stop. A replica never waits: the
+/// journal needs `f + 1` of them to drop votes, and its move must run under faults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BooksAfter {
+    /// At the same beat.
+    AtOnce,
+    /// Once one run of a controller found it silent at each beat for so many
+    /// milliseconds. A controller that restarts counts from zero.
+    Millis(u64),
+    /// Only when the faults stop, also in a quiet gap between two windows of faults.
+    FaultsStop,
+}
+
+impl BooksAfter {
+    /// The wait of this seed, drawn on the first call: half of the seeds book at once,
+    /// a quarter after a drawn time, and a quarter when the faults stop.
+    fn of(ctx: &SimContext) -> Self {
+        if let Some(after) = ctx.state().get::<Self>(BOOKS_AFTER) {
+            return after;
+        }
+        let random = ctx.random();
+        let after = match random.random_range(0..4u32) {
+            0 | 1 => Self::AtOnce,
+            2 => Self::Millis(random.random_range(BOOKING_MS)),
+            _ => Self::FaultsStop,
+        };
+        ctx.state().publish(BOOKS_AFTER, after);
+        after
+    }
+}
+
+/// What one run of a controller found silent, and since when. A run that starts knows
+/// nothing, and a helper that answers again is not silent any more.
+pub(super) struct Found {
+    after: BooksAfter,
+    since: Mutex<BTreeMap<(Role, u64), u64>>,
+}
+
+impl Found {
+    /// The run of a controller that starts now.
+    pub(super) fn new(ctx: &SimContext) -> Self {
+        Self {
+            after: BooksAfter::of(ctx),
+            since: Mutex::default(),
+        }
+    }
+
+    /// The part of `silent`, what the controller finds silent at `now`, whose wait ended.
+    /// `quiet`: the faults are stopped.
+    pub(super) fn due(&self, silent: &Silent, now: u64, quiet: bool) -> Silent {
+        let mut since = self.since.lock().unwrap_or_else(PoisonError::into_inner);
+        since.retain(|(role, generation), _| silent.get(role) == Some(generation));
+        for (role, generation) in silent {
+            since.entry((*role, *generation)).or_insert(now);
+        }
+        let due = since.iter().filter(|((role, _), first)| {
+            quiet
+                || matches!(role, Role::Replica(_))
+                || match self.after {
+                    BooksAfter::AtOnce => true,
+                    BooksAfter::Millis(wait) => now >= *first + wait,
+                    BooksAfter::FaultsStop => false,
+                }
+        });
+        due.map(|(helper, _)| *helper).collect()
+    }
+}
+
 /// The helpers of one journal, as a cell books them.
 #[derive(Debug, Default)]
 struct Ledger {
@@ -94,6 +173,23 @@ struct Ledger {
     left: BTreeSet<(Role, u64)>,
     /// How many programs ran.
     programs: u64,
+    /// How many tasks of proxy leaders run now. An old one beside the new one of its
+    /// index is one more.
+    proxies: usize,
+    /// How many times a task of a proxy leader started or stopped.
+    proxy_turns: u64,
+}
+
+/// A task of a proxy leader that runs, until the guard drops ([`Booked::proxy_runs`]):
+/// it ends, or its process stops.
+pub(super) struct ProxyRuns(Booked);
+
+impl Drop for ProxyRuns {
+    fn drop(&mut self) {
+        let mut ledger = self.0.lock();
+        ledger.proxy_turns += 1;
+        ledger.proxies -= 1;
+    }
 }
 
 /// Where the helpers of a journal are booked, for every process of the run.
@@ -117,7 +213,22 @@ impl Booked {
         booked.map_or(1, |place| place.generation)
     }
 
-    /// Books a new place for each helper that a controller found `silent`, on
+    /// A task of a proxy leader runs, until the guard drops.
+    pub(super) fn proxy_runs(&self) -> ProxyRuns {
+        let mut ledger = self.lock();
+        ledger.proxy_turns += 1;
+        ledger.proxies += 1;
+        ProxyRuns(self.clone())
+    }
+
+    /// When one task of a proxy leader of the journal runs now and no other one: how many
+    /// times one started or stopped so far. Two equal answers say that it ran alone in between.
+    pub(super) fn one_proxy_leader(&self) -> Option<u64> {
+        let ledger = self.lock();
+        (ledger.proxies == 1).then_some(ledger.proxy_turns)
+    }
+
+    /// Books a new place for each helper that a cell replaces now (`silent`), on
     /// the topology of the journal. A cell starts a new task on a live
     /// machine, and moves nothing from a machine that answers, however slow
     /// (`paros_control::cell::replace`). Here each place of a task is on one process: a

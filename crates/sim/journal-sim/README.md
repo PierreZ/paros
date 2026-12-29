@@ -164,7 +164,9 @@ of what its F allows. No process is lost for good at any level, and moonpool
 never wipes the disk of a matchmaker process. A task that holds no
 data is lost for good: from the reboot level on, a batcher, an unbatcher or a
 proxy leader of a part of the seeds never answers at its address again, and
-the journal goes on at its next place.
+the journal goes on at its next place. The seed draws how long the cell waits before it
+books that place: not at all, some seconds, or until the faults stop. So a journal also runs
+for a while on the helpers that are left, down to one proxy leader of three.
 
 One seed in eight runs a single journal (`Replication::Single` of
 paros-journal, like the `single` mode of fdb): its first configuration is one
@@ -341,6 +343,7 @@ node).
 | mark | `journal-sim: an unbatcher at a new place gets results` | a running leader or replica sends results to the new place of an unbatcher |
 | mark | `journal-sim: a proxy leader at a new place gets a slot` | a running leader hands a slot to the new place of a proxy leader |
 | mark | `journal-sim: a write lands under faults after a helper moved` | clients write while helpers move |
+| mark | `journal-sim: a write lands with one proxy leader of three` | one proxy leader is enough: a client sends a write and gets its answer while the two others of its journal do not run (Compartmentalized Paxos §3.1, `f + 1` for `f` failures) |
 | mark | `journal-sim: a helper that was replaced runs beside the new one` | the old helper of an index still runs when the new one starts: the judges hold with both |
 | mark | `paros-journal: a client asks every node on a resend` | a client with no batcher and no reply sends the request again to every node |
 | mark | `paros-journal: a client reads again at the next node` | a client with no page within a read window reads at the next node |
