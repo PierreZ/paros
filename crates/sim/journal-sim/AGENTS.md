@@ -15,7 +15,8 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
 | the calls, the answers, the blocks of the hash chain, the changes of the operator | `src/operation.rs` |
 | the event stream of each journal, which the judges read | `src/event.rs` |
 | the judges, one file each | `src/judge.rs`, `src/judge/` |
-| what the clients and the operator do, and the quiet tail | `src/workload.rs`, `src/writes.rs` |
+| what the clients and the operator do, and the steps of the quiet tail | `src/workload.rs`, `src/writes.rs` |
+| the check of the end of a run, shared with the simulations of the libraries, and what a settled journal is | `src/end.rs`, `src/end/journals.rs` |
 | the calls that a careful client never makes | `src/edges.rs` |
 | the input classes that a campaign must draw | `src/inputs.rs` |
 | the fault levels, the topology of a seed | `src/level.rs`, `src/topology.rs` |
@@ -42,6 +43,9 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
   goes through `event::of_journal`, and a journal that the workload does not judge is red.
 - **No fault budget sits below the edge.** moonpool's fault engine decides each reboot, wipe and
   storage fault from what the journal declares (`shard!`, `record!`). Do not add a limit here.
+- **The end of a run has one budget** (`end::Budget`). A new step of the quiet tail gets no
+  limit of its own, and a new condition gets a name. `Left::advances` is only for work that
+  ends: work that can repeat for ever hides a silence.
 - **No test names a seed.** Replay a red seed with `nightly replay <level> <seed>`.
 - **A task stops at its first failed write** (`Stop::Disk`), and its process restarts and reads
   only what the disk holds (fsyncgate). `Stop::Broken` fails the seed.
@@ -59,6 +63,7 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
   runs in the `journal-sim` job in the `campaigns` profile (release, with debug assertions and
   overflow checks); the `test` job leaves it out. The `verify` skill has the command for one
   level.
+- `tests/end.rs` runs the check of the end of a run on a made-up system.
 - `tests/runner.rs` runs the runner on a small stand-in, with no paros crate.
 - A pull request that changes only this crate (or Markdown) runs only its tests
   (`scripts/ci-plan.py`, `JOURNAL`). A new journal crate joins `JOURNAL` there and in

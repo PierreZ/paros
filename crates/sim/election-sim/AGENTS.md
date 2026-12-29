@@ -24,10 +24,11 @@ seed is a finding.
   go for good.
 - `src/planted.rs`: the planted breaks. A new judge needs one, with its test in
   `tests/campaigns.rs`.
+- `src/settled.rs`: what a settled election is, for the check of the end of a run.
 - `src/workload.rs`: the phases. The run ends 15 s after the faults, or later when
   work that the seed drew (`Work`) is left then
   (`journal_sim::workload::work::until_done`). The quiet tail uses
-  `journal_sim::workload::settle`.
+  `journal_sim::end`.
 - `src/system.rs`: the journal and the group of the members as one `System` of
   `journal-sim`; `campaign` makes the campaign of a level.
 - `src/lib.rs`: `MOVES`, the moves that a campaign must reach. A move that a
