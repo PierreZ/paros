@@ -725,9 +725,13 @@ fn a_status_that_forgets_a_lost_store_turns_red() {
 
 #[test]
 fn a_status_that_forgets_the_roles_with_an_index_turns_red() {
-    // A journal that is falsely healthy, and one whose roles that are down have
-    // no name: each of the two judges must see its own.
-    let rules = ["is healthy, and the machine of its", "status: the truth is"];
+    // A journal that is falsely healthy, and one that is short of a role and does
+    // not name it. The cell soon gives the role to another machine, so the judge
+    // beside the faults must see both.
+    let rules = [
+        "is healthy, and the machine of its",
+        "is down, and its machine was",
+    ];
     turns_red(Level::Wipe, Break::StatusForgetsRoles, &rules);
 }
 
