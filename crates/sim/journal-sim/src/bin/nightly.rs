@@ -50,6 +50,7 @@ use std::process::ExitCode;
 use journal_sim::campaign::Campaign;
 use journal_sim::inputs::OUTSIDE_THE_CONTRACT;
 use journal_sim::level::Level;
+use journal_sim::longest::Longest;
 use journal_sim::must_reach::{self, MUST_REACH, Seen};
 use journal_sim::night::{self, History};
 use journal_sim::under_test::journals::ParosJournals;
@@ -151,6 +152,7 @@ fn replay(level: &str, seed: &str, campaign: impl Fn(Level) -> Campaign) -> Exit
         return ExitCode::FAILURE;
     };
     let report = campaign(level).replay(seed).run();
+    print!("{}", report.longest);
     for red in &report.red {
         println!("red seed {}: {}", red.seed, red.cause);
     }
@@ -179,6 +181,7 @@ fn two(level: &str, seeds: &str) -> ExitCode {
         report.red.len(),
         report.stalled.len()
     );
+    print!("{}", report.longest);
     if report.is_green() {
         ExitCode::SUCCESS
     } else {
@@ -212,6 +215,7 @@ fn canary(level: &str, seeds: &str) -> ExitCode {
         report.red.len(),
         report.stalled.len()
     );
+    print!("{}", report.longest);
     for red in &report.red {
         println!("RED {level:?} canary seed {}: {}", red.seed, red.cause);
     }
@@ -250,6 +254,7 @@ fn run(level: &str, seeds: &str, hits: &str, system: fn() -> ParosJournal) -> Ex
         return ExitCode::FAILURE;
     }
     let mut reach = SeedReach::default();
+    let mut longest = Longest::default();
     let mut green = true;
     let (mut ran, mut red, mut stalled, mut priced_lost) = (0, 0, 0, 0);
     while ran < seeds {
@@ -257,6 +262,7 @@ fn run(level: &str, seeds: &str, hits: &str, system: fn() -> ParosJournal) -> Ex
             .seeds(PART.min(seeds - ran))
             .run();
         reach.absorb(&report.reach);
+        longest.absorb(&report.longest);
         if let Err(why) = night::write(hits, &reach) {
             eprintln!("{why}");
             return ExitCode::FAILURE;
@@ -284,6 +290,7 @@ fn run(level: &str, seeds: &str, hits: &str, system: fn() -> ParosJournal) -> Ex
             "{level:?}: {ran} of {seeds} seeds, {red} red, {stalled} stalled, {priced_lost} opens \
              of a whole store that the fault engine priced lost"
         );
+        print!("{longest}");
     }
     if let Err(error) = std::fs::write(&done, "") {
         eprintln!("cannot write {done}: {error}");

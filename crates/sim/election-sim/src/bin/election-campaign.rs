@@ -45,6 +45,7 @@ fn main() -> ExitCode {
             .run()
     };
     println!("{level:?}: {} seeds, {:?}", report.seeds, report.answers);
+    print!("{}", report.longest);
     if let Some(path) = reach {
         let run = format!("{level:?}").to_lowercase();
         let reach = report.reach_of(&run, &must_reach(level));

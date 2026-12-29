@@ -28,6 +28,7 @@ use moonpool_sim::{SeedReach, SimulationBuilder, Workload};
 
 use crate::event::Registry;
 use crate::level::Level;
+use crate::longest::Longest;
 use crate::must_reach::{Seen, line};
 use crate::system::System;
 use crate::watch::{FAR_LIMIT, Names, Seat, Watch};
@@ -181,6 +182,7 @@ impl Campaign {
             red: Vec::new(),
             stalled: Vec::new(),
             answers: BTreeMap::new(),
+            longest: tally.longest(),
             reach: SeedReach::default(),
         };
         for part in runs {
@@ -355,6 +357,8 @@ pub struct Report {
     /// How many answers of each kind the seeds got, and how many events of
     /// each kind the system under test recorded, across all seeds.
     pub answers: BTreeMap<&'static str, u64>,
+    /// The longest value of each measure of the end of a run, with its seed.
+    pub longest: Longest,
     /// How many seeds reached each thing, by the name that [`line`] gives:
     /// each coverage mark (the `assert_sometimes!` of journal-sim and the
     /// `probe!` of paros-journal and paros-consensus) by its whole message,

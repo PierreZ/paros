@@ -1518,6 +1518,8 @@ fn the_journal_settles_between_waves_of_faults() {
         .waves()
         .seeds(WAVES_SEEDS)
         .run();
+    // No run of the night comes in waves: only this test shows the times of a gap.
+    println!("{}", report.longest);
     assert!(report.is_green(), "{}\n{report:#?}", report.red_lines());
     let settled = "journal-sim: the journal settles in a quiet gap";
     assert!(report.reached(settled), "no seed reached {settled:?}");

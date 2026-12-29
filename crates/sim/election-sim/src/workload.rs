@@ -15,6 +15,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use journal_sim::event::{CallId, Registry as JournalRegistry};
 use journal_sim::judge as below_judge;
+use journal_sim::longest::{SETTLED, WHOLE_END};
 use journal_sim::operation::{Block, Digest, LeaderUuid, Operation, Seq};
 use journal_sim::system::{Connection, JournalClient, System};
 use journal_sim::under_test::{JournalHandle, Opened, ParosJournal};
@@ -131,6 +132,7 @@ impl ElectionWorkload {
                 end,
             ) => settled?,
         }
+        self.tally.since_last_fault(ctx, SETTLED);
         // A new candidate learns more from a journal that let records go.
         while registry.floor() == 0 {
             let _ = ctx.time().sleep(POLL).await;
@@ -333,6 +335,9 @@ impl Workload for ElectionWorkload {
             // `stays` and `short` say what the election did not do.
             _ = ctx.time().sleep(work::tail_for(ctx, end)) => Ok(()),
         };
+        if ended.is_ok() {
+            self.tally.since_last_fault(ctx, WHOLE_END);
+        }
         let (events, records) = (registry.events(), registry.records());
         let seen = registry.seen();
         for event in &events {

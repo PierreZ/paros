@@ -17,6 +17,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use journal_sim::event::{CallId, Registry as JournalRegistry};
 use journal_sim::judge;
+use journal_sim::longest::{SETTLED, WHOLE_END};
 use journal_sim::operation::{Answer, Block, Digest, LeaderUuid, Operation, Seq, Writers};
 use journal_sim::system::{Connection, JournalClient, System};
 use journal_sim::under_test::{Opened, ParosJournal};
@@ -98,6 +99,7 @@ impl MembersWorkload {
                 end,
             )
             .await?;
+            self.tally.since_last_fault(ctx, SETTLED);
             for member in 0..count {
                 registry.record(Event::Turn(member));
                 while registry.phase().turn.is_some() {
@@ -298,6 +300,9 @@ impl Workload for MembersWorkload {
             // `converge` names the member that is missing.
             _ = ctx.time().sleep(work::tail_for(ctx, end)) => Ok(()),
         };
+        if ended.is_ok() {
+            self.tally.since_last_fault(ctx, WHOLE_END);
+        }
         let events = registry.events();
         for event in &events {
             if let Event::Count(kind) = event {

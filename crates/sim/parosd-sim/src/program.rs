@@ -49,6 +49,7 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use journal_sim::event::{AcceptorId, Event, MatchmakerRef, Registry, Stamped};
 use journal_sim::judge::{Judge, settle::Settle};
 use journal_sim::level::Level;
+use journal_sim::longest::WHOLE_END;
 use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
 use moonpool_sim::{
@@ -1448,6 +1449,18 @@ impl Runtime {
         })
     }
 
+    /// The harness stops healthy machines now. The report gives the longest time from
+    /// here until the waits after the stop ended ([`Runtime::waited`]), or until the
+    /// next stop. The time that the harness keeps the machines away is a part of it.
+    fn stops_healthy(&self, what: &'static str) {
+        self.record.stops_healthy(what, self.ctx.time().now());
+    }
+
+    /// The waits after the last stop, if there was one, ended.
+    fn waited(&self) {
+        self.record.waited(self.ctx.time().now());
+    }
+
     /// The far limit of a step that starts now, once the cell was healthy.
     fn far(&self) -> Duration {
         self.ctx.time().now() + STEP_FOR
@@ -1701,6 +1714,7 @@ impl Runtime {
         }
         // Only now: a machine that starts again loses what a judge above looks for.
         let cell = Box::pin(self.starts_again(&creator)).await?;
+        self.waited();
         // For `true_health`: the two journals of the cell settled before.
         for booking in [cell.control(), cell.election()] {
             let journal = cell.describe(booking);
@@ -1714,6 +1728,7 @@ impl Runtime {
         let two = Box::pin(self.two_stop_at_one_time());
         self.step(Part::Journals, "two machines stop at one time", two)
             .await?;
+        self.waited();
         let moved = Box::pin(self.replicas_move());
         self.step(
             Part::Journals,
@@ -1721,10 +1736,12 @@ impl Runtime {
             moved,
         )
         .await?;
+        self.waited();
         let cell = self.cell();
         let health = self.true_health(&cell);
         self.step(Part::Health, "the health check says the truth", health)
             .await?;
+        self.waited();
         self.record.count(Part::Health.line());
         self.all_declared()?;
         self.record.seal(&self.ctx);
@@ -1740,6 +1757,8 @@ impl Runtime {
             self.step(Part::State, "a machine stops at a newer record", stop)
                 .await?;
         }
+        let took = self.ctx.time().now().saturating_sub(since);
+        self.record.took(WHOLE_END, took);
         Ok(())
     }
 
@@ -2230,6 +2249,7 @@ impl Runtime {
         let at = machines[self.ctx.random().random_range(0..machines.len())];
         let id = self.id_at(at, self.far());
         let id = self.step(State, "a machine gives its id", id).await?;
+        self.stops_healthy("after a stop: one machine starts again");
         let again = self.stops_and_starts(at, id, self.far(), || {});
         self.step(State, "a machine stops and starts again", again)
             .await?;
@@ -2801,12 +2821,14 @@ impl Runtime {
             if (self.lose_one_store(cell, &bookings, &truth, replicas)).await? {
                 self.true_status(&truth).await?;
                 self.true_waits(&truth).await?;
+                self.waited();
             }
         }
         let end = self.ctx.time().now() + HEALTH_FOR;
         self.says_health(&truth, end).await?;
         let (cell, bookings) = self.as_now(&bookings);
         if let Some(at) = self.hold_one(&cell, &bookings, &mut truth) {
+            self.stops_healthy("after a stop: one machine stays away");
             let end = self.ctx.time().now() + HEALTH_FOR;
             self.look_until_silent(at, end).await?;
             self.says_health(&truth, end).await?;
@@ -2936,6 +2958,7 @@ impl Runtime {
         let at = cell.machines()[&on].socket;
         let ip = at.ip().to_string();
         let end = self.ctx.time().now() + HEALTH_FOR;
+        self.stops_healthy("after a stop: one machine comes back without a store");
         self.stops_and_starts(at, on, end, || self.record.doom(&ip, task))
             .await?;
         // Before another machine stops: a replica is a copy again only then.
@@ -3109,6 +3132,7 @@ impl Runtime {
         let two: Vec<String> = two.collect();
         let id = one.entry.booking.journal;
         let chain = self.chain(id, one.path);
+        self.stops_healthy("after a stop: two machines of proxy leaders");
         for ip in &two {
             self.record.hold(ip);
         }
@@ -3169,6 +3193,7 @@ impl Runtime {
         let ips = on.iter();
         let ips = ips.map(|on| cell.machines()[on].socket.ip().to_string());
         let ips: Vec<String> = ips.collect();
+        self.stops_healthy("after a stop: the machines of replicas");
         for ip in &ips {
             self.record.hold(ip);
         }
@@ -3203,6 +3228,7 @@ impl Runtime {
             let new = new.iter();
             let new = new.map(|on| cell.machines()[on].socket.ip().to_string());
             let new: Vec<String> = new.collect();
+            self.stops_healthy("after a stop: the machines of the new replicas");
             for ip in &new {
                 self.record.hold(ip);
             }
@@ -3503,6 +3529,7 @@ impl Runtime {
         if short.is_empty() {
             // Each journal healed, so its quorums can lose one more member.
             if let Some(at) = self.hold_one(cell, bookings, &mut truth) {
+                self.stops_healthy("after a stop: one more machine stays away");
                 let end = self.ctx.time().now() + HEALTH_FOR;
                 self.look_until_silent(at, end).await?;
                 self.true_status(&truth).await?;
