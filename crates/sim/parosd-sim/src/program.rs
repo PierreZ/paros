@@ -105,6 +105,9 @@ const REGISTER_FOR: Duration = Duration::from_secs(22);
 /// The longest time between two runs of `cell init` on the formed cell.
 const INIT_AGAIN: Duration = Duration::from_secs(20);
 
+/// The end of a call that a person waits for.
+pub(crate) const PERSON: Duration = Duration::from_secs(30);
+
 /// How long the program tries to form the cell before the machines restart. It
 /// is a head start: `run` goes on until the cell is formed.
 const FORM_FOR: Duration = Duration::from_secs(30);
@@ -411,7 +414,7 @@ impl Workload for Program {
         if self.replaces {
             record.replaces();
         }
-        let (driver, runtime) = Runtime::listen(ctx, self.level, 6000, self.planted).await?;
+        let (driver, runtime) = Runtime::listen(ctx, self.level, 6000, None, self.planted).await?;
         let end = ctx.time().now() + FORM_FOR;
         let work = async {
             runtime.form(Some(end)).await?;
@@ -482,7 +485,7 @@ impl Program {
         let last_attack = ctx.time().now() + faults_for;
         self.last_attack = (!self.waves && !self.replaces).then_some(last_attack);
         let limit = last_attack + QUIET_FOR;
-        let (driver, runtime) = Runtime::listen(ctx, self.level, 6001, self.planted).await?;
+        let (driver, runtime) = Runtime::listen(ctx, self.level, 6001, None, self.planted).await?;
         let work = async {
             // An operator does not leave a cell half formed: only `cell init`
             // heals a cell that a fault stopped in the middle. So the program
@@ -557,7 +560,9 @@ impl Program {
         if self.level >= Level::Reboot && !self.replaces && line::has_every_attack() {
             record.count("seed with every attack on the controller");
         }
-        let (driver, runtime) = Runtime::listen(ctx, self.level, 6002, self.planted).await?;
+        // The judges say what is not true at their limit, so the calls have one.
+        let listening = Runtime::listen(ctx, self.level, 6002, Some(PERSON), self.planted);
+        let (driver, runtime) = listening.await?;
         // A cell that broke a rule is red already: it does not have to settle.
         // The end of a run ends its faults too.
         let now = ctx.time().now();
@@ -682,6 +687,7 @@ impl Runtime {
         ctx: &SimContext,
         level: Level,
         port: u16,
+        total: Option<Duration>,
         planted: Option<Break>,
     ) -> SimulationResult<(RpcDriver<SimProviders>, Self)> {
         let me = SocketAddr::new(ctx.my_ip().parse().map_err(failed)?, port);
@@ -691,13 +697,18 @@ impl Runtime {
         let listening = RpcDriver::listen(providers.clone(), &at, config.clone());
         let (driver, rpc) = listening.await.map_err(failed)?;
         let journals = JournalRpc::register(&rpc, &config).map_err(failed)?;
+        let pace = Record::of(ctx).pace(ctx).patience;
+        let patience = Patience {
+            total: total.or(pace.total),
+            ..pace
+        };
         let client = Client::new(
             providers,
             rpc.clone(),
             journals.clone(),
             me,
             neighbour::own(ctx),
-            Record::of(ctx).pace(ctx).patience,
+            patience,
         );
         let runtime = Self {
             ctx: ctx.clone(),
@@ -728,6 +739,17 @@ impl Runtime {
         Ok(())
     }
 
+    /// `cell init`, by a person who waits for its end: it has the limit of `parosctl`, also
+    /// where the other calls have none.
+    async fn init(&self) -> Result<Vec<(SocketAddr, Formed)>, InitError> {
+        let patience = Patience {
+            total: Some(PERSON),
+            ..self.client.calls().patience()
+        };
+        let machines = self.client.calls().machines().to_vec();
+        self.client.reaching(machines, patience).init(LIMITS).await
+    }
+
     /// Runs `cell init` one time: to its end, or stopped in the middle, or
     /// beside another run.
     async fn try_init(&self) -> SimulationResult<()> {
@@ -735,7 +757,7 @@ impl Runtime {
         match random.random_range(0..4_u32) {
             0 | 1 => {
                 let stop = self.sleep_up_to(Duration::from_millis(400));
-                match future::select(pin!(self.client.init(LIMITS)), pin!(stop)).await {
+                match future::select(pin!(self.init()), pin!(stop)).await {
                     Either::Left((ended, _)) => self.formed(ended).await,
                     Either::Right((slept, _)) => {
                         self.record.count("init stopped in the middle");
@@ -746,14 +768,14 @@ impl Runtime {
             2 => {
                 let late = async {
                     self.sleep_up_to(Duration::from_millis(100)).await?;
-                    Ok::<_, SimulationError>(self.client.init(LIMITS).await)
+                    Ok::<_, SimulationError>(self.init().await)
                 };
-                let (one, other) = future::join(self.client.init(LIMITS), late).await;
+                let (one, other) = future::join(self.init(), late).await;
                 self.record.count("two inits at the same time");
                 self.formed(one).await?;
                 self.formed(other?).await
             }
-            _ => self.formed(self.client.init(LIMITS).await).await,
+            _ => self.formed(self.init().await).await,
         }
     }
 
@@ -818,12 +840,12 @@ impl Runtime {
             self.journals.clone(),
             self.me,
             machines,
-            self.record.pace(&self.ctx).patience,
+            self.client.calls().patience(),
         )
     }
 
     fn calls(&self, machines: Vec<SocketAddr>) -> Calls<SimProviders> {
-        self.calls_for(machines, Patience::DEFAULT.total)
+        self.calls_for(machines, Some(PERSON))
     }
 
     /// A handle on the journal of `config`, and its receiver. The program knows the
@@ -863,14 +885,14 @@ impl Runtime {
 
     /// The calls that ask the controller through `machine` alone, one time.
     fn calls_once(&self, machine: SocketAddr) -> Calls<SimProviders> {
-        self.calls_for(vec![machine], Duration::ZERO)
+        self.calls_for(vec![machine], Some(Duration::ZERO))
     }
 
-    /// The calls to `machines` that go on for `total`.
-    fn calls_for(&self, machines: Vec<SocketAddr>, total: Duration) -> Calls<SimProviders> {
+    /// The calls to `machines` that go on for `total`, or until an answer.
+    fn calls_for(&self, machines: Vec<SocketAddr>, total: Option<Duration>) -> Calls<SimProviders> {
         let patience = Patience {
             total,
-            ..self.record.pace(&self.ctx).patience
+            ..self.client.calls().patience()
         };
         let providers = self.ctx.providers().clone();
         Calls::new(providers, self.rpc.clone(), machines, patience)
@@ -892,7 +914,7 @@ impl Runtime {
             self.journals.clone(),
             self.me,
             self.machines(),
-            self.record.pace(&self.ctx).patience,
+            self.client.calls().patience(),
         );
         Traveller::new(&self.ctx, machines.collect(), universe, self.planted)
     }
@@ -905,7 +927,7 @@ impl Runtime {
         let near = neighbour::others(&self.ctx);
         if let Some(plan) = self.record.plan().filter(|_| !near.is_empty()) {
             let own = self.running();
-            let calls = self.calls_for([near, own.clone()].concat(), Duration::ZERO);
+            let calls = self.calls_for([near, own.clone()].concat(), Some(Duration::ZERO));
             calls.keep_to(plan.cell()).expect("new calls have no cell");
             machines.push((own[0], calls));
         }
@@ -959,7 +981,7 @@ impl Runtime {
             if self.over(end) {
                 return Ok(());
             }
-            let ended = self.client.init(LIMITS).await;
+            let ended = self.init().await;
             let is_ready = ended.is_ok();
             match &ended {
                 Ok(machines) => {
@@ -1370,7 +1392,8 @@ impl Runtime {
         let reply = loop {
             // One known machine at a time, so that its read can fail.
             let machine = machines[self.ctx.random().random_range(0..machines.len())];
-            match ask(machine).await {
+            let asked = self.answer_by(end, ask(machine)).await;
+            match asked.unwrap_or(Err(CallsError::NoAnswer)) {
                 Ok(reply) => break reply,
                 Err(CallsError::NoAnswer | CallsError::NotReady) if self.over(end) => {
                     return Ok(None);
@@ -1451,6 +1474,17 @@ impl Runtime {
     /// The far limit of a step that starts now, once the cell was healthy.
     fn far(&self) -> Duration {
         self.ctx.time().now() + STEP_FOR
+    }
+
+    /// The answer of `call`, or `None` when it has none at `end`, and after the time of a
+    /// person. [`Patience::total`] ends no question that a live machine keeps for ever: the
+    /// judge that waits for it must still say what is not true.
+    async fn answer_by<T>(&self, end: Duration, call: impl Future<Output = T>) -> Option<T> {
+        let time = self.ctx.time();
+        let left = end.saturating_sub(time.now()).max(PERSON);
+        moonpool_sim::LocalTimeProvider::timeout(time, left, call)
+            .await
+            .ok()
     }
 
     fn over(&self, end: Duration) -> bool {
@@ -2406,7 +2440,7 @@ impl Runtime {
                 self.calls_once(via)
             } else {
                 let left = end.saturating_sub(self.ctx.time().now());
-                self.calls_for(machines, left.min(REGISTER_FOR))
+                self.calls_for(machines, Some(left.min(REGISTER_FOR)))
             };
             match join::register(&calls, id, at).await {
                 Err(JoinError::Replaced) => self.record.count("register of a replaced machine"),
@@ -2499,7 +2533,8 @@ impl Runtime {
                 }
             }
             loop {
-                if let Some(mut listed) = seen(client.tenants().await)? {
+                let asked = self.answer_by(end, client.tenants()).await;
+                if let Some(mut listed) = seen(asked.unwrap_or(Err(ClientError::NoAnswer)))? {
                     if self.planted == Some(Break::ListsAnOldState) {
                         listed.pop();
                         self.record.count("planted break");
@@ -2525,7 +2560,8 @@ impl Runtime {
                 }
                 let of = client.namespace(path);
                 let listed = loop {
-                    match of.list().await {
+                    let asked = self.answer_by(end, of.list()).await;
+                    match asked.unwrap_or(Err(ClientError::NoAnswer)) {
                         Err(ClientError::NoAnswer | ClientError::NotReady) if !self.over(end) => {}
                         listed => break listed,
                     }
@@ -2608,7 +2644,7 @@ impl Runtime {
     async fn init_is_true(&self, plan: &Plan) -> SimulationResult<()> {
         // The journals of the cell answer now, also when they lost more
         // first machines than a quorum can.
-        let mut formed = self.client.init(LIMITS).await;
+        let mut formed = self.init().await;
         if self.record.lost_one_for_good() {
             // It cannot tell a machine that is gone from one that is late.
             return match formed {
@@ -2751,7 +2787,7 @@ impl Runtime {
             }
         }
         self.record.count("planted break");
-        let ended = self.client.init(LIMITS).await;
+        let ended = self.init().await;
         let lost = self.record.lost_tasks();
         match ended {
             Err(InitError::NotHealed) => self.is_alive(&lost).await,
@@ -2850,7 +2886,8 @@ impl Runtime {
         let request = HealthRequest::default();
         loop {
             let asked = calls.controller(|at| at.health(), &request);
-            let mut said = match asked.await {
+            let asked = self.answer_by(end, asked).await;
+            let mut said = match asked.unwrap_or(Err(CallsError::NotReady)) {
                 Ok(reply) => reply.machines,
                 Err(CallsError::NotReady) => Vec::new(),
                 Err(error) => return Err(failed(format!("health: {error}"))),

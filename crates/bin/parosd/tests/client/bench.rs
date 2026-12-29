@@ -13,14 +13,14 @@ use moonpool_sim::{
     SimContext, SimProviders, SimTimeProvider, SimulationResult, TimeProvider, Workload,
 };
 use paros_bench::plan::Pace;
-use paros_bench::program::{TENANT, drive};
+use paros_bench::program::{PATIENCE, TENANT, drive};
 use paros_bench::record::{HEADER, Header};
 use paros_bench::report::{Numbers, Quantile, Report};
 use paros_bench::target::Target;
 use paros_bench::{Cli, Command, RunArgs};
 use paros_client::{
-    Client, Journal, JournalError, JournalName, JournalView, LeaderUuid, NamespacePath, Patience,
-    Seq, TenantName, Value, WriteLimits,
+    Client, Journal, JournalError, JournalName, JournalView, LeaderUuid, NamespacePath, Seq,
+    TenantName, Value, WriteLimits,
 };
 
 use crate::cell::{self, Machines, failed, with_client};
@@ -197,7 +197,7 @@ impl Workload for Program {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let case = self.0;
-        with_client(ctx, Patience::DEFAULT, async |client| {
+        with_client(ctx, PATIENCE, async |client| {
             client.init(WriteLimits::DEFAULT).await.map_err(failed)?;
             match case {
                 Case::Run(writers, breaks) => alone(ctx, client, writers, breaks).await,

@@ -215,9 +215,8 @@ pub struct OpenRequest {
     pub namespace: String,
     /// The version of the description that the caller has
     /// (`paros_control::cell::Booking::version`). The machine then answers when it
-    /// knows a newer one. When none comes for some time, below the wait of a caller
-    /// for one answer, it answers with the one that it knows, and the caller asks
-    /// again. None in the first call.
+    /// knows a newer one. When none comes for some time, it answers with the one that it
+    /// knows, and the caller asks again. None in the first call.
     #[prost(uint64, optional, tag = "5")]
     pub known: Option<u64>,
 }
@@ -236,6 +235,27 @@ pub trait ToCell {
     /// The same request, for `cell`.
     #[must_use]
     fn to_cell(self, cell: u64) -> Self;
+
+    /// Whether a machine keeps the request until it has news. Such a request goes to one
+    /// machine at a time: a machine with no answer yet is not slow.
+    fn waits_for_news(&self) -> bool {
+        false
+    }
+}
+
+impl ToCell for OpenRequest {
+    fn cell(&self) -> u64 {
+        self.cell
+    }
+
+    fn to_cell(mut self, cell: u64) -> Self {
+        self.cell = cell;
+        self
+    }
+
+    fn waits_for_news(&self) -> bool {
+        self.known.is_some()
+    }
 }
 
 macro_rules! to_cell {
@@ -255,7 +275,6 @@ macro_rules! to_cell {
 
 to_cell!(
     BeatRequest,
-    OpenRequest,
     ListRequest,
     ListNamespacesRequest,
     ListTenantsRequest,

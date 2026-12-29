@@ -79,13 +79,15 @@ moonpool-sim: `cargo run -p paros-client --example election`.
 - A term is not a lock: a leader that was stopped can go on for a moment after
   another one took over. What it changes outside of the journal of the
   election needs a fence, such as `Journal::take_over` of the journal that it writes.
-- The client gives up after `Patience::total`. A `create` may then
+- A call goes on until the cell answers. A program that owes an answer to a person sets
+  `Patience::total`, and the client gives up after it. A `create` may then
   have an effect: `create_as` with the same request id goes on.
-- A call of a `Journal` with no answer opens the journal again one time, with
-  the machines that the cell knows then, and is tried for as long again. It does
-  not do so while the outcome of an append is unknown: only the open handle can
-  hear that outcome. When every machine that the handle knows is gone, the
-  program drops the `Journal`, opens a new one and reads it.
+- An open `Journal` learns by itself where its tasks go. With a `Patience::total`, a call
+  with no answer also opens the journal again one time, with the machines that the cell
+  knows then, and is tried for as long again. It does not do so while the outcome of an append is unknown: only the open handle can
+  hear that outcome. When every machine that the handle knows is gone, a call
+  with no `Patience::total` does not end. So such a program sets one, or its own limit, then
+  drops the `Journal`, opens a new one and reads it.
 - `Client::init` needs an answer from every machine. When a machine lost its
   disk after it took the plan, the two journals of the cell must show that they
   go on without it: each one answers a read, is in no move, and enough of its nodes and

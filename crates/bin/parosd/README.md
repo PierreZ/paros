@@ -158,5 +158,6 @@ leader and for a read, on real sockets. `scripts/demo-cell.sh` runs it.
 - The state of a machine is as old as its last read (`Settings::follow`). It is
   enough to open a journal that it holds. Before the machine says that a journal
   or a tenant is not there, or gives a list, it reads the control journal again.
-  Without the quorums of that journal these calls say "not ready", within two
-  times `Settings::slow_read` when the disk of the machine is not slow.
+  A slow read holds the call as long as it goes on, and the client asks other machines
+  meanwhile. Without the quorums of that journal the read fails, and these calls say
+  "not ready".

@@ -271,9 +271,8 @@ The judges are "whole again" and "seats" of parosd-sim, red with the control
    call that reads the cell, and a machine that did not read it says "not ready".
    A new client has no position. So a machine never says "no such journal", "no
    such tenant" or gives a list from an old state: it answers from a
-   read of the control journal that began after the call. When that journal does
-   not answer, it says "not ready" soon enough for the client to ask another
-   machine.
+   read of the control journal that began after the call. A slow read holds the call, and the
+   client asks another machine meanwhile. A read that fails gives "not ready".
 9. **A new journal goes to machines that answer.** The controller asks every
    machine in service for its id, once a second. A machine that misses two
    rounds, one after the other, is silent, and so is an address that gives

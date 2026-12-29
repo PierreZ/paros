@@ -126,6 +126,16 @@ impl Checks {
     }
 }
 
+/// Asks the machine at `socket` for its report, one time.
+pub(super) async fn report<P: RpcProviders, W>(
+    on: &Machinery<'_, P, W>,
+    socket: SocketAddr,
+) -> Option<Report> {
+    let asked = on.calls.report(socket);
+    let answer = on.providers.time().timeout(on.settings.health, asked).await;
+    answer.ok().flatten()
+}
+
 /// Asks each of `machines` for its report, all at the same time, one time.
 pub(super) async fn ask<P: RpcProviders, W>(
     on: &Machinery<'_, P, W>,
@@ -133,6 +143,6 @@ pub(super) async fn ask<P: RpcProviders, W>(
 ) -> BTreeMap<MachineId, Option<Report>> {
     let asked = machines
         .into_iter()
-        .map(async |(id, socket)| (id, on.calls.report(socket, on.settings.health).await));
+        .map(async |(id, socket)| (id, report(on, socket).await));
     future::join_all(asked).await.into_iter().collect()
 }

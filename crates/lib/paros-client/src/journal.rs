@@ -433,9 +433,10 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
     }
 
     /// Makes `call` until it has an answer, as long as the patience of the
-    /// client. With none, it opens the journal again one time and goes on:
+    /// client. At its end it opens the journal again one time and goes on:
     /// every task that this handle knows can be lost, while the journal
-    /// lives on others.
+    /// lives on others. A client with no end does not need it: the receiver of the
+    /// handle learns the new places.
     async fn call<T, F>(
         &mut self,
         call: impl Fn(JournalHandle<P>) -> F,

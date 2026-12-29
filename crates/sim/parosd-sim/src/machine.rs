@@ -26,6 +26,7 @@ use crate::newer;
 use crate::numbers::{Keeps, Numbers};
 use crate::one_universe;
 use crate::planted::Break;
+use crate::program::PERSON;
 use crate::record::{Record, disk_explains_restart, disk_faults};
 use crate::watch::Watched;
 use crate::{LIMITS, socket};
@@ -76,12 +77,8 @@ pub(crate) struct Pace {
     pub(crate) reign: Rules,
     /// See `Settings::checkpoint_every`.
     pub(crate) checkpoint_every: u64,
-    /// See `Settings::slow_read`. On half of the seeds it is above the call
-    /// timeout of a journal, so that a request waits for a read that fails.
-    /// `parosctl status` keeps its own shorter wait: while faults run, such a
-    /// machine can then look silent to it.
-    slow_read: Duration,
-    /// How long one call of the program waits.
+    /// How the program calls the cell while the faults run. On half of the seeds a call
+    /// has no end, as in a program that uses the client, and else it has [`PERSON`].
     pub(crate) patience: Patience,
 }
 
@@ -105,11 +102,7 @@ impl Pace {
         } else {
             random.random_range(1..9)
         };
-        let slow_read = if random.random_bool(0.5) {
-            call + millis(200..1_500)
-        } else {
-            Patience::DEFAULT.call / 3
-        };
+        let total = random.random_bool(0.5).then_some(PERSON);
         Self {
             election: Config {
                 poll,
@@ -127,10 +120,8 @@ impl Pace {
                 ..Rules::DEFAULT
             },
             checkpoint_every: random.random_range(1..16),
-            slow_read,
-            // A request waits for two reads at most.
             patience: Patience {
-                call: 3 * slow_read,
+                total,
                 ..Patience::DEFAULT
             },
         }
@@ -148,7 +139,6 @@ fn settings(
         election,
         mut reign,
         mut checkpoint_every,
-        slow_read,
         ..
     } = record.pace(ctx);
     if planted == Some(Break::NeverTruncates) {
@@ -192,7 +182,6 @@ fn settings(
             Some(Break::TruncatesAtOnce) => Duration::ZERO,
             _ => election.lease,
         },
-        slow_read,
         follow: match planted {
             Some(Break::StopsReading) => NEVER,
             _ => Settings::new(socket(me), DIR, Vec::new()).follow,

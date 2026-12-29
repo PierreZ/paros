@@ -866,7 +866,7 @@ impl Command {
             (Self::Status(_), Some(path)) => {
                 // `status` says by itself which node is silent, so it waits for the map no
                 // longer than for a node.
-                let wait = status::Limits::within(near.calls().patience().total).answer;
+                let wait = status::Limits::of(near.calls().patience()).answer;
                 let found = time.timeout(wait, universe.client_of(&path)).await;
                 match found {
                     Ok(Ok(there)) => self.answer(&there, out).await,
@@ -1005,7 +1005,7 @@ async fn status_of<P: RpcProviders, T: Terminal>(
     client: &Client<P>,
     out: &Out<'_, T>,
 ) -> Result<(), CommandError> {
-    let limits = status::Limits::within(client.calls().patience().total);
+    let limits = status::Limits::of(client.calls().patience());
     let facts = status::gather_about(client, limits, status::About::of(level)).await;
     let viewed = status::view(level, &facts);
     if let Ok((answer, _)) = &viewed {

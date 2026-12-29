@@ -301,7 +301,7 @@ pub async fn run<P: RpcProviders>(
     }
     let after = cli.timeout;
     let patience = Patience {
-        total: after.mul_f64(0.75),
+        total: Some(after.mul_f64(0.75)),
         ..Patience::DEFAULT
     };
     let time = providers.time().clone();

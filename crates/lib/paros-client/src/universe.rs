@@ -174,7 +174,7 @@ impl<P: RpcProviders> Universe<P> {
     where
         F: Future<Output = Result<T, ClientError>>,
     {
-        let end = self.first.providers().time().now() + self.first.patience().total;
+        let end = self.first.end();
         let mut map = self.map().await?;
         loop {
             let client = self.client_in(&map, map.cell_of(path));
@@ -183,9 +183,9 @@ impl<P: RpcProviders> Universe<P> {
                 done => return done,
             };
             if theirs > map.version() {
-                let left = end.saturating_sub(self.first.providers().time().now());
+                let now = self.first.providers().time().now();
                 let patience = Patience {
-                    total: left,
+                    total: end.map(|end| end.saturating_sub(now)),
                     ..self.first.patience()
                 };
                 let read = self.read_map(Some(&map), patience).await?;

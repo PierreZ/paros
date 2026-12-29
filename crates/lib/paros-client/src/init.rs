@@ -38,7 +38,7 @@ use std::net::SocketAddr;
 use std::pin::pin;
 use std::time::Duration;
 
-use futures::future::{Either, join_all, select};
+use futures::future::{Either, join_all, pending, select};
 use moonpool_core::{LocalTimeProvider, RandomProvider};
 use moonpool_rpc::RpcProviders;
 use paros_consensus::journal::{JournalId, Seq};
@@ -216,7 +216,10 @@ pub(crate) async fn init<P: RpcProviders>(
 
 /// Whether the two journals of the cell go on without the lost disks, as they
 /// show before `end`: they moved to their spares in time.
-async fn healed<P: RpcProviders>(client: &Client<P>, end: Duration) -> Result<bool, InitError> {
+async fn healed<P: RpcProviders>(
+    client: &Client<P>,
+    end: Option<Duration>,
+) -> Result<bool, InitError> {
     let calls = client.calls();
     let rounds = async {
         loop {
@@ -237,7 +240,12 @@ async fn healed<P: RpcProviders>(client: &Client<P>, end: Duration) -> Result<bo
         }
     };
     let time = calls.providers().time();
-    let over = time.sleep(end.saturating_sub(time.now()));
+    let over = async {
+        let Some(end) = end else {
+            return pending().await;
+        };
+        time.sleep(end.saturating_sub(time.now())).await
+    };
     match select(pin!(rounds), pin!(over)).await {
         Either::Left((healed, _)) => healed,
         Either::Right(_) => Ok(false),
@@ -261,10 +269,7 @@ async fn goes_on<P: RpcProviders>(client: &Client<P>, journal: &Description) -> 
             return false;
         };
         let calls = client.calls();
-        let reports = calls
-            .machines()
-            .iter()
-            .map(|at| calls.report(*at, calls.patience().call));
+        let reports = calls.machines().iter().map(|at| calls.report(*at));
         let reports: Vec<_> = join_all(reports).await.into_iter().flatten().collect();
         journal.booking().healed(&members, &reports)
     };

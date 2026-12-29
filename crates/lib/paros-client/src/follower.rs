@@ -33,18 +33,11 @@ pub(crate) struct Follower<P: RpcProviders> {
 impl<P: RpcProviders> Follower<P> {
     pub(crate) async fn run(mut self) -> Infallible {
         let time = self.calls.providers().time().clone();
-        let patience = self.calls.patience();
+        let pause = self.calls.patience().pause;
         loop {
             self.request.known = Some(self.known.booking().version());
             let reply = self.calls.catalog(|at| at.open(), &self.request).await;
             let newest = reply.map(|reply| Description::from_bytes(&reply.description));
-            // After an error the cell can need some time.
-            let is_answer = matches!(newest, Ok(Some(_)));
-            let pause = if is_answer {
-                patience.pause
-            } else {
-                patience.call
-            };
             match newest {
                 Ok(Some(newest)) if newest.is_newer(&self.known) => {
                     newest.tell(&self.config);

@@ -26,6 +26,13 @@ use crate::{Load, Reach, RunArgs};
 /// The tenant of the journals of each run.
 pub const TENANT: &str = "bench";
 
+/// The patience of a run. A person waits for the report, so a call is not tried for
+/// ever.
+pub const PATIENCE: Patience = Patience {
+    total: Some(Duration::from_secs(30)),
+    ..Patience::DEFAULT
+};
+
 /// Why a run has no report.
 #[derive(Debug)]
 pub enum Error {
@@ -105,7 +112,7 @@ pub async fn run<P: RpcProviders>(
     if listen.ip().is_unspecified() {
         return Err(Error::Listen(listen));
     }
-    let connected = connect(providers.clone(), listen, nodes.clone(), Patience::DEFAULT).await;
+    let connected = connect(providers.clone(), listen, nodes.clone(), PATIENCE).await;
     let Connected { client, driver, .. } = connected.map_err(Error::Network)?;
     if let Some(cell) = cell_id {
         // These calls worked with no cell yet, so none is kept.

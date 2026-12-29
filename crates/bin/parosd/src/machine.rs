@@ -133,7 +133,9 @@ pub struct Settings {
     pub rpc: RpcConfig,
     /// How each store writes its files.
     pub store: JournalConfig,
-    /// How long a call to another machine is tried.
+    /// How a call to another machine is tried. It has a [`Patience::total`]: a machine with no
+    /// plan then learns the cell again, and says when it waits for a cell that no machine
+    /// is in.
     pub patience: Patience,
     /// The thresholds of the controllers of the journals.
     pub policy: Policy,
@@ -143,12 +145,6 @@ pub struct Settings {
     pub scrub: Duration,
     /// The time between two reads of the control journal. Floor: above zero.
     pub follow: Duration,
-    /// How long a request waits for one read of the control journal before
-    /// the machine answers "not ready". Floor: above the round trip to a
-    /// quorum of that journal, else a machine never says that a journal is
-    /// not there. A request waits for two reads at most, so two times this
-    /// stays below the longest wait of a client ([`Patience::call`]).
-    pub slow_read: Duration,
     /// The times and the sizes of the election of the controller. Every
     /// machine of the cell uses the same ones. Floor of the lease: a term
     /// outlives one lost answer
@@ -179,9 +175,11 @@ pub struct Settings {
     /// machine.
     pub replace_after: Option<u32>,
     /// How long a request waits for a newer description of its journal before the
-    /// machine answers with the one that it knows (`OpenRequest::known`). Below the
-    /// longest wait of a client ([`Patience::call`]). Floor: above zero, else each
-    /// open journal asks without a rest.
+    /// machine answers with the one that it knows (`OpenRequest::known`). The machine
+    /// does not hear that a client is gone, and one that is cut from the cell never has
+    /// news, so no request waits for ever. `FoundationDB` does the same
+    /// (`clusterOpenDatabase`). Floor: above zero, else each open journal asks without a
+    /// rest.
     pub news: Duration,
     /// The newest map of the universe that the machine has. It starts with the one of its
     /// plan. Who learns a newer one in this process puts it here.
@@ -201,7 +199,10 @@ impl Settings {
             limits: WriteLimits::DEFAULT,
             rpc: RpcConfig::default(),
             store: JournalConfig::default(),
-            patience: Patience::DEFAULT,
+            patience: Patience {
+                total: Some(Duration::from_secs(30)),
+                ..Patience::DEFAULT
+            },
             policy: Policy {
                 max_age: 8,
                 silent_windows: 2,
@@ -209,7 +210,6 @@ impl Settings {
             },
             scrub: Duration::from_secs(10),
             follow: Duration::from_millis(500),
-            slow_read: Patience::DEFAULT.call / 3,
             election: election::Config::DEFAULT,
             reign: Rules::DEFAULT,
             checkpoint_every: 256,
@@ -217,7 +217,7 @@ impl Settings {
             health: Duration::from_secs(1),
             silent_after: SILENT_AFTER,
             replace_after: Some(CONTROLLER_SILENT_AFTER),
-            news: Patience::DEFAULT.call * 2 / 3,
+            news: Duration::from_secs(2),
             maps: Maps::default(),
         }
     }

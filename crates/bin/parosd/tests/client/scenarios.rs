@@ -35,12 +35,22 @@ use crate::cell::{
     untimed, with_client, with_runtime,
 };
 
+/// A request that waits for news takes this time at least. Less than `Settings::news`: the
+/// clock of the machine can run ahead.
+const WAITS: Duration = Duration::from_millis(1_500);
+
 /// Longer than a scenario.
 const LONG: Duration = Duration::from_hours(1);
 
 /// Each call asks each machine one time.
 const ONCE: Patience = Patience {
-    total: Duration::ZERO,
+    total: Some(Duration::ZERO),
+    ..Patience::DEFAULT
+};
+
+/// A person waits for the end of each call.
+const OWES: Patience = Patience {
+    total: Some(Duration::from_secs(30)),
     ..Patience::DEFAULT
 };
 
@@ -156,7 +166,7 @@ impl Workload for Program {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let Self(machines, case) = self;
-        with_runtime(ctx, Patience::DEFAULT, async |client, universe, rpc| {
+        with_runtime(ctx, Patience::DEFAULT, async |client, _, rpc| {
             if let Case::SlowStart = case {
                 slow_start(ctx, machines, client, rpc).await?;
             }
@@ -181,7 +191,7 @@ impl Workload for Program {
                 Case::NoController => no_controller(ctx, machines, client).await,
                 Case::CutController { takeover } => cut_controller(ctx, machines, takeover).await,
                 Case::StatusTime => status_time(ctx, client).await,
-                Case::LostMap => lost_map(ctx, universe).await,
+                Case::LostMap => lost_map(ctx).await,
                 Case::SlowStore { candidate_waits } => {
                     slow_store(ctx, machines, client, rpc, candidate_waits).await
                 }
@@ -220,14 +230,18 @@ async fn settled<T, F: Future<Output = Result<T, ClientError>>>(
     ctx: &SimContext,
     call: impl Fn() -> F,
 ) -> SimulationResult<Result<T, ClientError>> {
-    let end = ctx.time().now() + HEALS;
-    loop {
-        match call().await {
-            Err(ClientError::NoAnswer | ClientError::NotReady) if ctx.time().now() < end => {}
-            answer => return Ok(answer),
+    let settles = async {
+        loop {
+            match call().await {
+                Err(ClientError::NoAnswer | ClientError::NotReady) => {}
+                answer => return Ok(answer),
+            }
+            ctx.time().sleep(POLL).await.map_err(failed)?;
         }
-        ctx.time().sleep(POLL).await.map_err(failed)?;
-    }
+    };
+    // A call to a cell that never answers has no end of its own.
+    let settled = moonpool_core::LocalTimeProvider::timeout(ctx.time(), HEALS, settles).await;
+    settled.unwrap_or(Ok(Err(ClientError::NoAnswer)))
 }
 
 async fn create_tenant(
@@ -262,7 +276,7 @@ async fn tasks_at(
     end: Duration,
 ) -> SimulationResult<Option<BTreeSet<String>>> {
     while !machines.lock().down.contains(&ip(at)) {
-        let report = client.calls().report(at, Patience::DEFAULT.call).await;
+        let report = client.calls().report(at).await;
         if let Some(report) = report {
             return Ok(Some(report.tasks.into_keys().collect()));
         }
@@ -616,8 +630,7 @@ async fn catalog(
     let calls = target.at(machine).bind(rpc);
     let end = ctx.time().now() + HEALS;
     while ctx.time().now() < end {
-        let call = Patience::DEFAULT.call;
-        let known = calls.try_get_reply_within(&WhereRequest {}, call).await;
+        let known = calls.try_get_reply(&WhereRequest {}).await;
         if let Some(catalog) = known.ok().and_then(|at| at.catalog) {
             return Ok(catalog);
         }
@@ -637,11 +650,7 @@ async fn is_gone(
     let old = old.method::<CatalogPlan>();
     let end = ctx.time().now() + HEALS;
     while ctx.time().now() < end {
-        let call = Patience::DEFAULT.call;
-        match old
-            .try_get_reply_within(&PlanRequest::default(), call)
-            .await
-        {
+        match old.try_get_reply(&PlanRequest::default()).await {
             Ok(_) => return Err(failed("a dead process answers")),
             Err(error) if error.reason() == &ErrorReason::StaleIncarnation => return Ok(()),
             // The process starts, or the call was refused for another reason.
@@ -800,7 +809,7 @@ async fn dead_machine(
     if !asks_the_first {
         known.extend(sockets().filter(|other| *other != socket(dead)));
     }
-    let client = client.reaching(known, Patience::DEFAULT);
+    let client = client.reaching(known, OWES);
     let of = client.namespace(NamespacePath::default_of(acme()));
     let created = create(ctx, &of, &orders()).await;
     created.map_err(|error| failed(format!("dead machine: {error}")))?;
@@ -972,7 +981,9 @@ async fn no_controller(
 
     let request = request(ctx);
     let late = journal("late");
-    let created = of.create_as(&late, request).await;
+    let ends = client.reaching(sockets().collect(), OWES);
+    let ends = ends.namespace(NamespacePath::default_of(acme()));
+    let created = ends.create_as(&late, request).await;
     if !matches!(created, Err(ClientError::NotReady)) {
         return Err(failed(format!("no controller: create gives {created:?}")));
     }
@@ -1018,7 +1029,18 @@ async fn status_time(ctx: &SimContext, client: &Client<SimProviders>) -> Simulat
 
 /// A machine names a map newer than the one that each machine gives: the one that had it is
 /// gone. A call of the universe ends in its patience, and does not ask without a pause.
-async fn lost_map(ctx: &SimContext, universe: &Universe<SimProviders>) -> SimulationResult<()> {
+async fn lost_map(ctx: &SimContext) -> SimulationResult<()> {
+    with_runtime(ctx, OWES, async |_, universe, _| {
+        calls_a_lost_map(ctx, universe).await
+    })
+    .await
+}
+
+async fn calls_a_lost_map(
+    ctx: &SimContext,
+    universe: &Universe<SimProviders>,
+) -> SimulationResult<()> {
+    let total = OWES.total.expect("it has an end");
     let map = universe.map().await.map_err(failed)?;
     let newer = map.version() + 1;
     let runs = AtomicUsize::new(0);
@@ -1030,8 +1052,7 @@ async fn lost_map(ctx: &SimContext, universe: &Universe<SimProviders>) -> Simula
     });
     let ended = ended.await;
     let took = ctx.time().now().saturating_sub(began);
-    let Patience { total, pause, .. } = Patience::DEFAULT;
-    let most = total.as_nanos() / pause.as_nanos() + 1;
+    let most = total.as_nanos() / Patience::DEFAULT.pause.as_nanos() + 1;
     let runs = runs.into_inner();
     if !matches!(ended, Err(ClientError::NotReady)) || took > total * 2 || runs as u128 > most {
         return Err(failed(format!(
@@ -1205,8 +1226,7 @@ async fn beats_a_slow_machine(
     let end = ctx.time().now() + HEALS;
     while ctx.time().now() < end {
         machines.until(ctx, |faults| faults.waits_for_disk).await?;
-        let asked = calls.try_get_reply_within(&request, Patience::DEFAULT.call);
-        let reply = asked.await;
+        let reply = calls.try_get_reply(&request).await;
         if machines.lock().waits_for_disk
             && let Ok(reply) = reply
         {
@@ -1333,7 +1353,7 @@ async fn batchers_move(
         let answer = client.calls().catalog(|at| at.open(), &asked).await;
         answer.map_err(failed)?;
         let now = ctx.time().now();
-        if now.saturating_sub(from) >= Patience::DEFAULT.call / 2 {
+        if now.saturating_sub(from) >= WAITS {
             break;
         }
         if now >= end {

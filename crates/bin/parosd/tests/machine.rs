@@ -68,9 +68,12 @@ const NEVER: Duration = Duration::from_mins(2);
 /// few calls that the network loses or that meet a slow read.
 const READS_AGAIN: Duration = Duration::from_secs(10);
 
-/// A `Settings::slow_read` above the call timeout of a journal (3 seconds):
-/// the failed read itself answers the requests that wait for it.
-const PATIENT_READ: Duration = Duration::from_secs(4);
+/// More time than a request waits for two reads that fail: the one that runs when it comes,
+/// and its own. A journal gives a read up after 3 s of silence.
+const READS_FAIL: Duration = Duration::from_secs(10);
+
+/// How long the operator waits for one call: a call has no end of its own.
+const PERSON: Duration = Duration::from_secs(30);
 
 /// The time between two looks at [`Machines`].
 const POLL: Duration = Duration::from_millis(50);
@@ -94,9 +97,6 @@ struct Life {
     /// The one cell that it enters.
     cell: Option<CellId>,
     fault: Option<Fault>,
-    /// Whether a request waits longer for a read ([`PATIENT_READ`]) than the
-    /// read takes to fail.
-    patient: bool,
 }
 
 /// What is wrong with a start of a machine.
@@ -118,7 +118,6 @@ const FIRST: Life = Life {
     others: true,
     cell: None,
     fault: None,
-    patient: false,
 };
 
 /// What the operator asked of each machine, and how each machine ended.
@@ -277,11 +276,6 @@ impl Process for Machine {
                 let settings = Settings {
                     limits: life.limits,
                     cell: life.cell,
-                    slow_read: if life.patient {
-                        PATIENT_READ
-                    } else {
-                        settings.slow_read
-                    },
                     ..settings
                 };
                 if life.fault == Some(Fault::Damaged) {
@@ -377,9 +371,6 @@ enum Case {
     NoMajority,
     /// Machines and calls name another cell.
     OtherCell,
-    /// The control journal has no majority, and a request waits for the read
-    /// that fails.
-    FailedRead,
 }
 
 struct Operator(Machines, Case);
@@ -398,7 +389,10 @@ impl Workload for Operator {
             .await
             .map_err(failed)?;
         let machines: Vec<SocketAddr> = (1..=MACHINES).map(socket).collect();
-        let patience = Patience::DEFAULT;
+        let patience = Patience {
+            total: Some(PERSON),
+            ..Patience::DEFAULT
+        };
         let journals = JournalRpc::register(&rpc, &config).map_err(failed)?;
         let client = Client::new(
             providers.clone(),
@@ -411,7 +405,7 @@ impl Workload for Operator {
         let calls = Calls::new(providers.clone(), rpc.clone(), machines.clone(), patience);
         // For a call that gets no answer to use.
         let hasty = Patience {
-            total: Duration::from_secs(1),
+            total: Some(Duration::from_secs(1)),
             ..patience
         };
         let hasty = Calls::new(providers.clone(), rpc.clone(), machines, hasty);
@@ -435,7 +429,6 @@ impl Workload for Operator {
                     wrong_calls(ctx, &rpc, &calls).await?;
                     waits_for(ctx, &self.0, &rpc, &calls, &plan).await
                 }
-                Case::FailedRead => failed_read(ctx, &self.0, &providers, &rpc, &plan).await,
                 Case::Register => register(ctx, &self.0, &rpc, &plan).await,
                 Case::NoMajority => no_majority(ctx, &self.0, &providers, &rpc, &plan).await,
             }
@@ -530,7 +523,7 @@ async fn reports(
 ) -> SimulationResult<()> {
     let tasks = &tasks;
     let missing = async || {
-        let report = calls.report(machine, LONG).await;
+        let report = calls.report(machine).await;
         let is_it = report
             .as_ref()
             .is_some_and(|one| one.machine == id && one.position.is_some() && one.tasks == *tasks);
@@ -1071,55 +1064,6 @@ fn around_control(plan: &Plan) -> (Vec<SocketAddr>, SocketAddr) {
     (nodes, other)
 }
 
-/// A machine whose read of the control journal fails answers "not ready" to
-/// the requests that wait for this read, and nothing from the state that it
-/// read before.
-async fn failed_read(
-    ctx: &SimContext,
-    machines: &Machines,
-    providers: &SimProviders,
-    rpc: &RpcHandle<SimProviders>,
-    plan: &Plan,
-) -> SimulationResult<()> {
-    let (nodes, up) = around_control(plan);
-    let patient = Life {
-        patient: true,
-        ..FIRST
-    };
-    machines.start(ctx, up, patient).await?;
-    // A request waits for two reads at most.
-    let patience = Patience {
-        call: 3 * PATIENT_READ,
-        ..Patience::DEFAULT
-    };
-    // Each call asks again until its time is over, as a real client does: the
-    // simulation can cut a connection behind a request.
-    let calls = Calls::new(providers.clone(), rpc.clone(), vec![up], patience);
-    let list = async || {
-        calls
-            .catalog(|at| at.list_tenants(), &ListTenantsRequest::default())
-            .await
-    };
-    // It has a state from a whole read.
-    let missing = async || {
-        let said = list().await.err();
-        said.map(|error| format!("{up} says: {error}"))
-    };
-    converges(ctx, missing).await?;
-    let down = Life {
-        fault: Some(Fault::Down),
-        ..FIRST
-    };
-    for node in &nodes {
-        machines.start(ctx, *node, down).await?;
-    }
-    for _ in 0..3 {
-        let said = list().await.err();
-        assert_eq!(said, Some(CallError::NotReady));
-    }
-    Ok(())
-}
-
 /// Sends `$request` to `$service.$call()` until `$times` answers came, each with
 /// `$status`. Gives how many answers the machine must count, and how many it can.
 /// [`Calls`] cannot say it: it also says "not ready" when the network loses the call.
@@ -1129,7 +1073,7 @@ macro_rules! answers {
         let (mut heard, mut most) = (0, 0);
         while heard < $times {
             let service = $service.$call();
-            let asked = service.try_get_reply_within(&request, Patience::DEFAULT.call);
+            let asked = service.try_get_reply(&request);
             match asked.await {
                 Ok(reply) => {
                     assert_eq!(reply.status(), $status, stringify!($call));
@@ -1202,8 +1146,8 @@ async fn counts_its_answers(
     Ok(())
 }
 
-/// A machine that cannot read the control journal says "not ready" before
-/// the call of the client ends.
+/// A machine whose reads of the control journal fail says "not ready" to the requests that
+/// wait for them, and nothing from the state that it read before.
 async fn no_majority(
     ctx: &SimContext,
     machines: &Machines,
@@ -1213,7 +1157,7 @@ async fn no_majority(
 ) -> SimulationResult<()> {
     let (nodes, up) = around_control(plan);
     let once = Patience {
-        total: Duration::ZERO,
+        total: Some(Duration::ZERO),
         ..Patience::DEFAULT
     };
     let calls = |at, patience| Calls::new(providers.clone(), rpc.clone(), at, patience);
@@ -1237,15 +1181,14 @@ async fn no_majority(
     }
     for _ in 0..10 {
         let asked = ctx.time().now();
-        // The network can refuse one try at once. The machine still has to
-        // answer in the time of one call.
+        // The network can refuse one try at once.
         let mut said = list(&one_try).await.err();
-        while said == Some(CallError::NoAnswer) && ctx.time().now() < asked + once.call {
+        while said == Some(CallError::NoAnswer) && ctx.time().now() < asked + READS_FAIL {
             ctx.time().sleep(POLL).await.map_err(failed)?;
             said = list(&one_try).await.err();
         }
         assert_eq!(said, Some(CallError::NotReady));
-        let answered = ctx.time().now() < asked + once.call;
+        let answered = ctx.time().now() < asked + READS_FAIL;
         assert!(answered, "the call ended with no answer");
     }
     let metrics = machines.with(&up.ip().to_string(), |one| Arc::clone(&one.metrics));
@@ -1333,7 +1276,7 @@ async fn where_is(
     let calls = target.at(machine).bind(rpc);
     let end = ctx.time().now() + NEVER;
     loop {
-        let said = calls.try_get_reply_within(&WhereRequest {}, Patience::DEFAULT.call);
+        let said = calls.try_get_reply(&WhereRequest {});
         let said = said.await;
         if let Ok(said) = &said
             && is_enough(said)
@@ -1364,7 +1307,7 @@ async fn beat(
     };
     let end = ctx.time().now() + NEVER;
     loop {
-        let asked = calls.try_get_reply_within(&request, Patience::DEFAULT.call);
+        let asked = calls.try_get_reply(&request);
         match asked.await {
             Ok(reply) => return Ok(reply),
             Err(error) => {
@@ -1429,7 +1372,7 @@ macro_rules! refused {
         let end = $ctx.time().now() + NEVER;
         let reply = loop {
             let service = $find.await?.$call();
-            let asked = service.try_get_reply_within(&request, Patience::DEFAULT.call);
+            let asked = service.try_get_reply(&request);
             match asked.await {
                 Ok(reply) => break reply,
                 Err(error) => {
@@ -1603,7 +1546,7 @@ async fn form(
         let at = said.formation.as_ref().expect("every machine has one");
         let service = FormationClient::bind(at, rpc).map_err(failed)?;
         let sent = service.form();
-        let sent = sent.try_get_reply_within(&request, Patience::DEFAULT.call);
+        let sent = sent.try_get_reply(&request);
         match sent.await {
             Ok(reply) => return Ok(reply.status()),
             Err(error) => {
@@ -1760,11 +1703,6 @@ fn a_machine_says_not_ready_in_time_when_the_control_journal_has_no_majority() {
 #[test]
 fn a_machine_and_a_call_for_another_cell_are_refused() {
     run(Case::OtherCell);
-}
-
-#[test]
-fn a_machine_answers_nothing_from_an_old_state_when_its_read_fails() {
-    run(Case::FailedRead);
 }
 
 #[test]

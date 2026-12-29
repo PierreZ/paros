@@ -7,14 +7,14 @@
 //!
 //! It also answers the requests that an old state cannot answer. Each one
 //! waits for a read that begins after it: at once, or when the read that runs
-//! now ends. When a read takes longer than `Settings::slow_read`, they get
-//! "not ready", so the client asks another machine before its own call ends.
+//! now ends. A slow read holds them as long as it goes on: the client asks another
+//! machine beside this one. A read that fails answers them "not ready".
 
 use std::io;
 use std::pin::pin;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
-use futures::future::{self, Either, FusedFuture, FutureExt};
+use futures::future::{self, Either, FutureExt};
 use futures::stream::StreamExt;
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
@@ -38,8 +38,8 @@ pub(crate) type Asked<'a, T, M> = (Caller<'a, T, M>, CatalogRequest);
 /// the network stopped, or when the fold of the journal cannot go on.
 ///
 /// A read that fails gives no state. The next one goes on from the records
-/// that the earlier ones took. A request of `asked` that waits for a slow or
-/// failed read is answered "not ready". The slow read itself goes on. A record
+/// that the earlier ones took. A request of `asked` that waits for a
+/// failed read is answered "not ready". A record
 /// that this version cannot read stops the machine: it would hold another state
 /// than the other machines.
 pub(crate) async fn follow<'a, P: RpcProviders, W: Watch>(
@@ -68,18 +68,10 @@ pub(crate) async fn follow<'a, P: RpcProviders, W: Watch>(
             let mut later = Vec::new();
             let read = {
                 let mut reading = pin!(member.sync().fuse());
-                let mut slow = pin!(providers.time().sleep(settings.slow_read).fuse());
                 loop {
                     futures::select_biased! {
                         read = reading => break read,
                         request = asked.next() => later.extend(request),
-                        slept = slow => if slept.is_err() {
-                            return clock_stopped();
-                        },
-                    }
-                    if slow.is_terminated() {
-                        refuse(&mut waiting);
-                        refuse(&mut later);
                     }
                 }
             };

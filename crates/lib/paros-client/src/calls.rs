@@ -1,20 +1,21 @@
 //! The calls of a cell, repeated until a machine answers. A client and a
 //! machine that joins use the same ones.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use futures::StreamExt as _;
-use futures::future::{Either, select};
+use futures::future::{Either, pending, select};
 use futures::stream::FuturesUnordered;
+use futures::{Stream, StreamExt as _};
 use moonpool_core::{LocalTimeProvider, RandomProvider};
 use moonpool_rpc::{
-    AccessClass, BootstrapAddress, ErrorReason, RpcHandle, RpcMethod, RpcProviders, ServiceClient,
-    WellKnownRef,
+    AccessClass, BootstrapAddress, Endpoint, ErrorReason, RpcHandle, RpcMethod, RpcProviders,
+    ServiceClient, WellKnownRef,
 };
 use paros_consensus::Slot;
 use paros_consensus::journal::Seq;
@@ -29,36 +30,35 @@ use paros_protocol::{
 
 use crate::{decided, load};
 
-/// How long a call is tried.
+/// How a call is tried.
+///
+/// A question to a machine has no time limit. It ends with an answer, or when the
+/// connection to the machine is lost: moonpool-rpc closes a connection only when not one
+/// byte came for a while. So a machine that works slowly is not taken for a dead one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Patience {
-    /// The longest wait for one answer. Floor: above zero, and above the
-    /// round trip to a machine: a shorter one never gets an answer.
-    pub call: Duration,
-    /// How long one machine can be silent before the call also asks the next one
-    /// where the services are. So a dead machine costs this time and not
-    /// [`Patience::call`]. Floor: above zero, and above the usual round trip to
+    /// How long one machine can take before the call also asks the next one. The first
+    /// question goes on. Floor: above zero, and above the usual round trip to
     /// a machine: a shorter one asks more machines than it needs.
     pub next: Duration,
     /// The shortest pause after every machine was asked. The pause is
     /// random, up to two times this. Floor: above zero.
     pub pause: Duration,
-    /// How long a call goes on. Every machine is asked at least one time,
-    /// also with zero, and a question that waits when the time is over still
-    /// gets its [`Patience::call`]. One answer that comes then can still start the
-    /// request, with a [`Patience::call`] of its own. A call to the controller needs more than
+    /// For a caller that owes an answer to a person: no round over the machines begins
+    /// after this time. Every machine is asked at least one time, also with zero, and a
+    /// question that is open then still goes on until it ends, or until another machine
+    /// answers. `None`: the call goes on
+    /// until the cell answers. A call to the controller needs more than
     /// the time that a cell takes to give itself a new one.
-    pub total: Duration,
+    pub total: Option<Duration>,
 }
 
 impl Patience {
-    /// 3 seconds for a call, 200 ms before the next machine, 250 ms between
-    /// rounds, 30 seconds in all.
+    /// 200 ms before the next machine, 250 ms between rounds, and no end.
     pub const DEFAULT: Self = Self {
-        call: Duration::from_secs(3),
         next: Duration::from_millis(200),
         pause: Duration::from_millis(250),
-        total: Duration::from_secs(30),
+        total: None,
     };
 }
 
@@ -90,11 +90,11 @@ pub enum Named {
 /// Why a call has no answer to use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallError {
-    /// No machine answered in time. The call may have an effect.
+    /// No machine answered before the end of [`Patience::total`]. The call may have an
+    /// effect.
     NoAnswer,
-    /// Machines answered in the last round of the call or in its last
-    /// [`Patience::call`], and none could serve the call: the cell has no
-    /// controller now, a machine did not read enough of the control journal,
+    /// A machine answers at the end of [`Patience::total`], and none could serve the
+    /// call: the cell has no controller now, a machine did not read enough of the control journal,
     /// or it has too much work. The call may have an effect.
     NotReady,
     /// Every machine that these calls ask is in another cell. This is the cell of
@@ -189,39 +189,114 @@ impl<T> Once<T> {
     }
 }
 
-/// When the machines answered a call that has no result.
-#[derive(Default)]
+/// The lost questions, one after the other, after which a machine does not answer. One
+/// lost message does not make it silent.
+const LOST: u32 = 2;
+
+/// What one machine did in a call.
+#[derive(Clone, Copy, Default)]
 struct Heard {
-    /// When the last whole round of the machines began.
-    round: Option<Duration>,
-    /// When the last try that a machine answered ended.
-    last: Option<Duration>,
-    /// Whether a machine of the cell of the call answered.
-    cell: bool,
-    /// The other cell of a machine that answered.
+    /// A question to it is open. It gets no other one.
+    is_open: bool,
+    /// A question to it ended, in any way.
+    ended: bool,
+    /// It answered at least one time.
+    answered: bool,
+    /// The questions that were lost since its last answer.
+    lost: u32,
+    /// The other cell that it is in, by its last word about it.
     other: Option<CellId>,
 }
 
 impl Heard {
-    /// The error of a call that ends `now`, and that waits for `call` for one
-    /// answer.
+    fn answers(&mut self) {
+        (self.answered, self.lost) = (true, 0);
+    }
+
+    /// A question to it ended with `once`. The answer to the call, when it is one.
     ///
-    /// The machines answer when one of them did in the last `call`, so one
-    /// lost message does not make them silent. A round that waits for silent
-    /// machines can take longer than that, and then the last whole round
-    /// decides.
-    fn at_the_end(&self, now: Duration, call: Duration) -> CallError {
-        if let Some(other) = self.other.filter(|_| !self.cell) {
-            return CallError::NoneOfCell(other);
+    /// # Errors
+    ///
+    /// The error that ends the call.
+    fn hears<T: Answer>(&mut self, once: Once<T>) -> Result<Option<T>, CallError> {
+        (self.is_open, self.ended) = (false, true);
+        match once {
+            Once::Silent => self.lost += 1,
+            Once::OtherCell(cell) => self.other = Some(cell),
+            // Every failure asks again: a call that did run is safe to repeat.
+            Once::NoService => self.answers(),
+            Once::Reply(reply) => match Status::try_from(reply.status()) {
+                // The machine took its plan after it said that it has none.
+                Ok(Status::NotReady | Status::OtherCell) => self.answers(),
+                Ok(Status::Done) => return Ok(Some(reply)),
+                Ok(Status::NotHere) => return Err(CallError::NotHere(reply.map())),
+                Ok(status) => return Err(CallError::Refused(status)),
+                Err(_) => return Err(CallError::Version),
+            },
         }
-        let recent = now.saturating_sub(call);
-        let since = self.round.map_or(recent, |began| began.min(recent));
-        if self.last.is_some_and(|last| last >= since) {
-            CallError::NotReady
-        } else {
-            CallError::NoAnswer
+        Ok(None)
+    }
+
+    fn is_there(&self) -> bool {
+        self.answered && self.lost < LOST
+    }
+
+    /// The error of a call that ends with no result, when its machines did this.
+    /// `in_the_cell`: one of them is in the cell of the call.
+    fn error(machines: &[Self], in_the_cell: bool) -> CallError {
+        let other = machines.iter().find_map(|one| one.other);
+        match other.filter(|_| !in_the_cell) {
+            Some(other) => CallError::NoneOfCell(other),
+            None if machines.iter().any(Self::is_there) => CallError::NotReady,
+            None => CallError::NoAnswer,
         }
     }
+}
+
+/// The services that have the request of a call now.
+#[derive(Default)]
+struct Serving(Mutex<Vec<Endpoint>>);
+
+impl Serving {
+    fn lock(&self) -> MutexGuard<'_, Vec<Endpoint>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the service at `endpoint` gets the request: it does not have it yet.
+    fn takes(&self, endpoint: Endpoint) -> bool {
+        let mut serving = self.lock();
+        let is_new = !serving.contains(&endpoint);
+        serving.extend(is_new.then_some(endpoint));
+        is_new
+    }
+
+    fn is_busy(&self) -> bool {
+        !self.lock().is_empty()
+    }
+
+    fn ends(&self, endpoint: Endpoint) {
+        self.lock().retain(|one| *one != endpoint);
+    }
+}
+
+/// How the question to one machine ended.
+struct Ended<T> {
+    /// The place of the machine in the list of the calls.
+    index: usize,
+    /// It said where its services are.
+    is_told: bool,
+    /// The cell that it said then.
+    cell: Option<CellId>,
+    once: Once<T>,
+}
+
+/// What came first.
+enum Next<T> {
+    Ended(Ended<T>),
+    /// No question ended in the time.
+    Quiet,
+    /// The runtime shuts down.
+    Stopped,
 }
 
 /// What answers at an address ([`Calls::who`]).
@@ -284,8 +359,8 @@ impl<P: RpcProviders> Calls<P> {
         patience: Patience,
     ) -> Self {
         assert!(
-            !patience.call.is_zero() && !patience.next.is_zero() && !patience.pause.is_zero(),
-            "a call waits for its answer, and pauses"
+            !patience.next.is_zero() && !patience.pause.is_zero(),
+            "a call pauses before it asks more"
         );
         Self {
             providers,
@@ -367,28 +442,30 @@ impl<P: RpcProviders> Calls<P> {
     }
 
     /// The end of the patience of a call that starts now.
-    pub(crate) fn end(&self) -> Duration {
-        self.providers.time().now() + self.patience.total
+    /// `None` when it has none.
+    pub(crate) fn end(&self) -> Option<Duration> {
+        let total = self.patience.total?;
+        Some(self.providers.time().now().saturating_add(total))
     }
 
-    fn over(&self, end: Duration) -> bool {
-        self.providers.time().now() >= end
+    pub(crate) fn over(&self, end: Option<Duration>) -> bool {
+        end.is_some_and(|end| self.providers.time().now() >= end)
+    }
+
+    /// The pause between two rounds.
+    fn rest(&self) -> Duration {
+        let pause = self.patience.pause;
+        pause + pause.mul_f64(self.providers.random().random_ratio())
     }
 
     /// Waits between two rounds of a call that goes on until `end`. `false`
     /// when there is no other round: it is over, or the runtime shuts down.
-    pub(crate) async fn pause(&self, end: Duration) -> bool {
-        if self.over(end) {
-            return false;
-        }
-        let pause = self.patience.pause;
-        let more = self.providers.random().random_ratio();
-        let time = self.providers.time();
-        time.sleep(pause + pause.mul_f64(more)).await.is_ok()
+    pub(crate) async fn pause(&self, end: Option<Duration>) -> bool {
+        !self.over(end) && self.providers.time().sleep(self.rest()).await.is_ok()
     }
 
     /// Sends `request` to the formation of `machine` alone, until it
-    /// answers. `None` when it did not in time.
+    /// answers. `None` when it did not before the end of [`Patience::total`].
     pub(crate) async fn formation<M: RpcMethod>(
         &self,
         machine: SocketAddr,
@@ -400,9 +477,7 @@ impl<P: RpcProviders> Calls<P> {
         loop {
             if let Some(at) = self.where_is(machine).await
                 && let Some(service) = bind(&at).map(&call)
-                && let Ok(reply) = service
-                    .try_get_reply_within(request, self.patience.call)
-                    .await
+                && let Ok(reply) = service.try_get_reply(request).await
             {
                 return Some(reply);
             }
@@ -412,23 +487,21 @@ impl<P: RpcProviders> Calls<P> {
         }
     }
 
-    /// The id of the machine at `socket`, or `None` when it did not answer in
-    /// time. A machine that lost its disk has a new id.
+    /// The id of the machine at `socket`, or `None` when it did not answer
+    /// before the end of [`Patience::total`]. A machine that lost its disk has a new id.
     pub async fn machine(&self, socket: SocketAddr) -> Option<MachineId> {
         let asked = self.formation(socket, |at| at.identify(), &IdentifyRequest {});
         Some(MachineId(asked.await?.machine))
     }
 
     /// What the machine at `socket` says about itself, or `None` when it did
-    /// not answer `within` this time, or is in another cell. It is asked one time.
-    pub async fn report(&self, socket: SocketAddr, within: Duration) -> Option<Report> {
+    /// not answer, or is in another cell. It is asked one time, with no time limit.
+    pub async fn report(&self, socket: SocketAddr) -> Option<Report> {
         let bind = |at: &WhereReply| CatalogClient::bind(at.catalog.as_ref()?, &self.rpc).ok();
         let request = ReportRequest::default();
-        let asked = async {
-            let said = self.locate(socket).await;
-            self.at(said, |at| Some(bind(at)?.report()), &request).await
-        };
-        let Ok(Once::Reply(reply)) = self.providers.time().timeout(within, asked).await else {
+        let said = self.locate(socket).await;
+        let asked = self.at(said, |at| Some(bind(at)?.report()), &request);
+        let Once::Reply(reply) = asked.await else {
             return None;
         };
         if reply.status != i32::from(Status::Done) {
@@ -463,7 +536,7 @@ impl<P: RpcProviders> Calls<P> {
     /// Who answers at `socket`, asked again and again until a machine says its
     /// id or its other cell, or `within` is over.
     pub async fn who(&self, socket: SocketAddr, within: Duration) -> Who {
-        let end = self.providers.time().now() + within;
+        let end = Some(self.providers.time().now() + within);
         let mut who = Who::Silent;
         let asks = async {
             loop {
@@ -498,7 +571,7 @@ impl<P: RpcProviders> Calls<P> {
     /// again and again until it answers or `within` is over. A machine of another
     /// cell names none that these calls can ask: it is [`Named::Unknown`].
     pub async fn health(&self, socket: SocketAddr, within: Duration) -> Named {
-        let end = self.providers.time().now() + within;
+        let end = Some(self.providers.time().now() + within);
         let mut said = Named::Unknown;
         let asks = async {
             loop {
@@ -516,10 +589,7 @@ impl<P: RpcProviders> Calls<P> {
                         return;
                     };
                     said = Named::Silent(at);
-                    let service = service.health();
-                    let call = self.patience.call;
-                    let asked = service.try_get_reply_within(&request, call);
-                    if let Ok(reply) = asked.await {
+                    if let Ok(reply) = service.health().try_get_reply(&request).await {
                         let done = reply.status == i32::from(Status::Done);
                         said = if done {
                             Named::At(at, reply)
@@ -596,7 +666,7 @@ impl<P: RpcProviders> Calls<P> {
             return Some(None);
         };
         let service = service.map();
-        let asked = service.try_get_reply_within(&MapRequest {}, self.patience.call);
+        let asked = service.try_get_reply(&MapRequest {});
         let map = asked
             .await
             .ok()
@@ -657,8 +727,8 @@ impl<P: RpcProviders> Calls<P> {
         let target = WellKnownRef::<WhereIs>::new(known, WHERE_IS, AccessClass::Public);
         let calls = target.at(machine).bind(&self.rpc);
         let request = WhereRequest {};
-        let asked = calls.try_get_reply_within(&request, self.patience.call);
-        asked.await.map_err(|error| error.reason().clone())
+        let asked = calls.try_get_reply(&request).await;
+        asked.map_err(|error| error.reason().clone())
     }
 
     /// Sends `request` one time, for the cell of these calls, to the service that
@@ -681,18 +751,54 @@ impl<P: RpcProviders> Calls<P> {
             return Once::NoService;
         };
         let request = request.clone().to_cell(stamp);
-        let call = service.try_get_reply_within(&request, self.patience.call);
-        call.await.map_or(Once::NoService, Once::Reply)
+        let reply = service.try_get_reply(&request).await;
+        reply.map_or(Once::NoService, Once::Reply)
+    }
+
+    /// Asks the machine at `index` where the services are, and sends `request` to the one
+    /// that `route` picks. When it is in `serving`, another machine named it too, and it
+    /// has the request already. So has another one when the request waits for news.
+    async fn question<M: RpcMethod<Request: ToCell + Clone>>(
+        &self,
+        index: usize,
+        route: impl Fn(&WhereReply) -> Option<ServiceClient<P, M>>,
+        request: &M::Request,
+        serving: &Serving,
+    ) -> Ended<M::Reply> {
+        let said = self.locate(self.machines[index]).await;
+        let is_told = said.is_ok();
+        let cell = said.as_ref().ok().and_then(|at| at.cell).map(CellId);
+        let named = said.as_ref().ok().and_then(&route);
+        let named = named.map(|service| service.target().endpoint());
+        let is_kept = request.waits_for_news() && serving.is_busy();
+        let once = if is_kept || named.is_some_and(|at| !serving.takes(at)) {
+            Once::NoService
+        } else {
+            let once = self.at(said, route, request).await;
+            if let Some(at) = named {
+                serving.ends(at);
+            }
+            once
+        };
+        Ended {
+            index,
+            is_told,
+            cell,
+            once,
+        }
     }
 
     /// Sends `request` to the service that `route` picks, until an answer
-    /// says more than "ask again". A round asks every machine in turn where the
-    /// services are, and sends `request` to what each one names: to one service
-    /// at a time. A machine that is silent for [`Patience::next`] does not hold up
-    /// the ones after it. It still holds up the next round, which starts when
-    /// every machine answered or was silent for [`Patience::call`].
+    /// says more than "ask again".
     ///
-    /// When every machine of a round is in another cell, the call ends.
+    /// A round asks every machine in turn where the services are, and sends `request` to
+    /// what each one names. A machine that takes longer than [`Patience::next`] holds up
+    /// nothing: the machines after it are asked, and the next round goes past it, while its
+    /// question goes on. A service gets one request at a time, also when many
+    /// machines name it. A request that [waits for news](ToCell::waits_for_news) goes to
+    /// one machine at a time.
+    ///
+    /// When every machine is in another cell, the call ends.
     async fn ask<M>(
         &self,
         route: impl Fn(&WhereReply) -> Option<ServiceClient<P, M>>,
@@ -702,80 +808,93 @@ impl<P: RpcProviders> Calls<P> {
         M: RpcMethod<Request: ToCell + Clone>,
         M::Reply: Answer,
     {
+        let time = self.providers.time();
         let end = self.end();
-        let now = || self.providers.time().now();
-        let mut heard = Heard::default();
-        'rounds: loop {
-            let began = now();
-            let mut machines = self.machines.iter();
-            let mut asked = FuturesUnordered::new();
-            let mut others = Vec::new();
-            loop {
-                // Then it asks no other machine, and waits for the open questions.
-                let over = heard.round.is_some() && self.over(end);
-                if over && asked.is_empty() {
-                    break 'rounds;
-                }
-                let next = if over { None } else { machines.next() };
-                asked.extend(next.map(|machine| self.locate(*machine)));
-                let said = if next.is_some() {
-                    let wait = pin!(self.providers.time().sleep(self.patience.next));
-                    match select(asked.next(), wait).await {
-                        Either::Left((said, _)) => said,
-                        Either::Right(_) => continue,
-                    }
-                } else {
-                    asked.next().await
-                };
-                let Some(said) = said else {
-                    break;
-                };
-                let cell = said.as_ref().ok().and_then(|at| at.cell);
-                // Every failure asks again: a call that did run is safe to
-                // repeat.
-                let once = self.at(said, &route, request).await;
-                heard.cell |= cell.is_some() && cell == self.cell().map(|cell| cell.0);
-                let reply = match once {
-                    Once::Reply(reply) => reply,
-                    Once::OtherCell(cell) => {
-                        others.push(cell);
-                        heard.other = Some(cell);
-                        continue;
-                    }
-                    Once::NoService => {
-                        heard.last = Some(now());
-                        if over {
-                            break 'rounds;
-                        }
-                        continue;
-                    }
-                    Once::Silent => continue,
-                };
-                match Status::try_from(reply.status()) {
-                    // The machine took its plan after it said that it has none.
-                    Ok(Status::NotReady | Status::OtherCell) => {
-                        heard.last = Some(now());
-                        if over {
-                            break 'rounds;
-                        }
-                    }
-                    Ok(Status::Done) => return Ok(reply),
-                    Ok(Status::NotHere) => return Err(CallError::NotHere(reply.map())),
-                    Ok(status) => return Err(CallError::Refused(status)),
-                    Err(_) => return Err(CallError::Version),
-                }
+        let mut heard = vec![Heard::default(); self.machines.len()];
+        let mut in_the_cell = false;
+        let serving = Serving::default();
+        let mut open = FuturesUnordered::new();
+        let mut round: VecDeque<usize> = (0..self.machines.len()).collect();
+        // The end of the pause after the round.
+        let mut rest: Option<Duration> = None;
+        loop {
+            // Every machine was asked, and the time is over: only the open questions count.
+            let last = round.is_empty() && self.over(end);
+            // The machine that has the request keeps it on purpose.
+            let is_kept = request.waits_for_news() && serving.is_busy();
+            if !is_kept && let Some(index) = round.pop_front() {
+                heard[index].is_open = true;
+                open.push(self.question(index, &route, request, &serving));
             }
-            heard.round = Some(began);
-            if others.len() == self.machines.len()
-                && let Some(cell) = others.first()
-            {
-                return Err(CallError::OtherCell(*cell));
+            let next = if last || is_kept {
+                match open.next().await {
+                    Some(ended) => Next::Ended(ended),
+                    None => break,
+                }
+            } else if let Some(rest) = rest {
+                self.next(&mut open, rest.saturating_sub(time.now())).await
+            } else if open.is_empty() {
+                Next::Quiet
+            } else {
+                self.next(&mut open, self.patience.next).await
+            };
+            let Ended {
+                index,
+                is_told,
+                cell,
+                once,
+            } = match next {
+                Next::Ended(ended) => ended,
+                Next::Stopped => break,
+                Next::Quiet if rest.take().is_some() => {
+                    let free = (0..heard.len()).filter(|index| !heard[*index].is_open);
+                    round.extend(free);
+                    continue;
+                }
+                Next::Quiet => {
+                    if round.is_empty() {
+                        rest = Some(time.now() + self.rest());
+                    }
+                    continue;
+                }
+            };
+            in_the_cell |= cell.is_some() && cell == self.cell();
+            if is_told {
+                heard[index].other = None;
             }
-            if !self.pause(end).await {
+            let is_silent = matches!(once, Once::Silent);
+            if let Some(reply) = heard[index].hears(once)? {
+                return Ok(reply);
+            }
+            let others: Option<Vec<CellId>> = heard.iter().map(|one| one.other).collect();
+            if let Some(cell) = others.and_then(|others| others.first().copied()) {
+                return Err(CallError::OtherCell(cell));
+            }
+            if last && !is_silent && heard.iter().all(|one| one.ended) {
                 break;
             }
         }
-        Err(heard.at_the_end(now(), self.patience.call))
+        Err(Heard::error(&heard, in_the_cell))
+    }
+
+    /// The next of the questions `open` that ends, in the time `wait`.
+    async fn next<T>(
+        &self,
+        open: &mut (impl Stream<Item = Ended<T>> + Unpin),
+        wait: Duration,
+    ) -> Next<T> {
+        let ended = async {
+            match open.next().await {
+                Some(ended) => ended,
+                None => pending().await,
+            }
+        };
+        let quiet = self.providers.time().sleep(wait);
+        match select(pin!(ended), pin!(quiet)).await {
+            Either::Left((ended, _)) => Next::Ended(ended),
+            Either::Right((Ok(()), _)) => Next::Quiet,
+            Either::Right((Err(_), _)) => Next::Stopped,
+        }
     }
 }
 
@@ -783,31 +902,44 @@ impl<P: RpcProviders> Calls<P> {
 mod tests {
     use super::*;
 
-    const CALL: Duration = Duration::from_secs(3);
-
-    fn at_the_end(round: u64, last: Option<u64>) -> CallError {
-        let heard = Heard {
-            round: Some(Duration::from_secs(round)),
-            last: last.map(Duration::from_secs),
-            ..Heard::default()
-        };
-        heard.at_the_end(Duration::from_secs(20), CALL)
+    fn after(did: &[bool]) -> CallError {
+        let mut machine = Heard::default();
+        for answered in did {
+            if *answered {
+                machine.answers();
+            } else {
+                machine.lost += 1;
+            }
+        }
+        Heard::error(&[Heard::default(), machine], false)
     }
 
     #[test]
-    fn one_lost_message_in_the_last_round_does_not_make_a_machine_silent() {
-        assert_eq!(at_the_end(19, Some(18)), CallError::NotReady);
-    }
-
-    #[test]
-    fn a_machine_that_answered_in_a_long_last_round_is_not_silent() {
-        assert_eq!(at_the_end(5, Some(6)), CallError::NotReady);
+    fn one_lost_message_does_not_make_a_machine_silent() {
+        assert_eq!(after(&[true]), CallError::NotReady);
+        assert_eq!(after(&[true, false]), CallError::NotReady);
+        assert_eq!(after(&[true, false, false, true]), CallError::NotReady);
     }
 
     #[test]
     fn machines_that_stopped_answering_are_silent() {
-        assert_eq!(at_the_end(19, Some(16)), CallError::NoAnswer);
-        assert_eq!(at_the_end(19, None), CallError::NoAnswer);
+        assert_eq!(after(&[true, false, false]), CallError::NoAnswer);
+        assert_eq!(after(&[false]), CallError::NoAnswer);
+        assert_eq!(after(&[]), CallError::NoAnswer);
+    }
+
+    #[test]
+    fn a_machine_of_another_cell_is_named_when_none_is_in_the_right_one() {
+        let other = Heard {
+            other: Some(CellId(7)),
+            ..Heard::default()
+        };
+        let machines = [Heard::default(), other];
+        assert_eq!(
+            Heard::error(&machines, false),
+            CallError::NoneOfCell(CellId(7))
+        );
+        assert_eq!(Heard::error(&machines, true), CallError::NoAnswer);
     }
 
     #[test]
