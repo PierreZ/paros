@@ -26,7 +26,8 @@
 //!
 //! A team is a set of **addresses**. When a machine loses its disk, the
 //! machine that replaces it at the same address takes its seats, so the team
-//! stays the same one. A journal that healed on a spare does not move back: its
+//! stays the same one. When another machine takes the seat of a silent one, that journal has
+//! other spares, so it is a team of its own from then on. A journal that healed on a spare does not move back: its
 //! members in force can then differ from the ones of its team.
 //!
 //! A team has as many members as the shape of its journals asks for
@@ -102,7 +103,11 @@ impl Team {
         members.sort_unstable();
         let mut spares: Vec<MachineId> = Vec::new();
         // The seat of a replacement is at the address of an older seat.
-        for on in booking.nodes.spares.values().map(|on| now.at(*on)) {
+        let held = booking
+            .nodes
+            .held()
+            .filter(|(id, _)| booking.nodes.spares.contains_key(id));
+        for on in held.map(|(_, on)| now.at(on)) {
             if !members.contains(&on) && !spares.contains(&on) {
                 spares.push(on);
             }
@@ -155,7 +160,7 @@ impl Loads {
             })
             .collect();
         for booking in booked {
-            let seats = booking.tasks().map(|(role, on)| (role.name(), now.at(on)));
+            let seats = booking.carried(now).map(|(role, on)| (role.name(), on));
             for (_, machine) in seats.collect::<BTreeSet<_>>() {
                 if let Some(load) = loads.get_mut(&machine) {
                     load.tasks += 1;

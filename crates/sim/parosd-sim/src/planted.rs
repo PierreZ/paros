@@ -196,6 +196,10 @@ pub enum Break {
     /// The controller of the cell never writes the record that gives the tasks of a
     /// silent machine to other ones.
     NeverReplaces,
+    /// The controller of the cell gives no new node and no new matchmaker in place of the
+    /// ones of a silent machine. It tries this record again and again, so the tasks of later
+    /// journals can stay too.
+    GivesNoSpare,
     /// A machine passes over a record of the control journal that it cannot read.
     PassesOverARecord,
     /// A machine never stops a task that keeps nothing on disk, also when another
@@ -360,6 +364,7 @@ impl Break {
             | Self::LeavesDeclared
             | Self::NeverSeats
             | Self::NeverReplaces
+            | Self::GivesNoSpare
             | Self::KeepsMovedTasks
             | Self::DeletesFormerStores
             | Self::PassesOverARecord
@@ -476,7 +481,7 @@ impl Break {
                     machine: *machine,
                     socket: me,
                 };
-                vec![new.to_bytes(), Entry::Plan(plan).to_bytes()]
+                vec![new.to_bytes(), Entry::Plan(Box::new(plan)).to_bytes()]
             }),
             (Self::OlderManifest, Some(list)) => {
                 // The last store is the one of a matchmaker.

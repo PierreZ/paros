@@ -658,6 +658,8 @@ fn an_inherited_task_that_moves_stops() {
         journal: booking.journal,
         gone,
         places,
+        node: None,
+        matchmaker: None,
         controller: None,
     };
     done(&mut cell, command);
@@ -753,7 +755,7 @@ fn a_machine_keeps_the_newest_description_of_its_journals() {
         socket: socket(5),
     }];
     manifest.take(plan(5)).expect("no plan before");
-    entries.push(Entry::Plan(plan(5)));
+    entries.push(Entry::Plan(Box::new(plan(5))));
     for (task, work) in work(&manifest, Some(&cell)) {
         entries.push(Entry::Formatted {
             role: task.role,

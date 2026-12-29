@@ -276,6 +276,15 @@ impl Plan {
         &self.election
     }
 
+    /// The addresses of the registers of the election: the ones of the nodes of its journal
+    /// at its birth. They are the same for ever, so each candidate calls the same ones. A
+    /// machine that takes the seat of a silent one has no register.
+    #[must_use]
+    pub fn registers(&self) -> BTreeSet<SocketAddr> {
+        let nodes = self.election.nodes.all();
+        nodes.map(|(_, on)| self.machines[&on]).collect()
+    }
+
     /// The plan in bytes, as every machine of the cell serves it.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {

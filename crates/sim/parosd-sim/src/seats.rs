@@ -10,9 +10,9 @@
 //!   unbatchers that the machine before it had, with no controller of the cell. It asks for its place in
 //!   the cell after it started them, so each of them ran before the control
 //!   journal names the machine.
-//! - After the faults stop, each address that ever carried a node or a matchmaker
-//!   of a journal has a machine in service that carries a task of the same
-//!   role. So the journal has as many of them that can run as at its birth.
+//! - After the faults stop, a journal has as many nodes, and as many matchmakers, on
+//!   machines that run as at its birth, or one on each machine that runs when
+//!   there are fewer ([`short`]). They can leave their first address.
 //! - Each batcher, unbatcher, proxy leader and replica of a journal has its place on a machine
 //!   in service then, and the journal has three controllers there. They can leave
 //!   their first address. `Record::homeless` asks that these machines also run.
@@ -22,16 +22,19 @@
 //! The judge reads the state of the cell that the harness folds from the
 //! records, and does not ask the rule of the controller (`Cell::missing`).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
+use std::collections::BTreeSet;
 
 use paros_control::cell::{Booking, Cell, MachineId, Owner, Shape, Task};
 use paros_journal::config::Role;
 
-use crate::shape::{diskless, moves};
+use crate::shape::diskless;
 
 /// The count of the tasks that a machine ran with no seat.
 pub const INHERITS: &str = "empty machine ran a task of the machine before it";
+
+/// The count of the runs where a journal got a new spare in place of a node on a silent
+/// machine: only a cell of more machines than a journal has nodes can give one.
+pub const NEW_SPARE: &str = "journal got a new spare for a silent machine";
 
 /// Why `booking`, a new one, has too few spares in `cell`.
 #[must_use]
@@ -70,34 +73,49 @@ pub fn member_on(booking: &Booking, lost: &BTreeSet<MachineId>) -> Option<String
     Some(format!("a {kind} on {:x}", on.0))
 }
 
-/// Each role of a journal of `cell` that an address carried, and that no machine
-/// in service carries there now. For the tasks that can move, each place that no
-/// machine in service has.
+/// Each journal of `cell` with too few nodes or matchmakers on the machines that run,
+/// as `runs` says: fewer than it had at its birth, and a machine that runs has none. A
+/// node that lost only its store counts: its machine gets no other one.
+#[must_use]
+pub fn short(cell: &Cell, runs: impl Fn(MachineId) -> bool) -> Vec<String> {
+    let up = cell.machines().keys().filter(|on| runs(**on)).count();
+    let journals = cell.bookings().flat_map(|booking| {
+        let nodes: BTreeSet<MachineId> = booking.nodes.all().map(|(_, on)| on).collect();
+        let matchmakers: BTreeSet<_> = booking.matchmakers.all().map(|(_, on)| on).collect();
+        let kinds = [
+            ("nodes", booking.nodes.members.len(), nodes),
+            (
+                "matchmakers",
+                booking.matchmakers.members.len(),
+                matchmakers,
+            ),
+        ];
+        let id = booking.journal.0;
+        kinds.map(|(name, members, on)| {
+            let on = on.into_iter().filter(|on| runs(*on)).count();
+            let wanted = up.min(members + Shape::SPARES);
+            (on < wanted)
+                .then(|| format!("{id:x} has {on} {name} on machines that run, and {wanted} can"))
+        })
+    });
+    journals.flatten().collect()
+}
+
+/// Each journal of `cell` without three controllers on machines in service, and each
+/// place of its tasks with an index that no machine in service has.
 #[must_use]
 pub fn missed(cell: &Cell) -> Vec<String> {
     let mut missed = Vec::new();
     for booking in cell.bookings() {
-        let mut runs: BTreeMap<(&str, SocketAddr), bool> = BTreeMap::new();
         let id = booking.journal.0;
-        let (homeless, stores): (Vec<_>, Vec<_>) =
-            booking.tasks().partition(|(role, _)| moves(*role));
         let serves = |on: &MachineId| cell.machines()[on].in_service;
         // A controller on a lost machine stays in the booking, beside the new one.
-        let (controllers, helpers): (Vec<_>, Vec<_>) = homeless
-            .into_iter()
-            .partition(|(role, _)| matches!(role, Role::Controller(_)));
-        let controllers = controllers.iter().filter(|(_, on)| serves(on)).count();
+        let controllers = booking.controllers.values().filter(|on| serves(on)).count();
         if controllers != Shape::CONTROLLERS {
             missed.push(format!("{id:x} has {controllers} controllers"));
         }
-        let lost = helpers.iter().filter(|(_, on)| !serves(on));
-        missed.extend(lost.map(|(role, _)| format!("{id:x} has no {role:?}")));
-        for (role, on) in stores {
-            let machine = &cell.machines()[&on];
-            *runs.entry((role.name(), machine.socket)).or_default() |= machine.in_service;
-        }
-        let gone = runs.into_iter().filter(|(_, runs)| !runs);
-        missed.extend(gone.map(|((role, at), _)| format!("{id:x} has no {role} at {at}")));
+        let lost = booking.holders().filter(|(_, on, _)| !serves(on));
+        missed.extend(lost.map(|(seat, ..)| format!("{id:x} has no {:?}", seat.task())));
     }
     missed
 }
@@ -174,8 +192,13 @@ pub fn seen(cell: &Cell) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::net::SocketAddr;
+
+    use paros_consensus::NodeId;
     use paros_consensus::journal::{JournalId, Seq};
-    use paros_control::cell::{CellId, CellIds, Plan, TenantId, UniverseId, WriteLimits};
+    use paros_consensus::membership::MatchmakerId;
+    use paros_control::cell::{CellId, CellIds, Command, Plan, TenantId, UniverseId, WriteLimits};
     use paros_replicated_state_machine::StateMachine;
 
     use super::*;
@@ -184,7 +207,7 @@ mod tests {
         SocketAddr::from(([10, 0, 0, n], 4500))
     }
 
-    fn cell() -> Cell {
+    fn cell(count: u8) -> Cell {
         let ids = CellIds {
             universe: UniverseId(0x0A11),
             cell: CellId(0xCE),
@@ -192,13 +215,13 @@ mod tests {
             control: JournalId(2),
             election: JournalId(3),
         };
-        let machines = (1..=5).map(|n| (MachineId(u64::from(n)), socket(n)));
+        let machines = (1..=count).map(|n| (MachineId(u64::from(n)), socket(n)));
         Cell::formed(&Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan"))
     }
 
     #[test]
     fn a_journal_with_a_spare_less_is_red() {
-        let cell = cell();
+        let cell = cell(5);
         let mut booking = cell.control().clone();
         assert_eq!(few_spares(&cell, &booking), None);
         booking.nodes.spares.pop_last().expect("a spare");
@@ -208,7 +231,7 @@ mod tests {
 
     #[test]
     fn a_new_machine_inherits_the_tasks_with_an_index() {
-        let mut cell = cell();
+        let mut cell = cell(5);
         let ip = "10.0.0.1";
         assert_eq!(inherited(&cell, MachineId(1), ip), BTreeSet::new());
         let command = cell.join(MachineId(9), socket(1)).expect("a new id");
@@ -226,18 +249,64 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_machine_is_red_until_another_one_has_its_spares() {
+        let mut cell = cell(8);
+        let everyone = |_| true;
+        assert_eq!(short(&cell, everyone), Vec::<String>::new());
+        let gone = *cell.control().nodes.members.values().next().expect("one");
+        let runs = |on| on != gone;
+        assert_ne!(short(&cell, runs), Vec::<String>::new());
+        // Fewer machines than nodes: each one that runs has a node.
+        let few: BTreeSet<_> = cell.control().nodes.all().map(|(_, on)| on).collect();
+        let of_control = format!("{:x} has", cell.control().journal.0);
+        let short_of_few = short(&cell, |on| few.contains(&on) && on != gone);
+        let of_nodes = |why: &String| why.starts_with(&of_control) && why.contains("nodes");
+        assert!(!short_of_few.iter().any(of_nodes), "{short_of_few:?}");
+        let bookings: Vec<Booking> = cell.bookings().cloned().collect();
+        for (at, booking) in (0..).zip(bookings) {
+            let free = |held: BTreeSet<MachineId>| {
+                let mut all = cell.machines().keys();
+                all.find(|on| !held.contains(on)).copied().expect("free")
+            };
+            let nodes: BTreeSet<_> = booking.nodes.all().map(|(_, on)| on).collect();
+            let matchmakers: BTreeSet<_> = booking.matchmakers.all().map(|(_, on)| on).collect();
+            let id = 1000 + 2 * at;
+            let node = nodes.contains(&gone);
+            let matchmaker = matchmakers.contains(&gone);
+            if !node && !matchmaker {
+                continue;
+            }
+            let command = Command::Replace {
+                tenant: booking.tenant,
+                journal: booking.journal,
+                gone,
+                places: BTreeMap::new(),
+                node: node.then(|| (NodeId(id), free(nodes))),
+                matchmaker: matchmaker.then(|| (MatchmakerId(id + 1), free(matchmakers))),
+                controller: None,
+            };
+            cell.apply(Seq(at), command).expect("moved");
+        }
+        assert_eq!(short(&cell, runs), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_lost_machine_is_red_until_the_new_one_has_every_seat() {
-        let mut cell = cell();
-        assert_eq!(missed(&cell), Vec::<String>::new());
+        let mut cell = cell(5);
+        let red = |cell: &Cell| {
+            let short = short(cell, |on| cell.machines()[&on].in_service);
+            [missed(cell), short].concat()
+        };
+        assert_eq!(red(&cell), Vec::<String>::new());
         let command = cell.join(MachineId(9), socket(1)).expect("a new id");
         cell.apply(Seq(0), command.expect("a record"))
             .expect("in service");
-        let mut left = missed(&cell).len();
+        let mut left = red(&cell).len();
         assert_ne!(left, 0);
         while let Some(missing) = cell.missing().first() {
             let command = cell.seat(missing);
             cell.apply(Seq(0), command).expect("seated");
-            let now = missed(&cell).len();
+            let now = red(&cell).len();
             assert!(now < left, "{now} of {left}");
             left = now;
         }

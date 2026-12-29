@@ -109,7 +109,7 @@ impl<S: LocalStorageProvider> Disk<S> {
     /// Takes `plan`, durably. The caller checked that the machine holds no
     /// other one.
     pub(crate) async fn take(&mut self, plan: Plan) -> Result<(), MachineError> {
-        let entry = Entry::Plan(plan.clone());
+        let entry = Entry::Plan(Box::new(plan.clone()));
         self.list.append(entry.to_bytes()).await?;
         self.manifest.take(plan).expect("the caller checked it");
         Ok(())

@@ -437,7 +437,7 @@ fn a_new_machine_takes_the_index_of_the_lost_one() {
         machine,
         socket: socket(5),
     };
-    let mut entries = vec![new, Entry::Plan(plan())];
+    let mut entries = vec![new, Entry::Plan(Box::new(plan()))];
     let mut manifest = Manifest::replay(entries.clone()).expect("a machine that joined");
     let started = work(&manifest, Some(&cell));
     let task = Task {

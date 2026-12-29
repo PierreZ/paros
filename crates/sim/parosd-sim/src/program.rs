@@ -279,13 +279,16 @@ fn silent(cell: &Cell, truth: &BTreeMap<u64, Health>) -> BTreeSet<MachineId> {
         .collect()
 }
 
-/// Whether each register of the election of `cell`, in the order of its team, runs
+/// Whether each of the `registers` of the election of `cell`, in their order, runs
 /// while the machines of `gone` are down. A register is in memory and belongs to its
 /// address: the machine that is in service there has it, also after it replaced one of `gone`.
-fn registers_without(cell: &Cell, gone: &BTreeSet<MachineId>) -> Vec<bool> {
+fn registers_without(
+    cell: &Cell,
+    registers: &BTreeSet<SocketAddr>,
+    gone: &BTreeSet<MachineId>,
+) -> Vec<bool> {
     let up = (cell.machines().iter()).filter(|(id, one)| one.in_service && !gone.contains(id));
     let up: BTreeSet<SocketAddr> = up.map(|(_, one)| one.socket).collect();
-    let registers = cell.describe(cell.election()).team();
     registers.iter().map(|at| up.contains(at)).collect()
 }
 
@@ -1057,7 +1060,8 @@ impl Runtime {
         Settle::of(&events)
     }
 
-    /// The members of each journal of `cell` in force now, and its spares.
+    /// The members of each journal of `cell` in force now, and its spares. A node or a
+    /// matchmaker whose seat another machine has is a spare only while its machine runs.
     fn in_force(&self, cell: &Cell) -> Vec<InForce> {
         let in_force = |name: String, booking: &Booking| {
             // The judge names a node by the number of its task.
@@ -1071,16 +1075,32 @@ impl Runtime {
             let leader = settle.leads().and_then(|id| nodes.get(&id.0).copied());
             let now: BTreeSet<u64> = settle.members().iter().map(|id| id.0).collect();
             let set: BTreeSet<u64> = settle.matchmakers().iter().map(|id| id.0).collect();
-            let split = |all: BTreeMap<u64, MachineId>, now: &BTreeSet<u64>| {
-                let (now, spares): (Vec<_>, Vec<_>) =
-                    all.into_iter().partition(|(id, _)| now.contains(id));
-                let on = |some: Vec<(u64, MachineId)>| -> Vec<MachineId> {
-                    some.into_iter().map(|(_, on)| on).collect()
-                };
-                (on(now), on(spares))
+            let is_gone = |role: Role, on: MachineId| {
+                let runs = cell.machines()[&on].in_service
+                    && !self.is_held(cell, on)
+                    && !self.is_on_the_departed(cell, on);
+                booking.was_left(role) && !runs
             };
-            let (matchmakers, spare_matchmakers) = split(matchmakers, &set);
-            let (nodes, spare_nodes) = split(nodes, &now);
+            let gone_nodes: BTreeSet<u64> = (booking.nodes.all())
+                .filter(|(id, on)| is_gone(Role::Node(*id), *on))
+                .map(|(id, _)| u64::from(node_task(id).0))
+                .collect();
+            let gone_matchmakers: BTreeSet<u64> = (booking.matchmakers.all())
+                .filter(|(id, on)| is_gone(Role::Matchmaker(*id), *on))
+                .map(|(id, _)| u64::from(matchmaker_task(id).0))
+                .collect();
+            let split =
+                |all: BTreeMap<u64, MachineId>, now: &BTreeSet<u64>, gone: &BTreeSet<u64>| {
+                    let (now, mut spares): (Vec<_>, Vec<_>) =
+                        all.into_iter().partition(|(id, _)| now.contains(id));
+                    spares.retain(|(id, _)| !gone.contains(id));
+                    let on = |some: Vec<(u64, MachineId)>| -> Vec<MachineId> {
+                        some.into_iter().map(|(_, on)| on).collect()
+                    };
+                    (on(now), on(spares))
+                };
+            let (matchmakers, spare_matchmakers) = split(matchmakers, &set, &gone_matchmakers);
+            let (nodes, spare_nodes) = split(nodes, &now, &gone_nodes);
             let lost = |tasks: &mut dyn Iterator<Item = (Role, MachineId)>| {
                 let lost = tasks.filter(|(role, on)| self.record.is_lost(booking, *role, *on));
                 lost.map(|(_, on)| on).collect()
@@ -2288,7 +2308,7 @@ impl Runtime {
     async fn all_seated(&self, end: Duration) -> SimulationResult<()> {
         loop {
             let cell = self.cell();
-            let missed = seats::missed(&cell);
+            let missed = [seats::missed(&cell), self.record.short(&cell)].concat();
             if missed.is_empty() {
                 for what in seats::seen(&cell) {
                     self.record.count(what);
@@ -2521,7 +2541,8 @@ impl Runtime {
     /// Every machine runs each task of the cell that keeps nothing on disk, or is a
     /// replica, and that is booked on its id. Each task that keeps nothing on disk is
     /// booked on a machine that runs, and on no other machine it still runs. A replica
-    /// that lost its store holds again what it reported. A journal also answers
+    /// that lost its store holds again what it reported. Each journal has its spares again.
+    /// A journal also answers
     /// without some of them, so no other judge sees one that never ran again.
     async fn whole_again(&self, end: Duration) -> SimulationResult<()> {
         loop {
@@ -2529,9 +2550,9 @@ impl Runtime {
             let cell = &self.cell();
             // In this control no task gets a new place, and a journal that lost both
             // proxy leaders must turn red.
-            let homeless = match self.planted {
-                Some(Break::TwoProxyLeaders) => Vec::new(),
-                _ => self.record.homeless(cell),
+            let (homeless, short) = match self.planted {
+                Some(Break::TwoProxyLeaders) => (Vec::new(), Vec::new()),
+                _ => (self.record.homeless(cell), self.record.short(cell)),
             };
             let wrong = [
                 ("has no machine that runs", homeless),
@@ -2545,16 +2566,18 @@ impl Runtime {
                     self.record.behind(cell),
                 ),
             ];
-            let wrong = wrong
-                .iter()
-                .find_map(|(what, tasks)| Some((tasks.first()?, what, tasks.len())));
-            let Some((task, what, count)) = wrong else {
+            let wrong = wrong.iter().find_map(|(what, tasks)| {
+                let name = tasks.first()?.name();
+                Some(format!("{name} {what}, {} in all", tasks.len()))
+            });
+            let Some(why) = short.into_iter().next().or(wrong) else {
+                if cell.bookings().any(|one| !one.nodes.left.is_empty()) {
+                    self.record.count(seats::NEW_SPARE);
+                }
                 return Ok(());
             };
             if self.over(end) {
-                let name = task.name();
-                let why = format!("whole again: {name} {what}, {count} in all");
-                return Err(failed(why));
+                return Err(failed(format!("whole again: {why}")));
             }
             self.sleep_up_to(Duration::from_secs(1)).await?;
         }
@@ -3128,6 +3151,11 @@ impl Runtime {
     /// disks. On half of these seeds they come back at once, and the machines of the new
     /// replicas, or one of them, stop then for a time, so that few of them copied the log.
     async fn replicas_move(&self) -> SimulationResult<()> {
+        // This controller tries its record of the first journal again and again, so no
+        // replica of another one moves. The judge must see the spares.
+        if self.planted == Some(Break::GivesNoSpare) {
+            return Ok(());
+        }
         let always = self.planted == Some(Break::DeletesFormerStores);
         if !always && !self.ctx.random().random_bool(0.5) {
             return Ok(());
@@ -3225,7 +3253,8 @@ impl Runtime {
     /// Whether the election keeps most of its registers in force while the machines of
     /// `gone` are down. With fewer, the cell gets no new controller.
     fn keeps_registers_without(&self, cell: &Cell, gone: &BTreeSet<MachineId>) -> bool {
-        let runs = registers_without(cell, gone);
+        let plan = self.record.plan().expect("the cell is formed");
+        let runs = registers_without(cell, &plan.registers(), gone);
         self.record.reigns().keeps_registers(&runs)
     }
 
@@ -3709,10 +3738,30 @@ impl Runtime {
     fn declare(&self, config: &JournalConfig, registry: &Registry) {
         let window = config.tunables.tick
             * u32::try_from(config.tunables.election_ticks.1).unwrap_or(u32::MAX);
-        let pool = config.nodes.keys().map(|id| node_task(*id)).collect();
+        // A machine that came back still runs a node or a matchmaker whose seat another
+        // one has, and the journal can have it in force. The configuration does not
+        // name it.
+        let cell = self.cell();
+        let mut bookings = cell.bookings();
+        let booking = bookings.find(|one| one.journal == config.journal);
+        let left = booking.into_iter().flat_map(|booking| {
+            let left = booking.tasks().filter(|(role, _)| booking.was_left(*role));
+            left.filter(|(_, on)| cell.machines()[on].in_service)
+        });
+        let left: Vec<Role> = left.map(|(role, _)| role).collect();
+        let left_nodes = left.iter().filter_map(|role| match role {
+            Role::Node(id) => Some(id),
+            _ => None,
+        });
+        let left_matchmakers = left.iter().filter_map(|role| match role {
+            Role::Matchmaker(id) => Some(id),
+            _ => None,
+        });
+        let nodes = config.nodes.keys().chain(left_nodes);
+        let pool = nodes.map(|id| node_task(*id)).collect();
         let replicas = 0..config.replicas.len();
         let replicas = replicas.map(|index| record::task_id(Role::Replica(index)));
-        let matchmakers = config.matchmakers.keys();
+        let matchmakers = config.matchmakers.keys().chain(left_matchmakers);
         let matchmakers = matchmakers.map(|id| matchmaker_task(*id)).collect();
         let now = self.now_ms();
         registry.record(now, Event::Pool(pool));
@@ -3884,7 +3933,7 @@ mod tests {
     #[test]
     fn a_journal_waits_for_no_machine_that_left_before_its_format() {
         buggify_init(0.0);
-        let cell = five_machines();
+        let (_, cell) = five_machines();
         let config = cell.describe(cell.control()).config();
         let journal = config.journal;
         let record = Record::default();
@@ -3912,7 +3961,7 @@ mod tests {
     }
 
     /// A cell of five machines, at 10.0.0.1 to 10.0.0.5.
-    fn five_machines() -> Cell {
+    fn five_machines() -> (Plan, Cell) {
         let ids = CellIds {
             universe: UniverseId(0x0A11),
             cell: CellId(0xCE),
@@ -3925,15 +3974,17 @@ mod tests {
             (MachineId(n), SocketAddr::from((ip, 4500)))
         });
         let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
-        Cell::formed(&plan)
+        let cell = Cell::formed(&plan);
+        (plan, cell)
     }
 
     #[test]
     fn a_machine_that_replaced_another_one_has_its_register() {
-        let mut cell = five_machines();
+        let (plan, mut cell) = five_machines();
+        let registers = plan.registers();
         let gone = BTreeSet::from([MachineId(1), MachineId(3)]);
         let without = [false, true, false, true, true];
-        assert_eq!(registers_without(&cell, &gone), without);
+        assert_eq!(registers_without(&cell, &registers, &gone), without);
 
         // Another machine is now at the address of the first one, and the third is held.
         let socket = cell.machines()[&MachineId(1)].socket;
@@ -3945,15 +3996,15 @@ mod tests {
         };
         cell.apply(Seq(0), register).expect("registered");
         let without = [true, true, false, true, true];
-        assert_eq!(registers_without(&cell, &gone), without);
+        assert_eq!(registers_without(&cell, &registers, &gone), without);
         let gone = BTreeSet::from([MachineId(1), MachineId(6)]);
         let without = [false, true, true, true, true];
-        assert_eq!(registers_without(&cell, &gone), without);
+        assert_eq!(registers_without(&cell, &registers, &gone), without);
     }
 
     #[test]
     fn a_matchmaker_is_down_while_its_machine_is_kept_off() {
-        let cell = five_machines();
+        let (_, cell) = five_machines();
         let booking = cell.control();
         let none = |_| false;
         assert_eq!(kept_off(booking, none, none), Vec::new());

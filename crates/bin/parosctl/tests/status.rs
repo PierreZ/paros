@@ -26,7 +26,7 @@ use paros_journal::wire::Members;
 use paros_protocol::Health;
 use paros_replicated_state_machine::StateMachine as _;
 use parosctl::status::{
-    Asked, Controller, ControllerFact, Facts, Healing, IssueName, JournalFact, JournalLine,
+    Asked, Controller, ControllerFact, Duty, Facts, Healing, IssueName, JournalFact, JournalLine,
     JournalState, MachineFact, MachineState, NamespaceFact, Report, Subject, cell, report, view,
 };
 use parosctl::{CellReach, CommandError, JournalPath, Level};
@@ -93,10 +93,12 @@ fn journal(members: [u8; 4], spare: u8) -> JournalFact {
         nodes: Seats {
             members: members.map(node).into(),
             spares: [node(spare)].into(),
+            left: BTreeSet::new(),
         },
         matchmakers: Seats {
             members: three.map(matchmaker).into(),
             spares: [fourth, spare].map(matchmaker).into(),
+            left: BTreeSet::new(),
         },
         controllers: three.map(|n| (NodeId(20 + u64::from(n)), id(n))).into(),
         places: places(members),
@@ -836,6 +838,30 @@ fn the_status_of_a_journal_that_moved_gives_its_nodes_now() {
     let at = |n| json!(socket(n).to_string());
     assert_eq!(acceptors(false), [1, 2, 3, 5].map(at));
     assert_eq!(acceptors(true), [at(4)]);
+}
+
+/// Another machine has the seat of the spare acceptor of `users` on machine 3: nobody
+/// waits for machine 3, and its node is a spare again when it comes back.
+#[test]
+fn a_seat_that_another_machine_took_shows_only_while_its_machine_answers() {
+    let spares = |facts: &Facts| {
+        let users = line(&report(facts), "acme/default/users").clone();
+        let roles = users.roles.into_iter().flatten();
+        let spares = roles.filter(|role| role.spare && role.duty == Duty::Acceptor);
+        spares.map(|role| role.on).collect::<Vec<_>>()
+    };
+    let mut facts = well();
+    kill(&mut facts, 3);
+    assert_eq!(spares(&facts), [id(3)]);
+    let of_users = users(&mut facts);
+    let described_before = of_users.description.as_ref().expect("a description");
+    let mut booking = described_before.booking().clone();
+    booking.nodes.left.insert(NodeId(3));
+    of_users.description = Some(described(&booking));
+    assert_eq!(spares(&facts), []);
+    facts.asked.insert(socket(3), Asked::Is(id(3)));
+    set_health(&mut facts, 3, Health::Answers);
+    assert_eq!(spares(&facts), [id(3)]);
 }
 
 #[test]

@@ -410,8 +410,8 @@ impl Cell {
             tenant: booking.tenant,
             journal: booking.journal,
             on,
-            node: misses(&mut booking.nodes.all().map(|(_, seat)| seat)),
-            matchmaker: misses(&mut booking.matchmakers.all().map(|(_, seat)| seat)),
+            node: misses(&mut booking.nodes.held().map(|(_, seat)| seat)),
+            matchmaker: misses(&mut booking.matchmakers.held().map(|(_, seat)| seat)),
             controller: misses(&mut booking.controllers.values().copied()),
             places: places.map(|(seat, _)| *seat).collect(),
         }
@@ -674,45 +674,64 @@ impl Cell {
         Ok(Done::Seated)
     }
 
-    /// Gives the tasks with an index `places` and the `controller` of `gone` in `journal` of
-    /// `tenant` to other machines.
+    /// Gives the tasks with an index `places`, the `node`, the `matchmaker` and the
+    /// `controller` of `gone` in `journal` of `tenant` to other machines.
     fn take_places(
         &mut self,
         (tenant, journal): (TenantId, JournalId),
         gone: MachineId,
         places: &BTreeMap<IndexSeat, MachineId>,
+        node: Option<(NodeId, MachineId)>,
+        matchmaker: Option<(MatchmakerId, MachineId)>,
         controller: Option<(NodeId, MachineId)>,
     ) -> Result<Done, Refusal> {
         let booking = self.booking(tenant, journal);
         let booking = booking.ok_or(Refusal::UnknownJournal)?;
         // The machine that replaced it takes its seats.
         self.in_service(gone)?;
-        if places.is_empty() && controller.is_none() {
+        let ids = [
+            node.map(|(id, on)| (id.0, on)),
+            matchmaker.map(|(id, on)| (id.0, on)),
+            controller.map(|(id, on)| (id.0, on)),
+        ];
+        let new = ids.iter().flatten();
+        if places.is_empty() && new.clone().next().is_none() {
             return Err(Refusal::BadBooking(Fault::WrongCount));
         }
         let held = |seat: &IndexSeat| booking.places.get(seat).and_then(|on| on.last());
         let mut controllers = booking.controllers.values();
         if !places.keys().all(|seat| held(seat) == Some(&gone))
+            || (node.is_some() && !booking.nodes.held().any(|(_, on)| on == gone))
+            || (matchmaker.is_some() && !booking.matchmakers.held().any(|(_, on)| on == gone))
             || (controller.is_some() && !controllers.any(|on| *on == gone))
         {
             return Err(Refusal::Stale);
         }
+        for on in places.values().chain(new.clone().map(|(_, on)| on)) {
+            self.in_service(*on)?;
+        }
         let mut moved = booking.clone();
         for (seat, on) in places {
-            self.in_service(*on)?;
             moved.places.entry(*seat).or_default().push(*on);
         }
+        // Also the seats that an earlier machine at that address lost.
+        let at = |on: MachineId| self.machines.get(&on).map(|one| one.socket);
+        let is_gone = |on: MachineId| at(on) == at(gone);
+        if let Some(new) = node {
+            moved.nodes.give(new, is_gone);
+        }
+        if let Some(new) = matchmaker {
+            moved.matchmakers.give(new, is_gone);
+        }
         if let Some((id, on)) = controller {
-            self.in_service(on)?;
-            // Also the ones that an earlier machine at that address lost.
-            let at = |on: &MachineId| self.machines.get(on).map(|one| one.socket);
-            moved.controllers.retain(|_, on| at(on) != at(&gone));
+            moved.controllers.retain(|_, on| !is_gone(*on));
             moved.controllers.insert(id, on);
         }
+        moved.check(|_| true).map_err(Refusal::BadBooking)?;
         if !self.on_its_addresses(&moved) {
             return Err(Refusal::BadBooking(Fault::SharedMachine));
         }
-        let ids = controller.iter().map(|(id, _)| id.0);
+        let ids = new.map(|(id, _)| *id);
         self.next_id = free_after(ids, self.next_id).map_err(Refusal::BadBooking)?;
         let booking = self.booking_mut(tenant, journal);
         *booking.ok_or(Refusal::UnknownJournal)? = moved;
@@ -722,7 +741,7 @@ impl Cell {
     /// Whether the addresses of `booking` keep the rules of the placement: one
     /// for each first member, for each controller and for each task with an index,
     /// and at most [`Shape::SPARES`] more for the spares. A seat that comes later
-    /// adds no address.
+    /// adds no address: another machine left it.
     fn on_its_addresses(&self, booking: &Booking) -> bool {
         let count = |seats: &mut dyn Iterator<Item = MachineId>| {
             let sockets: BTreeSet<SocketAddr> = seats
@@ -734,8 +753,8 @@ impl Cell {
         let (matchmakers, controllers) = (Shape::MATCHMAKERS, Shape::CONTROLLERS);
         count(&mut booking.nodes.members.values().copied()) == shape.members()
             && count(&mut booking.matchmakers.members.values().copied()) == matchmakers
-            && count(&mut booking.nodes.all().map(|(_, on)| on)) <= shape.most_machines()
-            && count(&mut booking.matchmakers.all().map(|(_, on)| on))
+            && count(&mut booking.nodes.held().map(|(_, on)| on)) <= shape.most_machines()
+            && count(&mut booking.matchmakers.held().map(|(_, on)| on))
                 <= matchmakers + Shape::SPARES
             && count(&mut booking.controllers.values().copied()) == controllers
             && shape.counts().all(|(role, tasks)| {
@@ -882,8 +901,13 @@ impl StateMachine for Cell {
                 journal,
                 gone,
                 places,
+                node,
+                matchmaker,
                 controller,
-            } => self.take_places((tenant, journal), gone, &places, controller),
+            } => {
+                let journal = (tenant, journal);
+                self.take_places(journal, gone, &places, node, matchmaker, controller)
+            }
         }?;
         self.last = Some(at);
         Ok(done)

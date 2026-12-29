@@ -1,5 +1,5 @@
-//! The rules of the replacement: another machine takes the helpers and the
-//! controllers of a journal from a machine that is silent for long.
+//! The rules of the replacement: another machine takes the seats of a machine that
+//! is silent for long.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -80,9 +80,18 @@ impl Sees {
                     journal: booking.journal,
                     role: Role::Controller(*id),
                 };
-                let silent = booking.holders();
-                let silent = silent.filter(|(_, on, _)| self.witness && self.gone.contains(on));
-                let silent = silent.map(|(seat, _, generation)| (seat, generation));
+                let silent = booking.tasks();
+                let silent = silent.filter(|(role, on)| {
+                    let asks = !matches!(role, Role::Controller(_));
+                    asks && self.witness && self.gone.contains(on)
+                });
+                let silent = silent.map(|(role, _)| {
+                    let seat = IndexSeat::of(role);
+                    (
+                        role,
+                        seat.map_or(1, |seat| booking.places[&seat].len() as u64),
+                    )
+                });
                 let one = Decided {
                     kind: Kind::Steady,
                     nodes: Vec::new(),
@@ -270,8 +279,11 @@ fn a_machine_of_the_journal_goes_first() {
         let mut sees = Sees::new(&cell, &every);
         sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
         assert_ne!(sees.replace_all(&mut cell), 0);
+        // Each of these machines has a node or a matchmaker already, so a new one goes to
+        // another machine.
         for (before, after) in before.iter().zip(cell.bookings()) {
-            assert!(carried(after).is_subset(before), "{gone}");
+            let on: Vec<_> = movable(after).into_values().flatten().collect();
+            assert!(on.iter().all(|on| before.contains(on)), "{gone}");
         }
     }
 }
@@ -295,6 +307,8 @@ fn the_fold_judges_each_record() {
         journal: CONTROL,
         gone,
         places: places.clone(),
+        node: None,
+        matchmaker: None,
         controller,
     };
     let count = Refusal::BadBooking(Fault::WrongCount);
@@ -343,6 +357,8 @@ fn the_fold_judges_each_record() {
         journal: JournalId(9),
         gone,
         places: places.clone(),
+        node: None,
+        matchmaker: None,
         controller: None,
     };
     refused(&cell, nowhere, Refusal::UnknownJournal);
@@ -365,7 +381,7 @@ fn started(machine: MachineId) -> Manifest {
         machine,
         socket: socket(machine.0),
     };
-    let mut manifest = Manifest::replay([new, Entry::Plan(plan(6))]).expect("a machine");
+    let mut manifest = Manifest::replay([new, Entry::Plan(Box::new(plan(6)))]).expect("a machine");
     for (task, work) in work(&manifest, None) {
         manifest.formatted(task.role, work.journal);
     }
@@ -468,6 +484,8 @@ fn a_former_store_stays_until_the_machine_deletes_it() {
             journal: task.journal,
             gone: holder,
             places: BTreeMap::from([(seat, manifest.machine())]),
+            node: None,
+            matchmaker: None,
             controller: None,
         };
         assert_eq!(back.apply(Seq(5), command), Ok(Done::Moved));
@@ -502,6 +520,8 @@ fn a_former_machine_that_lost_its_disk_stops_no_machine() {
         journal: CONTROL,
         gone,
         places: BTreeMap::from([(seat, to)]),
+        node: None,
+        matchmaker: None,
         controller: None,
     };
     assert_eq!(cell.apply(Seq(0), moves(first, outside)), Ok(Done::Moved));
@@ -526,7 +546,10 @@ fn a_former_machine_that_lost_its_disk_stops_no_machine() {
     };
     let new = |machine, at| {
         let socket = socket(at);
-        let entries = [Entry::New { machine, socket }, Entry::Plan(plan(8))];
+        let entries = [
+            Entry::New { machine, socket },
+            Entry::Plan(Box::new(plan(8))),
+        ];
         Manifest::replay(entries).expect("a machine")
     };
     let says = |manifest: &Manifest| lost(manifest, Some(&cell)).contains_key(&task);
@@ -534,39 +557,144 @@ fn a_former_machine_that_lost_its_disk_stops_no_machine() {
     assert!(!says(&new(first, first.0)));
 }
 
-/// The registers of the election are on the team of its journal: two candidates with
-/// different descriptions must have the same ones.
+/// The machines that hold a seat of a node, and of a matchmaker, of `booking`.
+fn seats(booking: &Booking) -> [BTreeSet<MachineId>; 2] {
+    [
+        booking.nodes.held().map(|(_, on)| on).collect(),
+        booking.matchmakers.held().map(|(_, on)| on).collect(),
+    ]
+}
+
+/// A cell of eight loses four machines, one after the other. Each journal keeps its two
+/// spares of each kind while a machine is free.
 #[test]
-fn a_move_changes_no_team() {
-    let mut cell = cell(9);
-    let teams = |cell: &Cell| -> Vec<BTreeSet<SocketAddr>> {
-        let teams = cell.bookings().map(|one| cell.describe(one).team());
-        teams.collect()
-    };
-    let born = teams(&cell);
-    for booking in cell.bookings() {
-        let machines = cell
-            .describe(booking)
-            .machines()
-            .values()
-            .copied()
-            .collect();
-        assert!(born.contains(&machines), "a journal is born on its team");
-    }
-    let mut left_the_team = false;
-    for gone in 1..=6 {
+fn a_silent_machine_leaves_its_node_and_its_matchmaker() {
+    let mut cell = cell(8);
+    let alive = |on: &BTreeSet<MachineId>, gone| on.iter().filter(|on| on.0 > gone).count();
+    for gone in 1..=4 {
         let every: Vec<u64> = (1..=gone).collect();
         let mut sees = Sees::new(&cell, &every);
         sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
-        sees.replace_all(&mut cell);
-        assert_eq!(teams(&cell), born);
-        let mut out = cell.bookings().zip(&born);
-        left_the_team |= out.any(|(booking, team)| {
-            let journal = cell.describe(booking);
-            journal.machines().values().any(|at| !team.contains(at))
-        });
+        assert_ne!(sees.replace_all(&mut cell), 0);
+        let left = usize::try_from(8 - gone).expect("small");
+        for booking in cell.bookings() {
+            let [nodes, matchmakers] = seats(booking);
+            assert_eq!(alive(&nodes, gone), left.min(6), "nodes after {gone}");
+            assert_eq!(alive(&matchmakers, gone), left.min(5), "matchmakers");
+            assert!(nodes.len() <= 6 && matchmakers.len() <= 5, "no fourth copy");
+            let config = cell.describe(booking).config();
+            assert!(config.nodes.len() <= booking.shape.most_nodes());
+            // The first configuration stays whole, and each seat is in it.
+            let ids = booking.nodes.held().map(|(id, _)| id);
+            let mut ids = ids.chain(booking.nodes.members.keys().copied());
+            assert!(ids.all(|id| config.nodes.contains_key(&id)));
+        }
+        assert_eq!(cell.missing(), []);
+        assert_eq!(Cell::restore(&cell.checkpoint()), Some(cell.clone()));
     }
-    assert!(left_the_team, "a task is on a machine with no node");
+}
+
+/// The machine comes back with its disk after another one took its seats: it goes on
+/// with its node and its matchmaker, and takes no second one.
+#[test]
+fn a_machine_that_comes_back_keeps_its_votes_and_takes_no_second_node() {
+    let mut cell = cell(8);
+    let gone = MachineId(1);
+    let mut sees = Sees::new(&cell, &[gone.0]);
+    sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+    sees.replace_all(&mut cell);
+    let votes = |cell: &Cell, on| {
+        let tasks = cell.control().tasks();
+        let tasks = tasks.filter(|(role, at)| *at == on && matches!(role, Role::Node(_)));
+        tasks.map(|(role, _)| role).collect::<Vec<_>>()
+    };
+    let mine = votes(&cell, gone);
+    assert_eq!(mine.len(), 1);
+    assert!(!seats(cell.control())[0].contains(&gone));
+    let mut manifest = Manifest::replay([
+        Entry::New {
+            machine: gone,
+            socket: socket(1),
+        },
+        Entry::Plan(Box::new(plan(8))),
+    ])
+    .expect("a machine");
+    for (task, work) in work(&manifest, None) {
+        manifest.formatted(task.role, work.journal);
+    }
+    let task = Task {
+        tenant: CELL,
+        journal: CONTROL,
+        role: mine[0],
+    };
+    let work = work(&manifest, Some(&cell));
+    assert_eq!(work[&task].start, Start::Again);
+    let config = work[&task].journal.config_of(mine[0]);
+    assert!(
+        config
+            .expect("a node of the journal")
+            .address(mine[0])
+            .is_some()
+    );
+
+    // Every other machine dies in turn: the machine still has one node of the journal.
+    for dead in [2, 3] {
+        let mut sees = Sees::new(&cell, &(2..=dead).collect::<Vec<_>>());
+        sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+        sees.replace_all(&mut cell);
+        assert_eq!(votes(&cell, gone), mine);
+    }
+}
+
+/// The machine comes back with an empty disk: it takes no seat that another one has, and
+/// it can take the next one that is free.
+#[test]
+fn an_empty_machine_takes_the_next_free_seat() {
+    let mut cell = cell(7);
+    let mut sees = Sees::new(&cell, &[1]);
+    sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+    sees.replace_all(&mut cell);
+    let join = cell.join(MachineId(50), socket(1)).expect("a new id");
+    let done = cell.apply(Seq(1), join.expect("a record"));
+    assert_eq!(done, Ok(Done::Registered));
+    for missing in cell.missing() {
+        assert!(!missing.node && !missing.matchmaker, "{missing:?}");
+    }
+    let mut sees = Sees::new(&cell, &[2]);
+    sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+    sees.replace_all(&mut cell);
+    for booking in cell.bookings() {
+        let [nodes, _] = seats(booking);
+        assert!(nodes.contains(&MachineId(50)) && !nodes.contains(&MachineId(2)));
+    }
+    assert_eq!(Cell::restore(&cell.checkpoint()), Some(cell.clone()));
+}
+
+/// The fold judges the new node as it judges the other seats.
+#[test]
+fn the_fold_judges_a_new_node() {
+    let mut cell = cell(8);
+    let with = |gone, id, on| Command::Replace {
+        tenant: CELL,
+        journal: CONTROL,
+        gone: MachineId(gone),
+        places: BTreeMap::new(),
+        node: Some((NodeId(id), MachineId(on))),
+        matchmaker: None,
+        controller: None,
+    };
+    // Machines 7 and 8 have no node of the journal.
+    let shared = Refusal::BadBooking(Fault::SharedMachine);
+    refused(&cell, with(1, 1000, 2), shared);
+    refused(&cell, with(7, 1000, 8), Refusal::Stale);
+    let used = Refusal::BadBooking(Fault::UsedId);
+    refused(&cell, with(1, 1, 7), used);
+    let unknown = Refusal::UnknownMachine(MachineId(77));
+    refused(&cell, with(1, 1000, 77), unknown);
+    assert_eq!(cell.apply(Seq(1), with(1, 1000, 7)), Ok(Done::Moved));
+    refused(&cell, with(1, 1001, 8), Refusal::Stale);
+    // Machine 1 still runs its node: it takes no other one.
+    refused(&cell, with(2, 1001, 1), shared);
 }
 
 /// Every configuration of the journal names the new place with its generation, and

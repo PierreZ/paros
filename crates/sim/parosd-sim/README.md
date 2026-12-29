@@ -147,9 +147,10 @@ that a file grows past 1 MiB, which no small store writes.
   there.
 - **Seats**: a journal is born with fewer spares than the machines in service can
   give, or with a member on a machine that lost its disk before the controller
-  looked. Or, after the faults stop, an address that carried a node, a matchmaker,
-  a controller or a task with an index of a journal has no machine in service
-  that carries one. Or a machine that lost its disk is in the cell, and it never
+  looked. Or, after the faults stop, a journal has fewer than three controllers, or a
+  task with an index that no machine in service carries. Or it has fewer nodes, or
+  fewer matchmakers, on machines that run than at its birth, while a machine that runs
+  has none. Their addresses can change. Or a machine that lost its disk is in the cell, and it never
   ran a proxy leader, a batcher or an unbatcher that the machine before it had in
   one of the two journals of the cell. The judge reads the records itself, and does not ask the rule of
   the controller.
@@ -305,7 +306,9 @@ departure also takes a machine that lost its disk, before its new id registers.
 In the quiet tail, machines stop one after the other and stay away, as long as every
 journal can heal (`go_on_without`). After each stop, the judge "whole again" waits until
 every batcher, unbatcher, proxy leader and journal controller has its place on a machine
-that runs, runs there, and runs on no other machine. Only then the next machine stops.
+that runs, runs there, and runs on no other machine, and until each journal has its spares
+again. Only a cell of more machines than a journal has nodes can give a new spare: the
+campaign of eight machines does. Only then the next machine stops.
 
 Before that, in a cell of more than five machines where machines restart, two machines
 stop at one time (`two_stop_at_one_time`). Both have a proxy leader of one created journal,
@@ -415,7 +418,8 @@ registration of an id that no machine has. `StopsWithNoFault` is a
 machine that stops as if its disk had failed. `NeverSeats` loses
 each record that gives the seats of a lost machine. `PassesOverARecord` is a machine that
 reads a record of a newer version as one that changes nothing. `NeverReplaces` is a controller of the cell
-that leaves the tasks of a silent machine where they are. `KeepsMovedTasks` is a machine that never stops a task that moved.
+that leaves the tasks of a silent machine where they are. `GivesNoSpare` is one that gives no new
+node and no new matchmaker. `KeepsMovedTasks` is a machine that never stops a task that moved.
 `DeletesFormerStores` is a machine that takes the new replica for one that holds the whole log, so it
 deletes the store of a replica as soon as it reads that the replica moved. `NeverBooks` loses each record
 that creates a journal. `ListsAnOldState` is a machine that lists the tenants

@@ -1,4 +1,4 @@
-//! Which helpers and replicas of the journal do not answer: the journal
+//! Which tasks of the journal do not answer: the journal
 //! controller is the one judge of their silence (#2286 (replace dead
 //! roles)). It moves nothing itself, because it knows no machine: it tells
 //! its program ([`super::Observer`]), and the cell books another one.
@@ -14,10 +14,9 @@ use std::collections::BTreeMap;
 
 use crate::config::{JournalConfig, Role, Tunables};
 
-/// The batchers, the unbatchers, the proxy leaders and the replicas that a
-/// journal controller finds silent, each with the generation of its place
-/// ([`Place::generation`](crate::config::Place::generation)): the machine
-/// that a new one replaces.
+/// The tasks that a journal controller finds silent, each with the generation of its
+/// place ([`Place::generation`](crate::config::Place::generation)): the machine
+/// that a new one replaces. A node and a matchmaker have one place for ever.
 pub type Silent = BTreeMap<Role, u64>;
 
 /// The last sign of life of one task.
@@ -38,20 +37,11 @@ pub(super) struct Silence(BTreeMap<Role, Heard>);
 /// ([`Tunables::helper_silence`], [`Tunables::replica_silence`]).
 fn asks(tunables: &Tunables, role: Role) -> u64 {
     let window = match role {
-        Role::Replica(_) => tunables.replica_silence,
+        Role::Replica(_) | Role::Node(_) | Role::Matchmaker(_) => tunables.replica_silence,
         _ => tunables.helper_silence,
     };
     let beat = tunables.controller_tick.as_nanos();
     u64::try_from(window.as_nanos().div_ceil(beat)).unwrap_or(u64::MAX)
-}
-
-/// Whether the controller judges `role` here: the rules judge the nodes and
-/// the matchmakers, and no controller judges a controller.
-fn judged(role: Role) -> bool {
-    match role {
-        Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) | Role::Replica(_) => true,
-        Role::Node(_) | Role::Matchmaker(_) | Role::Controller(_) => false,
-    }
 }
 
 impl Silence {
@@ -66,27 +56,32 @@ impl Silence {
         }
     }
 
-    /// Every task that the controller judges. The ask `ask` goes to each of
+    /// Every task whose place can move ([`Role::moves`]). The ask `ask` goes to each of
     /// them next, at the place that it has when the packet leaves. A task at
     /// a new place gets a whole window.
     pub(super) fn asks(&mut self, config: &JournalConfig, ask: u64) -> Vec<Role> {
         let tasks = config.tasks().into_iter().map(|(role, _)| role);
         let places = tasks
-            .filter(|role| judged(*role))
+            .filter(|role| role.moves())
             .filter_map(|role| Some((role, config.place(role)?)));
         let mut to = Vec::new();
         for (role, place) in places {
-            let new = Heard {
-                generation: place.generation,
-                ask: ask.saturating_sub(1),
-            };
-            let heard = self.0.entry(role).or_insert(new);
-            if heard.generation < new.generation {
-                *heard = new;
-            }
+            self.asked(role, place.generation, ask);
             to.push(role);
         }
         to
+    }
+
+    /// The ask `ask` goes to `role` next, at its place of `generation`.
+    pub(super) fn asked(&mut self, role: Role, generation: u64, ask: u64) {
+        let new = Heard {
+            generation,
+            ask: ask.saturating_sub(1),
+        };
+        let heard = self.0.entry(role).or_insert(new);
+        if heard.generation < generation {
+            *heard = new;
+        }
     }
 
     /// The tasks that left a whole window of asks with no answer, when

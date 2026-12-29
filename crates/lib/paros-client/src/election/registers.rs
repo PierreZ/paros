@@ -40,15 +40,14 @@ pub struct RpcRegisters<P: RpcProviders> {
 
 impl<P: RpcProviders> RpcRegisters<P> {
     /// The registers of the election on the journal `election` of `cell`, at the
-    /// addresses `machines`: the ones of [`Description::team`] of that journal. A call waits for
-    /// `patience` at most.
+    /// addresses `machines`: the ones that the plan of the cell gives
+    /// ([`Plan::registers`]). A call waits for `patience` at most.
     ///
-    /// The nodes of the journal heal on spares at their own addresses, and a new
-    /// machine takes the place of a lost one at the same address. So each description of the journal, an
-    /// old one too, gives the same registers. A machine that lost its disk has a new
-    /// id at its old address, and the address counts once.
+    /// Each candidate must call the same registers. The nodes of the journal can move to
+    /// other machines, so a description of it does not give them. A machine that lost its
+    /// disk has a new id at its old address, and the address counts once.
     ///
-    /// [`Description::team`]: paros_control::cell::Description::team
+    /// [`Plan::registers`]: paros_control::cell::Plan::registers
     #[must_use]
     pub fn new(
         rpc: RpcHandle<P>,

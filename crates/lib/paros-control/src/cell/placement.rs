@@ -3,11 +3,10 @@
 //! The [`Shape`] of the journal gives the count of each role. When a machine
 //! loses its disk, the machine that replaces it at the same address takes its
 //! seats ([`Cell::missing`](super::Cell::missing)). So a booking gets more
-//! spares and more controllers during its life. The nodes and the matchmakers
-//! stay at the addresses of its birth. A replica, a helper (a batcher, an
-//! unbatcher or a proxy leader) and a controller have no vote: when their
-//! machine is silent for long, another machine takes their place
-//! ([`Command::Replace`](super::Command::Replace)).
+//! spares and more controllers during its life. When a machine is silent for long,
+//! another machine takes its seats
+//! ([`Command::Replace`](super::Command::Replace)). A node or a matchmaker votes, so
+//! the new one is a spare with a new id, and the old one is never withdrawn.
 //!
 //! The rules of the placement:
 //!
@@ -57,10 +56,46 @@ pub struct Seats<I> {
     /// The tasks that wait to take the place of a lost member. The ones that
     /// came after the birth have the higher ids.
     pub spares: BTreeMap<I, MachineId>,
+    /// The members and the spares whose seat another machine has now, under a new
+    /// id ([`Command::Replace`](super::Command::Replace)). A machine that comes back
+    /// still runs such a task, which can be a member in force.
+    pub left: BTreeSet<I>,
 }
 
 impl<I: Copy + Ord> Seats<I> {
-    /// The members, then the spares.
+    /// The seats of a journal at its birth.
+    pub(super) fn born(members: BTreeMap<I, MachineId>, spares: BTreeMap<I, MachineId>) -> Self {
+        Self {
+            members,
+            spares,
+            left: BTreeSet::new(),
+        }
+    }
+
+    /// The seats that no other machine took: [`Seats::all`] without the ones that
+    /// were left.
+    pub fn held(&self) -> impl Iterator<Item = (I, MachineId)> + '_ {
+        self.all().filter(|(id, _)| !self.left.contains(id))
+    }
+
+    /// Gives the seats of the machines `gone` to the task `id` on the machine `on`.
+    pub(super) fn give(&mut self, (id, on): (I, MachineId), gone: impl Fn(MachineId) -> bool) {
+        let left: Vec<I> = self
+            .held()
+            .filter(|(_, on)| gone(*on))
+            .map(|(id, _)| id)
+            .collect();
+        self.left.extend(left);
+        self.spares.insert(id, on);
+    }
+
+    /// Whether each task that was left is one of the journal.
+    fn valid(&self) -> bool {
+        let known = |id| self.members.contains_key(id) || self.spares.contains_key(id);
+        self.left.iter().all(known)
+    }
+
+    /// The members, then the spares, also the ones that were left.
     pub fn all(&self) -> impl Iterator<Item = (I, MachineId)> + '_ {
         let every = self.members.iter().chain(&self.spares);
         every.map(|(id, machine)| (*id, *machine))
@@ -70,9 +105,9 @@ impl<I: Copy + Ord> Seats<I> {
 /// The ids of a journal, and the machine of each of its tasks.
 ///
 /// The cell never withdraws a node or a matchmaker, and never gives an id again.
-/// The task of a replica, of a helper or of a controller can move to another machine
-/// ([`Command::Replace`](super::Command::Replace)). [`Booking::version`] grows with
-/// each change.
+/// Another machine can take the seat of a silent one
+/// ([`Command::Replace`](super::Command::Replace)): with a new id for a node, a
+/// matchmaker or a controller. [`Booking::version`] grows with each change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Booking {
     /// The tenant of the journal. With the id of the journal, it is the key
@@ -157,6 +192,29 @@ impl Booking {
         nodes.chain(matchmakers).chain(controllers).chain(places)
     }
 
+    /// Whether another machine has the seat of the node or of the matchmaker `role`
+    /// now.
+    #[must_use]
+    pub fn was_left(&self, role: Role) -> bool {
+        match role {
+            Role::Node(id) => self.nodes.left.contains(&id),
+            Role::Matchmaker(id) => self.matchmakers.left.contains(&id),
+            _ => false,
+        }
+    }
+
+    /// Each task that the machine at an address of the journal has or must take, with
+    /// the machine in service there: [`Booking::tasks`], without a node or a matchmaker
+    /// that was left and whose machine lost its disk. Nobody runs this one again.
+    pub(super) fn carried<'a>(
+        &'a self,
+        now: &'a Now,
+    ) -> impl Iterator<Item = (Role, MachineId)> + 'a {
+        let ends = |role, on| self.was_left(role) && now.replaces(on).is_some();
+        let tasks = self.tasks().filter(move |(role, on)| !ends(*role, *on));
+        tasks.map(|(role, on)| (role, now.at(on)))
+    }
+
     /// Each replica with each machine that had its place before another one: that
     /// machine can still hold a store of it.
     pub fn formers(&self) -> impl Iterator<Item = (Role, MachineId)> + '_ {
@@ -231,6 +289,8 @@ impl Booking {
     pub(super) fn check_birth(&self, usable: impl Fn(MachineId) -> bool) -> Result<(), Fault> {
         let spares = self.nodes.spares.len().max(self.matchmakers.spares.len());
         if spares > Shape::SPARES
+            || !self.nodes.left.is_empty()
+            || !self.matchmakers.left.is_empty()
             || self.controllers.len() != Shape::CONTROLLERS
             || self.places.values().any(|on| on.len() != 1)
         {
@@ -245,6 +305,8 @@ impl Booking {
         if !self.shape.valid()
             || self.nodes.members.len() != self.shape.members()
             || self.matchmakers.members.len() != Shape::MATCHMAKERS
+            || !self.nodes.valid()
+            || !self.matchmakers.valid()
             || self.controllers.len() < Shape::CONTROLLERS
             || !self.places.keys().copied().eq(self.shape.index_seats())
             || self.places.values().any(Vec::is_empty)
@@ -306,14 +368,14 @@ pub(super) fn place<'a>(
     let others = others.iter().chain(team.spares());
     let mut ids = next..;
     let mut id = || ids.next().expect("a cell never uses every u64");
-    let nodes = Seats {
-        members: seats(team.members(), || NodeId(id())),
-        spares: seats(team.spares(), || NodeId(id())),
-    };
-    let matchmakers = Seats {
-        members: seats(first, || MatchmakerId(id())),
-        spares: seats(others.take(Shape::SPARES), || MatchmakerId(id())),
-    };
+    let nodes = Seats::born(
+        seats(team.members(), || NodeId(id())),
+        seats(team.spares(), || NodeId(id())),
+    );
+    let matchmakers = Seats::born(
+        seats(first, || MatchmakerId(id())),
+        seats(others.take(Shape::SPARES), || MatchmakerId(id())),
+    );
     let mut quiet = Quiet {
         machines: team
             .machines()
@@ -350,7 +412,8 @@ pub(super) fn place<'a>(
 
 /// A new task on each of `machines`. The spares keep the order of the team:
 /// the controller of a journal takes the first spare first, so the journals
-/// of a team heal on the same machine and stay one copyset.
+/// of a team heal on the same machine and stay one copyset. The new spares after that
+/// can be on different machines ([`Command::Replace`](super::Command::Replace)).
 fn seats<'a, I: Ord>(
     machines: impl IntoIterator<Item = &'a MachineId>,
     mut id: impl FnMut() -> I,

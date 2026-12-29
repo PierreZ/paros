@@ -1,11 +1,10 @@
-//! The tasks of a silent machine: the controller gives the ones that keep nothing on
-//! disk to other machines.
+//! The seats of a silent machine: the controller gives them to other machines.
 //!
 //! The rules are pure, in [`paros_control::cell::replace`]. The controller looks after
 //! each round of the health check. It writes one record at a time, each for one journal
 //! and one silent machine, and looks again at once. As for a seat (`controller/seats.rs`), it sends nothing to a
 //! machine: the new one reads the record and starts the tasks, and the old one stops
-//! them when it reads it.
+//! the ones with no vote when it reads it.
 
 use moonpool_buggify::hint;
 use moonpool_rpc::RpcProviders;
@@ -61,14 +60,21 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
                     journal,
                     gone,
                     places,
+                    node,
+                    matchmaker,
                     controller,
                     ..
                 } = command
                     && let Some(cell) = self.cell()
                 {
-                    let controller = controller.map(|(id, _)| Role::Controller(id).name());
-                    let helpers = places.keys().map(|seat| seat.role.name());
-                    let roles: Vec<_> = helpers.chain(controller).collect();
+                    let new = [
+                        node.map(|(id, _)| Role::Node(id)),
+                        matchmaker.map(|(id, _)| Role::Matchmaker(id)),
+                        controller.map(|(id, _)| Role::Controller(id)),
+                    ];
+                    let new = new.into_iter().flatten().map(Role::name);
+                    let roles = places.keys().map(|seat| seat.role.name());
+                    let roles: Vec<_> = roles.chain(new).collect();
                     events::moved(cell, journal, gone, &roles);
                 }
                 Ok(true)

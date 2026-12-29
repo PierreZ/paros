@@ -1,12 +1,12 @@
 //! What the controllers of the journals of this machine decided last, and which
-//! helpers do not answer them. A person sees it in `parosctl status journal`, and the
-//! controller of the cell gives a helper to another machine because of it.
+//! tasks do not answer them. A person sees it in `parosctl status journal`, and the
+//! controller of the cell gives their seats to another machine because of it.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use paros_control::cell::{Decided, IndexSeat, Task};
+use paros_control::cell::{Decided, Task};
 use paros_journal::task::{Decision, Silent};
 
 /// The last decision of one controller.
@@ -15,7 +15,7 @@ struct Last {
     /// When the first decision like it came, with no other one since.
     since: Duration,
     /// The tasks that did not answer at the last beat.
-    silent: BTreeMap<IndexSeat, u64>,
+    silent: Silent,
 }
 
 /// The last decision of each controller of a journal that runs here.
@@ -29,18 +29,13 @@ impl Decisions {
 
     /// The controller `task` made `decision` at `now`, and found `silent`.
     pub(crate) fn take(&self, task: Task, decision: &Decision, silent: &Silent, now: Duration) {
-        let silent = silent.iter();
-        let silent = silent.filter_map(|(role, generation)| {
-            let seat = IndexSeat::of(*role)?;
-            Some((seat, *generation))
-        });
         let mut all = self.lock();
         let before = all.get(&task);
         let before = before.filter(|last| goes_on(&last.decision, decision));
         let last = Last {
             decision: decision.clone(),
             since: before.map_or(now, |last| last.since),
-            silent: silent.collect(),
+            silent: silent.clone(),
         };
         all.insert(task, last);
     }

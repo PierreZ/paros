@@ -1,5 +1,5 @@
 //! The campaigns of the cell: five machines, level by level, some
-//! levels also with four and with six, and the machines that break a rule.
+//! levels also with four, with six and with eight, and the machines that break a rule.
 //!
 //! The seeds are new at each run. A level draws them in rounds of
 //! [`ROUND`], until its runs did what the level is for, at most [`ROUNDS`]
@@ -181,6 +181,13 @@ fn a_cell_heals_from_a_lost_disk() {
 #[test]
 fn a_cell_of_six_goes_on_without_two_machines() {
     holds_with(6, Level::Wipe);
+}
+
+/// Two machines have no node of a journal, so another one takes the place of a machine
+/// that is gone, and the journal has its spares again.
+#[test]
+fn a_cell_of_eight_gives_new_spares() {
+    holds_with(8, Level::Calm);
 }
 
 /// The smallest cell. A journal has no spare node, so no fault takes the store
@@ -514,6 +521,16 @@ fn a_controller_that_replaces_no_silent_task_turns_red() {
             "whole: every journal: whole again:",
             "has no machine that runs",
         ],
+    );
+}
+
+#[test]
+fn a_controller_that_gives_no_new_spare_turns_red() {
+    turns_red_with(
+        8,
+        Level::Calm,
+        Break::GivesNoSpare,
+        &["on machines that run, and"],
     );
 }
 

@@ -41,12 +41,6 @@ impl IndexRole {
         Self::Unbatcher,
     ];
 
-    /// The role with this `name` ([`IndexRole::name`]).
-    #[must_use]
-    pub fn of_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|role| role.name() == name)
-    }
-
     /// The name of the role in its journal
     /// ([`Role::name`](paros_journal::config::Role::name)).
     #[must_use]

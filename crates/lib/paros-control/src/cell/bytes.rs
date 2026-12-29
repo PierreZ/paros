@@ -1,5 +1,5 @@
 //! The bytes of every value of a cell that leaves a machine: a version,
-//! then little-endian fields. The format is version 3: it is not frozen.
+//! then little-endian fields. The format is version 4: it is not frozen.
 //!
 //! A reader is total: bytes that hold no value give `None`, never a panic.
 
@@ -14,7 +14,7 @@ use super::placement::{Booking, Seats};
 use super::plan::WriteLimits;
 use super::shape::{IndexRole, IndexSeat, Shape};
 
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 
 pub(crate) struct Writer(Vec<u8>);
 
@@ -109,14 +109,29 @@ impl Writer {
         }
     }
 
+    fn kind<I: TaskId>(&mut self, seats: &Seats<I>) {
+        self.seats(&seats.members);
+        self.seats(&seats.spares);
+        self.count(seats.left.len());
+        for id in &seats.left {
+            self.u64(id.raw());
+        }
+    }
+
+    /// The id and the machine of a new task, or none.
+    pub(super) fn seat<I: TaskId>(&mut self, seat: Option<(I, MachineId)>) {
+        self.optional(seat.map(|(id, _)| id.raw()));
+        if let Some((_, on)) = seat {
+            self.u64(on.0);
+        }
+    }
+
     pub(crate) fn booking(&mut self, booking: &Booking) {
         self.u64(booking.tenant.0);
         self.u64(booking.journal.0);
         self.shape(&booking.shape);
-        self.seats(&booking.nodes.members);
-        self.seats(&booking.nodes.spares);
-        self.seats(&booking.matchmakers.members);
-        self.seats(&booking.matchmakers.spares);
+        self.kind(&booking.nodes);
+        self.kind(&booking.matchmakers);
         self.seats(&booking.controllers);
         self.count(booking.places.values().map(Vec::len).sum());
         for (seat, on) in &booking.places {
@@ -288,19 +303,35 @@ impl<'a> Reader<'a> {
         self.map(|input| Some((I::from_raw(input.u64()?), MachineId(input.u64()?))))
     }
 
+    fn kind<I: TaskId>(&mut self) -> Option<Seats<I>> {
+        let (members, spares) = (self.seats()?, self.seats()?);
+        let left = self.map(|input| Some((I::from_raw(input.u64()?), ())))?;
+        Some(Seats {
+            members,
+            spares,
+            left: left.into_keys().collect(),
+        })
+    }
+
+    /// The id and the machine of a new task, or none.
+    #[expect(
+        clippy::option_option,
+        reason = "as in every reader, the outer option says whether the bytes hold a value"
+    )]
+    pub(super) fn seat<I: TaskId>(&mut self) -> Option<Option<(I, MachineId)>> {
+        match self.optional(I::from_raw)? {
+            Some(id) => Some(Some((id, MachineId(self.u64()?)))),
+            None => Some(None),
+        }
+    }
+
     pub(crate) fn booking(&mut self) -> Option<Booking> {
         Some(Booking {
             tenant: TenantId(self.u64()?),
             journal: JournalId(self.u64()?),
             shape: self.shape()?,
-            nodes: Seats {
-                members: self.seats()?,
-                spares: self.seats()?,
-            },
-            matchmakers: Seats {
-                members: self.seats()?,
-                spares: self.seats()?,
-            },
+            nodes: self.kind()?,
+            matchmakers: self.kind()?,
             controllers: self.seats()?,
             places: self.places()?,
         })

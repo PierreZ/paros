@@ -242,7 +242,8 @@ impl Booked {
         registry: &Registry,
         now: u64,
     ) {
-        for (role, generation) in silent {
+        // No machine here can take a new node: the topology has them all.
+        for (role, generation) in silent.iter().filter(|(role, _)| role.moves()) {
             let task = task_of(topology, *role).expect("a task of the topology");
             let booked = self.generation(*role);
             let mut ledger = self.lock();

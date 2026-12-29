@@ -661,22 +661,21 @@ pub struct DecisionReport {
     /// milliseconds.
     #[prost(uint64, tag = "4")]
     pub lasts_ms: u64,
-    /// The tasks with an index that do not answer the controller.
+    /// The tasks that do not answer the controller.
     #[prost(message, repeated, tag = "5")]
     pub silent: Vec<SilentTask>,
 }
 
-/// A batcher, an unbatcher, a proxy leader or a replica that does not answer the
-/// controllers of its journal.
+/// A task that does not answer the controllers of its journal.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct SilentTask {
     /// The name of its role, such as `batcher`. A reader that does not know the name
     /// leaves the task out.
     #[prost(string, tag = "1")]
     pub role: String,
-    /// Its index in the role.
-    #[prost(uint32, tag = "2")]
-    pub index: u32,
+    /// Its index in the role, or the id of a node and of a matchmaker.
+    #[prost(uint64, tag = "2")]
+    pub id: u64,
     /// How many machines had its place when the controller asked it.
     #[prost(uint64, tag = "3")]
     pub generation: u64,

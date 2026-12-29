@@ -321,13 +321,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   the longest range can still be restarted by the campaigns of other members (a `Prepare` of a
   node outside the configuration does not restart a member's clock). The first range comes back once a
   leader lasts.
-- **L36. The failure contract is not kept in four places** (`failure-contract.md`, decided by
+- **L36. The failure contract is not kept in three places** (`failure-contract.md`, decided by
   Pierre on 2026-12-23). The contract says what a journal owes when a role stops answering. The
   code differs:
-  - The cell gives the seats of a node and of a matchmaker of a lost machine only to a new
-    machine at the same address (`cell.md`, decision 4). A machine that is gone for good leaves
-    its spares with no replacement. The other tasks go to another machine (`cell.md`, "The tasks of a
-    silent machine").
   - A running task or handle does not learn the address of a journal controller that moved to
     another machine. It asks the controllers only when it hears no node, and it still has every
     matchmaker that it knows. So it can stay without members until its machine starts it again,
@@ -335,11 +331,12 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   - A machine that answers, and that no longer reads the control journal, can get the place of a
     helper or of a replica. It never starts it, and the cell controller finds the machine well, so
     nothing moves the task again. The other two do its work.
-  - Only six rules have a simulation judge tied to their row. In journal-sim: the new place of a
+  - Only seven rules have a simulation judge tied to their row. In journal-sim: the new place of a
     helper or of a replica (the judge `places`, with the controls `Break::KeepsOldList`, D21, and
     `Break::KeepsOldReplicas`, D15). In parosd-sim: the
     booking of a new helper and of a new journal controller (the judge "whole again", with the
-    control `Break::NeverReplaces`), and the store of a former replica (the judge "former store",
+    control `Break::NeverReplaces`), the new spare of a silent machine (the judges "whole again"
+    and "seats", with the control `Break::GivesNoSpare`), and the store of a former replica (the judge "former store",
     with the control `Break::DeletesFormerStores`, D15). In consensus-sim: the skip of a
     proxy leader (the walk `lost-proxy`, D14), the skip of a column by a leader (the walk
     `lost-member`, with the controls `AnswersForTheLost`, `PairColumn`,
@@ -348,8 +345,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     `silent-grid-reads`, with the controls `AnswersNoRound`,
     `ForgetsAtLeadership` and `DeafToTheReturned`, D5).
 
-  What would decide each point: its rule, with a simulation judge and a red control. The
-  step that is left is in #2286 (replace dead roles): the spares.
+  What would decide each point: its rule, with a simulation judge and a red control.
 - **L37. A leader is silent until it beats at a new ballot** (#2144 (a slow disk ends the leader)).
   A leader repeats its beat while it waits for its disk, but only a beat that it sent before. A
   node that just won has none until its first batch is durable. On a slow disk that write can
