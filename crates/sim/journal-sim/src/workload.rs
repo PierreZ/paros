@@ -143,6 +143,7 @@ use crate::inputs;
 use crate::judge;
 use crate::judge::settle::Settle;
 use crate::level::Level;
+use crate::longest::{GAP_SETTLED, Longest, SETTLED, WHOLE_END};
 use crate::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, Digest, LeaderUuid, Operation, Seq, View,
     Writers,
@@ -288,8 +289,12 @@ impl JournalWorkload {
         let tails = self
             .journals
             .iter()
-            .map(|system| tail(ctx, system.as_ref(), &gate));
+            .map(|system| tail(ctx, system.as_ref(), &gate, &self.tally));
         let ended = futures::future::join_all(tails).await;
+        // The judges come after it, and take no simulated time.
+        if ended.iter().all(Result::is_ok) {
+            self.tally.since_last_fault(ctx, WHOLE_END);
+        }
         (ended, gate.streams())
     }
 
@@ -347,7 +352,10 @@ impl JournalWorkload {
 /// A count belongs to the seed that runs on the thread of its caller. A seed
 /// that runs two times, for the determinism canary, is one seed.
 #[derive(Clone, Debug, Default)]
-pub struct Tally(Arc<std::sync::Mutex<BTreeMap<&'static str, Did>>>);
+pub struct Tally {
+    kinds: Arc<std::sync::Mutex<BTreeMap<&'static str, Did>>>,
+    longest: Arc<std::sync::Mutex<Longest>>,
+}
 
 /// What the campaign did of one kind.
 #[derive(Clone, Debug, Default)]
@@ -400,8 +408,33 @@ impl Tally {
         }
     }
 
+    /// Keeps the time from the last fault to now as the value of `what` of the seed
+    /// that runs ([`crate::longest`]): for a workload of another crate too. While
+    /// faults run there is no such time.
+    pub fn since_last_fault(&self, ctx: &SimContext, what: &'static str) {
+        if let Some(stopped) = moonpool_sim::chaos_ended_at() {
+            self.took(what, ctx.time().now().saturating_sub(stopped));
+        }
+    }
+
+    /// Keeps `time` as the value of `what` of the seed that runs.
+    fn took(&self, what: &'static str, time: Duration) {
+        self.lock_longest().keep(what, time, current_sim_seed());
+    }
+
+    /// The longest value of each measure, over all the seeds.
+    pub(crate) fn longest(&self) -> Longest {
+        self.lock_longest().clone()
+    }
+
+    fn lock_longest(&self) -> std::sync::MutexGuard<'_, Longest> {
+        self.longest
+            .lock()
+            .expect("the tally lock: a prior task panicked")
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<&'static str, Did>> {
-        self.0
+        self.kinds
             .lock()
             .expect("the tally lock: a prior task panicked")
     }
@@ -2262,7 +2295,7 @@ impl Workload for JournalWorkload {
         let runs = self
             .journals
             .iter()
-            .map(|system| drive(ctx, system.as_ref(), self.level, self.in_waves));
+            .map(|system| drive(ctx, system.as_ref(), self.level, self.in_waves, &self.tally));
         let ran = futures::future::try_join_all(runs).await;
         if self.in_waves {
             self.tails = Some(match ran {
@@ -2320,6 +2353,7 @@ async fn drive(
     system: &dyn System,
     level: Level,
     in_waves: bool,
+    tally: &Tally,
 ) -> SimulationResult<()> {
     let registry = Registry::of(ctx.state(), system.journal());
     record_drawn(ctx, system);
@@ -2362,7 +2396,8 @@ async fn drive(
     // after it would only strike a journal that is already red.
     let gaps = async {
         if in_waves {
-            gaps(ctx, &registry, system, connection.client.as_ref(), &calls).await?;
+            let journal = connection.client.as_ref();
+            gaps(ctx, &registry, system, journal, &calls, tally).await?;
         }
         futures::future::pending::<SimulationResult<()>>().await
     };
@@ -2385,8 +2420,13 @@ async fn drive(
 /// # Errors
 ///
 /// The journal did not settle or did not answer in time.
-async fn tail(ctx: &SimContext, system: &dyn System, gate: &Gate) -> SimulationResult<()> {
-    let ended = settle_and_read(ctx, system, gate).await;
+async fn tail(
+    ctx: &SimContext,
+    system: &dyn System,
+    gate: &Gate,
+    tally: &Tally,
+) -> SimulationResult<()> {
+    let ended = settle_and_read(ctx, system, gate, tally).await;
     if ended.is_err() {
         gate.failed(system.journal());
     }
@@ -2398,6 +2438,7 @@ async fn settle_and_read(
     ctx: &SimContext,
     system: &dyn System,
     gate: &Gate,
+    tally: &Tally,
 ) -> SimulationResult<()> {
     let registry = Registry::of(ctx.state(), system.journal());
     record_quiet(ctx, system);
@@ -2441,12 +2482,10 @@ async fn settle_and_read(
         )
         .await
         {
-            Ok(()) => match reader.write_once(end, Size::Drawn).await {
-                Ok(()) if writers == Writers::Many => {
-                    writers_answered(ctx, &registry, connection.client.as_ref(), &calls, end).await
-                }
-                written => written,
-            },
+            Ok(()) => {
+                tally.since_last_fault(ctx, SETTLED);
+                last_writes(&mut reader, writers, end).await
+            }
             Err(error) => Err(error),
         };
         // The time that the reads of a slow disk take is not a time to
@@ -2525,6 +2564,17 @@ async fn settle_and_read(
     }
 }
 
+/// The writes of the quiet tail once the journal settled: one of `reader`, then
+/// those of [`writers_answered`] on a journal with many writers.
+async fn last_writes(reader: &mut Client<'_>, writers: Writers, end: u64) -> SimulationResult<()> {
+    reader.write_once(end, Size::Drawn).await?;
+    if writers == Writers::Many {
+        let (registry, journal) = (reader.registry, reader.journal);
+        writers_answered(reader.ctx, registry, journal, reader.calls, end).await?;
+    }
+    Ok(())
+}
+
 /// The last reads, with a look at the journal every [`PAUSE`] beside them
 /// ([`Event::Look`]). On a slow disk the reads take minutes, and a late repair
 /// can change the leadership meanwhile: the looks count from then how long the
@@ -2601,6 +2651,7 @@ async fn gaps(
     system: &dyn System,
     journal: &dyn JournalClient,
     calls: &AtomicU64,
+    tally: &Tally,
 ) -> SimulationResult<()> {
     let mut reader = Client::new(
         ClientId(GAP_CLIENT),
@@ -2634,6 +2685,9 @@ async fn gaps(
                     window + 1
                 ))
             })?;
+        // The next window can be open already, so the time counts from `ended`.
+        let took = now_ms(ctx).saturating_sub(ended);
+        tally.took(GAP_SETTLED, Duration::from_millis(took));
         assert_sometimes!(true, "journal-sim: the journal settles in a quiet gap");
         while !in_chaos() {
             if ctx.time().sleep(PAUSE).await.is_err() {

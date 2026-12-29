@@ -15,8 +15,12 @@ ends on what the cell holds, not on a time. The faults run beside it for at most
 100 seconds, and the attacks of `src/line.rs` for 160. In waves, and when every
 first machine is replaced, both stop together. From the last fault, the cell has 180 seconds to end
 its work and to pass each judge of a healthy cell. Else the run is red and names
-what is left. The report prints the longest time of each step, so a cell that gets
-slower to heal shows before it reaches the limit. The controller is the one of `parosd`: every machine
+what is left. The report prints the longest time of each step, of the whole end of the
+run, and from each stop of a healthy machine (`after a stop: ..`) until its waits ended, each with
+its seed. So a cell that gets slower to heal shows before it reaches the limit. The two times
+`from the last fault or attack` count from the later of the last fault and the last attack. They leave out the
+time that the run waited for a second cell. When the run failed before its quiet tail, they
+count from the start of that tail. The controller is the one of `parosd`: every machine
 is a candidate, and the one that has the turn serves. The program sends some
 requests again, also after their answer, and leaves some calls just before their
 answer. Each machine reads the control journal

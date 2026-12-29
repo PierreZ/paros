@@ -1518,6 +1518,9 @@ fn the_journal_settles_between_waves_of_faults() {
         .waves()
         .seeds(WAVES_SEEDS)
         .run();
+    // The times of the gaps over all the seeds. nextest shows them with `--no-capture`, or
+    // when the test fails.
+    println!("{}", report.longest);
     assert!(report.is_green(), "{}\n{report:#?}", report.red_lines());
     let settled = "journal-sim: the journal settles in a quiet gap";
     assert!(report.reached(settled), "no seed reached {settled:?}");

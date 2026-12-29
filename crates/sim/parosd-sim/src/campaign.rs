@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use journal_sim::campaign::spread;
 use journal_sim::level::Level;
+use journal_sim::longest::Longest;
 use journal_sim::watch::{Names, Seat, Watch};
 use moonpool_sim::engine::Kind;
 use moonpool_sim::{GroupFaults, SimulationBuilder, current_sim_seed};
@@ -26,7 +27,6 @@ use crate::program::{FAULTS_FOR, Program, waves};
 use crate::record::Record;
 use crate::replacements::{self, Replacements};
 use crate::rot::StoreRot;
-use crate::whole::{Longest, keep_longest};
 use crate::{GROUP, MACHINES};
 
 type Counts = BTreeMap<&'static str, u64>;
@@ -60,9 +60,7 @@ impl Tally {
                     .insert(current_sim_seed());
             }
         }
-        for (what, time) in record.longest() {
-            keep_longest(&mut all.longest, what, time);
-        }
+        all.longest.absorb(&record.longest());
         all.story = record.story();
         all.seals.extend(record.sealed());
     }
@@ -162,8 +160,9 @@ pub struct Report {
     pub counts: Counts,
     /// How many seeds did each thing of `counts` at least once.
     pub seeds_of: Counts,
-    /// The longest time of each step of the quiet tail, over all the seeds.
-    pub longest: BTreeMap<&'static str, Duration>,
+    /// The longest time of each step of the quiet tail, over all the seeds, with its
+    /// seed.
+    pub longest: Longest,
     /// What happened in the replayed seed, in order.
     pub story: Vec<String>,
     /// One number for each seed that came to its end. Two runs of one seed with one
@@ -319,7 +318,7 @@ impl Campaign {
             red: Vec::new(),
             counts: Counts::new(),
             seeds_of: Counts::new(),
-            longest: Longest::new(),
+            longest: Longest::default(),
             story: Vec::new(),
             seals: Vec::new(),
         };
@@ -553,9 +552,7 @@ impl Report {
             let seeds = self.seeds_of.get(what).copied().unwrap_or_default();
             let _ = writeln!(text, "{}", must_reach::line(what, *count, seeds));
         }
-        for (what, time) in &self.longest {
-            let _ = writeln!(text, "  longest {:>5.1} s: {what}", time.as_secs_f64());
-        }
+        let _ = write!(text, "{}", self.longest);
         let _ = writeln!(text, "{}", must_reach::END);
         text
     }

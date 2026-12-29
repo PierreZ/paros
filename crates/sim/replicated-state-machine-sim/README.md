@@ -69,6 +69,11 @@ A campaign runs in one of the two writer modes of a member:
    starts from the checkpoint at the floor, and every member must reach the
    end that it read.
 
+The report prints two times, each with the seed that has the longest one: `from the last fault
+to a settled journal` and `from the last fault to the end of the run`. The first one includes the
+15 s of attacks after the faults and the work that was left. A tail that its limit cuts records the limit as
+the end of the run. Nothing judges these times.
+
 ## The judges
 
 Each judge but `work` is a pure function of one event stream, and uses no paros crate.

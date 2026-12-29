@@ -45,6 +45,11 @@ memory, and moonpool-rpc carries the beats.
    journal must settle within 120 s after the faults stopped, and the judges look
    10 s later at most. The work that was left takes a part of that time.
 
+The report prints two times, each with the seed that has the longest one: `from the last fault
+to a settled journal` and `from the last fault to the end of the run`. The first one includes the
+15 s of attacks after the faults and the work that was left. A tail that its limit cuts records the limit as
+the end of the run. Nothing judges these times.
+
 ## The judges
 
 `work` is a check of the run itself. Each other judge is a pure function of the event stream and of the records of the

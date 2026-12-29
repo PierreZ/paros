@@ -30,11 +30,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use journal_sim::event::{Event, JournalRef, Registry};
+use journal_sim::longest::Longest;
 use journal_sim::runner::{Recorder, disk_failed};
 use journal_sim::topology::TaskId;
 use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_sim::{
-    RandomProvider, SimContext, SimFaultEvent, SimFaultRecord, StateHandle, TimeProvider, in_chaos,
+    RandomProvider, SimContext, SimFaultEvent, SimFaultRecord, StateHandle, TimeProvider,
+    current_sim_seed, in_chaos,
 };
 use paros_consensus::journal::{JournalId, Seq};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
@@ -57,7 +59,6 @@ use crate::newer::Newer;
 use crate::numbers::Numbers;
 use crate::program::waves;
 use crate::reigns::Reigns;
-use crate::whole::{Longest, keep_longest};
 use crate::{GROUP, seats, shape, socket};
 
 const KEY: &str = "parosd-sim record";
@@ -162,6 +163,9 @@ struct Inner {
     counts: BTreeMap<&'static str, u64>,
     /// The longest time of each step of the quiet tail.
     longest: Longest,
+    /// The last stop of healthy machines in the quiet tail, while the harness waits
+    /// after it ([`Record::stops_healthy`]).
+    stop: Option<(&'static str, Duration)>,
     reds: Vec<String>,
     story: Vec<String>,
     /// The numbers of each machine that runs.
@@ -471,7 +475,22 @@ impl Record {
 
     /// The step `what` of the quiet tail took `time`.
     pub(crate) fn took(&self, what: &'static str, time: Duration) {
-        keep_longest(&mut self.lock().longest, what, time);
+        self.lock().longest.keep(what, time, current_sim_seed());
+    }
+
+    /// The quiet tail stopped healthy machines at `now`. [`Record::waits_ended`] keeps the
+    /// time from now on as `what`. A stop before this one ends here.
+    pub(crate) fn stops_healthy(&self, what: &'static str, now: Duration) {
+        self.waits_ended(now);
+        self.lock().stop = Some((what, now));
+    }
+
+    /// The waits that follow the last [`Record::stops_healthy`] ended at `now`.
+    pub(crate) fn waits_ended(&self, now: Duration) {
+        let stop = self.lock().stop.take();
+        if let Some((what, since)) = stop {
+            self.took(what, now.saturating_sub(since));
+        }
     }
 
     /// The longest time of each step of the quiet tail.
@@ -2009,6 +2028,22 @@ mod tests {
         assert!(behind(), "its machine is back");
         record.leaves(&ip);
         assert!(!behind(), "its machine is gone for good");
+    }
+
+    #[test]
+    fn a_stop_ends_the_time_of_the_stop_before() {
+        let at = Duration::from_secs;
+        let record = Record::default();
+        record.waits_ended(at(1));
+        assert_eq!(record.longest(), Longest::default(), "nothing stopped");
+        record.stops_healthy("first", at(2));
+        record.stops_healthy("second", at(5));
+        record.waits_ended(at(12));
+        record.waits_ended(at(30));
+        let mut times = Longest::default();
+        times.keep("first", at(3), current_sim_seed());
+        times.keep("second", at(7), current_sim_seed());
+        assert_eq!(record.longest(), times);
     }
 
     fn floor(round: u64) -> [MatchmakerWriteOp; 1] {

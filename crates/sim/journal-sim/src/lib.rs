@@ -43,6 +43,7 @@ pub mod helix;
 pub mod inputs;
 pub mod judge;
 pub mod level;
+pub mod longest;
 pub mod must_reach;
 pub mod night;
 pub mod operation;
