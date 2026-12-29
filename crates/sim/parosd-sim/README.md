@@ -272,7 +272,8 @@ that a file grows past 1 MiB, which no small store writes.
   new set serves. After it, every journal settles, every task with no disk runs
   and `status` tells the truth.
 - **Status**: `parosctl status` shows as one that answers a machine that was
-  down for the whole command, or one whose address a new machine has. After the
+  down for the whole command, or one whose address a new machine has. Or it shows a
+  journal that is short of a role, and does not name a role on such a machine. After the
   faults stop, it does not come to the truth: the machines with their members
   and spares, the controller, and each journal with its members, its spares, its
   roles that are down and its fault tolerance. Or it takes longer than its time limit.

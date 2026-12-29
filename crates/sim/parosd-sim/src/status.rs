@@ -5,7 +5,8 @@
 //! that was down for all of them never shows as one that answers. Neither does
 //! a machine that lost its disk before them, whose address a new machine has,
 //! unless the cell knows the new one. No journal with a member, a replica, a proxy
-//! leader, a batcher or an unbatcher on such a machine is healthy.
+//! leader, a batcher or an unbatcher on such a machine is healthy, and one that is
+//! short of a role names it.
 //!
 //! The records of a journal hold each write that had its answer before the calls. In
 //! the quiet tail, its positions are between those that a read gives before the
@@ -67,8 +68,7 @@ pub(crate) struct Looker {
     record: Record,
     planted: Option<Break>,
     /// Whether the planted break takes its second way. [`Break::StatusForgetsRoles`]
-    /// then keeps the state of the journal and forgets only which roles are down: no
-    /// journal is falsely healthy, so only the comparison with the truth can see it.
+    /// then keeps the state of the journal and forgets only which roles are down.
     /// [`Break::StatusMiscountsRecords`] forgets the records, and else it counts one
     /// too many. [`Break::StatusMistakesTheCell`] says a wrong id of the cell, and else
     /// it says the id of the cell for a machine of the other one.
@@ -804,6 +804,21 @@ fn lies(
                     lies.push(format!(
                         "{} is healthy, and the machine of its {:?} {why}",
                         line.name, seat.role
+                    ));
+                }
+            }
+        }
+        // A `Short` journal names each role that is down. The tasks are the ones that
+        // `status` shows, because it can read a booking that is not the newest.
+        if line.state == JournalState::Short {
+            for task in line.roles.iter().flatten() {
+                if let Duty::Index(role) = task.duty
+                    && !line.down.contains(&role)
+                    && let Some(why) = gone(&task.socket)
+                {
+                    lies.push(format!(
+                        "{} does not say that its {role:?} is down, and its machine {why}",
+                        line.name
                     ));
                 }
             }
