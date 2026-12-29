@@ -5,7 +5,7 @@
 mod handover;
 mod passes;
 mod patience;
-mod repeat;
+pub(super) mod repeat;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -31,11 +31,12 @@ use crate::ports::{Clock, LearnedStorage, Network, Random};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::counted::Counted;
+use crate::task::disk_wait::{Around, DiskWait, is_full_batch, learn_places};
 use crate::task::pages::Pages;
 use crate::task::reads::{Reads, Taken, page, page_in_memory};
 use crate::task::relaxed::Relaxed;
 use crate::task::rests::Rests;
-use crate::task::underway::{self, Underway, Wanted};
+use crate::task::underway::{self, Wanted};
 use crate::task::{
     TAKE_AT_ONCE, TaskError, announce_to, ask_for_members, next_beat_after, send_results,
 };
@@ -43,6 +44,25 @@ use crate::wire::{
     ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk, RetireWait,
 };
 use passes::Passes;
+
+/// Runs `$work`, a call of the storage of `$node`, as [`DiskWait::during`] does, with
+/// the calls `$held`. A macro, because the call borrows the storage and the wait
+/// borrows the rest of the node.
+macro_rules! in_disk_wait {
+    ($node:ident, $held:expr, $work:expr) => {{
+        let held = $held;
+        let around = Around {
+            alive: || None,
+            book: &mut $node.book,
+            network: &$node.network,
+            clock: &$node.clock,
+            config: $node.config,
+            progress: $node.storage.progress(),
+        };
+        let last_beat = $node.last_beat.held_by(&$node.core);
+        $node.disk_wait.during(around, last_beat, held, $work).await
+    }};
+}
 
 /// What a leader declared ([`Node::declare`]): the hosts of each
 /// configuration in force, oldest first, and last the configuration it
@@ -174,6 +194,8 @@ struct Node<'a, S, N, C, M: Metrics> {
     /// The last beat that this node sent as a leader, or its last answer to
     /// one.
     last_beat: LastBeat,
+    /// What the node says and hears while it waits for its disk.
+    disk_wait: DiskWait,
     /// The calls proposed in a slot, by slot.
     proposed: BTreeMap<Slot, Proposed>,
     /// The client calls that this node took, by sender and call id, with
@@ -188,8 +210,6 @@ struct Node<'a, S, N, C, M: Metrics> {
     moving: Vec<Moving>,
     /// The pages of the chosen log on their way to each peer.
     pages: Pages,
-    /// The word to the handles while the data that this node waits for moves.
-    underway: Underway,
     /// The configurations that this node last declared to a simulation as
     /// the leader ([`Declared`]).
     declared: Option<Declared>,
@@ -370,12 +390,12 @@ where
         network,
         clock,
         last_beat: LastBeat::default(),
+        disk_wait: DiskWait::default(),
         proposed: BTreeMap::new(),
         taken: BTreeMap::new(),
         reads: Reads::default(),
         moving: Vec::new(),
         pages: Pages::default(),
-        underway: Underway::default(),
         declared: None,
         grid_columns: BTreeSet::new(),
         retiring: BTreeSet::new(),
@@ -468,10 +488,17 @@ where
     /// at once from the state of the node (a read, a call, a feedback), so
     /// the node first persists what it took before it (its learned slots can
     /// wait, [`Relaxed`]: what they hold is chosen, and stays so).
+    ///
+    /// A batch is bounded in bytes too ([`is_full_batch`]): the disk works on it as one
+    /// call, and the rest waits for the next one.
     async fn take_waiting(&mut self) -> Result<Flow, TaskError> {
+        let mut bytes = 0;
         for _ in 1..TAKE_AT_ONCE {
-            let First::Left(packet) = first(self.network.receive(), std::future::ready(())).await
-            else {
+            if is_full_batch(bytes, &self.config.tunables) {
+                break;
+            }
+            let packet = self.disk_wait.receive(&self.network);
+            let First::Left(packet) = first(packet, std::future::ready(())).await else {
                 break;
             };
             let packet = packet.map_err(TaskError::Network)?;
@@ -491,7 +518,9 @@ where
                 );
             } else {
                 self.drain().await?;
+                bytes = 0;
             }
+            bytes += packet.record_bytes();
             if self.take(packet).await? == Flow::Retired {
                 return Ok(Flow::Retired);
             }
@@ -530,24 +559,26 @@ where
 
     /// Steps one packet into the node.
     async fn take(&mut self, packet: Packet) -> Result<Flow, TaskError> {
+        learn_places(self.config, &mut self.book, &packet);
         // One packet can take the node into its configuration and the next one
         // out of it, before the next scrub.
         self.passes.stands(!self.core.is_acceptor());
         // The clock or the packet before this one can open a campaign, and this
         // packet can end it.
         self.count_campaign();
-        if let Packet::FromProxy { from, at, .. } = &packet {
-            let index = usize::try_from(from.0).unwrap_or(usize::MAX);
-            if self.config.move_task(Role::ProxyLeader(index), at.clone()) {
-                probe!(
-                    reachable,
-                    "paros-journal: a proxy leader tells a node its new place"
-                );
-            }
-        }
         match packet {
             Packet::Peer { message, .. } | Packet::FromProxy { message, .. } => {
+                let led = self.core.is_leader();
                 self.step(message);
+                if !led && self.core.is_leader() {
+                    // A write that waits would join the batch of the win, and the
+                    // followers would hear their new leader only once it is durable.
+                    probe!(
+                        reachable,
+                        "paros-journal: a new leader beats before it takes a write"
+                    );
+                    self.drain().await?;
+                }
             }
             Packet::Read {
                 reply_to,
@@ -595,17 +626,6 @@ where
                 feedback: Feedback::Announce { node, at, relayed },
                 ..
             } => self.admit(node, at, relayed).await,
-            Packet::Feedback {
-                feedback: Feedback::ReplicaAnnounce { index, place },
-                ..
-            } => {
-                if self.book.move_replica(index, place) {
-                    probe!(
-                        reachable,
-                        "paros-journal: a node learns from a replica that it moved"
-                    );
-                }
-            }
             // The answer to a node that knew no leader and asked.
             Packet::Feedback {
                 feedback: Feedback::Matchmaker(feedback),
@@ -654,15 +674,7 @@ where
             probe!(reachable, "paros-journal: a node rests after a whole scrub");
             return Ok(());
         }
-        let scrub = self
-            .last_beat
-            .repeated_in(
-                (&self.core, &self.book),
-                (&self.network, &self.clock),
-                self.config.tunables.repeats(),
-                self.storage.scrub(soon),
-            )
-            .await;
+        let scrub = in_disk_wait!(self, self.held(), self.storage.scrub(soon));
         let scrub = scrub.map_err(TaskError::Storage)?;
         self.passes.end(scrub.found);
         self.waits = soon && !scrub.read;
@@ -1012,15 +1024,8 @@ where
         if writes.is_empty() {
             return Ok(false);
         }
-        self.last_beat
-            .repeated_in(
-                (&self.core, &self.book),
-                (&self.network, &self.clock),
-                self.config.tunables.repeats(),
-                self.storage.persist(writes),
-            )
-            .await
-            .map_err(TaskError::Storage)?;
+        let done = in_disk_wait!(self, self.held(), self.storage.persist(writes));
+        done.map_err(TaskError::Storage)?;
         Ok(true)
     }
 
@@ -1314,13 +1319,18 @@ where
 
     /// Tells the handles whose calls this node holds that they are on their
     /// way, while the data that the node waits for moves
-    /// ([`ColocatedNode::stands`]): the batches that it proposed at its
-    /// ballot, the reads that wait for its log, and the moves.
+    /// ([`ColocatedNode::stands`]).
     async fn tell_underway(&mut self) {
         let now = self.clock.now();
-        if !self.core.stands() || !self.underway.is_due(now, &self.config.tunables) {
+        if !self.core.stands() || !self.disk_wait.underway.is_due(now, &self.config.tunables) {
             return;
         }
+        underway::tell(&self.network, self.held()).await;
+    }
+
+    /// What the handles wait for at this node: the batches that it proposed at its
+    /// ballot, the reads that wait for its log, and the moves.
+    fn held(&self) -> BTreeSet<(Address, Wanted)> {
         let ballot = self.core.ballot();
         let leads = self.core.is_leader();
         let proposed = self
@@ -1331,8 +1341,7 @@ where
             .filter_map(underway::asked);
         let moves = self.moving.iter();
         let moves = moves.map(|moving| (moving.reply_to.clone(), Wanted::Call(moving.id)));
-        let held: Vec<_> = proposed.chain(moves).chain(self.reads.waiting()).collect();
-        underway::tell(&self.network, held).await;
+        proposed.chain(moves).chain(self.reads.waiting()).collect()
     }
 
     /// The beat: one tick of the core, with the re-sends around it (the
@@ -1799,10 +1808,11 @@ where
             // records: between two pages the node takes the packets that already
             // wait, and it sleeps only once no page is left.
             let more = self.drained;
+            let packet = self.disk_wait.receive(&self.network);
             let woken = if more {
-                first(self.network.receive(), std::future::ready(())).await
+                first(packet, std::future::ready(())).await
             } else {
-                first(self.network.receive(), self.clock.sleep(wait)).await
+                first(packet, self.clock.sleep(wait)).await
             };
             match woken {
                 First::Left(packet) => {
@@ -1859,19 +1869,16 @@ where
             return Ok(());
         };
         let (core, tunables) = (&self.core, &self.config.tunables);
-        let page = page(tunables, &due, &mut self.storage, |old, max, bytes| {
-            core.read_log_with(old, due.from, max, bytes)
-        });
-        let answer = self
-            .last_beat
-            .repeated_in(
-                (core, &self.book),
-                (&self.network, &self.clock),
-                tunables.repeats(),
-                page,
-            )
-            .await
-            .map_err(TaskError::Storage)?;
+        let mut held = self.held();
+        held.extend(due.wanted());
+        let answer = in_disk_wait!(
+            self,
+            held,
+            page(tunables, &due, &mut self.storage, |old, max, bytes| {
+                core.read_log_with(old, due.from, max, bytes)
+            })
+        );
+        let answer = answer.map_err(TaskError::Storage)?;
         for (reply_to, ctx) in &due.to {
             self.answer(reply_to, *ctx, answer.clone()).await;
         }
@@ -1895,16 +1902,8 @@ where
             return Ok(());
         }
         let budget = self.config.core_limits().answer_bytes();
-        let records = self
-            .last_beat
-            .repeated_in(
-                (&self.core, &self.book),
-                (&self.network, &self.clock),
-                self.config.tunables.repeats(),
-                self.storage.recall(&slots, budget),
-            )
-            .await
-            .map_err(TaskError::Storage)?;
+        let records = in_disk_wait!(self, self.held(), self.storage.recall(&slots, budget));
+        let records = records.map_err(TaskError::Storage)?;
         probe!(
             reachable,
             "paros-journal: a node reads old records from its disk"
@@ -2248,7 +2247,7 @@ fn mark_change_refused(refusal: ChangeRefusal) {
 
 #[cfg(test)]
 mod tests {
-    use crate::ports::{Records, Scrub, Scrubbed, Storage};
+    use crate::ports::{DiskProgress, Records, Scrub, Scrubbed, Storage};
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::future::Future;
@@ -2293,6 +2292,10 @@ mod tests {
     }
 
     impl LearnedStorage for NodeDisk {
+        fn progress(&self) -> DiskProgress {
+            DiskProgress::default()
+        }
+
         fn keep_recent(&mut self, _bytes: u64) {}
 
         fn recall(
@@ -2530,6 +2533,10 @@ mod tests {
     }
 
     impl LearnedStorage for Hung {
+        fn progress(&self) -> DiskProgress {
+            DiskProgress::default()
+        }
+
         fn keep_recent(&mut self, _bytes: u64) {}
 
         fn recall(
@@ -2598,6 +2605,10 @@ mod tests {
     }
 
     impl LearnedStorage for Sink<'_> {
+        fn progress(&self) -> DiskProgress {
+            DiskProgress::default()
+        }
+
         fn keep_recent(&mut self, _bytes: u64) {}
 
         fn recall(
@@ -2904,6 +2915,10 @@ mod tests {
     }
 
     impl LearnedStorage for Passes<'_> {
+        fn progress(&self) -> DiskProgress {
+            DiskProgress::default()
+        }
+
         fn keep_recent(&mut self, _bytes: u64) {}
 
         fn recall(
@@ -3032,6 +3047,7 @@ mod tests {
                         self.beats.lock().unwrap().push(ballot);
                     }
                     Message::HeartbeatAck {
+                        disk: None,
                         from,
                         ballot,
                         floor: None,
@@ -3158,6 +3174,142 @@ mod tests {
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
         }
+    }
+
+    /// A client's write of `bytes` bytes.
+    fn write_of(bytes: usize) -> Request {
+        Request::anonymous(Op::Write(Entry {
+            leader: LeaderUuid::UNSET,
+            seq: Seq(0),
+            records: vec![Value::from(vec![7; bytes])],
+        }))
+    }
+
+    /// The votes for large commands that wait share a persist only up to a bound: a
+    /// disk that is slow never gets a batch without end.
+    #[test]
+    fn a_persist_holds_a_few_large_writes() {
+        let accept = |slot| {
+            let message = Message::Accept {
+                reply_to: Party::Node(NodeId(2)),
+                leader: NodeId(2),
+                ballot: Ballot {
+                    round: 2,
+                    node: NodeId(2),
+                    step: 0,
+                },
+                slot: Slot(slot),
+                command: Command::single(write_of(100)),
+                config: Some(
+                    AcceptorConfig::try_new(nodes(&[1, 2, 3]), QuorumSystem::Majority)
+                        .expect("a configuration"),
+                ),
+                chosen: Slot(0),
+                column: None,
+            };
+            let from = NodeId(2);
+            Packet::Peer { from, message }
+        };
+        let persists = |write_bytes| {
+            let mut config = journal(1);
+            config.tunables.write_bytes = write_bytes;
+            run_on(&config, (1..=9).map(accept).collect()).0
+        };
+        // The one that wakes the node, and two more.
+        assert_eq!(persists(100), 3);
+        assert_eq!(persists(10_000), 1);
+    }
+
+    /// The peers of [`TwoPriors`], where a client's write waits behind each promise, and
+    /// the persists of node 1 done before its first beat and before its first `Accept`.
+    struct WriteBehindWin<'a> {
+        peers: TwoPriors,
+        persists: &'a Cell<usize>,
+        beat: Cell<Option<usize>>,
+        accept: Cell<Option<usize>>,
+    }
+
+    impl Network for &WriteBehindWin<'_> {
+        async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+            if let Packet::Peer { message, .. } = &packet {
+                let done = match message {
+                    Message::Heartbeat { .. } => Some(&self.beat),
+                    Message::Accept { .. } => Some(&self.accept),
+                    _ => None,
+                };
+                if let Some(done) = done {
+                    done.set(done.get().or(Some(self.persists.get())));
+                }
+            }
+            let promises = matches!(
+                packet,
+                Packet::Peer {
+                    message: Message::Prepare { .. },
+                    ..
+                }
+            );
+            (&self.peers).send(to, packet).await?;
+            if promises {
+                let reply_to = Address::from("handle");
+                let requests = vec![write_of(100)];
+                let write = Packet::Propose { reply_to, requests };
+                self.peers.inbox.lock().unwrap().push_back(write);
+            }
+            Ok(())
+        }
+
+        async fn receive(&self) -> io::Result<Packet> {
+            (&self.peers).receive().await
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
+        }
+    }
+
+    /// The followers hear their new leader before its disk takes a client's write,
+    /// which can be long.
+    #[test]
+    fn a_new_leader_beats_before_it_writes() {
+        let config = journal(1);
+        let persists = Cell::new(0);
+        let network = WriteBehindWin {
+            peers: TwoPriors::default(),
+            persists: &persists,
+            beat: Cell::default(),
+            accept: Cell::default(),
+        };
+        let storage = Sink {
+            image: Some(MemStorage::new(config.node_config(NodeId(1)))),
+            persists: &persists,
+        };
+        let run = run_node(
+            &config,
+            NodeId(1),
+            storage,
+            &network,
+            NextPoll,
+            Unused,
+            NoMetrics,
+        );
+        let mut run = pin!(run);
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..1000 {
+            if network.accept.get().is_some() {
+                break;
+            }
+            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+        }
+        let (beat, accept) = (network.beat.get(), network.accept.get());
+        let (beat, accept) = beat.zip(accept).expect("node 1 leads and writes");
+        assert!(
+            beat < accept,
+            "the beat leaves after {beat} persists, the write after {accept}"
+        );
     }
 
     /// The sets of each declaration of a shard of the nodes, in order.
@@ -3325,8 +3477,8 @@ mod tests {
             );
             assert_eq!(
                 u64::try_from(beats.len()),
-                Ok(first),
-                "node 1 led for the timeout of a member (hole: {hole})"
+                Ok(1 + first),
+                "node 1 beat once as it won, then led for the timeout of a member (hole: {hole})"
             );
         }
     }
@@ -3588,6 +3740,10 @@ mod tests {
     }
 
     impl LearnedStorage for SlowScrub<'_> {
+        fn progress(&self) -> DiskProgress {
+            DiskProgress::default()
+        }
+
         fn keep_recent(&mut self, _bytes: u64) {}
 
         fn recall(
@@ -3842,6 +3998,10 @@ mod tests {
     }
 
     impl LearnedStorage for Shelf<'_> {
+        fn progress(&self) -> DiskProgress {
+            DiskProgress::default()
+        }
+
         fn keep_recent(&mut self, bytes: u64) {
             self.disk.keep_recent(bytes);
         }

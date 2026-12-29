@@ -39,6 +39,15 @@ pub(crate) struct Due {
     pub(crate) to: Vec<(Address, u64)>,
 }
 
+impl Due {
+    /// What the handles of these reads wait for. The reads of a page wait in no
+    /// [`Reads`] any more.
+    pub(crate) fn wanted(&self) -> impl Iterator<Item = (Address, Wanted)> {
+        let to = self.to.iter();
+        to.map(|(reply_to, ctx)| (reply_to.clone(), Wanted::Call(*ctx)))
+    }
+}
+
 /// What a learner does with a read that it takes ([`Reads::take`]).
 pub(crate) enum Taken {
     /// Steps the message into the core.
@@ -246,9 +255,16 @@ fn answer_of(from: Seq, found: LogRead) -> ClientAnswer {
 
 #[cfg(test)]
 mod tests {
+    use std::future::ready;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
     use paros_consensus::contract::message::ReadAt;
+    use paros_consensus::journal::Command;
+    use paros_consensus::{Ballot, Slot, WriteOp};
 
     use super::*;
+    use crate::ports::{DiskProgress, Scrub, Storage};
 
     fn read(reader: u64, ctxs: &[u64]) -> (Message, Vec<PageAsk>) {
         let message = Message::Read {
@@ -270,6 +286,75 @@ mod tests {
     fn take(reads: &mut Reads, reader: u64, ctxs: &[u64], held: usize) -> Taken {
         let (message, pages) = read(reader, ctxs);
         reads.take(Address::from("handle"), message, pages, 0, held)
+    }
+
+    /// A store that notes the slots of each recall.
+    struct Asked(Vec<Vec<Slot>>);
+
+    impl Storage for Asked {
+        type Image = ();
+        type Write = WriteOp;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<()>> {
+            ready(Ok(()))
+        }
+
+        fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
+            ready(Ok(()))
+        }
+
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrub>> {
+            ready(Ok(Scrub::UNCHECKED))
+        }
+    }
+
+    impl LearnedStorage for Asked {
+        fn progress(&self) -> DiskProgress {
+            DiskProgress::default()
+        }
+
+        fn keep_recent(&mut self, _bytes: u64) {}
+
+        fn recall(
+            &mut self,
+            slots: &[Slot],
+            _max_bytes: u64,
+        ) -> impl Future<Output = io::Result<Records>> {
+            self.0.push(slots.to_vec());
+            let noop = |slot: &Slot| (*slot, (Ballot::zero(), Command::Noop));
+            ready(Ok(slots.iter().map(noop).collect()))
+        }
+    }
+
+    /// A page asks for all its old records at once: on a disk that is slow on
+    /// each call, one recall for each record takes seconds.
+    #[test]
+    fn a_page_asks_its_store_once() {
+        let slots: Vec<Slot> = (0..100).map(Slot).collect();
+        let mut store = Asked(Vec::new());
+        let due = Due {
+            from: Seq(0),
+            max: 100,
+            to: Vec::new(),
+        };
+        let read = |recalled: &Records, _: usize, _: usize| {
+            let left: Vec<Slot> = slots
+                .iter()
+                .copied()
+                .filter(|slot| !recalled.contains_key(slot))
+                .collect();
+            if left.is_empty() {
+                LogRead::NotHeld
+            } else {
+                LogRead::OnDisk(left)
+            }
+        };
+        {
+            let page = pin!(page(&Tunables::DEFAULT, &due, &mut store, read));
+            let mut context = Context::from_waker(Waker::noop());
+            assert!(matches!(page.poll(&mut context), Poll::Ready(Ok(_))));
+        }
+        assert_eq!(store.0, [slots]);
     }
 
     #[test]
@@ -363,7 +448,9 @@ mod tests {
         let waiting = |reads: &Reads| -> Vec<u64> {
             let token = |(_, wanted)| match wanted {
                 Wanted::Call(ctx) => ctx,
-                Wanted::Request(..) => panic!("a read is a call"),
+                Wanted::Request(..) | Wanted::Round(_) | Wanted::Basis => {
+                    panic!("a read is a call")
+                }
             };
             reads.waiting().map(token).collect()
         };

@@ -192,6 +192,9 @@ pub struct QuorumRead<Id> {
     refused: BTreeSet<Id>,
     /// The tick of its oldest read, for TTL garbage collection.
     created_tick: u64,
+    /// The tick of its last sign of life ([`QuorumReads::renew`]), else of its
+    /// oldest read. Its window runs from here.
+    alive_tick: u64,
     /// The tick the round was opened on.
     opened_tick: u64,
 }
@@ -371,6 +374,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
             watermarks: BTreeMap::new(),
             refused: BTreeSet::new(),
             created_tick,
+            alive_tick: created_tick,
             opened_tick,
         });
         assert!(
@@ -538,8 +542,16 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
         whole
     }
 
-    /// Drop every round older than `ttl` ticks at `now` (a row that never
-    /// answered whole), and return their tokens. The round carries no
+    /// An acceptor works on the round at the token `ctx`: its window starts again
+    /// at `now`.
+    pub(crate) fn renew(&mut self, ctx: u64, now: u64) {
+        for read in self.reads.iter_mut().filter(|read| read.ctx == ctx) {
+            read.alive_tick = now;
+        }
+    }
+
+    /// Drop every round with no sign of life for `ttl` ticks at `now` (a row that
+    /// never answered whole), and return their tokens. The round carries no
     /// durable obligation, and the driver owns the client reply.
     ///
     /// # Panics
@@ -549,7 +561,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
     pub(crate) fn expire(&mut self, now: u64, ttl: u64) -> Vec<u64> {
         let mut gone = Vec::new();
         self.reads.retain(|r| {
-            let keep = now.saturating_sub(r.created_tick) <= ttl;
+            let keep = now.saturating_sub(r.alive_tick) <= ttl;
             if !keep {
                 gone.push(r.ctx);
             }
@@ -558,7 +570,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
         assert!(
             self.reads
                 .iter()
-                .all(|r| now.saturating_sub(r.created_tick) <= ttl && r.created_tick <= now),
+                .all(|r| now.saturating_sub(r.alive_tick) <= ttl && r.alive_tick <= now),
             "no round outlives its window, and none was opened in the future"
         );
         gone

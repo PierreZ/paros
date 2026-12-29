@@ -145,6 +145,7 @@ mod files;
 mod list;
 mod matchmaker;
 mod node;
+mod pieces;
 mod shared_disk;
 
 pub use files::{StoreKind, clear, is_damage, is_gone, journal_id, refuses};

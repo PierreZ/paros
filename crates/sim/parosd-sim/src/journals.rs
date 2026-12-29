@@ -22,7 +22,7 @@ use paros_consensus::journal::{Command, JournalId, JournalView, Outcome};
 use paros_consensus::{Slot, WriteOp};
 use paros_control::cell::Task;
 use paros_journal::config::Role;
-use paros_journal::ports::{LearnedStorage, Records, Scrub, Storage};
+use paros_journal::ports::{DiskProgress, LearnedStorage, Records, Scrub, Storage};
 use paros_journal::wire::{ClientAnswer, Packet};
 
 use crate::planted::Break;
@@ -182,6 +182,10 @@ impl<S: Storage<Write = WriteOp>> Storage for Voted<S> {
 }
 
 impl<S: LearnedStorage> LearnedStorage for Voted<S> {
+    fn progress(&self) -> DiskProgress {
+        self.inner.progress()
+    }
+
     fn keep_recent(&mut self, bytes: u64) {
         self.inner.keep_recent(bytes);
     }

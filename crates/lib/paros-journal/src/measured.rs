@@ -16,7 +16,7 @@ use paros_consensus::journal::Outcome;
 use paros_metrics::{Counter, Definition, Metrics, Unit};
 
 use crate::config::{Address, Role};
-use crate::ports::{Clock, LearnedStorage, Network, Records, Scrub, Storage};
+use crate::ports::{Clock, DiskProgress, LearnedStorage, Network, Records, Scrub, Storage};
 use crate::wire::{ClientAnswer, Packet};
 
 /// `paros.store.writes`
@@ -189,6 +189,10 @@ impl<S: Storage, C: Clock, M: Metrics> Storage for MeasuredStorage<S, C, M> {
 }
 
 impl<S: LearnedStorage, C: Clock, M: Metrics> LearnedStorage for MeasuredStorage<S, C, M> {
+    fn progress(&self) -> DiskProgress {
+        self.storage.progress()
+    }
+
     fn keep_recent(&mut self, bytes: u64) {
         self.storage.keep_recent(bytes);
     }

@@ -1900,7 +1900,21 @@ impl<N, C: Clock> Inner<N, C> {
                     }
                 }
             }
-            Packet::Underway { requests, calls } => {
+            Packet::Underway {
+                requests,
+                mut calls,
+                rounds,
+                basis,
+            } => {
+                {
+                    let reader = &mut self.reader().0;
+                    let of_round = |round: &u64| reader.round_reads(*round);
+                    calls.extend(rounds.iter().filter_map(of_round).flatten());
+                    if basis {
+                        calls.extend(reader.waiting_reads());
+                    }
+                    reader.renew(&calls);
+                }
                 let now = self.clock.now();
                 let requests = {
                     let waiting = self.requests();
@@ -2468,6 +2482,8 @@ mod tests {
         let underway = |id| Packet::Underway {
             requests: Vec::new(),
             calls: vec![id],
+            rounds: Vec::new(),
+            basis: false,
         };
         while inner.clock.now() < call_timeout * 3 {
             inner.deliver(underway(id));

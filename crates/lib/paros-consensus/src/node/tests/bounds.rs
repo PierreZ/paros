@@ -143,7 +143,10 @@ fn promise_suffix_and_leader_recovery_are_paged() {
         "only a terminal Promise page completes the election quorum"
     );
 
-    drain_paged_recovery(&mut candidate, first_recovery);
+    assert_eq!(first_recovery, None, "the first beat leaves alone");
+    candidate.advance_recovery();
+    let first_page = take_ready(&mut candidate).1;
+    drain_paged_recovery(&mut candidate, first_page);
 }
 
 /// A gap fill can unlock a long suffix the node already learned chosen out of
@@ -184,6 +187,8 @@ fn gap_fill_releases_the_chosen_prefix_in_bounded_chunks() {
         from = end;
     }
     assert_eq!(gapped.role(), NodeRole::Leader, "the suffix pages elect it");
+    open_recovery(&mut gapped);
+    let _ = take_ready(&mut gapped);
     let noop = Command::Noop;
     gapped.step(accepted(1, gap_ballot, 0, command_fingerprint(&noop)));
     let mut prefix_pages = 0_usize;

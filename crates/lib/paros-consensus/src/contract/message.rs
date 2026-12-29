@@ -663,6 +663,13 @@ pub enum Message {
         /// force has no replica tier.
         #[cfg_attr(feature = "serde", serde(default))]
         chosen_watermark: Slot,
+        /// What the disk of the follower carried so far, while the follower
+        /// waits for it and it still works. The core sends `None`: only the
+        /// driver knows its disk, and sets it on a copy of the ack that leaves
+        /// in such a wait. The leader counts that disk as a link behind the
+        /// one of the follower ([`crate::links`]).
+        #[cfg_attr(feature = "serde", serde(default))]
+        disk: Option<Moving>,
         /// The heartbeat's number, echoed: how far the follower heard. The
         /// leader sends no slot to a grid column with a member that is behind
         /// the others (`node/columns.rs`).

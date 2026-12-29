@@ -942,6 +942,7 @@ impl ColocatedNode {
             .map(|(slot, (_ballot, command))| (slot, command))
             .collect();
         self.counters.election_gap_fills = 0;
+        let recovers = !recovered.is_empty();
         // An election *is* the quorum report that licenses no-op filling.
         self.proposer.open_recovery(
             recovered,
@@ -949,7 +950,15 @@ impl ColocatedNode {
             recovery_start,
             self.proposer.next_slot(),
         );
-        self.pump_leader_recovery();
+        // The first beat leaves before the values of the recovery go to the disk.
+        // A page of them is a large write, and on a slow disk the followers would
+        // campaign against a leader that they never heard. `advance_recovery`
+        // opens the page once the beat left. Fills are small, and wait for
+        // nothing.
+        self.broadcast_heartbeat(true);
+        if !recovers {
+            self.pump_leader_recovery();
+        }
         // Fresh-leader postconditions (#67/#88): the win condition demanded
         // `e.ballot >= max_promised_ballot`, and nothing in the re-propose or
         // gap-fill loops raises the promise past the leader's own ballot.
@@ -1125,9 +1134,9 @@ impl ColocatedNode {
         }
     }
 
-    /// Start one bounded page of inherited Phase-2 rounds. The first page is
-    /// created on election victory; [`ColocatedNode::advance_recovery`] schedules at
-    /// most one more page after the driver finishes the batch just processed.
+    /// Start one bounded page of inherited Phase-2 rounds. [`ColocatedNode::advance_recovery`]
+    /// schedules at most one page after the driver finishes the batch just processed:
+    /// the first one after the batch of the election victory.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0)))]
     pub(super) fn pump_leader_recovery(&mut self) {
         if self.role != NodeRole::Leader || self.pending_recovery_batch.is_some() {

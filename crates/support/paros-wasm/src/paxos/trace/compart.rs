@@ -316,20 +316,28 @@ impl Run {
         match who {
             Who::Node(id) => {
                 let index = usize::try_from(id).expect("a small id");
-                let ready = self.nodes[index].ready();
+                // A new leader has more than one batch: its beat goes first.
                 let mut sent = Vec::new();
-                for (audience, message) in ready.messages() {
-                    let mut to: Vec<Who> = Vec::new();
-                    if let Some(proxy) = audience.proxy() {
-                        to.push(Who::Proxy(proxy.0));
+                for batch in 0.. {
+                    assert!(batch < BUDGET, "a node runs out of batches");
+                    let ready = self.nodes[index].ready();
+                    let done = ready.is_empty();
+                    for (audience, message) in ready.messages() {
+                        let mut to: Vec<Who> = Vec::new();
+                        if let Some(proxy) = audience.proxy() {
+                            to.push(Who::Proxy(proxy.0));
+                        }
+                        to.extend(audience.resolve(&pool, NodeId(id)).into_iter().map(Who::of));
+                        // A reader sits beside its replica, at its address.
+                        to.extend(audience.reader().map(|r| Who::of(NodeId(r.0))));
+                        sent.push((audience.clone(), message.clone(), to));
                     }
-                    to.extend(audience.resolve(&pool, NodeId(id)).into_iter().map(Who::of));
-                    // A reader sits beside its replica, at its address.
-                    to.extend(audience.reader().map(|r| Who::of(NodeId(r.0))));
-                    sent.push((audience.clone(), message.clone(), to));
+                    ready.advance();
+                    self.nodes[index].advance_recovery();
+                    if done {
+                        break;
+                    }
                 }
-                ready.advance();
-                self.nodes[index].advance_recovery();
                 for (audience, message, mut to) in sent {
                     self.learners(&audience, &mut to);
                     out.push((to, message));
@@ -1635,14 +1643,15 @@ fn lost_vote() -> Scenario {
     run.finish("lost-vote", "What if a vote to a proxy is lost?")
 }
 
-/// Node 1 wins a newer ballot behind node 0's back. The proxy's Accepts at
-/// the old ballot are refused: each acceptor sends its Nack to node 0, and
-/// node 0 stops leading.
+/// Node 1 wins a newer ballot behind the back of node 0 and of the proxy
+/// leaders (one that hears a newer leader drops an older Accept). The proxy's
+/// Accepts at the old ballot are refused: each acceptor sends its Nack to
+/// node 0, and node 0 stops leading.
 fn proxy_nack() -> Scenario {
     let mut run = Run::new(Layout::Compartmentalized);
     run.story(
-        "Node 1 starts an election, and node 0 does not hear of it. Nodes 1 and 2 promise the \
-         newer ballot.",
+        "Node 1 starts an election, and node 0 and the proxy leaders do not hear of it. Nodes 1 \
+         and 2 promise the newer ballot.",
     );
     run.nodes[1].set_election_timeout(1);
     run.nodes[1].tick();
@@ -1651,7 +1660,9 @@ fn proxy_nack() -> Scenario {
         "node 1 starts an election",
         "Node 1 starts an election with a newer ballot.".to_string(),
     );
-    run.settle(|from, to, _| from == Who::Node(0) || to == Who::Node(0));
+    run.settle(|from, to, _| {
+        from == Who::Node(0) || to == Who::Node(0) || matches!(to, Who::Proxy(_))
+    });
     run.story(
         "Node 0 still thinks it leads. The client writes alpha, and proxy leader 1 sends the \
          Accepts at the old ballot.",

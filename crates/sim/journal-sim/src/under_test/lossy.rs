@@ -14,8 +14,9 @@
 //! the same slot: the core then stops it, and that is a catch too.
 //!
 //! [`Loss::OneByOne`] gives every record back whole, one disk call after the
-//! other. On a hard disk a page of old records then comes after its reader is
-//! gone, and the quiet tail must turn red, because a read gets no answer.
+//! other. On a hard disk a page of old records then takes longer than the call
+//! timeout. That is the one break here that must stay green: the disk works, so
+//! each reader waits for its page.
 //!
 //! Two more breaks lose no write: they change what the scrub of a node says. The
 //! judge of the reports of a whole store ([`super::whole`]) must turn red,
@@ -40,7 +41,7 @@ use paros_consensus::contract::AcceptorWrite;
 use paros_consensus::journal::{Command, Op};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
 use paros_consensus::{Ballot, Slot, Storage as _, Value, WriteOp};
-use paros_journal::ports::{LearnedStorage, Records, Scrub, Storage};
+use paros_journal::ports::{DiskProgress, LearnedStorage, Records, Scrub, Storage};
 use paros_journal_moonpool::storage::NodeImage;
 
 use super::translate;
@@ -396,6 +397,10 @@ impl<S: Storage<Image: Damaged, Write: Losable>> Storage for Lossy<S> {
 }
 
 impl<S: LearnedStorage<Image: Damaged>> LearnedStorage for Lossy<S> {
+    fn progress(&self) -> DiskProgress {
+        self.inner.progress()
+    }
+
     fn keep_recent(&mut self, bytes: u64) {
         self.inner.keep_recent(bytes);
     }

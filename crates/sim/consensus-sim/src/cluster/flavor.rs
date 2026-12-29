@@ -1216,6 +1216,7 @@ impl Flavor {
             controllers: true,
             steer: Steer::OrderedRestart,
             reach: &[
+                reach::WIN_PASSED,
                 reach::CONTROL_RECONFIGURE,
                 reach::CONTROL_STARTED,
                 reach::ORDERED_RESTART,
@@ -1354,6 +1355,10 @@ impl Flavor {
                 window_bytes: 0,
                 ..self.limits
             },
+            // A node reads an old record for a peer that is behind. With few messages for
+            // each step, a walk chooses few slots while its faults last, and almost no
+            // damaged record is one that a peer asks for.
+            deliveries: self.deliveries.max(8),
             ..self
         }
     }

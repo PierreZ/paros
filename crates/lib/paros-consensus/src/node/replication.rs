@@ -29,9 +29,12 @@ pub(super) const SOON_TICKS: u64 = HEARTBEAT_TICKS + HEARTBEAT_TICKS;
 
 impl ColocatedNode {
     /// Broadcast one leader beat ([`ColocatedNode::tick`] beats through
-    /// here, once per tick).
+    /// here, once per tick). `first` is the beat of the win: it repeats the last
+    /// report and the last floor, because a new report is durable only with every
+    /// learned record below it, and the followers must hear their leader before a
+    /// slow disk wrote those.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0)))]
-    pub(super) fn broadcast_heartbeat(&mut self) {
+    pub(super) fn broadcast_heartbeat(&mut self, first: bool) {
         // The caller (`tick`) is leader-gated.
         assert!(
             self.role == NodeRole::Leader,
@@ -58,9 +61,17 @@ impl ColocatedNode {
         // A floor rides every beat: this leader's own replica reports first,
         // and its own acceptor takes the floor too, as each follower's does.
         let waits = self.marks_wait(config.as_ref(), gc_floor);
-        let own = self.report_watermark(self.beats, waits);
+        let own = if first {
+            self.reported
+        } else {
+            self.report_watermark(self.beats, waits)
+        };
         self.hear_report(self.config.id, own);
-        let floor = self.floor_to_carry(self.beats, waits);
+        let floor = if first {
+            self.acceptor.first_slot().min(self.floor_point())
+        } else {
+            self.floor_to_carry(self.beats, waits)
+        };
         self.raise_acceptor_floor(floor);
         if gc_floor.is_some() {
             assert!(
@@ -170,6 +181,7 @@ impl ColocatedNode {
                     floor,
                     watermark: self.acceptor.vote_watermark(),
                     chosen_watermark,
+                    disk: None,
                     beat,
                 },
             );
@@ -287,14 +299,20 @@ impl ColocatedNode {
     /// reports it within one beat, so a read at that member waits one beat
     /// and one Phase 2, not for ever (`301b57d:specs/tla/reads-live/`, `live`; the
     /// control `live_no_fill` finds the read that waits for ever).
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, round = ballot.round)))]
-    pub(super) fn on_heartbeat_ack(
-        &mut self,
-        from: NodeId,
-        ballot: Ballot,
-        (floor, watermark, chosen_watermark): (Option<Slot>, Option<Slot>, Slot),
-        beat: u64,
-    ) {
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0)))]
+    pub(super) fn on_heartbeat_ack(&mut self, answer: &Message) {
+        let Message::HeartbeatAck {
+            from,
+            ballot,
+            floor,
+            watermark,
+            chosen_watermark,
+            disk,
+            beat,
+        } = *answer
+        else {
+            return;
+        };
         // A report is a fact, at any ballot: keep it before the gates of
         // the window below.
         self.hear_report(from, chosen_watermark);
@@ -316,6 +334,7 @@ impl ColocatedNode {
         );
         self.proposer.authority_mut().credit(from);
         self.hear_answer(from, beat);
+        self.disks.hear(from, disk, self.beats);
         // The GC fence tally (#123): a configured member's acceptor floor.
         self.note_peer_floor(from, floor);
         // A watermark at or past the frontier is an orphan that a read at

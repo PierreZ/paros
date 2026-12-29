@@ -250,6 +250,8 @@ pub mod reach {
     /// node with one first, and `drain_node` crashes a node in that window
     /// at `CRASH_ODDS_DENSE`.
     pub const LOST_UNSYNCED: &str = "cluster: a crash lost a write no fsync covered";
+    /// The batch of a win went to the disk before learned writes that waited.
+    pub const WIN_PASSED: &str = "cluster: a win passed learned writes that wait for an fsync";
     /// A replica's crash lost a learned record that no fsync covered.
     pub const REPLICA_LOST_UNSYNCED: &str =
         "cluster: a replica's crash lost a write no fsync covered";
@@ -970,7 +972,16 @@ impl Model for Cluster {
                             node.step(beat);
                         }
                         self.tracer.counts(node, &msg);
+                        let led = node.is_leader();
                         node.step(msg);
+                        // A driver may take the packets that wait before it writes one
+                        // batch: a write of a client can share the one of the win. A steer
+                        // counts on no such write once the faults stopped.
+                        let won = !led && node.is_leader();
+                        if won && cx.phase() == Phase::Chaos && cx.rng().chance(1, 4) {
+                            self.write_with_the_win(id, cx);
+                            return;
+                        }
                     }
                     Wire::MatchReply(reply) => {
                         let node = self.node_mut(id).live.as_mut().expect("a live node");
@@ -1013,7 +1024,7 @@ impl Model for Cluster {
     /// A steer: a node whose disk holds writes that no fsync covers yet is
     /// three times as likely to crash as another party, so a crash that
     /// loses them ([`reach::LOST_UNSYNCED`]) does not hang on the schedule.
-    /// Such a window is short (the next synced batch closes it), and a
+    /// Such a window is short (the next synced batch closes it, except a win), and a
     /// crash in it is a legal fault: the contract lets a relaxed batch wait
     /// for the next fsync.
     fn node_weight(&self, party: &Party) -> u32 {
@@ -2023,12 +2034,15 @@ impl Cluster {
     ) {
         let site = self.node_mut(id);
         let before = site.disk.hard_state().chosen_index;
+        let held = site.disk.learned_slots();
         site.disk = disk;
         // The relaxed writes that waited for this fsync lost their chosen index.
         let index = site.disk.hard_state().chosen_index;
         self.ledger.crashed(&format!("node {}", id.0), index);
         self.persist_node(id, &kept);
-        self.node_mut(id).disk.sync();
+        let site = self.node_mut(id);
+        site.disk.sync();
+        site.torn(&held);
         let vote =
             |op: &WriteOp| matches!(op, WriteOp::Acceptor(AcceptorWrite::AppendAccepted { .. }));
         sometimes!(kept.iter().any(vote), reach::TORN_VOTE);
@@ -2159,6 +2173,17 @@ impl Cluster {
         true
     }
 
+    /// Record the fold of the slots of a batch that no party folded before. It
+    /// comes before the disk takes the batch: a floor that the batch writes drops
+    /// them, so a party that boots on it folds from the next slot on.
+    fn trace_folds(&mut self, committed: &[Committed], cx: &mut Cx<'_, Self>) {
+        for c in committed {
+            if let Some(event) = self.tracer.fold(c.slot, &c.outcomes) {
+                cx.record(event);
+            }
+        }
+    }
+
     /// Before node `id` persists `writes`: record the fold of the slots the
     /// batch applies, which comes before the floor it writes, and plant
     /// [`Mutant::CompactPastFold`] or [`Mutant::FloorOnCompaction`].
@@ -2169,11 +2194,7 @@ impl Cluster {
         committed: &[Committed],
         cx: &mut Cx<'_, Self>,
     ) -> Vec<WriteOp> {
-        for c in committed {
-            if let Some(event) = self.tracer.fold(c.slot, &c.outcomes) {
-                cx.record(event);
-            }
-        }
+        self.trace_folds(committed, cx);
         if self.flavor.mutant == Some(Mutant::CompactPastFold)
             && compact_past_fold(self.node(id).disk.hard_state().chosen_index, &mut writes)
         {
@@ -2391,8 +2412,13 @@ impl Cluster {
                 _ => {}
             }
         }
-        let synced = MustSync::for_batch(writes) == MustSync::Sync;
-        if synced {
+        // The store of paros-journal writes the batch of a win alone.
+        let wins = WriteOp::is_win(writes);
+        let synced = !wins && MustSync::for_batch(writes) == MustSync::Sync;
+        if wins {
+            self.node_mut(id).disk.sync_win();
+            sometimes!(self.node(id).disk.unsynced() > 0, reach::WIN_PASSED);
+        } else if synced {
             self.node_mut(id).disk.sync();
         }
         let hard = self.node(id).disk.hard_state();
@@ -2842,6 +2868,7 @@ impl Cluster {
             );
             if let Some(torn) = self.draw_tear(&self.replica(id).disk, &writes, cx) {
                 self.fold_digest(digest);
+                self.trace_folds(&committed, cx);
                 self.tear_replica(id, torn, cx);
                 return;
             }
@@ -3120,6 +3147,21 @@ impl Cluster {
         let batch = self.writers.batch(leader, self.flavor.mutant, cx);
         if !batch.is_empty() {
             self.propose_batch(leader, batch, cx);
+        }
+    }
+
+    /// The clients write at `leader`, which just won and did not hand out its batch
+    /// yet: the write is in the batch of the win.
+    fn write_with_the_win(&mut self, leader: NodeId, cx: &mut Cx<'_, Self>) {
+        if self.flavor.clients == Clients::ManyWriters {
+            let batch = self.writers.batch(leader, self.flavor.mutant, cx);
+            if batch.is_empty() {
+                self.drain_node(leader, cx);
+            } else {
+                self.propose_batch(leader, batch, cx);
+            }
+        } else {
+            self.write_at(leader, cx);
         }
     }
 

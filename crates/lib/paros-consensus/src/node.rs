@@ -467,7 +467,10 @@ pub struct ColocatedNode {
     answered: proxies::Answered,
     /// The proxy leaders whose links to the acceptors carry data
     /// (`node/links.rs`). Volatile.
-    relays: proxies::Relays,
+    relays: links::Relays,
+    /// The disks of the members that work for this leader (`node/links.rs`).
+    /// Volatile.
+    disks: links::Disks,
     /// The newest beat that each member of the configuration answered
     /// (`node/columns.rs`). It outlives a leadership. Volatile.
     heard: columns::Heard,
@@ -629,14 +632,7 @@ impl ColocatedNode {
                 self.hear_floor_point(from, floor);
                 self.on_heartbeat(from, ballot, commit, (config, fence), gc_floor, beat);
             }
-            Message::HeartbeatAck {
-                from,
-                ballot,
-                floor,
-                watermark,
-                chosen_watermark,
-                beat,
-            } => self.on_heartbeat_ack(from, ballot, (floor, watermark, chosen_watermark), beat),
+            msg @ Message::HeartbeatAck { .. } => self.on_heartbeat_ack(&msg),
             msg @ Message::ProxyHeartbeatAck { .. } => self.on_proxy_heartbeat_ack(&msg),
             Message::ChosenWatermark {
                 from,
@@ -938,7 +934,7 @@ impl ColocatedNode {
             // A leader beats on every tick ([`HEARTBEAT_TICKS`] is the
             // cadence the audit's oracle assumes, not a tunable). The beat
             // carries no `Accept`: a stalled slot heals by a new round.
-            self.broadcast_heartbeat();
+            self.broadcast_heartbeat(false);
             self.assert_invariants();
             self.tick_check_quorum();
             self.tick_move();
@@ -1392,7 +1388,10 @@ impl ColocatedNode {
 
     pub(crate) fn clear_pending(&mut self) {
         self.catch_up.end_batch();
-        if MustSync::for_batch(&self.pending_writes) == MustSync::Sync {
+        // The batch of a win may leave the learned records before it behind.
+        if MustSync::for_batch(&self.pending_writes) == MustSync::Sync
+            && !WriteOp::is_win(&self.pending_writes)
+        {
             self.learned.note_synced();
         }
         self.pending_writes.clear();

@@ -18,6 +18,8 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use paros_consensus::journal::Command;
@@ -176,6 +178,25 @@ pub trait Storage {
 /// Learned records, by slot.
 pub type Records = BTreeMap<Slot, (Ballot, Command)>;
 
+/// The bytes that the disk of one storage moved, reads and writes together, since
+/// the program created it. A clone is the same count: the storage adds to it
+/// while the task that waits for the storage reads it.
+#[derive(Clone, Debug, Default)]
+pub struct DiskProgress(Arc<AtomicU64>);
+
+impl DiskProgress {
+    /// The disk moved `bytes` more.
+    pub fn moved(&self, bytes: u64) {
+        self.0.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// The bytes that it moved so far.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 /// The storage of a learner: a node, or a replica of the replica tier.
 ///
 /// The core keeps only its recent learned records in memory
@@ -203,6 +224,18 @@ pub trait LearnedStorage: Storage<Write = WriteOp> {
     /// the damage, so the core learns the slot again from a peer. A record that
     /// lost every copy of its identity too is a refusal, as in a load.
     async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records>;
+
+    /// What the disk of this storage moved. A node that waits for a call of its
+    /// storage reads the count: a disk that moves is slow, and one that does
+    /// not hangs ([`Tunables::repeated_beats`]). So a storage moves its data in
+    /// pieces that each take a small part of that time, and counts each one
+    /// when it ends.
+    ///
+    /// The method has no default on purpose: a wrapper around a storage must
+    /// forward it, or the node takes a slow disk for a dead one.
+    ///
+    /// [`Tunables::repeated_beats`]: crate::config::Tunables::repeated_beats
+    fn progress(&self) -> DiskProgress;
 }
 
 /// What a replica of the replica tier boots from

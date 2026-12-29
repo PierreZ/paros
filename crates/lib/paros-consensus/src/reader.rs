@@ -58,7 +58,8 @@
 //! `READ_TTL_TICKS` of the reader's ticks, or longer when the calls of the driver
 //! last longer ([`Reader::with_window`]): an acceptor on a slow disk answers late,
 //! and its answer is as good as an early one, because it named its watermark
-//! after the read began. A round with no quorum of answers asks the replica for
+//! after the read began. A task that works on a read, and cannot answer it yet, says
+//! so: the window then starts again ([`Reader::renew`]). A round with no quorum of answers asks the replica for
 //! its basis after `READ_TTL_TICKS`, whatever the window is.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,7 +126,7 @@ pub struct Reader {
     /// The linearizable reads that wait for a round, in arrival order.
     queued: Vec<Queued>,
     /// Each linearizable read that is not past its window, with the row
-    /// its caller named and the tick it was asked on: a read that a round
+    /// its caller named and the tick from which its window runs: a read that a round
     /// supersedes or a replica refuses queues again with both.
     born: BTreeMap<u64, (Option<usize>, u64)>,
     /// The rounds in flight.
@@ -212,6 +213,33 @@ impl Reader {
     #[must_use]
     pub fn round_reads(&self, round: u64) -> Option<&[u64]> {
         self.rounds.get(&round).map(|r| r.ctxs.as_slice())
+    }
+
+    /// The reads that wait for a round, and so for a basis when the reader has
+    /// none.
+    pub fn waiting_reads(&self) -> impl Iterator<Item = u64> {
+        self.queued.iter().map(|q| q.ctx)
+    }
+
+    /// The driver heard that a task works on the reads `ctxs`: the window of
+    /// each one that is not past it, and of its round, starts again. Without
+    /// this, the reader drops a read whose call still waits, and no later answer
+    /// or refusal brings it back.
+    pub fn renew(&mut self, ctxs: &[u64]) {
+        let now = self.tick_count;
+        for ctx in ctxs {
+            if let Some((_, tick)) = self.born.get_mut(ctx) {
+                *tick = now;
+            }
+        }
+        for q in self.queued.iter_mut().filter(|q| ctxs.contains(&q.ctx)) {
+            q.created_tick = now;
+        }
+        for (round, held) in &self.rounds {
+            if held.ctxs.iter().any(|ctx| ctxs.contains(ctx)) {
+                self.tally.renew(*round, now);
+            }
+        }
     }
 
     /// Whether the reader holds the read `ctx`: queued, or in a round.

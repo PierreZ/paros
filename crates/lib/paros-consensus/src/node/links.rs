@@ -3,11 +3,51 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{ColocatedNode, NodeRole};
+use super::{ColocatedNode, NodeId, NodeRole};
 use crate::contract::message::Party;
 use crate::links::{Moving, Pace};
 use crate::membership::ProxyId;
 use crate::proposer::{Election, RepairProbe};
+
+/// The beats for which the word of a peer on what it waits for counts. Its
+/// answer to a beat can wait some beats behind the data that it speaks of. Half
+/// of the shortest election timeout, so that a peer that stopped holds the
+/// clocks for less than one timeout.
+const WORD_BEATS: u64 = 5;
+
+/// What the newest answer of each peer says that still moves behind the peer,
+/// and the last beat of this node when that answer came. Volatile.
+#[derive(Clone, Debug)]
+pub(super) struct Words<K, V>(BTreeMap<K, (V, u64)>);
+
+/// The links of each proxy leader to the acceptors, while the data of its rounds
+/// moves on them.
+pub(super) type Relays = Words<ProxyId, BTreeMap<NodeId, Moving>>;
+
+/// The disk of each member that waits for it, while it works.
+pub(super) type Disks = Words<NodeId, Moving>;
+
+impl<K, V> Default for Words<K, V> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+impl<K: Ord, V> Words<K, V> {
+    /// `peer` answers at beat `now` of this node, and `word` moves behind it.
+    pub(super) fn hear(&mut self, peer: K, word: Option<V>, now: u64) {
+        match word {
+            Some(word) => self.0.insert(peer, (word, now)),
+            None => self.0.remove(&peer),
+        };
+    }
+
+    /// The word of `peer` that still counts at beat `now` of this node.
+    fn of(&self, peer: &K, now: u64) -> Option<&V> {
+        let (word, at) = self.0.get(peer)?;
+        (now.saturating_sub(*at) <= WORD_BEATS).then_some(word)
+    }
+}
 
 impl ColocatedNode {
     /// The peers whose next message ends a wait of this node.
@@ -55,7 +95,9 @@ impl ColocatedNode {
 
     /// The pace of the next tick. A round that a proxy leader runs goes on to
     /// the acceptors over the links of the proxy leader: its answers to the
-    /// beats say which of them carry data. Each link has its own count: a sum
+    /// beats say which of them carry data. A vote of a member also waits for the
+    /// disk of the member, and the answers of the member say that the disk
+    /// works: that disk is one more link. Each link has its own count: a sum
     /// would jump each time that one of them rests between two values. A
     /// message goes over the two links one after the other, so what can wait
     /// on both is the bound of each.
@@ -63,20 +105,25 @@ impl ColocatedNode {
         let leads = self.role == NodeRole::Leader;
         let mut links = Vec::new();
         for peer in self.waits_for() {
-            let relays = match peer {
-                Party::Proxy(proxy) if leads => self.relays.moving(proxy, self.beats),
-                _ => BTreeMap::new(),
+            let behind = match peer {
+                Party::Proxy(proxy) if leads => self.relays.of(&proxy, self.beats).cloned(),
+                Party::Node(member) if leads => {
+                    let disk = self.disks.of(&member, self.beats);
+                    disk.map(|disk| BTreeMap::from([(member, *disk)]))
+                }
+                _ => None,
             };
+            let behind = behind.unwrap_or_default();
             let direct = moving(peer);
             let on = |link: Moving, other: u64| Moving {
                 most: link.most.saturating_add(other),
                 ..link
             };
-            let most = relays.values().map(|link| link.most).max().unwrap_or(0);
+            let most = behind.values().map(|link| link.most).max().unwrap_or(0);
             links.extend(direct.map(|link| ((peer, None), on(link, most))));
             let most = direct.map_or(0, |link| link.most);
             links.extend(
-                relays
+                behind
                     .into_iter()
                     .map(|(acceptor, link)| ((peer, Some(acceptor)), on(link, most))),
             );
@@ -105,7 +152,7 @@ impl ColocatedNode {
             "links: the clocks of a node stand still while its data moves"
         );
         if self.role == NodeRole::Leader {
-            self.broadcast_heartbeat();
+            self.broadcast_heartbeat(false);
         }
         self.keep_paging_promisers();
         self.serve_held_reads();

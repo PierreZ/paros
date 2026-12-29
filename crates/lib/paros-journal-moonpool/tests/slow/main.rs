@@ -5,8 +5,10 @@
 //!   hard disk.
 //! - [`link`]: a leader stays while large records cross slow links, and the
 //!   writes go on when messages are lost.
+//! - [`large`]: a leader stays while slow disks write large records.
 
 mod disk;
+mod large;
 mod link;
 
 use std::io;
@@ -48,6 +50,8 @@ struct Case {
     /// The records that the program writes at least: a run with no leader has
     /// nothing to judge.
     written: u64,
+    /// Only the followers have a slow disk ([`large`]).
+    fast_leader: bool,
 }
 
 /// What the network of each node judges. A control breaks one rule, and so it
@@ -67,6 +71,17 @@ enum Judges {
     DeafLinks,
     /// As [`Self::Links`], and every machine loses messages.
     LossyLinks,
+    /// The leader beside a disk that writes large records ([`large`]).
+    LargeWrites,
+    /// As [`Self::LargeWrites`], and no node hears that its disk moves once the
+    /// journal took a record.
+    DeafDisks,
+    /// As [`Self::LargeWrites`], and no leader hears that the disk of a follower moves
+    /// once the journal took a record.
+    SilentDisks,
+    /// As [`Self::LargeWrites`], and the first beat of a leader leaves only behind its
+    /// first large write.
+    LateBeats,
 }
 
 /// The key of the count of the records that the journal took.
@@ -115,13 +130,17 @@ struct Watched<N> {
     network: N,
     beats: disk::Beats,
     leader: link::Leader,
+    broken: large::Broken,
 }
 
 impl<N: Network> Network for Watched<N> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
         self.beats.sends(&packet);
         self.leader.sends(&packet);
-        self.network.send(to, packet).await
+        match self.broken.sends(packet) {
+            Some(packet) => self.network.send(to, packet).await,
+            None => Ok(()),
+        }
     }
 
     async fn receive(&self) -> io::Result<Packet> {
@@ -162,17 +181,22 @@ impl Machine {
         let node = run_node(
             &config,
             NodeId(n),
-            NodeStore::new(
-                disk.clone(),
-                "node",
-                id,
-                store.clone(),
-                &SharedDisk::default(),
+            large::Heard::new(
+                NodeStore::new(
+                    disk.clone(),
+                    "node",
+                    id,
+                    store.clone(),
+                    &SharedDisk::default(),
+                ),
+                self.0,
+                ctx,
             ),
             Watched {
                 network: rpc.network(&config, &config.nodes[&NodeId(n)])?,
                 beats: disk::Beats::new(self.0.judges, ctx, config.tunables.tick * shortest / 2),
                 leader: link::Leader::new(self.0.judges, ctx, transport),
+                broken: large::Broken::new(self.0, ctx),
             },
             clock(),
             MoonpoolRandom(ctx.random().clone()),

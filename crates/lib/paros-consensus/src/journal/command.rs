@@ -192,11 +192,14 @@ impl Weigh for Command {
     /// `max_bytes`. A control command and a `Noop` carry no client bytes and
     /// weigh nothing: the weight bounds what clients put in the log.
     fn weight(&self) -> u64 {
-        self.requests()
-            .iter()
-            .filter_map(Request::write)
-            .map(Entry::bytes)
-            .sum()
+        self.requests().iter().map(Weigh::weight).sum()
+    }
+}
+
+impl Weigh for Request {
+    /// The record bytes of its write.
+    fn weight(&self) -> u64 {
+        self.write().map_or(0, Entry::bytes)
     }
 }
 

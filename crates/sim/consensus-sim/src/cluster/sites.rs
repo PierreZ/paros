@@ -55,6 +55,17 @@ impl NodeSite {
         planted
     }
 
+    /// A crash inside a write left the disk as it is now ([`Disk::tear`]): of
+    /// the learned records `held` before it, some are gone. A record that the
+    /// chosen index covers is not lost: a sealed state took its place.
+    pub(super) fn torn(&mut self, held: &BTreeSet<Slot>) {
+        let covered = self.disk.hard_state().chosen_index;
+        let after = self.disk.learned_slots();
+        let gone = held.difference(&after);
+        self.lost_learned
+            .extend(gone.filter(|slot| Some(**slot) > covered));
+    }
+
     /// The learned records that the crashes since the last boot lost, for
     /// the trace of the boot.
     pub(super) fn take_lost_learned(&mut self) -> Vec<Slot> {

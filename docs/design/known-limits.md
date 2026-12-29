@@ -346,20 +346,18 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     `ForgetsAtLeadership` and `DeafToTheReturned`, D5).
 
   What would decide each point: its rule, with a simulation judge and a red control.
-- **L37. A leader is silent until it beats at a new ballot** (#2144 (a slow disk ends the leader)).
-  A leader repeats its beat while it waits for its disk, but only a beat that it sent before. A
-  node that just won has none until its first batch is durable. On a slow disk that write can
-  outlast the election timeout, and another node campaigns. Seen with a store that rolls to new files on a disk of about
-  120 operations each second.
-- **L38. A disk that answers each call late keeps its leader** (#2144 (a slow disk ends the leader)).
-  A leader repeats its beat for 3 s of one storage call (`Tunables::repeated_beats`), and each
-  call starts the count again. So a leader whose disk hangs falls after 3.5 to 4 s, not 0.5 to
-  1 s, and one whose disk answers each call after just less than 3 s stays, while calls of the clients time
-  out and two healthy nodes wait. A follower behind such a leader also asks the whole pool later,
-  since it counts the beats and not their copies. A follower repeats its answer to a beat in the same
-  way (#2189), 3 s at most for one answer. So the controller replaces a member whose disk hangs up to 3 s
-  later, and a leader whose followers all hang steps down up to 3 s later. Each new answer starts the
-  count again, so a member whose disk answers each call after just less than 3 s also stays. What would decide it: a rule that compares the disks of the
+- **L38. A disk that moves a little keeps its leader** (#2144 (a slow disk ends the leader)). A
+  leader repeats its beat for as long as its disk moves data, and for 3 s after the last piece of
+  256 KiB or the last sync that ended (`Tunables::repeated_beats`). So a leader whose disk hangs
+  falls after 3.5 to 4 s, not 0.5 to 1 s, and one whose disk ends one piece each 3 s stays, while
+  calls of the clients time out and two healthy nodes wait. A follower behind such a leader also
+  asks the whole pool later, since it counts the beats and not their copies. A follower repeats its
+  answer to a beat in the same way (#2189), and a replica answers the controller in the same way. So
+  the controller replaces a member or a replica whose disk hangs up to 3 s later, and a leader whose
+  followers all hang steps down up to 3 s later. The leader also waits for the vote of a member
+  whose disk moves, and opens no new round for it. A vote that is really lost waits too: while that
+  disk never rests, the new round opens once it moved three full persists (120 MB with the default
+  sizes, two minutes at 1 MB/s). What would decide it: a rule that compares the disks of the
   members, with a simulation judge and a red control.
 - **L39. Slow reads can cost the cell its controller** (#2149 (a cell with no controller on slow
   disks)). The controller stays alive with messages between the memories of the machines, so a slow
@@ -375,9 +373,6 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   once more. The receiver sees them come, so its own waits stand. The simulation does not model
   this buffer beyond `tcp_send_window_bytes`. What would decide it: a run on real sockets with a
   slow link, or a read of the bytes that the kernel still holds.
-- **L41. Large writes on a slow disk can leave the journal with no leader** (#2333 (large writes on a
-  slow disk)). D22 looks at the links only. A write of 9 MiB on a disk of 6 MB/s takes longer than
-  the election timeout, and no data moves on a link in that time.
 - **L42. A lost message on a slow link that never rests heals late** (#2331 (large writes on a slow
   link)). While other data moves on the link, the clocks go on only as the link carries its shares, and a
   whole wait takes all that can wait on the link: two frames in each direction, 40 MB or more with writes

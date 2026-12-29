@@ -91,7 +91,9 @@ pub(crate) fn assert_learns_before_chosen_index(writes: &[WriteOp]) {
 /// (`assert_learns_before_chosen_index`).
 ///
 /// A store may hold them back and write them with the next batch that needs an
-/// fsync: they are then a part of that unit, with the same three images.
+/// fsync: they are then a part of that unit, with the same three images. The batch of
+/// a win may go first and leave them behind ([`WriteOp::is_win`]). Every other
+/// synced write covers each relaxed write before it.
 ///
 /// The one durable write of a matchmaker is whole or lost.
 ///
@@ -358,6 +360,20 @@ impl WriteOp {
                 | WriteOp::RetireMark(_)
                 | WriteOp::StoredConfig(_)
         )
+    }
+
+    /// Whether `writes` is the batch of a node that just won, whose synced writes a
+    /// store may make durable before the relaxed ones that wait, of this batch and of
+    /// the ones before. The followers must hear their new leader before a slow disk
+    /// wrote large learned records. The won ballot and the votes say nothing of the
+    /// learned log. Any other synced write in the batch, such as a
+    /// [`Report`](WriteOp::Report), covers the relaxed ones.
+    #[must_use]
+    pub fn is_win(writes: &[WriteOp]) -> bool {
+        let wins = |op: &WriteOp| matches!(op, WriteOp::Phase2Opened(_));
+        let votes = |op: &WriteOp| matches!(op, WriteOp::Acceptor(_));
+        writes.iter().any(wins)
+            && (writes.iter()).all(|op| wins(op) || votes(op) || !op.needs_sync())
     }
 }
 

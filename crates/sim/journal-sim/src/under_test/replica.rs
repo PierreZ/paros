@@ -12,7 +12,7 @@ use std::io;
 use moonpool_sim::assert_sometimes;
 use paros_consensus::{Slot, WriteOp};
 use paros_journal::config::Address;
-use paros_journal::ports::{LearnedStorage, Network, Records, Scrub, Storage};
+use paros_journal::ports::{DiskProgress, LearnedStorage, Network, Records, Scrub, Storage};
 use paros_journal::wire::Packet;
 use paros_journal_moonpool::storage::NodeImage;
 
@@ -115,6 +115,10 @@ impl<S> LearnedStorage for Relearned<'_, S>
 where
     S: LearnedStorage<Image = Option<NodeImage>>,
 {
+    fn progress(&self) -> DiskProgress {
+        self.inner.progress()
+    }
+
     fn keep_recent(&mut self, bytes: u64) {
         self.inner.keep_recent(bytes);
     }

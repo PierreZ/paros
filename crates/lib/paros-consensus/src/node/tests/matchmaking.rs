@@ -527,7 +527,7 @@ fn a_nack_of_a_prior_member_deposes_a_leader_with_an_open_probe() {
     let faulty = BTreeMap::from([(Slot(1), ballot(0, 2))]);
     n.step(promise(3, camp));
     n.step(promise(1, camp).accepted(votes).faulty(faulty));
-    assert!(n.is_leader());
+    open_recovery(&mut n);
     assert!(n.proposer().probe().is_some(), "slot 1 is blocked");
     assert!(n.proposer().rounds().is_open_at(Slot(0), camp));
     let _ = drain(&mut n);
@@ -577,6 +577,7 @@ fn a_late_nack_of_a_spare_does_not_depose_the_leader() {
     let page = BTreeMap::from([(Slot(1), (ballot(0, 2), ucmd(9, 1, 1)))]);
     n.step(promise(1, camp).first_slot(Slot(1)).accepted(page));
     assert!(n.is_leader(), "the last page wins");
+    open_recovery(&mut n);
     let _ = drain(&mut n);
     assert!(
         n.proposer().rounds().is_open_at(Slot(1), camp),
@@ -726,7 +727,7 @@ fn a_value_held_only_by_an_old_configuration_is_re_proposed() {
     n.step(promise(3, n.ballot()).accepted(BTreeMap::from([(Slot(0), (old, ucmd(7, 1, 42)))])));
     assert!(!n.is_leader(), "{{3,4}} needs both");
     n.step(promise(4, n.ballot()));
-    assert!(n.is_leader());
+    open_recovery(&mut n);
     let msgs = drain(&mut n);
     let re_proposed = msgs.iter().any(|(_, m)| {
         matches!(m, Message::Accept { slot, command, .. } if *slot == Slot(0) && *command == ucmd(7, 1, 42))
@@ -754,7 +755,7 @@ fn gap_fill_waits_for_every_configuration() {
             .all(|(_, m)| !matches!(m, Message::Accept { .. }))
     );
     n.step(promise(4, n.ballot()));
-    assert!(n.is_leader());
+    open_recovery(&mut n);
     assert_eq!(
         n.counters().election_gap_fills,
         1,

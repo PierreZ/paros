@@ -541,6 +541,10 @@ pub const MUST_REACH: &[Must] = &[
         "the quiet tail reads old records from hard disks beside steady small writes",
     ),
     mark(
+        "journal-sim: a read gets its answer after the call timeout",
+        "a read takes longer than `Tunables::call_timeout`, but its data or a disk moves, so it is answered",
+    ),
+    mark(
         "journal-sim: a store writes a file of 1 MiB",
         "a store has the file sizes of parosd: the other stores start a new file after 64 KiB",
     ),
@@ -573,12 +577,28 @@ pub const MUST_REACH: &[Must] = &[
         "a node asks for an old record that the disk damaged after the load",
     ),
     mark(
+        "paros-journal: a new leader beats before it takes a write",
+        "a packet ends the campaign of a node with a win, and the beat goes out before the next packet (`task/node.rs`)",
+    ),
+    mark(
         "paros-journal: a leader repeats its beat during a disk wait",
         "a call of the storage of a leader outlasts a tick (`Tunables::repeated_beats`)",
     ),
     mark(
         "paros-journal: a follower repeats its answer in a disk wait",
         "a call of the storage of a follower outlasts a tick (`Tunables::repeated_beats`)",
+    ),
+    mark(
+        "paros-journal: a task keeps a packet that comes in a disk wait",
+        "a packet comes while a node or a replica waits for its disk (`task::disk_wait`)",
+    ),
+    mark(
+        "paros-journal: a client hears of its call in a disk wait",
+        "a task tells the handles of the packets that it keeps that it works on them",
+    ),
+    mark(
+        "paros-journal: a replica answers in a disk wait that it runs",
+        "a controller asks a replica that waits for its disk",
     ),
     // Each step of a matchmaker handover (MMP §5).
     mark(

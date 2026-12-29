@@ -246,16 +246,19 @@ pub struct Tunables {
     /// ([`Tunables::election_doublings`]). Floor: the lower end is
     /// above zero and not above the upper end.
     pub election_ticks: (u64, u64),
-    /// How many times a leader repeats its last beat at most, one time for
-    /// each tick, while it waits for one call of its storage; and how many
-    /// times a follower repeats one answer to a beat while it waits for its
-    /// own. On a slow disk one write or one scrub outlasts
+    /// How many ticks a node goes on to speak while it waits for its storage and
+    /// its disk moves nothing
+    /// ([`LearnedStorage::progress`](crate::ports::LearnedStorage::progress)). At
+    /// each tick of the wait, a leader repeats its last beat and a follower its last
+    /// answer to one, and both tell the clients that their calls are on their way.
+    /// On a slow disk one write or one scrub outlasts
     /// [`Tunables::election_ticks`], and the followers would elect another node
     /// each time; it also outlasts the windows after which the controller calls
     /// a member silent and replaces it. A larger value keeps a leader whose
     /// disk hangs for longer, and the journal takes no write then, and a member
     /// whose disk hangs (L38 of `docs/design/known-limits.md`). Floor: none.
-    /// With zero a node is silent while it waits.
+    /// With zero a node is silent while it waits. Keep it above the time in which
+    /// the slowest disk ends one piece of an I/O.
     pub repeated_beats: u64,
     /// How many times a node doubles [`Tunables::election_ticks`] at most.
     /// A campaign over a long log needs the other nodes to stay quiet until
@@ -448,12 +451,6 @@ impl Tunables {
         scrub_rest_most: Duration::from_secs(10),
         scrub_pass_rest: Duration::from_secs(2),
     };
-
-    /// How a leader repeats its beat while it waits for its storage: the time
-    /// between two of them, and how many.
-    pub(crate) fn repeats(&self) -> (Duration, u64) {
-        (self.tick, self.repeated_beats)
-    }
 
     /// Whether a write of `records` is inside the write limits
     /// ([`Tunables::write_records`], [`Tunables::write_bytes`]).

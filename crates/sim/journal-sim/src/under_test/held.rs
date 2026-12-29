@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use moonpool_sim::{assert_always, assert_sometimes};
 use paros_consensus::{Slot, WriteOp};
-use paros_journal::ports::{LearnedStorage, Records, Scrub, Storage};
+use paros_journal::ports::{DiskProgress, LearnedStorage, Records, Scrub, Storage};
 
 use super::translate;
 
@@ -220,6 +220,10 @@ impl<S: Storage<Write = WriteOp>> Storage for HeldBack<S> {
 }
 
 impl<S: LearnedStorage> LearnedStorage for HeldBack<S> {
+    fn progress(&self) -> DiskProgress {
+        self.inner.progress()
+    }
+
     fn keep_recent(&mut self, bytes: u64) {
         self.inner.keep_recent(bytes);
     }

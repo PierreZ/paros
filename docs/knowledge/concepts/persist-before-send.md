@@ -148,8 +148,9 @@ is lost.
 
 A slow disk should not cost the leadership. A node of paros-journal is one task: it waits for its
 disk before it sends, so one call that outlasts the election timeout would depose a leader that
-works. The leader repeats the last beat that it sent while it waits (`Tunables::repeated_beats`,
-3 s at most for one call, so a leader whose disk hangs still falls). This breaks no rule of this card: the beat
+works. The leader repeats the last beat that it sent while it waits, for as long as its disk moves data
+(D22 of [`paper-departures.md`](../../design/paper-departures.md)). It stops 3 s after the last piece
+(`Tunables::repeated_beats`), so a leader whose disk hangs still falls. This breaks no rule of this card: the beat
 left before, after the flush of its own batch, and a copy says nothing about the batch that is in
 flight.
 
@@ -162,7 +163,8 @@ flight.
   from 41.5 to 74.8 writes/s and p50 from 23.3 to 11.9 ms (commit `25d00a7`).
 - A batch that only learns slots and moves the chosen index pays no fsync (`MustSync::Relaxed`).
   In paros-journal, where each write to the store is synced, a node and a replica keep such a batch
-  in memory and write it in front of the next batch that needs a sync, once 1,024 writes wait, or at
+  in memory and write it in front of the next batch that needs a sync (except the batch of a win, `WriteOp::is_win`: the
+  followers must hear their leader before a slow disk wrote large records), once 1,024 writes wait, or at
   the first beat after `Tunables::learned_wait` (`paros-journal/src/task/relaxed.rs`). A watermark report is a sync, so the
   learned records that it names are on disk before it leaves. A learner reports about once in five
   seconds (`Limits::report_beats`), not on each beat: on a disk of 100 calls a second, a report and a new

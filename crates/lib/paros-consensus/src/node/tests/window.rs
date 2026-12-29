@@ -224,6 +224,35 @@ fn a_healed_record_waits_for_an_fsync() {
     assert!(n.healed().is_empty(), "the record is durable");
 }
 
+/// The batch of a win may leave the healed record behind ([`WriteOp::is_win`]), so the
+/// node keeps it in memory until the next fsync.
+#[test]
+fn a_win_does_not_make_a_healed_record_durable() {
+    let nodes = small_leader();
+    let mut disk = MemStorage::from_node(&nodes[1]);
+    disk.rot_learned(Slot(1));
+    disk.keep_recent(0);
+    let mut n = ColocatedNode::new(&disk, SMALL);
+    let (ballot, command) = nodes[1].learned_record(Slot(1)).expect("a held slot");
+    drain(&mut n);
+    n.step(Message::Commit {
+        from: Party::Node(NodeId(0)),
+        ballot,
+        slot: Slot(1),
+        command: command.clone(),
+    });
+    let healed = BTreeSet::from([Slot(1)]);
+    // The win is in the batch that learns the record again.
+    n.pending_writes.push(WriteOp::Phase2Opened(ballot));
+    drain(&mut n);
+    assert_eq!(*n.healed(), healed, "the store may write the win alone");
+    // A report covers every learned record before it, also beside a win.
+    n.pending_writes.push(WriteOp::Phase2Opened(ballot));
+    n.pending_writes.push(WriteOp::Report(Slot(2)));
+    drain(&mut n);
+    assert!(n.healed().is_empty(), "the record is durable");
+}
+
 /// A read of an old record names its slot, and the same read with the record
 /// gives the page.
 #[test]

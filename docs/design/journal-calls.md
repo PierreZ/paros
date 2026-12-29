@@ -17,7 +17,7 @@ request ends as `CallError::Unknown`. The rest of this part tells how an operato
 
 A handle sends a call to one node and waits for the answer, up to `Tunables::call_timeout`
 (3 s by default) of silence for the whole call. Silence is the time in which no data moves
-for the call: a large value on a slow link does not end it (D22 of `paper-departures.md`). It first asks the node that applied its last call, the
+for the call: a large value on a slow link, or on the slow disk of a node, does not end it (D22 of `paper-departures.md`). It first asks the node that applied its last call, the
 node that a hint named, or the node after one that did not answer.
 
 - A node that does not lead answers `NotLeader`, with the node that it believes leads, if it

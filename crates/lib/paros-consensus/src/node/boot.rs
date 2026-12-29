@@ -119,8 +119,8 @@ impl ColocatedNode {
         let mut proposer = Proposer::new();
         proposer.set_next_slot(next_free_slot(records, first_unchosen.max(first_slot)));
 
-        let pool = config.pool().to_vec();
         let mut node = Self {
+            pool: config.pool().to_vec(),
             config,
             belief: Belief::new(acceptors, matchmakers.is_some()),
             belief_source: BeliefSource::Bootstrap,
@@ -141,7 +141,6 @@ impl ColocatedNode {
             retire_mark,
             stored: None,
             gc_floor_heard: None,
-            pool,
             acceptor: Acceptor::new(ballot, accepted, first_slot, faulty),
             learned,
             replica,
@@ -164,7 +163,8 @@ impl ColocatedNode {
             pull_index: None,
             pull_beats: 0,
             answered: super::proxies::Answered::default(),
-            relays: super::proxies::Relays::default(),
+            relays: super::links::Relays::default(),
+            disks: super::links::Disks::default(),
             heard: super::columns::Heard::default(),
             recover: RecoverClock::default(),
             catch_up: CatchUp::default(),

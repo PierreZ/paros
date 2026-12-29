@@ -13,9 +13,9 @@
 
 use std::collections::BTreeSet;
 
-use paros_consensus::Slot;
+use paros_consensus::{Ballot, Message, Slot};
 
-use super::{Layout, REPLICAS, Run, Who, lanes, parties, says, waiting};
+use super::{Layout, NODES, REPLICAS, Run, Who, Wired, lanes, parties, says, waiting};
 use crate::paxos::lab::WireMessage;
 use crate::paxos::trace::{Lane, message_label};
 use crate::paxos::view::message_view;
@@ -230,6 +230,40 @@ impl Desk {
                     .max()
                     .unwrap_or(0)
             })
+    }
+
+    /// Whether node 0 knows that `slot` is chosen: no new round proposes it again.
+    #[must_use]
+    pub fn closed(&self, slot: u64) -> bool {
+        self.run.nodes[0].chosen_at(Slot(slot)).is_some()
+    }
+
+    /// How many more votes for `slot` the messages on the wire bring on their way
+    /// to a proxy leader or to node 0. An acceptor that promised a higher ballot
+    /// gives none.
+    #[must_use]
+    pub fn votes_to_come(&self, slot: u64) -> usize {
+        let votes = |id: u64, at: Ballot| {
+            let node = &self.run.nodes[usize::try_from(id).expect("a small id")];
+            node.hard_state().max_promised_ballot <= at
+        };
+        let to_come = |wired: &Wired| match (&wired.message, wired.to) {
+            (Message::Accepted { slot: at, .. }, Who::Proxy(_) | Who::Node(0)) if at.0 == slot => 1,
+            (
+                Message::Accept {
+                    slot: at, ballot, ..
+                },
+                Who::Node(id),
+            ) if at.0 == slot => usize::from(votes(id, *ballot)),
+            (
+                Message::Accept {
+                    slot: at, ballot, ..
+                },
+                Who::Proxy(_),
+            ) if at.0 == slot => NODES.iter().filter(|id| votes(**id, *ballot)).count(),
+            _ => 0,
+        };
+        self.run.wire.iter().map(to_come).sum()
     }
 
     /// Whether node 0 opened a new round at `slot` on a replica's

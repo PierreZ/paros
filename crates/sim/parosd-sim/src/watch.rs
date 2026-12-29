@@ -21,7 +21,9 @@ use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorag
 use paros_consensus::{Slot, WriteOp};
 use paros_control::cell::{Description, MachineId, Step, Task, View};
 use paros_journal::config::{Address, Role};
-use paros_journal::ports::{LearnedStorage, Network, Records, ReplicaImage, Scrub, Storage};
+use paros_journal::ports::{
+    DiskProgress, LearnedStorage, Network, Records, ReplicaImage, Scrub, Storage,
+};
 use paros_journal::wire::{ClientCall, Packet};
 use paros_journal_moonpool::storage::{self, NodeImage};
 use paros_replicated_state_machine::journal::Journal;
@@ -629,6 +631,10 @@ impl<S: Storage> Storage for Losing<S> {
 }
 
 impl<S: LearnedStorage> LearnedStorage for Losing<S> {
+    fn progress(&self) -> DiskProgress {
+        self.inner.progress()
+    }
+
     fn keep_recent(&mut self, bytes: u64) {
         self.inner.keep_recent(bytes);
     }
@@ -695,6 +701,10 @@ impl<S> LearnedStorage for Reports<S>
 where
     S: LearnedStorage<Image = Option<NodeImage>>,
 {
+    fn progress(&self) -> DiskProgress {
+        self.inner.progress()
+    }
+
     fn keep_recent(&mut self, bytes: u64) {
         self.inner.keep_recent(bytes);
     }

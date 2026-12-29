@@ -45,7 +45,8 @@ closes when a Phase-2 quorum accepts it, whoever is in that quorum.
    leader with an open round) counts the ticks at the same first unchosen slot. The count
    starts again with each leadership of the node, so the rounds of a new leader get a full
    timeout. A tick counts only when no data moves on the links to the peers that the node waits
-   for: an `Accept` that a slow link still carries is late, not lost (`node/links.rs`, D22 of
+   for, and on the disks of those peers: an `Accept` that a slow link still carries, or whose vote a
+   slow disk still writes, is late, not lost (`node/links.rs`, D22 of
    [`paper-departures.md`](../../design/paper-departures.md)).
 4. After one election timeout at the same slot, a follower sends `Message::Recover` to its
    leader, and a leader opens a new round at a fresh ballot (`recover_by_new_round`).

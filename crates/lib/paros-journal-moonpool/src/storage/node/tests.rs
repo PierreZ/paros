@@ -357,6 +357,38 @@ fn a_damaged_learned_record_reads_as_faulty_until_a_learn_repairs_it() {
     });
 }
 
+/// Old records of consecutive slots come back in a few disk calls, not in one for
+/// each record: on a disk that is slow on each call, a page would take seconds.
+/// Each call counts for one block of progress at least.
+#[test]
+fn a_page_of_old_records_takes_few_disk_calls() {
+    const SLOTS: u64 = 100;
+    let dir = Dir::new("node-recall-calls");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let learned = (0..SLOTS).map(|slot| learn(slot, ballot(1, 1), write(slot, b"old")));
+        let batch: Vec<WriteOp> = learned.collect();
+        store.persist(&batch).await.expect("persist");
+        let slots: Vec<Slot> = (0..SLOTS).map(Slot).collect();
+
+        let before = store.progress().bytes();
+        let page = store.recall(&slots, u64::MAX).await.expect("it reads");
+        let moved = store.progress().bytes() - before;
+        assert_eq!(page.len(), slots.len());
+
+        let before = store.progress().bytes();
+        for slot in &slots {
+            store.recall(&[*slot], u64::MAX).await.expect("it reads");
+        }
+        let one_by_one = store.progress().bytes() - before;
+        assert!(
+            moved * 10 < one_by_one,
+            "a page moved {moved} bytes, and its records one by one {one_by_one}"
+        );
+    });
+}
+
 /// The core reads an old learned record back from the store, and a budget of
 /// bytes ends the answer after one record at least. A record that rotted since
 /// the load fails the read, and does not refuse the store: the next load finds

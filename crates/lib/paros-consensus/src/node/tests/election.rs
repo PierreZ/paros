@@ -192,7 +192,7 @@ fn recovery_picks_highest_ballot_value_per_slot() {
     n.step(promise(0, camp).accepted(acc_low));
     assert!(!n.is_leader(), "one promise short of quorum");
     n.step(promise(3, camp).accepted(acc_high));
-    assert!(n.is_leader(), "quorum reached");
+    open_recovery(&mut n);
     let (_, e) = n
         .acceptor()
         .records()
@@ -535,7 +535,7 @@ fn recovering_leader(page: usize) -> ColocatedNode {
         }
     }
 
-    assert_eq!(n.role(), NodeRole::Leader);
+    open_recovery(&mut n);
     n
 }
 
@@ -559,7 +559,7 @@ fn a_recovery_page_counts_its_gap_fills() {
         })
         .collect();
     n.step(promise(1, n.ballot()).accepted(accepted));
-    assert_eq!(n.role(), NodeRole::Leader);
+    open_recovery(&mut n);
     let ready = n.ready();
     assert_eq!(ready.recovery_batch(), Some((3, 1, 0)));
     ready.advance();
@@ -840,6 +840,7 @@ fn a_candidate_that_learns_a_higher_ballot_commit_closes_its_campaign() {
         x.ballot >= x.hard_state().max_promised_ballot,
         "a leader's ballot covers its own promise"
     );
+    open_recovery(&mut x);
     assert!(
         x.proposer.rounds().by_slot().contains_key(&Slot(3)),
         "slot 3 is re-proposed (P2c)"
