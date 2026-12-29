@@ -185,8 +185,8 @@ const LOSES_ITS_ANSWER: &str = "parosd: the answer of the cell controller is los
 /// first.
 const HEALTH_FOR: Duration = Duration::from_secs(60);
 
-/// How long the controller must say the same truth about the machines: more
-/// rounds of its health check than a silent machine needs.
+/// How long the controller must say the same truth about the machines: several asks
+/// of each one, so that one good moment is not enough.
 const SAME_FOR: Duration = Duration::from_secs(5);
 
 /// More records than a checkpoint of the cell of a run has.

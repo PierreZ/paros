@@ -14,18 +14,19 @@ use futures::stream::FuturesUnordered;
 use futures::{Stream, StreamExt as _};
 use moonpool_core::{LocalTimeProvider, RandomProvider};
 use moonpool_rpc::{
-    AccessClass, BootstrapAddress, Endpoint, ErrorReason, RpcHandle, RpcMethod, RpcProviders,
-    ServiceClient, WellKnownRef,
+    AccessClass, AddressState, BootstrapAddress, Endpoint, ErrorReason, RpcHandle, RpcMethod,
+    RpcProviders, ServiceClient, WellKnownRef,
 };
 use paros_consensus::Slot;
 use paros_consensus::journal::Seq;
-use paros_control::cell::health::TaskHealth;
+use paros_control::cell::health::{self, TaskHealth};
 use paros_control::cell::{CellId, MachineId, Report};
 use paros_control::universe::Map;
 use paros_protocol::{
     CatalogClient, CellControllerClient, CreateReply, FormationClient, HealthReply, HealthRequest,
     IdentifyRequest, ListReply, MachinesReply, MapRequest, OpenReply, PlanReply, RegisterReply,
-    ReportRequest, Status, TaskReport, ToCell, WHERE_IS, WhereIs, WhereReply, WhereRequest,
+    ReportReply, ReportRequest, Status, TaskReport, ToCell, WHERE_IS, WhereIs, WhereReply,
+    WhereRequest,
 };
 
 use crate::{decided, load};
@@ -192,6 +193,34 @@ impl<T> Once<T> {
 /// The lost questions, one after the other, after which a machine does not answer. One
 /// lost message does not make it silent.
 const LOST: u32 = 2;
+
+/// The report that `reply` carries.
+fn report_of(reply: &ReportReply) -> Report {
+    let health = |task: &TaskReport| {
+        if task.lost {
+            TaskHealth::Lost
+        } else {
+            TaskHealth::Runs
+        }
+    };
+    let tasks = reply.tasks.iter();
+    let decided = tasks.clone().filter_map(|task| {
+        let decided = decided::from_wire(task.decision.as_ref()?)?;
+        Some((task.name.clone(), decided))
+    });
+    let holds = tasks.clone();
+    let holds = holds.filter_map(|task| Some((task.name.clone(), Slot(task.holds?))));
+    Report {
+        machine: MachineId(reply.machine),
+        position: reply.position.map(Seq),
+        tasks: tasks
+            .map(|task| (task.name.clone(), health(task)))
+            .collect(),
+        decided: decided.collect(),
+        holds: holds.collect(),
+        load: load::from_wire(reply.load.as_ref()),
+    }
+}
 
 /// What one machine did in a call.
 #[derive(Clone, Copy, Default)]
@@ -497,40 +526,43 @@ impl<P: RpcProviders> Calls<P> {
     /// What the machine at `socket` says about itself, or `None` when it did
     /// not answer, or is in another cell. It is asked one time, with no time limit.
     pub async fn report(&self, socket: SocketAddr) -> Option<Report> {
+        match self.reports(socket).await {
+            Once::Reply(reply) if reply.status == i32::from(Status::Done) => {
+                Some(report_of(&reply))
+            }
+            _ => None,
+        }
+    }
+
+    /// What one ask of the machine at `socket` for its report hears. It has no time limit:
+    /// it ends with an answer, or when the connection does.
+    pub async fn hears(&self, socket: SocketAddr) -> health::Heard {
+        match self.reports(socket).await {
+            Once::Reply(reply) if reply.status == i32::from(Status::Done) => {
+                health::Heard::Report(Box::new(report_of(&reply)))
+            }
+            Once::Reply(_) | Once::OtherCell(_) => health::Heard::OtherCell,
+            Once::NoService | Once::Silent => {
+                let monitor = self.rpc.failure_monitor();
+                match monitor.map(|monitor| monitor.address_state(socket)) {
+                    Some(AddressState::Failed) => health::Heard::Dead,
+                    _ => health::Heard::Nothing,
+                }
+            }
+        }
+    }
+
+    /// Asks the machine at `socket` one time for its report.
+    async fn reports(&self, socket: SocketAddr) -> Once<ReportReply> {
+        let said = self.locate(socket).await;
+        self.reports_at(said).await
+    }
+
+    /// Asks a machine that `said` where its services are one time for its report.
+    async fn reports_at(&self, said: Result<WhereReply, ErrorReason>) -> Once<ReportReply> {
         let bind = |at: &WhereReply| CatalogClient::bind(at.catalog.as_ref()?, &self.rpc).ok();
         let request = ReportRequest::default();
-        let said = self.locate(socket).await;
-        let asked = self.at(said, |at| Some(bind(at)?.report()), &request);
-        let Once::Reply(reply) = asked.await else {
-            return None;
-        };
-        if reply.status != i32::from(Status::Done) {
-            return None;
-        }
-        let health = |task: &TaskReport| {
-            if task.lost {
-                TaskHealth::Lost
-            } else {
-                TaskHealth::Runs
-            }
-        };
-        let tasks = reply.tasks.iter();
-        let decided = tasks.clone().filter_map(|task| {
-            let decided = decided::from_wire(task.decision.as_ref()?)?;
-            Some((task.name.clone(), decided))
-        });
-        let holds = tasks.clone();
-        let holds = holds.filter_map(|task| Some((task.name.clone(), Slot(task.holds?))));
-        Some(Report {
-            machine: MachineId(reply.machine),
-            position: reply.position.map(Seq),
-            tasks: tasks
-                .map(|task| (task.name.clone(), health(task)))
-                .collect(),
-            decided: decided.collect(),
-            holds: holds.collect(),
-            load: load::from_wire(reply.load.as_ref()),
-        })
+        self.at(said, |at| Some(bind(at)?.report()), &request).await
     }
 
     /// Who answers at `socket`, asked again and again until a machine says its
@@ -542,11 +574,7 @@ impl<P: RpcProviders> Calls<P> {
             loop {
                 if let Some(at) = self.where_is(socket).await {
                     who = Who::Answers;
-                    let bind =
-                        |at: &WhereReply| CatalogClient::bind(at.catalog.as_ref()?, &self.rpc).ok();
-                    let request = ReportRequest::default();
-                    let asked = self.at(Ok(at), |at| Some(bind(at)?.report()), &request);
-                    match asked.await {
+                    match self.reports_at(Ok(at)).await {
                         Once::Reply(reply) if reply.status == i32::from(Status::Done) => {
                             who = Who::Machine(MachineId(reply.machine));
                             return;

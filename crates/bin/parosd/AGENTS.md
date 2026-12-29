@@ -22,7 +22,7 @@ paros-client, because a machine finds the controller as a client does.
 - `src/controller.rs` → `run_cell_controller`: the election, then one reign for
   each term. It does each `Step` of `Reign` and decides nothing: a rule goes in
   `cell/reign.rs` of paros-control. It asks for the step again just before a
-  write. `src/controller/health.rs` → the rounds of the health check, beside the
+  write. `src/controller/health.rs` → the asks of the health check, beside the
   reign. `src/controller/create.rs` → one request that ends in a
   record. A declaration of `forming` ends with its `Declared`, unless the write
   was sent. `src/controller/register.rs` → what a registration checks first.
@@ -30,7 +30,8 @@ paros-client, because a machine finds the controller as a client does.
   `src/controller/replace.rs` → the tasks of a silent machine.
   `src/controller/compact.rs` → the checkpoint and the truncate.
 - `src/register.rs` → the register of the election, in memory, beside the loop that waits
-  for the disk.
+  for the disk. `src/shown.rs` → `WhereIs` and the report, beside it too, from the state
+  that the loop showed last.
 - `src/journal.rs` → `open`, for the reader, the controller and the election.
 - `src/helpers.rs` → `Helpers`, the places that every configuration of one journal shares.
 - `src/tasks.rs` → one future for each task. `src/watch.rs` → `Watch`, the

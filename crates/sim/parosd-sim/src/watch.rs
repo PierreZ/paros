@@ -19,6 +19,7 @@ use moonpool_sim::{SimContext, TimeProvider};
 use paros_client::election::Registers;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage, ToMatchmaker};
 use paros_consensus::{Slot, WriteOp};
+use paros_control::cell::health::{Health, Heard};
 use paros_control::cell::{Description, MachineId, Step, Task, View};
 use paros_journal::config::{Address, Role};
 use paros_journal::ports::{
@@ -316,10 +317,17 @@ impl Watch for Watched {
         self.record.leaves_store(task, &self.ctx);
     }
 
-    fn round(&self, view: &View) {
+    fn hears(&self, machine: MachineId, heard: &Heard, view: &View) {
+        let seen = view.machines().get(&machine);
         let trusts = self.planted == Some(Break::HealthTrustsAddress);
-        self.record.round(self.ctx.my_ip(), view, trusts);
-        load::judge(&self.ctx, &self.record, view, self.planted);
+        let is_silent = seen.map(|seen| seen.health() == Health::Silent && !trusts);
+        if let Some(is_silent) = is_silent {
+            self.record
+                .hears(self.ctx.my_ip(), machine, heard, is_silent);
+        }
+        if let Heard::Report(report) = heard {
+            load::judge(&self.ctx, &self.record, report, self.planted);
+        }
     }
 
     fn network<N: Network>(&self, task: Task, network: N) -> Seen<Counted<N>> {

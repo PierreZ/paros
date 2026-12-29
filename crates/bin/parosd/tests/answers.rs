@@ -8,7 +8,7 @@ use moonpool_rpc::{AccessClass, Endpoint, EndpointToken, Incarnation};
 use paros_client::decided::to_wire;
 use paros_consensus::Slot;
 use paros_consensus::journal::{JournalId, Seq};
-use paros_control::cell::health::TaskHealth;
+use paros_control::cell::health::{Heard, TaskHealth};
 use paros_control::cell::{
     Cell, CellId, CellIds, Created, Creation, Decided, Description, Done, JournalName, Load,
     MachineId, Manifest, NamespacePath, Plan, Refusal, Report, RequestId, Task, TenantId,
@@ -408,7 +408,14 @@ fn a_report_names_each_task_and_the_position_of_the_cell() {
 
     let read = cell.position();
     found(&mut cell, "acme", 2);
-    let report = answer::report(MachineId(7), Some(&cell), &tasks, &decided, &copied, &load);
+    let report = answer::report(
+        MachineId(7),
+        Some(cell.position()),
+        &tasks,
+        &decided,
+        &copied,
+        &load,
+    );
     assert_eq!(report.position, Some(cell.position().0));
     assert_ne!(cell.position(), read);
 }
@@ -432,11 +439,11 @@ fn a_machine_names_the_machines_that_it_knows() {
 }
 
 #[test]
-fn the_health_of_each_machine_comes_from_a_whole_round() {
+fn the_health_of_the_machines_is_told_when_each_one_was_asked() {
     let cell = Cell::formed(&plan(WriteLimits::DEFAULT));
     let machines = cell.machines().iter();
     let sockets = machines.map(|(id, one)| (*id, one.socket)).collect();
-    let mut view = View::new(&cell, 1);
+    let mut view = View::new(&cell);
     let told = |view: &View| answer::health(Some((view, &sockets)));
     assert_eq!(answer::health(None).status(), Status::NotReady);
     assert_eq!(told(&view).status(), Status::NotReady);
@@ -452,8 +459,14 @@ fn the_health_of_each_machine_comes_from_a_whole_round() {
             ..Load::default()
         },
     };
-    let asked = |id: &MachineId| (*id, (id.0 != 4).then(|| report(*id)));
-    view.round(sockets.keys().map(asked).collect());
+    for id in sockets.keys() {
+        assert_eq!(told(&view).status(), Status::NotReady);
+        let heard = match id.0 {
+            4 => Heard::Dead,
+            _ => Heard::Report(Box::new(report(*id))),
+        };
+        view.hears(*id, heard, Duration::ZERO);
+    }
     let reply = told(&view);
     assert_eq!(reply.status(), Status::Done);
     assert_eq!(reply.machines.len(), 5);
@@ -474,7 +487,7 @@ fn the_health_of_each_machine_comes_from_a_whole_round() {
         }
     }
     // The last load stays when the machine is silent, for a person to see.
-    view.round(sockets.keys().map(|id| (*id, None)).collect());
+    view.hears(MachineId(2), Heard::Dead, Duration::ZERO);
     let second = &told(&view).machines[1];
     assert_eq!(second.health(), Health::Silent);
     let last = second.load.as_ref().and_then(|load| load.process_cpu);

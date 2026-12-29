@@ -21,6 +21,7 @@ use paros_client::{
     NamespaceName, NamespacePath, Owner, Patience, RequestId, Seq, TenantName, Universe, Value,
     WriteLimits,
 };
+use paros_control::cell::health::Heard;
 use paros_control::cell::{Description, MachineId, Shape, Task};
 use paros_journal::config::Role;
 use paros_protocol::{
@@ -1176,7 +1177,8 @@ async fn slow_store(
 }
 
 /// One machine is slow to make its first stores, which `cell init` waits for. It
-/// answers no other call in that time. Its register answers, and knows its cell.
+/// serves nothing in that time. Its register answers, and knows its cell, and the machine
+/// gives its report.
 async fn slow_start(
     ctx: &SimContext,
     machines: &Machines,
@@ -1202,7 +1204,8 @@ async fn slow_start(
     try_join(forms, beats).await.map(|_| ())
 }
 
-/// The slow machine takes a beat of the election while it waits for its disk.
+/// The slow machine takes a beat of the election and gives its report while it waits for
+/// its disk.
 async fn beats_a_slow_machine(
     ctx: &SimContext,
     machines: &Machines,
@@ -1227,8 +1230,9 @@ async fn beats_a_slow_machine(
     while ctx.time().now() < end {
         machines.until(ctx, |faults| faults.waits_for_disk).await?;
         let reply = calls.try_get_reply(&request).await;
+        let heard = client.calls().hears(slow).await;
         if machines.lock().waits_for_disk
-            && let Ok(reply) = reply
+            && let (Ok(reply), Heard::Report(_)) = (reply, heard)
         {
             return match reply.status() {
                 status if status == right => Ok(()),
@@ -1237,7 +1241,9 @@ async fn beats_a_slow_machine(
         }
         ctx.time().sleep(POLL).await.map_err(failed)?;
     }
-    Err(failed("register: a slow machine gives no answer"))
+    Err(failed(
+        "register: a slow machine gives no answer or no report",
+    ))
 }
 
 /// `losses` machines of the cell stop for good, any of them, each one after the cell healed

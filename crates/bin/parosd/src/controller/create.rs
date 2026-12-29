@@ -31,7 +31,7 @@ use paros_protocol::{
 use paros_replicated_state_machine::journal::Journal;
 
 use super::health::ask;
-use super::{CallerOf, Reigning};
+use super::{CallerOf, Reigning, busy};
 use crate::answer;
 use crate::machine::MachineError;
 use crate::metrics::Caller;
@@ -50,7 +50,7 @@ pub(super) type Outcome = Result<Done, Refusal>;
 
 /// A request that the controller took.
 pub(super) struct Asked<C> {
-    what: What,
+    pub(super) what: What,
     /// Who asked.
     caller: C,
     reply: Reply<C>,
@@ -78,6 +78,8 @@ pub(super) enum What {
     Machine {
         machine: MachineId,
         socket: SocketAddr,
+        /// The machine that answered at `socket` after the call came.
+        there: Option<MachineId>,
     },
 }
 
@@ -323,7 +325,11 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                     Err(refusal) => Next::Answer(Err(refusal)),
                 })
             }
-            What::Machine { machine, socket } => Ok(self.registration(*machine, *socket).await),
+            What::Machine {
+                machine,
+                socket,
+                there,
+            } => Ok(self.registration(*machine, *socket, *there)),
             What::Journal {
                 namespace,
                 name,
@@ -386,7 +392,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             sent: false,
         });
         hint!("parosd: the cell controller declared a journal and did not write it").await;
-        let now = ask(self.on, machines).await;
+        let now = busy(self.on, self.server, ask(self.on, machines)).await?;
         let is_there = |(id, report): (&MachineId, &Option<Report>)| {
             report.as_ref().is_some_and(|report| report.machine == *id)
         };

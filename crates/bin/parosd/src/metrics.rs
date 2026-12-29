@@ -484,8 +484,8 @@ pub(crate) fn ended(metrics: &impl Metrics, role: &'static str, why: Ended) {
 pub(crate) struct Seen<'a, M: Metrics>(pub(crate) &'a M);
 
 impl<M: Metrics> Seen<'_, M> {
-    /// A round of the check ended with `view`.
-    pub(crate) fn round(&self, view: &View) {
+    /// The controller says this of the machines now.
+    pub(crate) fn sees(&self, view: &View) {
         sees(self.0, |health| {
             let machines = view.machines().values();
             machines.filter(|one| one.health() == health).count() as u64

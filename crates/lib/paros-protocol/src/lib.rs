@@ -580,12 +580,12 @@ pub struct FormReply {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
 pub enum Health {
-    /// It never answered this controller, and did not miss enough rounds of
-    /// the health check to be silent. A new controller knows nothing.
+    /// It never answered this controller, and is not silent. A new controller knows nothing.
     Unknown = 0,
     /// It answers.
     Answers = 1,
-    /// It does not answer.
+    /// The failure detector of the controller says that it is dead, or another machine
+    /// has its address.
     Silent = 2,
 }
 

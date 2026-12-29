@@ -19,7 +19,7 @@
 //!   cell finds the machine silent. A slow machine, or a cut between two machines
 //!   alone, moves nothing.
 //! - **The controller of the cell alone for a controller of a journal.** No other
-//!   task judges it, so its machine must miss more rounds
+//!   task judges it, so its machine must be silent for longer
 //!   ([`CONTROLLER_SILENT_AFTER`]).
 //! - **One record for a journal and a lost machine**, the control journal first,
 //!   then the journal of the election: the others need both.
@@ -37,13 +37,14 @@
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use paros_consensus::NodeId;
 use paros_consensus::membership::MatchmakerId;
 use paros_journal::config::Role;
 
 use super::command::Command;
-use super::health::{Health, View};
+use super::health::View;
 use super::id::MachineId;
 use super::machine::Task;
 use super::placement::Booking;
@@ -51,48 +52,49 @@ use super::shape::IndexSeat;
 use super::state::Cell;
 use super::team::{Loads, Now};
 
-/// A machine loses its controllers of journals after this many rounds with no
-/// answer, one after the other. With a round each second, it is the window in which
-/// a journal calls a helper silent
+/// A machine loses its controllers of journals after it was silent for this long. It
+/// is the window in which a journal calls a helper silent
 /// ([`Tunables::helper_silence`](paros_journal::config::Tunables::helper_silence)).
-pub const CONTROLLER_SILENT_AFTER: u32 = 10;
+pub const CONTROLLER_SILENT_AFTER: Duration = Duration::from_secs(10);
 
 impl Cell {
     /// The record that gives the tasks of a silent machine to others, as `view`
-    /// shows the machines: see the module. A machine loses its controllers after
-    /// `rounds` with no answer, [`CONTROLLER_SILENT_AFTER`] in a cell. `None` when
-    /// no task must move, or when no machine is free for one.
+    /// shows the machines: see the module. A machine loses its controllers when it
+    /// was silent for `after`, [`CONTROLLER_SILENT_AFTER`] in a cell. `None`
+    /// when no task must move, or when no machine is free for one.
     ///
     /// The controller writes one, then looks again.
     #[must_use]
-    pub fn replace(&self, view: &View, rounds: u32) -> Option<Command> {
+    pub fn replace(&self, view: &View, after: Duration) -> Option<Command> {
         let machines = view.machines().iter();
-        let silent: Vec<(MachineId, bool)> = machines
-            .filter(|(_, seen)| seen.health() == Health::Silent)
-            .map(|(id, seen)| (*id, seen.missed() >= rounds))
+        let silent: Vec<(MachineId, Gone)> = machines
+            .filter_map(|(id, seen)| {
+                let (since, is_long) = (seen.silent_since()?, seen.silent_for(after));
+                Some((*id, Gone { since, is_long }))
+            })
             .collect();
         if silent.is_empty() {
             return None;
         }
         // Few journals have a task to move, and the loads look at every journal.
-        let (now, loads) = (self.now(), OnceCell::new());
+        let (current, loads) = (self.now(), OnceCell::new());
         let loads = || {
             loads.get_or_init(|| {
                 let answer = view.machines().keys().map(|id| (*id, view.answers(*id)));
-                Loads::new(answer, self.bookings(), &now)
+                Loads::new(answer, self.bookings(), &current)
             })
         };
         let of = |booking| {
             let mut silent = silent.iter();
-            silent.find_map(|(gone, is_long)| {
-                let tasks = self.tasks_to_move(booking, *gone, *is_long, view);
+            silent.find_map(|(gone, silent)| {
+                let tasks = self.tasks_to_move(booking, *gone, *silent, view);
                 if tasks.is_empty() {
                     return None;
                 }
                 let mut free = Free {
                     booking,
                     loads: loads(),
-                    now: &now,
+                    now: &current,
                     taken: BTreeMap::new(),
                 };
                 let mut places = BTreeMap::new();
@@ -126,16 +128,17 @@ impl Cell {
 
     /// The tasks of `booking` that must run in place of the ones of the machine `gone`:
     /// for each one that a controller of the journal finds silent, the same one, or a
-    /// node or a matchmaker with a new id. And a new controller when `gone` `is_long`
-    /// silent.
+    /// node or a matchmaker with a new id. And a new controller when `gone` is
+    /// `silent` for long.
     fn tasks_to_move(
         &self,
         booking: &Booking,
         gone: MachineId,
-        is_long: bool,
+        silent: Gone,
         view: &View,
     ) -> Vec<Role> {
-        let is_silent = |role, generation| is_silent(booking, view, role, generation);
+        let Gone { since, is_long } = silent;
+        let is_silent = |role, generation| is_silent(booking, view, since, role, generation);
         let silent = booking
             .holders()
             .filter(|(seat, on, generation)| *on == gone && is_silent(seat.task(), *generation));
@@ -155,9 +158,24 @@ impl Cell {
     }
 }
 
+/// The silence of a machine.
+#[derive(Clone, Copy)]
+struct Gone {
+    since: Duration,
+    /// Its controllers of journals move too.
+    is_long: bool,
+}
+
 /// Whether a controller of the journal of `booking`, on a machine that answers now,
-/// finds the task `silent` at the place of `generation`.
-fn is_silent(booking: &Booking, view: &View, silent: Role, generation: u64) -> bool {
+/// finds the task `silent` at the place of `generation`. The machine of the task is silent
+/// `since` then, and an older word does not count: it can be of another silence.
+fn is_silent(
+    booking: &Booking,
+    view: &View,
+    since: Duration,
+    silent: Role,
+    generation: u64,
+) -> bool {
     booking.controllers.iter().any(|(id, on)| {
         let task = Task {
             tenant: booking.tenant,
@@ -165,8 +183,7 @@ fn is_silent(booking: &Booking, view: &View, silent: Role, generation: u64) -> b
             role: Role::Controller(*id),
         };
         let seen = view.machines().get(on);
-        let report = seen.filter(|seen| seen.missed() == 0);
-        let report = report.and_then(|seen| seen.last());
+        let report = seen.and_then(|seen| seen.fresh(since));
         let decided = report.and_then(|report| report.decided.get(&task.name()));
         decided.is_some_and(|decided| decided.silent.get(&silent) == Some(&generation))
     })

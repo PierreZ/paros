@@ -16,9 +16,10 @@ use moonpool_sim::{
     Workload,
 };
 use paros_client::{CallError, Calls, CellId, Patience, Who};
+use paros_control::cell::health::Heard;
 use paros_protocol::{
-    CatalogRequest, CatalogServer, ListReply, ListTenantsRequest, OpenReply, OpenRequest, Status,
-    WHERE_IS, WhereIs, WhereReply,
+    CatalogRequest, CatalogServer, ListReply, ListTenantsRequest, OpenReply, OpenRequest,
+    ReportReply, Status, WHERE_IS, WhereIs, WhereReply,
 };
 
 /// The time that a machine takes for a late answer: longer than any silence of a
@@ -181,6 +182,15 @@ impl Process for Member {
                             ..ListReply::default()
                         });
                     }
+                    Either::Right((Some(CatalogRequest::Report(asked)), _)) => {
+                        if matches!(self.plays, Plays::IsSlow) {
+                            let _ = ctx.time().sleep(LATE).await;
+                        }
+                        let _ = asked.reply.send(&ReportReply {
+                            status: Status::Done.into(),
+                            ..ReportReply::default()
+                        });
+                    }
                     Either::Right((Some(CatalogRequest::Open(asked)), _)) => {
                         self.kept.fetch_add(1, Ordering::Relaxed);
                         let _ = ctx.time().sleep(NEWS).await;
@@ -233,6 +243,9 @@ impl Workload for Lists {
                     assert!(answer.is_ok(), "{answer:?}");
                     let took = ctx.time().now().saturating_sub(began);
                     assert!((LATE..LATE * 2).contains(&took), "{took:?}");
+                    // So does its report, and the machine is never dead.
+                    let heard = heard(&calls, machines[0]).await;
+                    assert!(matches!(heard, Heard::Report(_)), "{heard:?}");
                 }
                 Plays::IsFrozen => {
                     // It holds up nothing: the other machine answers.
@@ -243,6 +256,11 @@ impl Workload for Lists {
                     assert!(took < Duration::from_secs(3), "{took:?}");
                     // A question to it ends, because its connection is lost.
                     assert!(calls.report(machines[0]).await.is_none());
+                    // And then the detector says that the machine is dead.
+                    let dead = heard(&calls, machines[0]).await;
+                    assert_eq!(dead, Heard::Dead);
+                    let lives = heard(&calls, machines[1]).await;
+                    assert!(matches!(lives, Heard::Report(_)), "{lives:?}");
                 }
                 Plays::Keeps => {
                     let request = OpenRequest {
@@ -272,6 +290,16 @@ impl Workload for Lists {
         match select(pin!(asks), pin!(driver.run())).await {
             Either::Left(_) => Ok(()),
             Either::Right(_) => Err(failed("the runtime ended")),
+        }
+    }
+}
+
+/// Asks the machine at `socket` until an ask says something of it.
+async fn heard(calls: &Calls<SimProviders>, socket: SocketAddr) -> Heard {
+    loop {
+        match calls.hears(socket).await {
+            Heard::Nothing => {}
+            heard => return heard,
         }
     }
 }

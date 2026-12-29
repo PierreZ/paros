@@ -1,15 +1,15 @@
 //! The judge of the load that a machine reports: how busy its disk is, and so on.
 //!
 //! The world keeps the last readings that it gave to each machine
-//! (`SimContext::system_samples`), and the judge never believes the machine. In each
-//! round of the health check, the load of each machine that answered must be the one
+//! (`SimContext::system_samples`), and the judge never believes the machine. The
+//! load in each report that the health check gets must be the one
 //! between two of its readings, one after the other, in one life:
 //!
 //! - **A share is true.** The part times the window gives it, to one thousandth.
 //! - **An unknown number is unknown.** The simulator models no memory and, at most
 //!   levels, no CPU. A disk has a size on half of the seeds ([`DiskSizes`]). These numbers must be absent: a zero would be a lie.
 //! - **The load is new.** Once the faults stopped, it is the one of the last
-//!   readings. While they run, a controller can stop for a long time in a round.
+//!   readings. While they run, a report can be late.
 //!
 //! `parosctl status` must give one of these loads too, and once the cell is whole, one
 //! for each machine that answers. The load is in the memory of the controller only: a whole
@@ -24,7 +24,7 @@ use moonpool_sim::{
     DiskCapacity, FaultContext, FaultInjector, RandomProvider, SimContext, SimulationResult,
     SystemSample,
 };
-use paros_control::cell::{Load, MachineId, View};
+use paros_control::cell::{Load, MachineId, Report};
 use parosctl::status::{MachineLine, MachineState};
 
 use crate::planted::Break;
@@ -42,7 +42,7 @@ pub(crate) const OF_THE_SPACE: &str = "load: the truth of the space of a disk";
 /// The whole cell did nothing for [`IDLE_FOR`], and the control journal did not grow.
 pub(crate) const IDLE: &str = "load: an idle cell wrote nothing";
 
-/// Many rounds of the health check.
+/// Many asks of the health check.
 pub(crate) const IDLE_FOR: Duration = Duration::from_secs(10);
 
 /// A machine started a short time before, and has no window.
@@ -211,29 +211,22 @@ fn lie(
     (!is_told).then(|| format!("load: {ip} says {load:?}, and its readings do not"))
 }
 
-/// Judges the loads of a round of the health check that ended with `view`.
-pub(crate) fn judge(ctx: &SimContext, record: &Record, view: &View, wrong: Option<Break>) {
-    let is_new = record.is_quiet();
-    for (id, seen) in view.machines() {
-        // The report of a machine that missed this round is an older one.
-        let Some(report) = seen.last().filter(|_| seen.missed() == 0) else {
-            continue;
-        };
-        let load = planted(wrong, &report.load);
-        if let Some(why) = lie(ctx, record, *id, &load, is_new) {
-            record.red(why);
-            continue;
-        }
-        record.count(match load.disk_busy {
-            None => NO_WINDOW,
-            Some(_) => OF_A_WINDOW,
-        });
-        if load.process_cpu.is_some() {
-            record.count(OF_THE_CPU);
-        }
-        if load.disk.is_some() {
-            record.count(OF_THE_SPACE);
-        }
+/// Judges the load in a report that the controller took.
+pub(crate) fn judge(ctx: &SimContext, record: &Record, report: &Report, wrong: Option<Break>) {
+    let load = planted(wrong, &report.load);
+    if let Some(why) = lie(ctx, record, report.machine, &load, record.is_quiet()) {
+        record.red(why);
+        return;
+    }
+    record.count(match load.disk_busy {
+        None => NO_WINDOW,
+        Some(_) => OF_A_WINDOW,
+    });
+    if load.process_cpu.is_some() {
+        record.count(OF_THE_CPU);
+    }
+    if load.disk.is_some() {
+        record.count(OF_THE_SPACE);
     }
 }
 

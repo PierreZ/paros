@@ -2,6 +2,7 @@
 
 use paros_client::election::Registers;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
+use paros_control::cell::health::Heard;
 use paros_control::cell::{Description, MachineId, Step, Task, View};
 use paros_journal::ports::{LearnedStorage, Network, Storage};
 use paros_journal_moonpool::storage::NodeImage;
@@ -123,9 +124,9 @@ pub trait Watch {
     /// machine has now.
     fn leaves(&self, task: Task);
 
-    /// The controller of this machine ended a round of the health check, and
-    /// `view` is what it says of each machine now.
-    fn round(&self, view: &View);
+    /// An ask of `machine` by the controller of this machine `heard` this, and `view` is
+    /// what the controller says of each machine now.
+    fn hears(&self, machine: MachineId, heard: &Heard, view: &View);
 }
 
 /// Calls a function with what the machine found on its disk, gives the numbers of
@@ -206,5 +207,5 @@ impl<F: Fn(MachineId, Found), M: Metrics> Watch for Reports<F, M> {
 
     fn leaves(&self, _: Task) {}
 
-    fn round(&self, _: &View) {}
+    fn hears(&self, _: MachineId, _: &Heard, _: &View) {}
 }

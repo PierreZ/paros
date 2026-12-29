@@ -124,8 +124,8 @@ const WANTED: [Wanted; 13] = [
         machines: 8,
         counts: &[NEW_SPARE],
     },
-    // A disk has a size only while the faults run, and a controller seldom ends a round
-    // of its health check then at the other levels.
+    // A disk has a size only while the faults run, and a controller seldom hears every
+    // machine then at the other levels.
     Wanted {
         level: Level::Calm,
         machines: MACHINES,

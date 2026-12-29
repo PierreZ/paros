@@ -34,6 +34,7 @@ pub mod metrics;
 mod parked;
 pub mod place;
 mod register;
+mod shown;
 mod tasks;
 pub mod watch;
 

@@ -1,7 +1,7 @@
 //! The breaks that a judge must turn red. A break of the format rule changes
 //! the manifest or the stores of a machine before it starts, as a wrong machine
 //! would leave them. [`Break::StopsReading`], [`Break::StopsOnRefusal`],
-//! [`Break::NeverSilent`], [`Break::NeverReplaces`], [`Break::NeverTruncates`] and
+//! [`Break::NeverReplaces`], [`Break::NeverTruncates`] and
 //! [`Break::TruncatesAtOnce`] change the settings of the machine.
 //! [`Break::NoDiskless`], [`Break::WaitsForSeat`], [`Break::TwoProxyLeaders`]
 //! and [`Break::TwoReplicas`] give a task a network that carries nothing.
@@ -104,13 +104,14 @@ pub enum Break {
     /// The record of a creation holds another request id than the one of the
     /// client.
     NewIdOnRepeat,
-    /// A controller never says that a machine is silent.
+    /// The failure detector of a machine never says that another one is dead, so its
+    /// controller never says that a machine is silent.
     NeverSilent,
     /// A controller says nothing of one task of each machine.
     HealthHidesTask,
-    /// A round of the health check takes the answer of a new machine for the
+    /// The health check takes the answer of a new machine for the
     /// one of the machine that had its address before. The harness changes what
-    /// the judge reads: it shows that the judge sees such a round. It also keeps
+    /// the judge reads: it shows that the judge sees it. It also keeps
     /// the record that registers the new machine from the control journal, so
     /// that the machine stays at the old address. The check of the id itself has
     /// its tests in paros-control.

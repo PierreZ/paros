@@ -13,7 +13,6 @@ use moonpool_sim::{
 };
 use paros_client::Patience;
 use paros_client::election::Config;
-use paros_control::cell::health::SILENT_AFTER;
 use paros_control::cell::reign::Rules;
 use paros_control::cell::replace::CONTROLLER_SILENT_AFTER;
 use paros_journal::config::Tunables;
@@ -169,6 +168,10 @@ fn settings(
             others.insert(ctx.random().random_range(0..others.len() + 1), one);
         }
     }
+    let mut settings = Settings::new(socket(me), DIR, others);
+    if planted == Some(Break::NeverSilent) {
+        settings.rpc.peer.failure_detection_delay = NEVER;
+    }
     Settings {
         maps: one_universe::first(ctx, planted),
         cell: cell.filter(|_| planted != Some(Break::NamesNoCell)),
@@ -184,18 +187,14 @@ fn settings(
         },
         follow: match planted {
             Some(Break::StopsReading) => NEVER,
-            _ => Settings::new(socket(me), DIR, Vec::new()).follow,
-        },
-        silent_after: match planted {
-            Some(Break::NeverSilent) => u32::MAX,
-            _ => SILENT_AFTER,
+            _ => settings.follow,
         },
         // Else a journal that lost both proxy leaders gets a new one.
         replace_after: match planted {
             Some(Break::NeverReplaces | Break::TwoProxyLeaders) => None,
             _ => Some(CONTROLLER_SILENT_AFTER),
         },
-        ..Settings::new(socket(me), DIR, others)
+        ..settings
     }
 }
 
