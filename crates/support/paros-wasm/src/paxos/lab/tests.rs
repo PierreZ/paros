@@ -900,7 +900,7 @@ fn votes_that_choose_alpha_first_are_a_dead_end() {
     let stuck = lab.view().stuck.expect("no vote for slot 0 comes again");
     assert_eq!(stuck.part, 0);
     assert!(
-        stuck.says.starts_with("A majority's votes arrived"),
+        stuck.says.starts_with("Node 0 knows that slot 0 is chosen"),
         "{}",
         stuck.says
     );

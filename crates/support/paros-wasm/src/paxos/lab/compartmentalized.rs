@@ -203,6 +203,11 @@ fn brings_vote(m: &WireMessage) -> bool {
     is(m, "Accept", 0, "n0", "p") || is(m, "Accept", 0, "p", "n")
 }
 
+/// A message that opens a new round of node 0: a Prepare or its answer.
+fn opens_round(m: &WireMessage) -> bool {
+    m.kind == "Prepare" || m.kind == "Promise"
+}
+
 const LOST_VOTES_PARTS: &[Part] = &[
     Part {
         label: "Two votes for slot 0 are lost on their way back",
@@ -220,19 +225,18 @@ const LOST_VOTES_PARTS: &[Part] = &[
                     if lab.desk().leads() {
                         Some(Move::Extra { index: ASK_ROUND })
                     } else {
-                        deliver_first(lab, |_| true).or(Some(Move::Extra { index: ASK_ROUND }))
+                        deliver_first(lab, opens_round).or(Some(Move::Extra { index: ASK_ROUND }))
                     }
                 })
         },
-        // While slot 0 is not decided, a new round hands it to a proxy
-        // leader again, and its votes can be dropped. A Commit of slot 0 on
-        // the wire is a decision that the next delivery makes known.
+        // While node 0 does not know that slot 0 is chosen, a new round hands it
+        // to a proxy leader again, and its votes can be dropped.
         dead: |lab| {
-            let decided =
-                chosen(lab, 0, "alpha") || on_wire(lab, |m| is(m, "Commit", 0, "", "")) > 0;
-            (votes_lost(lab) < 2 && decided).then_some(
-                "A majority's votes arrived and slot 0 was decided, so no vote for slot 0 \
-                 comes again. Undo to before the votes arrived.",
+            let desk = lab.desk();
+            let too_few = votes_lost(lab) + desk.votes_to_come(0) < 2;
+            (desk.closed(0) && too_few).then_some(
+                "Node 0 knows that slot 0 is chosen, so no vote for slot 0 \
+                 comes again. Undo to before a majority's votes arrived.",
             )
         },
     },

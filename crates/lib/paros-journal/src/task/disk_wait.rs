@@ -215,7 +215,7 @@ impl DiskWait {
             if !held.is_empty() && self.underway.is_due(last, tunables) {
                 probe!(
                     reachable,
-                    "paros-journal: a client hears in a disk wait that its call is on its way"
+                    "paros-journal: a client hears of its call in a disk wait"
                 );
                 underway::tell(network, held.iter().cloned()).await;
             }

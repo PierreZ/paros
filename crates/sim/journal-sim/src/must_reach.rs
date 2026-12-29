@@ -573,7 +573,7 @@ pub const MUST_REACH: &[Must] = &[
         "a node asks for an old record that the disk damaged after the load",
     ),
     mark(
-        "paros-journal: a new leader sends its beat before it takes a write",
+        "paros-journal: a new leader beats before it takes a write",
         "a packet ends the campaign of a node with a win, and the beat goes out before the next packet (`task/node.rs`)",
     ),
     mark(
@@ -589,7 +589,7 @@ pub const MUST_REACH: &[Must] = &[
         "a packet comes while a node or a replica waits for its disk (`task::disk_wait`)",
     ),
     mark(
-        "paros-journal: a client hears in a disk wait that its call is on its way",
+        "paros-journal: a client hears of its call in a disk wait",
         "a task tells the handles of the packets that it keeps that it works on them",
     ),
     mark(

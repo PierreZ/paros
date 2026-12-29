@@ -575,7 +575,7 @@ where
                     // followers would hear their new leader only once it is durable.
                     probe!(
                         reachable,
-                        "paros-journal: a new leader sends its beat before it takes a write"
+                        "paros-journal: a new leader beats before it takes a write"
                     );
                     self.drain().await?;
                 }
