@@ -148,9 +148,10 @@ A journal on hard disks (`ParosJournal::on_hard_disks`) gives every machine a di
 of 100 operations each second and keeps no old record in memory. In its quiet
 tail, a program writes one block after the other, and three readers read the
 journal beside it. The walk
-`readers_beside_a_writer_get_their_pages_from_hard_disks` runs it, and its red
-control is a store that reads each old record with a disk call of its own
-(`a_page_read_one_record_at_a_time_turns_red`).
+`readers_beside_a_writer_get_their_pages_from_hard_disks` runs it. The walk
+`a_page_read_one_record_at_a_time_still_comes` runs it on a store that reads each old
+record with a disk call of its own: a page then takes longer than the call timeout, but
+the disk works, so each reader must get its page.
 
 The stores of a run have files of 64 KiB, so that a run fills and merges many of them.
 A journal on the stores that parosd ships (`ParosJournal::with_shipped_stores`) has the

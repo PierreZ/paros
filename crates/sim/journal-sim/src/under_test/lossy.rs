@@ -14,8 +14,9 @@
 //! the same slot: the core then stops it, and that is a catch too.
 //!
 //! [`Loss::OneByOne`] gives every record back whole, one disk call after the
-//! other. On a hard disk a page of old records then comes after its reader is
-//! gone, and the quiet tail must turn red, because a read gets no answer.
+//! other. On a hard disk a page of old records then takes longer than the call
+//! timeout. That is the one break here that must stay green: the disk works, so
+//! each reader waits for its page.
 //!
 //! Two more breaks lose no write: they change what the scrub of a node says. The
 //! judge of the reports of a whole store ([`super::whole`]) must turn red,
