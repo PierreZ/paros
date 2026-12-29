@@ -1,6 +1,8 @@
 //! What a settled journal is, for the check of the end of a run ([`super::End`]).
 //!
-//! [`Journals`] looks at each journal of a run and names each condition that is open:
+//! [`Journal`] looks at one journal of a run and names each condition that is open. In a run
+//! with more journals each one has an end of its own, so a red journal leaves the others to
+//! end their work:
 //!
 //! - **settle**: a rule of the judge [`Settle`], as the stream of the journal shows it.
 //! - **changed**: the journal is settled, and it was not all the time since the last look,
@@ -8,13 +10,13 @@
 //!   ([`Event::Poll`], [`Event::Look`]), and the judge reads the journal at each one.
 //! - **views**: a view beyond the configuration in force ([`System::stale_shards`]).
 //! - **copies**: a shard of the journal keeps fewer clean copies than its rule needs
-//!   ([`below_rule`]), which moonpool asserts at the end of the run. A leader that declares
+//!   (`below_rule`), which moonpool asserts at the end of the run. A leader that declares
 //!   nodes which tolerate fewer failures asks more clean copies of the replicas, so damage
 //!   that the faults were allowed to do leaves the tier below its rule until the scrub of
 //!   the replicas finds each damaged record and they learn it again. The judge does not see
 //!   it: a damaged record is learned.
 //! - **processes**: a process that moonpool took down is not up again
-//!   ([`down_processes`]). A node that a wipe left blank answers that it is lost only once
+//!   (`down_processes`). A node that a wipe left blank answers that it is lost only once
 //!   its process runs, and the journal controllers count it as gone only once they hear that.
 //! - **disks**: a failed disk is not replaced
 //!   ([`failed_disks`](crate::runner::failed_disks)). A disk fails on an I/O, which parks;
@@ -130,6 +132,12 @@ impl Stream {
         open
     }
 
+    /// The first red verdict of its judges, up to the last look.
+    #[must_use]
+    pub fn red(&self) -> Option<&str> {
+        self.red.as_deref()
+    }
+
     /// Notes at `now` that the run looks: the judges read the journal there.
     fn note(&self, now: u64, during: During) {
         let event = match during {
@@ -196,6 +204,55 @@ impl<'a> Journal<'a> {
         }
     }
 
+    /// Asks the journal for `change`, and records it.
+    async fn change(&mut self, ctx: &SimContext, change: Change) -> ChangeAnswer {
+        let answer = self.client.change(&change).await;
+        let event = Event::Change {
+            change,
+            answer: answer.clone(),
+        };
+        self.stream.registry.record(now_ms(ctx), event);
+        answer
+    }
+
+    /// Moves the journal onto the configuration in force with its lowest
+    /// member replaced by `spare`, once no move runs. Returns the
+    /// replaced member when the move started: it served as a member of the
+    /// configuration in force, so it is proven.
+    async fn book_again(&mut self, ctx: &SimContext, spare: TaskId) -> Option<TaskId> {
+        let ChangeAnswer::Members {
+            since,
+            members,
+            moving: false,
+            ..
+        } = self.change(ctx, Change::Members).await
+        else {
+            return None;
+        };
+        let replaced = *members.first()?;
+        let mut chosen: Vec<TaskId> = members[1..].iter().copied().chain([spare]).collect();
+        chosen.sort();
+        // No move onto a target that a decided wipe leaves with no
+        // quorum. No spare is kept in reserve: no wipe comes now.
+        if !self.system.keeps_quorum(ctx, &chosen) {
+            self.declined.insert(spare);
+            return None;
+        }
+        self.booked.insert(spare);
+        let change = Change::Reconfigure {
+            since,
+            members: chosen,
+        };
+        let started = matches!(self.change(ctx, change).await, ChangeAnswer::Started(_));
+        if started {
+            assert_sometimes!(true, "journal-sim: a node that left is booked again");
+        }
+        started.then_some(replaced)
+    }
+}
+
+#[async_trait]
+impl Settled for Journal<'_> {
     fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
         let mut open = self.stream.look(now_ms(ctx), during);
         let stale = self.system.stale_shards(ctx);
@@ -238,22 +295,17 @@ impl<'a> Journal<'a> {
                 ),
             ));
         }
-        let journal = self.system.journal().0;
-        for open in &mut open {
-            open.detail = format!("journal {journal}: {}", open.detail);
-        }
         open
     }
 
-    /// Asks the journal for `change`, and records it.
-    async fn change(&mut self, ctx: &SimContext, change: Change) -> ChangeAnswer {
-        let answer = self.client.change(&change).await;
-        let event = Event::Change {
-            change,
-            answer: answer.clone(),
-        };
-        self.stream.registry.record(now_ms(ctx), event);
-        answer
+    fn broken(&self) -> Result<(), String> {
+        self.stream.red().map_or(Ok(()), |red| Err(red.into()))
+    }
+
+    /// The windows of beats after which a controller acts on a silent member.
+    fn pace(&self) -> Duration {
+        let silent = u32::try_from(SILENT_WINDOWS).expect("a few windows");
+        self.system.window() * silent
     }
 
     async fn help(&mut self, ctx: &SimContext, end: Duration) {
@@ -290,79 +342,6 @@ impl<'a> Journal<'a> {
         }
     }
 
-    /// Moves the journal onto the configuration in force with its lowest
-    /// member replaced by `spare`, once no move runs. Returns the
-    /// replaced member when the move started: it served as a member of the
-    /// configuration in force, so it is proven.
-    async fn book_again(&mut self, ctx: &SimContext, spare: TaskId) -> Option<TaskId> {
-        let ChangeAnswer::Members {
-            since,
-            members,
-            moving: false,
-            ..
-        } = self.change(ctx, Change::Members).await
-        else {
-            return None;
-        };
-        let replaced = *members.first()?;
-        let mut chosen: Vec<TaskId> = members[1..].iter().copied().chain([spare]).collect();
-        chosen.sort();
-        // No move onto a target that a decided wipe leaves with no
-        // quorum. No spare is kept in reserve: no wipe comes now.
-        if !self.system.keeps_quorum(ctx, &chosen) {
-            self.declined.insert(spare);
-            return None;
-        }
-        self.booked.insert(spare);
-        let change = Change::Reconfigure {
-            since,
-            members: chosen,
-        };
-        let started = matches!(self.change(ctx, change).await, ChangeAnswer::Started(_));
-        if started {
-            assert_sometimes!(true, "journal-sim: a node that left is booked again");
-        }
-        started.then_some(replaced)
-    }
-}
-
-/// The journals of a run: settled when each one is.
-pub struct Journals<'a>(Vec<Journal<'a>>);
-
-impl<'a> Journals<'a> {
-    /// The end of a run with these journals.
-    #[must_use]
-    pub fn new(journals: Vec<Journal<'a>>) -> Self {
-        Self(journals)
-    }
-}
-
-#[async_trait]
-impl Settled for Journals<'_> {
-    fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
-        let looks = self.0.iter_mut();
-        looks.flat_map(|one| one.look(ctx, during)).collect()
-    }
-
-    fn broken(&self) -> Result<(), String> {
-        let red = |one: &Journal<'_>| {
-            let red = one.stream.red.as_ref()?;
-            Some(format!("journal {}: {red}", one.system.journal().0))
-        };
-        self.0.iter().find_map(red).map_or(Ok(()), Err)
-    }
-
-    /// The windows of beats after which a controller acts on a silent member.
-    fn pace(&self) -> Duration {
-        let window = self.0.iter().map(|one| one.system.window()).max();
-        let silent = u32::try_from(SILENT_WINDOWS).expect("a few windows");
-        window.unwrap_or_default() * silent
-    }
-
-    async fn help(&mut self, ctx: &SimContext, end: Duration) {
-        futures::future::join_all(self.0.iter_mut().map(|one| one.help(ctx, end))).await;
-    }
-
     async fn rest(&mut self, ctx: &SimContext, time: Duration, during: During) {
         let end = ctx.time().now() + time;
         loop {
@@ -370,9 +349,7 @@ impl Settled for Journals<'_> {
             if ctx.time().sleep(left.min(AGAIN)).await.is_err() || left <= AGAIN {
                 return;
             }
-            for one in &self.0 {
-                one.stream.note(now_ms(ctx), during);
-            }
+            self.stream.note(now_ms(ctx), during);
         }
     }
 }

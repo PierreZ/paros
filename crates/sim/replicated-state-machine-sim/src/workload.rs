@@ -12,10 +12,13 @@
 //! starts from the checkpoint at the floor. Every member must reach the end
 //! that the new one read.
 
+use std::pin::pin;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use journal_sim::end::journals::{Journal, Journals, OneWrite};
+use futures::FutureExt;
+use futures::future::FusedFuture;
+use journal_sim::end::journals::{Journal, OneWrite};
 use journal_sim::end::{Budget, During, End, Left, Open, Settled};
 use journal_sim::event::{CallId, Registry as JournalRegistry};
 use journal_sim::judge;
@@ -90,35 +93,34 @@ impl MembersWorkload {
         };
         let below = Journal::new(ctx, &self.journal, journal, &mut one, below_judges());
         let mut settled = Members {
-            journals: Journals::new(vec![below]),
+            journal: below,
             registry,
             red: Ok(()),
         };
-        let mut end = End::new(ctx, &mut settled, budget);
-        let left = Left::default();
+        let mut end = End::new(ctx, &mut settled, &budget);
+        let left = Left::new(&budget);
+        let mut last = pin!(self.new_member(ctx, registry, count, &left).fuse());
         let steps = async {
-            end.settle().await?;
-            self.tally.since_last_fault(ctx, SETTLED);
-            let turns = async {
-                for member in 0..count {
-                    left.says("the turns", format!("member {member} did not end its turn"));
-                    registry.record(Event::Turn(member));
-                    while registry.phase().turn.is_some() {
-                        let _ = ctx.time().sleep(POLL).await;
-                    }
+            let ended = async {
+                end.settle().await?;
+                self.tally.since_last_fault(ctx, SETTLED);
+                end.beside(&left, turns(ctx, registry, count, &left))
+                    .await?;
+                end.settle().await?;
+                end.beside(&left, last.as_mut()).await?;
+                end.settle().await
+            }
+            .await;
+            if ended.is_err() && !last.is_terminated() {
+                // The run is red. The new member still reads the journal in the time that is
+                // left, so that the judge `once` gets the last state of each member.
+                let left = budget.end().saturating_sub(ctx.time().now());
+                moonpool_sim::select! {
+                    _ = last => {}
+                    _ = ctx.time().sleep(left) => {}
                 }
-                left.says("the turns", "a member still joins");
-                while registry.phase().joining != 0 {
-                    let _ = ctx.time().sleep(POLL).await;
-                }
-                left.done("the turns");
-                Ok(())
-            };
-            end.beside(&left, turns).await?;
-            end.settle().await?;
-            let last = self.new_member(ctx, registry, count, &left);
-            end.beside(&left, last).await?;
-            end.settle().await
+            }
+            ended
         };
         moonpool_sim::select! {
             () = driver => Err(SimulationError::IoError(
@@ -135,7 +137,7 @@ impl MembersWorkload {
         ctx: &SimContext,
         registry: &Registry,
         count: usize,
-        left: &Left,
+        left: &Left<'_>,
     ) -> SimulationResult<()> {
         left.says("the new member", "it did not read the journal");
         let Opened {
@@ -180,9 +182,31 @@ impl MembersWorkload {
     }
 }
 
+/// Gives each member its turn, and waits until no member joins.
+async fn turns(
+    ctx: &SimContext,
+    registry: &Registry,
+    count: usize,
+    left: &Left<'_>,
+) -> SimulationResult<()> {
+    for member in 0..count {
+        left.says("the turns", format!("member {member} did not end its turn"));
+        registry.record(Event::Turn(member));
+        while registry.phase().turn.is_some() {
+            let _ = ctx.time().sleep(POLL).await;
+        }
+    }
+    left.says("the turns", "a member still joins");
+    while registry.phase().joining != 0 {
+        let _ = ctx.time().sleep(POLL).await;
+    }
+    left.done("the turns");
+    Ok(())
+}
+
 /// The journal of a run, and the judges of the safety of its members.
 struct Members<'a> {
-    journals: Journals<'a>,
+    journal: Journal<'a>,
     registry: &'a Registry,
     red: Result<(), String>,
 }
@@ -191,24 +215,24 @@ struct Members<'a> {
 impl Settled for Members<'_> {
     fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
         self.red = judges::broken(&self.registry.events());
-        self.journals.look(ctx, during)
+        self.journal.look(ctx, during)
     }
 
     fn broken(&self) -> Result<(), String> {
-        self.journals.broken()?;
+        self.journal.broken()?;
         self.red.clone()
     }
 
     fn pace(&self) -> Duration {
-        self.journals.pace()
+        self.journal.pace()
     }
 
     async fn help(&mut self, ctx: &SimContext, end: Duration) {
-        self.journals.help(ctx, end).await;
+        self.journal.help(ctx, end).await;
     }
 
     async fn rest(&mut self, ctx: &SimContext, time: Duration, during: During) {
-        self.journals.rest(ctx, time, during).await;
+        self.journal.rest(ctx, time, during).await;
     }
 }
 

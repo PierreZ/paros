@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use journal_sim::end::journals::{Journal, Journals, OneWrite};
+use journal_sim::end::journals::{Journal, OneWrite};
 use journal_sim::end::{Budget, End, Left};
 use journal_sim::event::{CallId, Registry as JournalRegistry};
 use journal_sim::judge as below_judge;
@@ -119,11 +119,10 @@ impl ElectionWorkload {
             journal,
             calls: 0,
         };
-        let below = Journal::new(ctx, &self.journal, journal, &mut one, below_judges());
-        let mut journals = Journals::new(vec![below]);
+        let mut below = Journal::new(ctx, &self.journal, journal, &mut one, below_judges());
         let steps = async {
-            let left = Left::default();
-            let mut end = End::new(ctx, &mut journals, budget);
+            let left = Left::new(&budget);
+            let mut end = End::new(ctx, &mut below, &budget);
             end.settle().await?;
             self.tally.since_last_fault(ctx, SETTLED);
             // A new candidate learns more from a journal that let records go.
@@ -139,8 +138,8 @@ impl ElectionWorkload {
             let first = registry.floor();
             let opened = self.journal.open(ctx, call_timeout(ctx)).await?;
             let pace = Pace::of(ctx, opened.config.tunables.write_bytes).config;
-            let mut elected = Elected::new(journals, registry, pace.timeout);
-            let mut end = End::new(ctx, &mut elected, budget);
+            let mut elected = Elected::new(below, registry, pace.timeout);
+            let mut end = End::new(ctx, &mut elected, &budget);
             let ends = async {
                 left.says("the new candidate", "it did not learn who leads");
                 let learned = |event: &Event| matches!(event, Event::Leader { member, .. } if *member == count);
@@ -337,7 +336,7 @@ impl Workload for ElectionWorkload {
         work::quiet(ctx, &self.journal);
         let count = ctx.topology().ips_in_group(GROUP).len();
         registry.record(Event::Quiet);
-        let ended = self.tail(ctx, &registry, count).await;
+        let ended = Box::pin(self.tail(ctx, &registry, count)).await;
         if ended.is_ok() {
             self.tally.since_last_fault(ctx, WHOLE_END);
         }

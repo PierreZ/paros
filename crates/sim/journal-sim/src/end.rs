@@ -2,7 +2,8 @@
 //! above it.
 //!
 //! The faults stopped. The run now ends its work, and must reach a state that stays. One
-//! [`Budget`] covers all of it, from the last fault: no step gets a time of its own. A
+//! [`Budget`] covers all of it, from the last fault: no step gets a time of its own, and
+//! once the run was settled only silence counts. A
 //! simulation gives its conditions ([`Settled`]), and [`End`] does the rest:
 //!
 //! - [`End::settle`] waits until [`LOOKS`] looks in a row, one [`Settled::pace`] apart, find
@@ -24,8 +25,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use moonpool_sim::{SimContext, SimulationError, SimulationResult, TimeProvider, chaos_ended_at};
 
-/// How long a run may take from the last fault until its end, the last work and the last
-/// reads included. It is a stall detector: a healthy run ends far before it.
+/// How long a run may take from the last fault until it is settled, and then how long it may
+/// be silent with what is left ([`Budget`]). It is a stall detector: a healthy run ends far
+/// before it.
 pub const QUIET_FOR: Duration = Duration::from_secs(120);
 
 /// How many looks in a row must find a run settled.
@@ -103,40 +105,124 @@ pub trait Settled: Send {
     }
 }
 
-/// The one budget of the end of a run, or of a quiet gap between two windows of faults.
+/// The one budget of the end of a run, or of a quiet gap between two windows of faults. It
+/// has two parts, and the second one gets no time of its own:
+///
+/// 1. Until the run is settled for the first time, the clock always runs: from the last
+///    fault, for [`QUIET_FOR`].
+/// 2. After that, the budget counts only silence. The clock stands still while the last work
+///    of the run advances ([`Left::advances`]): a disk that is slow and works is not silent.
+///    The longest silence that it accepts is the time that part 1 did not use. Each advance
+///    starts the silence again. The wait for the last looks advances nothing.
+#[derive(Debug)]
+pub struct Budget(Mutex<Clock>);
+
 #[derive(Clone, Copy, Debug)]
-pub struct Budget {
-    end: Duration,
+struct Clock {
+    /// The last fault, or in part 2 the start of the silence.
+    since: Duration,
+    /// How long the clock may run from there.
+    limit: Duration,
+    /// The run was settled once: the budget counts only silence.
+    is_settled: bool,
+    /// The longest silence that ended.
+    longest: Duration,
+}
+
+impl Clock {
+    /// The silence starts again at `now`.
+    fn restart(&mut self, now: Duration) {
+        if self.is_settled {
+            self.longest = self.longest.max(now.saturating_sub(self.since));
+            self.since = now;
+        }
+    }
 }
 
 impl Budget {
     /// [`QUIET_FOR`] from the last fault, or from now in a run that had no faults.
     #[must_use]
     pub fn from_last_fault(ctx: &SimContext) -> Self {
-        let last_fault = chaos_ended_at().unwrap_or_else(|| ctx.time().now());
-        Self {
-            end: last_fault + QUIET_FOR,
-        }
+        Self(Mutex::new(Clock {
+            since: chaos_ended_at().unwrap_or_else(|| ctx.time().now()),
+            limit: QUIET_FOR,
+            is_settled: false,
+            longest: Duration::ZERO,
+        }))
     }
 
-    /// When it is spent, in simulated time.
+    /// When it is spent if nothing advances from now on, in simulated time.
     #[must_use]
-    pub fn end(self) -> Duration {
-        self.end
+    pub fn end(&self) -> Duration {
+        let clock = *self.clock();
+        clock.since + clock.limit
     }
 
     /// Is it spent now?
     #[must_use]
-    pub fn is_spent(self, ctx: &SimContext) -> bool {
-        ctx.time().now() > self.end
+    pub fn is_spent(&self, ctx: &SimContext) -> bool {
+        ctx.time().now() > self.end()
+    }
+
+    /// The longest silence of the run after it was settled for the first time, the one now
+    /// included.
+    #[must_use]
+    pub fn longest_silence(&self, ctx: &SimContext) -> Duration {
+        let mut clock = *self.clock();
+        clock.restart(ctx.time().now());
+        clock.longest
+    }
+
+    /// The run is settled: part 1 ends, once.
+    fn settled(&self, now: Duration) {
+        let left = self.end().saturating_sub(now);
+        let mut clock = self.clock();
+        if !clock.is_settled {
+            clock.is_settled = true;
+            clock.limit = left;
+            clock.since = now;
+        }
+    }
+
+    /// How the part of the budget that runs was spent.
+    fn spent(&self, now: Duration) -> String {
+        let clock = *self.clock();
+        if clock.is_settled {
+            format!(
+                "after it was settled once: nothing advanced for {:.1} s, and {:.1} s of the \
+                 {QUIET_FOR:?} from the last fault were left",
+                now.saturating_sub(clock.since).as_secs_f64(),
+                clock.limit.as_secs_f64()
+            )
+        } else {
+            format!("within {QUIET_FOR:?} after the last fault")
+        }
+    }
+
+    fn clock(&self) -> MutexGuard<'_, Clock> {
+        self.0
+            .lock()
+            .expect("the lock of the budget: a prior task panicked")
     }
 }
 
 /// What the last work of a run still has to do, for the error of a run that does not end.
-#[derive(Debug, Default)]
-pub struct Left(Mutex<BTreeMap<String, String>>);
+#[derive(Debug)]
+pub struct Left<'a> {
+    budget: &'a Budget,
+    work: Mutex<BTreeMap<String, String>>,
+}
 
-impl Left {
+impl<'a> Left<'a> {
+    /// The work of a run within `budget`, with nothing to do yet.
+    #[must_use]
+    pub fn new(budget: &'a Budget) -> Self {
+        Self {
+            budget,
+            work: Mutex::default(),
+        }
+    }
+
     /// `who` still has to do `what`.
     pub fn says(&self, who: impl Display, what: impl Display) {
         self.lock().insert(who.to_string(), what.to_string());
@@ -147,17 +233,22 @@ impl Left {
         self.lock().remove(&who.to_string());
     }
 
+    /// One more operation of the work got its answer. Work that can repeat for ever, as a
+    /// call that is refused or a second read of the same block, advances nothing.
+    pub fn advances(&self, ctx: &SimContext) {
+        self.budget.clock().restart(ctx.time().now());
+    }
+
     fn lock(&self) -> MutexGuard<'_, BTreeMap<String, String>> {
-        self.0
+        self.work
             .lock()
             .expect("the lock of the work left: a prior task panicked")
     }
 
-    fn all(&self) -> Vec<String> {
+    fn all(&self) -> String {
         let left = self.lock();
-        left.iter()
-            .map(|(who, what)| format!("{who}: {what}"))
-            .collect()
+        let left = left.iter().map(|(who, what)| format!("{who}: {what}"));
+        left.collect::<Vec<_>>().join("; ")
     }
 }
 
@@ -176,7 +267,7 @@ struct Series {
 pub struct End<'a> {
     ctx: &'a SimContext,
     what: &'a mut dyn Settled,
-    budget: Budget,
+    budget: &'a Budget,
     series: Option<Series>,
     /// The longest series so far.
     most: u32,
@@ -188,7 +279,11 @@ pub struct End<'a> {
 
 impl<'a> End<'a> {
     /// The end of the run of `ctx`, which `what` watches, within `budget`.
-    pub fn new(ctx: &'a SimContext, what: &'a mut dyn Settled, budget: Budget) -> Self {
+    ///
+    /// # Panics
+    ///
+    /// `what` has no time between two looks: a system that forgets its window of beats.
+    pub fn new(ctx: &'a SimContext, what: &'a mut dyn Settled, budget: &'a Budget) -> Self {
         assert!(
             !what.pace().is_zero(),
             "a system with no window of beats has no time between two looks"
@@ -218,10 +313,11 @@ impl<'a> End<'a> {
                 return Err(self.stall());
             }
             if self.series.is_some_and(|series| series.seen >= LOOKS) {
+                self.budget.settled(self.ctx.time().now());
                 return Ok(());
             }
             if !self.open.is_empty() {
-                self.what.help(self.ctx, self.budget.end).await;
+                self.what.help(self.ctx, self.budget.end()).await;
             }
             let rest = self.next_look();
             self.what.rest(self.ctx, rest, During::Wait).await;
@@ -236,35 +332,42 @@ impl<'a> End<'a> {
     /// left of the work and each open condition.
     pub async fn beside(
         &mut self,
-        left: &Left,
+        left: &Left<'_>,
         work: impl Future<Output = SimulationResult<()>>,
     ) -> SimulationResult<()> {
-        let (ctx, end) = (self.ctx, self.budget.end);
+        let (ctx, budget) = (self.ctx, self.budget);
         let looks = async {
             loop {
                 let rest = self.next_look();
-                self.what.rest(self.ctx, rest, During::Work).await;
+                self.what.rest(ctx, rest, During::Work).await;
                 if let Err(red) = self.look(During::Work) {
                     return red;
                 }
             }
         };
+        // Each advance of the work moves the end.
+        let spent = async {
+            while let Some(left) = budget.end().checked_sub(ctx.time().now())
+                && !left.is_zero()
+            {
+                let _ = ctx.time().sleep(left).await;
+            }
+        };
         let ended = moonpool_sim::select! {
             ended = work => Some(ended),
             red = looks => Some(Err(red)),
-            // At the end and not before it: a sleep of no time also ends.
-            _ = ctx.time().sleep(end.saturating_sub(ctx.time().now())) => None,
+            () = spent => None,
         };
         if let Some(ended) = ended
-            && (ended.is_err() || !self.budget.is_spent(ctx))
+            && (ended.is_err() || !budget.is_spent(ctx))
         {
             return ended;
         }
         self.look(During::Work)?;
         Err(SimulationError::InvalidState(format!(
-            "liveness: the last work of the run did not end within {QUIET_FOR:?} after the last \
-             fault: {}; open: {}",
-            left.all().join("; "),
+            "liveness: the last work of the run did not end {}: {}; open: {}",
+            budget.spent(ctx.time().now()),
+            left.all(),
             named(&self.open)
         )))
     }
@@ -314,18 +417,17 @@ impl<'a> End<'a> {
 
     /// The run is not settled, and the budget is spent.
     fn stall(&self) -> SimulationError {
-        let open = match (&self.missed, self.open.is_empty()) {
-            (_, false) => named(&self.open),
-            (Some((at, missed)), true) => format!(
-                "nothing now, and at {:.1} s {}",
-                at.as_secs_f64(),
-                named(missed)
-            ),
-            (None, true) => "nothing, but the looks started too late".into(),
+        let open = match &self.missed {
+            Some((at, missed)) if self.open.is_empty() => {
+                let at = at.as_secs_f64();
+                format!("nothing now, and at {at:.1} s {}", named(missed))
+            }
+            _ => named(&self.open),
         };
         SimulationError::InvalidState(format!(
-            "liveness: the run did not settle and stay settled within {QUIET_FOR:?} after the \
-             last fault (seen settled {} of {LOOKS} times in a row): {open}",
+            "liveness: the run did not settle and stay settled {} (seen settled {} of {LOOKS} \
+             times in a row): {open}",
+            self.budget.spent(self.ctx.time().now()),
             self.most.min(LOOKS)
         ))
     }
@@ -333,6 +435,9 @@ impl<'a> End<'a> {
 
 /// Each condition of `open`, by its name.
 fn named(open: &[Open]) -> String {
+    if open.is_empty() {
+        return "nothing".into();
+    }
     let all: Vec<String> = open
         .iter()
         .map(|Open { name, detail }| format!("{name}: {detail}"))

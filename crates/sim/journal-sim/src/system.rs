@@ -90,7 +90,8 @@ pub trait System: Send + Sync + 'static {
     /// The longest window of beats of a leader of the system: the judge of
     /// the quiet tail asks the journal to stay settled in one leadership
     /// for [`STEADY_WINDOWS`](crate::judge::settle::STEADY_WINDOWS) of
-    /// them. A system with no leader gives zero.
+    /// them. A system with no leader gives zero, and has no quiet tail
+    /// ([`End::new`](crate::end::End::new)).
     fn window(&self) -> Duration {
         Duration::ZERO
     }

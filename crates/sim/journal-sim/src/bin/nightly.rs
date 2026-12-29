@@ -31,8 +31,8 @@
 //!   stores with the file sizes of parosd
 //!   ([`ParosJournal::with_shipped_stores`]).
 //!   `nightly replay-shipped-stores <level> <seed>` replays one.
-//! - `nightly replay-waves <level> <seed>`: replays a seed of a campaign in
-//!   waves ([`Campaign::waves`]).
+//! - `nightly waves <level> <seeds>`: as `two`, for a campaign in waves
+//!   ([`Campaign::waves`]). `nightly replay-waves <level> <seed>` replays one.
 //! - `nightly judge <hits>...`: reads the hits of every run of the night,
 //!   and fails when an entry of the must-reach list held on no seed of any
 //!   run ([`must_reach::seeds_of`]). `nightly judge --sum <sum> <hits>...` also
@@ -77,7 +77,10 @@ fn main() -> ExitCode {
                 }
             }
         }
-        ["two", level, seeds] => two(level, seeds),
+        ["two", level, seeds] => few(level, seeds, "two", |level| {
+            ParosJournals::two().campaign(level)
+        }),
+        ["waves", level, seeds] => few(level, seeds, "waves", waves),
         ["replay", level, seed] => replay(level, seed, |level| {
             Campaign::new(ParosJournal::default(), level)
         }),
@@ -93,9 +96,7 @@ fn main() -> ExitCode {
         ["replay-shipped-stores", level, seed] => {
             replay(level, seed, |level| Campaign::new(shipped_stores(), level))
         }
-        ["replay-waves", level, seed] => replay(level, seed, |level| {
-            Campaign::new(ParosJournal::default(), level).waves()
-        }),
+        ["replay-waves", level, seed] => replay(level, seed, waves),
         ["replay-two", level, seed] => {
             replay(level, seed, |level| ParosJournals::two().campaign(level))
         }
@@ -112,11 +113,16 @@ fn main() -> ExitCode {
                  | nightly replay-hard-disks <level> <seed> \
                  | nightly shipped-stores <level> <seeds> <hits> \
                  | nightly replay-shipped-stores <level> <seed> \
-                 | nightly replay-waves <level> <seed>"
+                 | nightly waves <level> <seeds> | nightly replay-waves <level> <seed>"
             );
             ExitCode::FAILURE
         }
     }
+}
+
+/// A journal under several windows of faults.
+fn waves(level: Level) -> Campaign {
+    Campaign::new(ParosJournal::default(), level).waves()
 }
 
 /// A journal of five members where a node boots with an old base above cleared
@@ -164,8 +170,8 @@ fn replay(level: &str, seed: &str, campaign: impl Fn(Level) -> Campaign) -> Exit
     }
 }
 
-/// Runs `seeds` seeds of two journals on the same machines at one level.
-fn two(level: &str, seeds: &str) -> ExitCode {
+/// Runs `seeds` seeds of the campaign `name` at one level. It writes no hits.
+fn few(level: &str, seeds: &str, name: &str, campaign: fn(Level) -> Campaign) -> ExitCode {
     let Some(level) = level_named(level) else {
         eprintln!("no level {level:?}: one of {:?}", Level::ALL);
         return ExitCode::FAILURE;
@@ -174,9 +180,9 @@ fn two(level: &str, seeds: &str) -> ExitCode {
         eprintln!("seeds {seeds:?} is not a count");
         return ExitCode::FAILURE;
     };
-    let report = ParosJournals::two().campaign(level).seeds(seeds).run();
+    let report = campaign(level).seeds(seeds).run();
     println!(
-        "{level:?} two journals: {} seeds, {} red, {} stalled",
+        "{level:?} {name}: {} seeds, {} red, {} stalled",
         report.seeds,
         report.red.len(),
         report.stalled.len()
@@ -185,9 +191,9 @@ fn two(level: &str, seeds: &str) -> ExitCode {
     if report.is_green() {
         ExitCode::SUCCESS
     } else {
-        // Not ready for `nightly replay`, which runs one journal.
+        // Not ready for `nightly replay`, which runs the ordinary campaign.
         println!(
-            "two journals, replay with `nightly replay-two`:\n{}",
+            "{name}, replay with `nightly replay-{name}`:\n{}",
             report.red_lines()
         );
         ExitCode::FAILURE

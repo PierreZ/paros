@@ -531,10 +531,11 @@ pub enum Event {
         /// The window, in milliseconds.
         window_ms: u64,
     },
-    /// The quiet tail looked at the journal: the judge of the quiet tail
-    /// reads its state at this time.
+    /// The quiet tail waits, and looked at the journal: the judge of the quiet tail
+    /// reads its state at this time. Two of them are half a second apart at most
+    /// while the tail rests ([`crate::end`]).
     Poll,
-    /// The quiet tail looked at the journal beside its last reads. It is a
+    /// The quiet tail looked at the journal beside its last writes or its last reads. It is a
     /// [`Event::Poll`], but what it finds open excuses no read from an answer.
     Look,
     /// The operator made a change of members, and got this answer. No

@@ -50,14 +50,14 @@ pub async fn until_done(
         }
         let open = left();
         under_faults |= faults && open.is_empty();
-        if let Some((stopped, budget)) = quiet {
+        if let Some((stopped, budget)) = &quiet {
             if budget.is_spent(ctx) {
                 return Err(SimulationError::InvalidState(format!(
                     "liveness: the work did not end within {QUIET_FOR:?} after the last fault: {}",
                     open.join(", ")
                 )));
             }
-            if open.is_empty() && now >= stopped + ATTACKS_FOR {
+            if open.is_empty() && now >= *stopped + ATTACKS_FOR {
                 return Ok(under_faults);
             }
         }

@@ -432,7 +432,7 @@ fn quiet(events: &[Event]) -> Result<&[Event], String> {
 pub const STEADY: u64 = 2;
 
 /// Why a rule is broken, all of it, or nothing.
-fn all(why: Vec<String>) -> Result<(), String> {
+fn all(why: &[String]) -> Result<(), String> {
     if why.is_empty() {
         Ok(())
     } else {
@@ -495,7 +495,7 @@ fn stays(run: Run<'_>) -> Result<(), String> {
         ));
     }
     why.extend(leads(run).err());
-    all(why)
+    all(&why)
 }
 
 /// Does one leader lead now: every member that is there names it, and it alone believes
@@ -533,7 +533,7 @@ fn leads(run: Run<'_>) -> Result<(), String> {
             "the last answer names {turn:?} as the leader, and {believers:?} believe that they lead"
         ));
     }
-    all(why)
+    all(&why)
 }
 
 /// The registers that went for good need not be in force. Each other one answers
@@ -558,12 +558,13 @@ fn whole(run: Run<'_>) -> Result<(), String> {
         return Ok(());
     };
     let is_out = |place: &usize| set >> place & 1 == 0 && !gone.contains(place);
-    let out = (0..registers.ok_or("the run names no election")?).filter(is_out);
-    all(out
+    let out: Vec<String> = (0..registers.ok_or("the run names no election")?)
+        .filter(is_out)
         .map(|place| {
             format!("register {place} answers after the faults stopped, and it is not in force")
         })
-        .collect())
+        .collect();
+    all(&out)
 }
 
 /// What is open now in the quiet tail, by the name of its judge. Nothing is open when one
@@ -621,7 +622,7 @@ fn short(run: Run<'_>) -> Result<(), String> {
         Some(0) => why.push("the new candidate did not start from a checkpoint".into()),
         Some(_) => {}
     }
-    all(why)
+    all(&why)
 }
 
 /// A leader writes a checkpoint at `checkpoint_every` records after the last

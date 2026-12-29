@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use journal_sim::end::journals::Journals;
+use journal_sim::end::journals::Journal;
 use journal_sim::end::{During, LOOKS, Open, Settled};
 use moonpool_sim::SimContext;
 
@@ -21,7 +21,7 @@ const _: () = assert!(LOOKS as u64 - 1 == judge::STEADY);
 
 /// The election and the journal below it.
 pub struct Elected<'a> {
-    journals: Journals<'a>,
+    journal: Journal<'a>,
     registry: &'a Registry,
     /// The timeout of a session of this run.
     timeout: Duration,
@@ -31,11 +31,11 @@ pub struct Elected<'a> {
 }
 
 impl<'a> Elected<'a> {
-    /// The election of `registry` on `journals`, with sessions of `timeout`.
+    /// The election of `registry` on `journal`, with sessions of `timeout`.
     #[must_use]
-    pub fn new(journals: Journals<'a>, registry: &'a Registry, timeout: Duration) -> Self {
+    pub fn new(journal: Journal<'a>, registry: &'a Registry, timeout: Duration) -> Self {
         Self {
-            journals,
+            journal,
             registry,
             timeout,
             last: None,
@@ -68,7 +68,7 @@ fn changed(last: Option<Reign>, now: Reign, silent: Duration, timeout: Duration)
 #[async_trait]
 impl Settled for Elected<'_> {
     fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
-        let mut open = self.journals.look(ctx, during);
+        let mut open = self.journal.look(ctx, during);
         let (events, records) = (self.registry.events(), self.registry.records());
         let seen = self.registry.seen();
         let run = Run {
@@ -94,22 +94,22 @@ impl Settled for Elected<'_> {
     }
 
     fn broken(&self) -> Result<(), String> {
-        self.journals.broken()?;
+        self.journal.broken()?;
         self.red.clone()
     }
 
     /// The timeout of a session, after which a candidate ends a silent leader, or the pace
     /// of the journal when that is longer.
     fn pace(&self) -> Duration {
-        self.timeout.max(self.journals.pace())
+        self.timeout.max(self.journal.pace())
     }
 
     async fn help(&mut self, ctx: &SimContext, end: Duration) {
-        self.journals.help(ctx, end).await;
+        self.journal.help(ctx, end).await;
     }
 
     async fn rest(&mut self, ctx: &SimContext, time: Duration, during: During) {
-        self.journals.rest(ctx, time, during).await;
+        self.journal.rest(ctx, time, during).await;
     }
 }
 

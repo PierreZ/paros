@@ -4,8 +4,8 @@
 //! limit. A measure judges nothing.
 //!
 //! [`SETTLED`] and [`GAP_SETTLED`] are kept when the journal settled, also when the run
-//! fails later. [`WHOLE_END`] is kept when no part of the quiet tail gave an error, also
-//! when a judge then turns the seed red. parosd-sim also keeps each step of its quiet
+//! fails later. [`WHOLE_END`] and [`SILENCE`] are kept when no part of the quiet tail gave an
+//! error, also when a judge then turns the seed red. parosd-sim also keeps each step of its quiet
 //! tail, red or green.
 
 use std::collections::BTreeMap;
@@ -16,10 +16,14 @@ use std::time::Duration;
 /// settled and steady.
 pub const SETTLED: &str = "from the last fault to a settled journal";
 
-/// From the last fault until the last write, read and wait of the run ended. In
-/// election-sim and replicated-state-machine-sim, a tail that its limit cuts records
-/// the limit.
+/// From the last fault until the last write, read and wait of the run ended, in a run
+/// whose end is not red.
 pub const WHOLE_END: &str = "from the last fault to the end of the run";
+
+/// The longest time with no answer to the last work of the run, once the journals settled
+/// for the first time, with the wait for the last looks
+/// ([`Budget::longest_silence`](crate::end::Budget::longest_silence)).
+pub const SILENCE: &str = "the longest silence after a settled journal";
 
 /// In a run in waves, from the end of a window of faults until the journal was
 /// settled and steady in the quiet gap after it.
