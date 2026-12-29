@@ -10,6 +10,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use journal_sim::end::journals::Stream;
+use journal_sim::end::{During, Open};
 use journal_sim::event::store::NodeWrite;
 use journal_sim::event::{
     AcceptorId, Ballot, CallId, ClientId, DamagedRecord, Event, HelperRef, JournalRef, LeadReport,
@@ -4779,6 +4781,79 @@ fn a_write_after_both_leads_of_a_call_sent_again_ended_is_red() {
     }
     let at = write_under_l2(&mut h, b3);
     h.assert_red("fence", at, "was replaced");
+}
+
+/// The looks at two journals: one that settled first and unsettles while the other one
+/// settles is open until it settled again, also when it unsettles only between two looks.
+#[test]
+fn a_look_names_a_journal_that_unsettled_since_the_last_one() {
+    let state = StateHandle::new();
+    let [mut one, mut two] = [JournalRef(1), JournalRef(2)].map(|journal| {
+        let registry = Registry::of(&state, journal);
+        (Stream::new(registry.clone(), judge::all()), registry)
+    });
+    // Records `events` after what the journal did, and looks.
+    let look = |(stream, registry): &mut (Stream, Registry), events: &[Stamped]| {
+        let last = registry.since(0).last().map_or(0, |last| last.time_ms);
+        for stamped in events {
+            registry.record(last + stamped.time_ms, stamped.event.clone());
+        }
+        let last = registry.since(0).last().map_or(0, |last| last.time_ms);
+        let open = stream.look(last + 1, During::Wait);
+        let named = |open: &Open| format!("{}: {}", open.name, open.detail);
+        open.iter().map(named).collect::<Vec<_>>()
+    };
+    let settled = settled_with(&Journal::new()).events;
+    assert_eq!(look(&mut one, &settled), Vec::<String>::new());
+    assert!(!look(&mut two, &[]).is_empty(), "journal 2 still settles");
+
+    let mut moving = History::default();
+    let leader = NodeReport {
+        leading: Some(LeadReport {
+            settled: true,
+            prior: vec![nodes(&[1, 2, 5])],
+            missed: Vec::new(),
+        }),
+        ..follows(&[1, 2, 3])
+    };
+    Journal::new().node(1, leader).report(&mut moving);
+    let open = look(&mut one, &moving.events);
+    assert!(
+        open[0].starts_with("settle: a move did not end"),
+        "{open:?}"
+    );
+    assert_eq!(look(&mut two, &settled), Vec::<String>::new());
+
+    let mut healed = History::default();
+    Journal::new().report(&mut healed);
+    polls(&mut healed);
+    assert_eq!(look(&mut one, &healed.events), Vec::<String>::new());
+
+    // It moves and heals before the next look, and a note between them saw it.
+    moving.push(Event::Poll);
+    let time = moving.events.last().map_or(0, |last| last.time_ms);
+    let blip = healed.events.iter().map(|stamped| Stamped {
+        time_ms: time + stamped.time_ms,
+        ..stamped.clone()
+    });
+    moving.events.extend(blip);
+    let open = look(&mut one, &moving.events);
+    assert!(open[0].starts_with("changed: "), "{open:?}");
+    assert_eq!(look(&mut one, &[]), Vec::<String>::new());
+}
+
+/// A judge that turns red at an event ends the tail at the next look.
+#[test]
+fn a_red_judge_is_seen_at_the_next_look() {
+    let registry = Registry::of(&StateHandle::new(), JournalRef(1));
+    let mut stream = Stream::new(registry.clone(), judge::all());
+    stream.look(1, During::Wait);
+    assert_eq!(stream.red(), None);
+    for value in [1, 2] {
+        registry.record(2, vote(1, 0, FIFTH, value));
+    }
+    stream.look(3, During::Work);
+    assert!(stream.red().is_some_and(|red| red.starts_with("judge ")));
 }
 
 /// The quiet tail of a run of two journals: a journal that settled first

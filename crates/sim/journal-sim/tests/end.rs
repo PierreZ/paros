@@ -1,0 +1,365 @@
+//! The check of the end of a run, on a made-up system: each planted break of it is red,
+//! and names what is open.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use journal_sim::end::{AGAIN, Budget, During, End, LOOKS, Left, Open, QUIET_FOR, Settled};
+use moonpool_sim::{SimContext, SimulationBuilder, SimulationResult, TimeProvider, Workload};
+
+const PACE: Duration = Duration::from_secs(2);
+
+/// What a look of the made-up system finds: it gets the time since the start of the check
+/// and the number of the look, from 1.
+type Look = fn(Duration, u32) -> Vec<Open>;
+
+/// A made-up system.
+struct Fake {
+    start: Duration,
+    look: Look,
+    looks: u32,
+    /// The look at which a judge turns red.
+    red_at: Option<u32>,
+    during: Vec<During>,
+}
+
+#[async_trait]
+impl Settled for Fake {
+    fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
+        self.looks += 1;
+        self.during.push(during);
+        let now = ctx.time().now().saturating_sub(self.start);
+        (self.look)(now, self.looks)
+    }
+
+    fn broken(&self) -> Result<(), String> {
+        match self.red_at {
+            Some(at) if self.looks >= at => Err("judge votes: two values".into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn pace(&self) -> Duration {
+        PACE
+    }
+}
+
+/// How one end went.
+#[derive(Clone, Debug)]
+struct Went {
+    /// The error, or none for a green end.
+    red: Option<String>,
+    took: Duration,
+    looks: u32,
+    during: Vec<During>,
+    silence: Duration,
+}
+
+impl Went {
+    /// The error of a red end.
+    fn red(&self) -> &str {
+        self.red.as_deref().expect("the end is red")
+    }
+}
+
+/// The last work of a run: `steps` answers, one after each `pause`, and then it `ends` or
+/// gets no answer any more.
+#[derive(Clone, Copy)]
+struct Work {
+    steps: u32,
+    pause: Duration,
+    ends: bool,
+}
+
+struct Ends {
+    look: Look,
+    red_at: Option<u32>,
+    work: Option<Work>,
+    went: Arc<Mutex<Option<Went>>>,
+}
+
+#[async_trait]
+impl Workload for Ends {
+    fn name(&self) -> &'static str {
+        "the end of a made-up run"
+    }
+
+    async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let start = ctx.time().now();
+        let budget = Budget::from_last_fault(ctx);
+        let mut fake = Fake {
+            start,
+            look: self.look,
+            looks: 0,
+            red_at: self.red_at,
+            during: Vec::new(),
+        };
+        let mut end = End::new(ctx, &mut fake, &budget);
+        let left = Left::new(&budget);
+        let ended = async {
+            // An answer that comes before the run is settled gives it no time.
+            let early = async {
+                for _ in 0..100 {
+                    let _ = ctx.time().sleep(secs(1)).await;
+                    left.advances(ctx);
+                }
+                std::future::pending::<()>().await;
+            };
+            moonpool_sim::select! {
+                settled = end.settle() => settled?,
+                () = early => unreachable!("the answers end no run"),
+            }
+            let Some(work) = self.work else {
+                return Ok(());
+            };
+            let works = async {
+                for step in 0..work.steps {
+                    left.says("the writer", format!("{step} of {} writes", work.steps));
+                    let _ = ctx.time().sleep(work.pause).await;
+                    left.advances(ctx);
+                }
+                if !work.ends {
+                    left.says("the writer", "no answer");
+                    std::future::pending::<()>().await;
+                }
+                Ok(())
+            };
+            end.beside(&left, works).await?;
+            end.settle().await
+        }
+        .await;
+        *self.went.lock().expect("one task") = Some(Went {
+            red: ended.err().map(|error| error.to_string()),
+            took: ctx.time().now().saturating_sub(start),
+            looks: fake.looks,
+            during: fake.during,
+            silence: budget.longest_silence(ctx),
+        });
+        Ok(())
+    }
+}
+
+/// Runs the end of a run where a look finds `look`.
+fn ends(look: Look, red_at: Option<u32>, work: Option<Work>) -> Went {
+    let went = Arc::new(Mutex::new(None));
+    let of_run = Arc::clone(&went);
+    let report = SimulationBuilder::new()
+        .workload_factory(move || {
+            Box::new(Ends {
+                look,
+                red_at,
+                work,
+                went: Arc::clone(&of_run),
+            })
+        })
+        .set_iterations(1)
+        .run()
+        .expect("the simulation is configured");
+    assert!(report.seeds_failing.is_empty(), "{report:?}");
+    let went = went.lock().expect("one run").take();
+    went.expect("the run ended")
+}
+
+fn open(name: &'static str) -> Open {
+    Open::new(name, format!("the {name} is late"))
+}
+
+fn secs(seconds: u64) -> Duration {
+    Duration::from_secs(seconds)
+}
+
+#[test]
+fn three_looks_in_a_row_one_pace_apart_are_green() {
+    let went = ends(|_, _| Vec::new(), None, None);
+    assert_eq!(went.red, None);
+    assert_eq!(went.looks, LOOKS);
+    assert!(
+        (PACE * 2..PACE * 2 + AGAIN).contains(&went.took),
+        "{went:?}"
+    );
+}
+
+#[test]
+fn a_run_that_never_settles_names_each_open_condition() {
+    let went = ends(|_, _| vec![open("disk"), open("leader")], None, None);
+    let red = went.red();
+    assert!(red.contains("within 120s after the last fault"), "{red}");
+    assert!(red.contains("seen settled 0 of 3 times"), "{red}");
+    assert!(
+        red.contains("disk: the disk is late; leader: the leader is late"),
+        "{red}"
+    );
+    assert!(
+        (QUIET_FOR..QUIET_FOR + PACE).contains(&went.took),
+        "{went:?}"
+    );
+}
+
+#[test]
+fn a_run_that_is_settled_one_look_in_two_is_red() {
+    let one_in_two: Look = |_, look| {
+        if look % 2 == 0 {
+            vec![open("leader")]
+        } else {
+            Vec::new()
+        }
+    };
+    let went = ends(one_in_two, None, None);
+    let red = went.red();
+    assert!(red.contains("seen settled 1 of 3 times"), "{red}");
+    assert!(red.contains("leader: the leader is late"), "{red}");
+}
+
+#[test]
+fn a_run_that_settles_just_after_the_budget_is_red() {
+    // The third look comes after the end.
+    let went = ends(
+        |now, _| {
+            if now + secs(3) < QUIET_FOR {
+                vec![open("leader")]
+            } else {
+                Vec::new()
+            }
+        },
+        None,
+        None,
+    );
+    let red = went.red();
+    assert!(red.contains("seen settled 3 of 3 times"), "{red}");
+    assert!(red.contains("nothing now, and at"), "{red}");
+    assert!(red.contains("leader: the leader is late"), "{red}");
+}
+
+#[test]
+fn a_red_judge_ends_a_settled_run_at_once() {
+    let went = ends(|_, _| Vec::new(), Some(2), None);
+    assert!(went.red().contains("judge votes: two values"), "{went:?}");
+    assert_eq!(went.looks, 2);
+    assert!(went.took < PACE * 2, "{went:?}");
+    // Also beside the last work.
+    let work = Work {
+        steps: 1,
+        pause: secs(30),
+        ends: true,
+    };
+    let went = ends(|_, _| Vec::new(), Some(LOOKS + 1), Some(work));
+    assert!(went.red().contains("judge votes: two values"), "{went:?}");
+    assert!(went.took < secs(10), "{went:?}");
+}
+
+#[test]
+fn a_condition_that_opens_during_the_last_work_is_red() {
+    let work = Work {
+        steps: 1,
+        pause: secs(20),
+        ends: true,
+    };
+    let late: Look = |now, _| {
+        if now > secs(10) {
+            vec![open("copies")]
+        } else {
+            Vec::new()
+        }
+    };
+    let went = ends(late, None, Some(work));
+    let red = went.red();
+    assert!(
+        red.contains("after it was settled once: nothing advanced for"),
+        "{red}"
+    );
+    assert!(red.contains("copies: the copies is late"), "{red}");
+    assert!(went.during.contains(&During::Work));
+}
+
+#[test]
+fn a_condition_that_opens_and_closes_during_the_last_work_starts_the_count_again() {
+    let work = Work {
+        steps: 1,
+        pause: secs(20),
+        ends: true,
+    };
+    let late: Look = |now, _| {
+        if (secs(18)..secs(22)).contains(&now) {
+            vec![open("copies")]
+        } else {
+            Vec::new()
+        }
+    };
+    let went = ends(late, None, Some(work));
+    assert_eq!(went.red, None);
+    // Three new looks from second 22 on, and not the one look of a run that stayed settled.
+    assert!(went.took >= secs(22) + PACE * 2, "{went:?}");
+    let steady = ends(|_, _| Vec::new(), None, Some(work));
+    assert!(steady.took < secs(24) + PACE, "{steady:?}");
+}
+
+/// The world changes on its own, and only a look that reads it again sees it.
+#[test]
+fn each_look_reads_the_system_again() {
+    let went = ends(
+        |now, _| {
+            if now < secs(5) {
+                vec![open("leader")]
+            } else {
+                Vec::new()
+            }
+        },
+        None,
+        None,
+    );
+    assert_eq!(went.red, None);
+    // Ten looks before second 5, half a second apart, and three that count.
+    assert_eq!(went.looks, 10 + LOOKS);
+    assert!(went.took >= secs(5) + PACE * 2, "{went:?}");
+}
+
+#[test]
+fn slow_work_that_advances_is_green() {
+    let work = Work {
+        steps: 20,
+        pause: secs(30),
+        ends: true,
+    };
+    let went = ends(|_, _| Vec::new(), None, Some(work));
+    assert_eq!(went.red, None);
+    assert!(went.took >= secs(600), "{went:?}");
+    assert!((secs(30)..secs(35)).contains(&went.silence), "{went:?}");
+}
+
+#[test]
+fn work_that_stops_is_red_after_the_silence_that_is_left() {
+    let work = Work {
+        steps: 5,
+        pause: secs(100),
+        ends: false,
+    };
+    // The run settles after 14 seconds, so 106 seconds are left.
+    let late: Look = |now, _| {
+        if now < secs(10) {
+            vec![open("leader")]
+        } else {
+            Vec::new()
+        }
+    };
+    let went = ends(late, None, Some(work));
+    let red = went.red();
+    assert!(
+        red.contains("the last work of the run did not end"),
+        "{red}"
+    );
+    assert!(
+        red.contains("the writer: no answer; open: nothing"),
+        "{red}"
+    );
+    let end = secs(14 + 500 + 106);
+    assert!((end..end + secs(2)).contains(&went.took), "{went:?}");
+    // One silence that is longer than what is left.
+    let work = Work {
+        steps: 1,
+        pause: secs(110),
+        ends: true,
+    };
+    let red = ends(late, None, Some(work));
+    assert!(red.red().contains("0 of 1 writes"), "{red:?}");
+}
