@@ -216,17 +216,15 @@ fn the_word_of_a_proxy_leader_holds_the_clocks_of_the_leader() {
     assert!(!leader.stands());
 }
 
-#[test]
-fn the_word_of_a_proxy_leader_holds_no_clock_of_a_leader_that_is_deposed() {
-    let leader = &mut leader_with_proxies();
-    answer(leader, &[(1, 7)]);
+/// Node 1 leads at a higher ballot, and `leader` hears it.
+fn depose(leader: &mut ColocatedNode) {
     let ballot = Ballot {
         round: leader.ballot().round + 1,
-        node: NodeId(2),
+        node: NodeId(1),
         ..leader.ballot()
     };
     leader.step(Message::Heartbeat {
-        from: NodeId(2),
+        from: NodeId(1),
         ballot,
         commit: None,
         config: None,
@@ -236,8 +234,19 @@ fn the_word_of_a_proxy_leader_holds_no_clock_of_a_leader_that_is_deposed() {
         beat: 1,
     });
     assert_eq!(leader.role(), NodeRole::Follower);
-    leader.tick();
-    assert!(!leader.stands(), "it said the word to the old leadership");
+}
+
+#[test]
+fn a_word_to_a_leader_holds_no_clock_once_it_is_deposed() {
+    let of_the_proxy: fn(&mut ColocatedNode) = |leader| answer(leader, &[(1, 7)]);
+    let of_the_disk: fn(&mut ColocatedNode) = |leader| answer_of_member(leader, Some(7));
+    for word in [of_the_proxy, of_the_disk] {
+        let leader = &mut leader_with_proxies();
+        word(leader);
+        depose(leader);
+        leader.tick();
+        assert!(!leader.stands(), "the word was for the old leadership");
+    }
 }
 
 /// Member 1 answers the newest beat, with what its disk carried if it waits for
