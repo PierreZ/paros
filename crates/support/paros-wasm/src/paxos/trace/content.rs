@@ -1045,6 +1045,7 @@ mod tests {
         );
         let ack = node_message(
             &Message::HeartbeatAck {
+                disk: None,
                 from: NodeId(1),
                 ballot: ballot(1, 0),
                 floor: None,

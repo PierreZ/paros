@@ -2,6 +2,7 @@
 //! (`node/links.rs`).
 
 use super::*;
+use crate::contract::AcceptorWrite;
 use crate::links::Moving;
 use crate::membership::ProxyId;
 
@@ -237,4 +238,99 @@ fn the_word_of_a_proxy_leader_holds_no_clock_of_a_leader_that_is_deposed() {
     assert_eq!(leader.role(), NodeRole::Follower);
     leader.tick();
     assert!(!leader.stands(), "it said the word to the old leadership");
+}
+
+/// Member 1 answers the newest beat, with what its disk carried if it waits for
+/// it.
+fn answer_of_member(leader: &mut ColocatedNode, disk: Option<u64>) {
+    leader.step(Message::HeartbeatAck {
+        from: NodeId(1),
+        ballot: leader.ballot(),
+        floor: None,
+        watermark: None,
+        chosen_watermark: Slot(0),
+        disk: disk.map(link),
+        beat: leader.beats,
+    });
+}
+
+#[test]
+fn the_disk_of_a_member_that_works_holds_the_clocks_of_the_leader() {
+    let [mut leader, ..] = leader_with_a_lost_round();
+    for _ in 0..10 * TIMEOUT {
+        answer_of_member(&mut leader, Some(7));
+        leader.tick();
+        let _ = drain(&mut leader);
+        assert!(leader.stands(), "the disk of the member works");
+    }
+    assert_eq!(leader.counters().recover_rounds, 0);
+    // The disk is done: the next answer says so.
+    answer_of_member(&mut leader, None);
+    leader.tick();
+    assert!(!leader.stands());
+}
+
+#[test]
+fn the_disk_of_a_member_that_goes_silent_holds_no_clock() {
+    let [mut leader, ..] = leader_with_a_lost_round();
+    answer_of_member(&mut leader, Some(7));
+    let stands = (0..20).filter(|_| {
+        leader.tick();
+        let _ = drain(&mut leader);
+        leader.stands()
+    });
+    assert!(stands.count() < 10, "the last word of the member ends");
+}
+
+#[test]
+fn a_vote_that_is_lost_ends_the_wait_for_a_disk_that_never_rests() {
+    let [mut leader, ..] = leader_with_a_lost_round();
+    let mut carried = 0;
+    while leader.counters().recover_rounds == 0 {
+        assert!(carried <= 4 * 400, "a busy disk hides a lost vote");
+        answer_of_member(&mut leader, Some(carried));
+        leader.tick();
+        // A follower that misses the slot asks for a new round.
+        let ballot = leader.ballot();
+        leader.step(Message::Recover {
+            from: NodeId(2),
+            ballot,
+            slot: Slot(0),
+        });
+        let _ = drain(&mut leader);
+        carried += 100;
+    }
+    assert!(carried >= 400, "the vote can still wait for the disk");
+}
+
+/// The first page of a recovery is a large write. The followers hear the new
+/// leader before it goes to the disk.
+#[test]
+fn a_new_leader_beats_before_it_writes_its_recovery() {
+    let mut nodes = leader_with_a_lost_round();
+    campaign(&mut nodes[1]);
+    let asked = drain(&mut nodes[1]);
+    let (_, prepare) = asked
+        .into_iter()
+        .find(|(to, _)| *to == NodeId(0))
+        .expect("the campaign asks each member");
+    nodes[0].step(prepare);
+    for (_, promise) in drain(&mut nodes[0]) {
+        nodes[1].step(promise);
+    }
+    assert!(nodes[1].is_leader());
+    let votes = |writes: &[WriteOp]| {
+        let vote = |write: &WriteOp| {
+            matches!(
+                write,
+                WriteOp::Acceptor(AcceptorWrite::AppendAccepted { .. })
+            )
+        };
+        writes.iter().any(vote)
+    };
+    let (sent, writes) = drain_with(&mut nodes[1], |ready| ready.writes().to_vec());
+    assert!(sent.iter().any(|(_, m)| m.kind() == "Heartbeat"));
+    assert!(!votes(&writes), "the beat waits for no vote: {writes:?}");
+    nodes[1].advance_recovery();
+    assert!(votes(&drain_writes(&mut nodes[1])), "then the recovery");
 }

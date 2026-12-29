@@ -626,6 +626,8 @@ mod tests {
         let word = Packet::Underway {
             requests: vec![(ClientId(1), RequestId(0))],
             calls: Vec::new(),
+            rounds: Vec::new(),
+            basis: false,
         };
         // Ten beats are one re-send period: two words.
         let sent = std::mem::take(&mut *network.0.lock().unwrap());

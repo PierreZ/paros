@@ -13,7 +13,9 @@ use paros_consensus::journal::Command;
 use paros_consensus::journal::state::JournalState;
 use paros_consensus::types::Weigh;
 use paros_consensus::{Ballot, Config, HardState, NodeId, Slot, Storage as CoreStorage, WriteOp};
-use paros_journal::ports::{LearnedStorage, Records, ReplicaImage, Scrub, Scrubbed, Storage};
+use paros_journal::ports::{
+    DiskProgress, LearnedStorage, Records, ReplicaImage, Scrub, Scrubbed, Storage,
+};
 use serde::{Deserialize, Serialize};
 
 use super::files;
@@ -21,6 +23,7 @@ use super::files::{
     PART_BYTES, clear, commit, commit_failed, damaged_keys, device_failed, merge, open_failed,
     read_failed, refused, scrub,
 };
+use super::pieces::Pieces;
 use super::shared_disk::{OnDisk, SharedDisk};
 use super::{MERGE_BUDGET, SCRUB_BUDGET, SCRUB_EVERY};
 use recent::Recent;
@@ -641,7 +644,7 @@ impl<'a> Folded<'a> {
 /// sealed state, with the two floors, is one entry at `SEALED`, or at
 /// `INTERIM` while it is below a floor that a damaged entry held.
 pub struct NodeStore<P: LocalStorageProvider> {
-    provider: P,
+    provider: Pieces<P>,
     dir: String,
     id: JournalId,
     config: JournalConfig,
@@ -649,7 +652,7 @@ pub struct NodeStore<P: LocalStorageProvider> {
     /// ([`LearnedStorage::keep_recent`]).
     recent_bytes: u64,
     /// The open journal and the metainfo it holds, from the last load.
-    open: Option<(Journal<P>, NodeMeta)>,
+    open: Option<(Journal<Pieces<P>>, NodeMeta)>,
     /// The learned slot below which this store cleared the learned log's
     /// keys. A clear may land without the metainfo of its batch, so the
     /// store clears a range only once a metainfo or a sealed state that
@@ -702,7 +705,7 @@ impl<P: LocalStorageProvider> NodeStore<P> {
         disk: &SharedDisk,
     ) -> Self {
         Self {
-            provider,
+            provider: Pieces::new(provider),
             dir: dir.to_string(),
             id,
             config,
@@ -1118,6 +1121,10 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
 }
 
 impl<P: LocalStorageProvider> LearnedStorage for NodeStore<P> {
+    fn progress(&self) -> DiskProgress {
+        self.provider.progress()
+    }
+
     fn keep_recent(&mut self, bytes: u64) {
         self.recent_bytes = bytes;
     }

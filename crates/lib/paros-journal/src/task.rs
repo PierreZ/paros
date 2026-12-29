@@ -42,6 +42,7 @@
 mod batcher;
 mod controller;
 mod counted;
+mod disk_wait;
 mod matchmaker;
 mod node;
 mod pages;

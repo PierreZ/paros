@@ -85,6 +85,20 @@ impl Disk {
         self.synced = self.history.len();
     }
 
+    /// An fsync of the batch of a win ([`WriteOp::is_win`]): it covers the won ballot
+    /// and the votes, and the relaxed writes before them stay behind.
+    pub(super) fn sync_win(&mut self) {
+        let tail = self.history.split_off(self.synced);
+        let (relaxed, first): (Vec<_>, Vec<_>) = tail.into_iter().partition(|step| match step {
+            DiskStep::Write(op) => !op.needs_sync(),
+            DiskStep::Rot(_) => false,
+            DiskStep::RotLearned(_) => true,
+        });
+        self.history.extend(first);
+        self.sync();
+        self.history.extend(relaxed);
+    }
+
     /// The next boot reads only the newest learned records into memory, about
     /// `bytes` of them. A boot that leaves older ones on the disk leaves only
     /// durable ones there (`Storage::learned_window`): it syncs the disk
@@ -159,8 +173,18 @@ impl Disk {
         let mut whole = self.store.clone();
         whole.apply(batch);
         let mut before = self.clone();
-        before.keep_records(whole.learned_first());
+        let wins = WriteOp::is_win(batch);
+        if wins {
+            // The store writes the batch of a win alone: the relaxed writes are
+            // still in memory.
+            before.crash(Kept::First(0));
+        } else {
+            before.keep_records(whole.learned_first());
+        }
         let mut kept = records_alone(&before, &whole, batch);
+        if wins {
+            kept.retain(WriteOp::needs_sync);
+        }
         kept.retain(|op| match op {
             WriteOp::Acceptor(AcceptorWrite::SetPromise(_)) => mutant != Some(Mutant::BareVote),
             WriteOp::Phase2Opened(_) => mutant != Some(Mutant::BareWin),

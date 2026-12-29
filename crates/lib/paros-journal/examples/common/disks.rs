@@ -10,7 +10,7 @@ use paros_consensus::contract::MemStorage;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
 use paros_consensus::types::Weigh;
 use paros_consensus::{Slot, Storage as _, WriteOp};
-use paros_journal::ports::{LearnedStorage, Records, Scrub, Storage};
+use paros_journal::ports::{DiskProgress, LearnedStorage, Records, Scrub, Storage};
 
 /// The disk of a node: the reference store of paros-consensus, formatted
 /// with the node's identity (its `Config`) when the program creates the
@@ -79,6 +79,10 @@ impl Storage for NodeDisk {
 }
 
 impl LearnedStorage for NodeDisk {
+    fn progress(&self) -> DiskProgress {
+        DiskProgress::default()
+    }
+
     fn keep_recent(&mut self, bytes: u64) {
         if let Some(disk) = self.store.borrow_mut().as_mut() {
             disk.keep_recent(bytes);

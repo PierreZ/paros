@@ -30,6 +30,7 @@ fn a_message_names_its_variant() {
     use crate::types::{Ballot, Slot};
 
     let beat_ack = |round| Message::HeartbeatAck {
+        disk: None,
         from: NodeId(1),
         ballot: Ballot {
             round,

@@ -371,6 +371,34 @@ fn reads_expire_and_tokens_are_checked() {
     assert!(reader.rounds().is_empty());
 }
 
+/// The driver hears that a task works on some reads: they outlive their window,
+/// queued or in a round, and the others expire.
+#[test]
+fn a_renewed_read_outlives_its_window() {
+    for in_round in [false, true] {
+        let mut reader = Reader::new(ME, 1);
+        if in_round {
+            reader.learn_basis(ReadBasis::new(majority(), ballot(1), None));
+        }
+        for ctx in [1, 2] {
+            let _ = reader.read(ctx, REPLICA, None);
+        }
+        for _ in 0..3 {
+            for _ in 0..READ_TTL_TICKS {
+                reader.tick();
+            }
+            reader.renew(&[1]);
+        }
+        reader.tick();
+        assert!(reader.is_open(1), "in a round: {in_round}");
+        assert!(!reader.is_open(2), "in a round: {in_round}");
+        for _ in 0..=READ_TTL_TICKS {
+            reader.tick();
+        }
+        assert!(!reader.is_open(1), "no word came: {in_round}");
+    }
+}
+
 /// A round that no quorum of the basis answered asks the replica for its
 /// basis: the members of an old basis may be gone for good, and then no
 /// answer ever says that a newer configuration is in force.

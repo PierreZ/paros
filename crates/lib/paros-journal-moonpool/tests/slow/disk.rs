@@ -22,10 +22,8 @@
 //! timeout, which is the least window in which a leader counts the answers. Its
 //! control is a follower that repeats no answer.
 //!
-//! The judge does not count the leaders: a node that just won has no beat to
-//! repeat yet, and another node may win then (L37 of
-//! `docs/design/known-limits.md`). It is strict for a leader that resigns: no
-//! packet says so, and its silence is red.
+//! The judge does not count the leaders: the judge of [`crate::large`] does. It is
+//! strict for a leader that resigns: no packet says so, and its silence is red.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -146,6 +144,7 @@ impl Beats {
 fn run(repeated: u64, judges: Judges, seeds: usize) -> SimulationReport {
     let case = Case {
         repeated,
+        fast_leader: false,
         judges,
         record: 8,
         written: 30,

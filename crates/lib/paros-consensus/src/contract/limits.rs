@@ -211,7 +211,9 @@ pub struct Limits {
     /// a small number costs a slow disk most of its calls. A large one keeps
     /// more votes: a campaign reads them, and they stay on the disk. The learners and
     /// the leader count the same beats, so every node of a deployment has the
-    /// same number: then a raise and a report share one sync.
+    /// same number: then a raise and a report share one sync. A node that waits for a
+    /// slow disk steps only the newest beat of the wait, so it can miss the one that
+    /// brings a report: a later one, or a page of slots, brings it.
     pub report_beats: u64,
 }
 

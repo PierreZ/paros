@@ -815,6 +815,7 @@ fn the_floor_point_of_the_beats_closes_a_learned_blocked_slot() {
     // Node 1's acks and the leader's own report: f + 1 replicas hold slot
     // 0. Each ack also keeps the leader's quorum window.
     let ack = Message::HeartbeatAck {
+        disk: None,
         from: NodeId(1),
         ballot: won,
         floor: None,
@@ -890,6 +891,7 @@ fn a_leader_stalled_at_a_blocked_slot_keeps_its_ballot_until_the_repair_timeout(
     let _ = drain(&mut n);
     n.set_election_timeout(5);
     let ack = Message::HeartbeatAck {
+        disk: None,
         from: NodeId(2),
         ballot: won,
         floor: None,
@@ -1093,6 +1095,8 @@ fn deliver_in_order(
         }
         let n = node_at(nodes, to);
         n.step(message);
+        queue.extend(drain(n));
+        n.advance_recovery();
         queue.extend(drain(n));
     }
 }

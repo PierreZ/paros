@@ -34,7 +34,8 @@ use crate::types::{Ballot, NodeId, Slot};
 ///    [`SetChosenIndex`](WriteOp::SetChosenIndex)) that no fsync covered yet,
 ///    inside a batch or across batches, which only lowers the chosen index
 ///    and drops learned records above it. The ones that a store wrote with a
-///    later batch share the images of that batch. A [`Report`](WriteOp::Report) needs an fsync: the
+///    later batch share the images of that batch. The synced writes of a win may go
+///    before them ([`WriteOp::is_win`]). A [`Report`](WriteOp::Report) needs an fsync: the
 ///    batch that carries a learner's watermark makes every learned record
 ///    below it durable, because the floor point that the leader takes from
 ///    the reports lets every acceptor drop its votes there. The core reads back what each of these images makes true: a

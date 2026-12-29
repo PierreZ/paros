@@ -452,10 +452,36 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   that amount. Why: two machines share one connection. On a link of 640 KB/s a value of 1 MiB takes
   longer than an election timeout, so each round ended before its copy arrived and put one more copy
   of every open value on the link, and no leader stayed (#2331 (large writes on a slow link)). The
-  rule changes no ballot, no quorum and no vote: it moves only the time at which a node acts. Check:
+  rule changes no ballot, no quorum and no vote: it moves only the time at which a node acts.
+
+  **A disk that works is not silent.** The rule holds for a disk as for a link. The store moves its
+  data in pieces of 256 KiB at most and counts them (`LearnedStorage::progress` of paros-journal). A
+  piece is far below what a slow disk moves in 3 s: a durable write costs its bytes twice, for the
+  write and for its sync, and the stores of a machine share its disk. A node that waits for its disk
+  repeats its beat, or its answer to one, while the count goes up, and says no more 3 s after the
+  last piece (`paros-journal/src/task/disk_wait.rs`). The answer to a beat carries the count
+  (`HeartbeatAck::disk`), and the leader counts it as one more link to that member: a vote that
+  waits for a slow disk is late, not lost. A new leader sends its beat first. It hands out the
+  values that it recovered in the next batch, and takes no write of a client before the beat left.
+  The beat repeats the last report and the last floor, and the learned records that wait for a sync
+  go on waiting (`task/relaxed.rs`): else its followers hear nothing until a large write is durable.
+  In a disk wait a node or a replica also takes the packets that come, and tells the handles that
+  their calls are on their way. It keeps 1024 of them. Above about four writes of the largest size
+  it loses the packets that carry records, as the network does above its own bound, and still takes
+  the small ones. One persist holds about four large writes too, beside the learned records that
+  waited. So a vote waits for three such amounts at most, and the leader counts the disk of a member
+  over as many bytes. Why: a batch of 9 MiB takes 1.5 s on a disk of 6 MB/s, longer than an election
+  timeout, and each new round wrote every open value again (#2333 (large writes on a slow disk)).
+  FoundationDB answers its failure monitor from a task that waits for no disk; a node of paros is
+  one task.
+
+  Check:
   `paros-journal-moonpool/tests/slow/link.rs`, a journal over slow links with records of 1 MiB, where
   no node may campaign once the journal took a record, and the control `Judges::DeafLinks`, nodes that do not
-  hear that data moves, which is red. The walk `slow-links` of `consensus-sim` puts the safety oracles
+  hear that data moves, which is red; `tests/slow/large.rs` beside it, a journal on slow disks with records of
+  2.5 MB, where no node may campaign either, with a control for each rule: `Judges::DeafDisks` (nodes that
+  do not hear that their disk moves), `Judges::SilentDisks` (a leader that does not hear the disk of its
+  followers) and `Judges::LateBeats` (a beat that waits for the first large write). Each one is red. The walk `slow-links` of `consensus-sim` puts the safety oracles
   over clocks that stand and go on. No model checked it: the question is on #1949 (questions for
   a model check).
 

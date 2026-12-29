@@ -50,6 +50,7 @@ use paros_consensus::matchmaker::{FromMatchmaker, ToMatchmaker};
 use paros_consensus::membership::{
     AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, ProxyId,
 };
+use paros_consensus::types::Weigh;
 use paros_consensus::{Ballot, Message, NodeId, Slot, Value};
 
 use crate::config::{Address, Place, Role};
@@ -212,14 +213,51 @@ pub enum Packet {
     /// no progress. It promises nothing: a lost one costs the handle a copy
     /// of its request.
     Underway {
-        /// Requests of the handle, at most [`UNDERWAY_IDS`] with `calls`.
+        /// Requests of the handle, at most [`UNDERWAY_IDS`] with `calls` and
+        /// `rounds`.
         requests: Vec<(ClientId, RequestId)>,
         /// Calls and reads of the handle, by the id of their answer.
         calls: Vec<u64>,
+        /// Rounds of `PreRead`s of the handle's reader, by their token: only the
+        /// reader knows which reads a round carries.
+        rounds: Vec<u64>,
+        /// The task holds an ask for its basis, which the reads with no round
+        /// wait for.
+        basis: bool,
     },
 }
 
-/// The most requests and calls that one [`Packet::Underway`] names.
+impl Packet {
+    /// The bytes of the records that it carries: what makes a packet large, in memory
+    /// and on a disk.
+    #[must_use]
+    pub fn record_bytes(&self) -> u64 {
+        match self {
+            Self::Propose {
+                requests: batch, ..
+            }
+            | Self::NotLeader {
+                requests: batch, ..
+            } => batch.iter().map(Weigh::weight).sum(),
+            Self::Submit { request, .. } => request.weight(),
+            Self::Peer { message, .. } | Self::FromProxy { message, .. } => match message {
+                Message::Accept { command, .. } | Message::Commit { command, .. } => {
+                    command.weight()
+                }
+                Message::Promise {
+                    accepted: entries, ..
+                }
+                | Message::CatchUpResponse { entries, .. } => {
+                    entries.values().map(|(_, command)| command.weight()).sum()
+                }
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+}
+
+/// The most requests, calls and rounds that one [`Packet::Underway`] names.
 pub const UNDERWAY_IDS: usize = 32;
 
 /// What a task reports to a journal controller: the feedback of its role,

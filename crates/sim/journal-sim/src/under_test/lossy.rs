@@ -40,7 +40,7 @@ use paros_consensus::contract::AcceptorWrite;
 use paros_consensus::journal::{Command, Op};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
 use paros_consensus::{Ballot, Slot, Storage as _, Value, WriteOp};
-use paros_journal::ports::{LearnedStorage, Records, Scrub, Storage};
+use paros_journal::ports::{DiskProgress, LearnedStorage, Records, Scrub, Storage};
 use paros_journal_moonpool::storage::NodeImage;
 
 use super::translate;
@@ -396,6 +396,10 @@ impl<S: Storage<Image: Damaged, Write: Losable>> Storage for Lossy<S> {
 }
 
 impl<S: LearnedStorage<Image: Damaged>> LearnedStorage for Lossy<S> {
+    fn progress(&self) -> DiskProgress {
+        self.inner.progress()
+    }
+
     fn keep_recent(&mut self, bytes: u64) {
         self.inner.keep_recent(bytes);
     }

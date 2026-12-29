@@ -422,6 +422,7 @@ impl Cluster {
                 cx.record(ClusterEvent::Planted);
                 let node = self.node_mut(leader).live.as_mut().expect("a live node");
                 node.step(Message::HeartbeatAck {
+                    disk: None,
                     from: lost,
                     ballot: *ballot,
                     floor: None,

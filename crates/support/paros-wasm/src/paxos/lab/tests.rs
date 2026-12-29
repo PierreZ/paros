@@ -957,28 +957,19 @@ fn a_lost_commit_to_replica_0_is_a_dead_end() {
 /// never chosen, and the second line names the dead end.
 #[test]
 fn a_lost_accept_of_slot_2_under_node_1_is_a_dead_end() {
-    use Move::{Deliver, Drop, Extra};
-    let lab = replay(
-        "gap",
-        &[
-            Extra { index: 0 },
-            Drop { id: 13 },
-            Drop { id: 14 },
-            Extra { index: 1 },
-            Drop { id: 15 },
-            Extra { index: 2 },
-            Deliver { id: 16 },
-            Extra { index: 3 },
-            Deliver { id: 20 },
-            Deliver { id: 21 },
-            Deliver { id: 17 },
-            Drop { id: 18 },
-            Deliver { id: 19 },
-            Deliver { id: 22 },
-            Deliver { id: 23 },
-            Drop { id: 26 },
-        ],
-    );
+    let accept =
+        |slot, to| move |m: &WireMessage| m.kind == "Accept" && m.slot == Some(slot) && m.to == to;
+    let mut lab = Lab::new("gap").expect("gap exists");
+    lab.extra("The client writes bravo");
+    lab.drop_all(|m| m.kind == "Accept");
+    lab.extra("The client writes charlie");
+    lab.drop_all(accept(2, "n1"));
+    lab.extra("Node 0 crashes");
+    lab.settle(accept(2, "n2"));
+    lab.extra("Node 1 starts an election");
+    lab.settle(|m| m.kind == "Prepare" && m.to == "n2" || m.kind == "Promise");
+    lab.settle(accept(1, "n0"));
+    lab.drop_all(accept(2, "n2"));
     let stuck = lab.view().stuck.expect("slot 2 is never chosen");
     assert_eq!(stuck.part, 1);
     assert!(stuck.says.starts_with("Node 1 leads"), "{}", stuck.says);

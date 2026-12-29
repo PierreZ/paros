@@ -39,6 +39,15 @@ pub(crate) struct Due {
     pub(crate) to: Vec<(Address, u64)>,
 }
 
+impl Due {
+    /// What the handles of these reads wait for. The reads of a page wait in no
+    /// [`Reads`] any more.
+    pub(crate) fn wanted(&self) -> impl Iterator<Item = (Address, Wanted)> {
+        let to = self.to.iter();
+        to.map(|(reply_to, ctx)| (reply_to.clone(), Wanted::Call(*ctx)))
+    }
+}
+
 /// What a learner does with a read that it takes ([`Reads::take`]).
 pub(crate) enum Taken {
     /// Steps the message into the core.
@@ -363,7 +372,9 @@ mod tests {
         let waiting = |reads: &Reads| -> Vec<u64> {
             let token = |(_, wanted)| match wanted {
                 Wanted::Call(ctx) => ctx,
-                Wanted::Request(..) => panic!("a read is a call"),
+                Wanted::Request(..) | Wanted::Round(_) | Wanted::Basis => {
+                    panic!("a read is a call")
+                }
             };
             reads.waiting().map(token).collect()
         };

@@ -161,6 +161,14 @@ impl Writer {
         let leads = self.leader.is_some() && self.leader == self.uuid;
         // The leader its calls name: itself, or no one.
         let under = self.uuid.filter(|_| leads).unwrap_or(LeaderUuid::UNSET);
+        // Just after its release, the writer often asks for the fate of its last
+        // write: the write of another one soon hides the answer of the log.
+        if self.leader.is_none()
+            && let Some(fenced) = &self.fenced
+            && cx.rng().chance(1, 3)
+        {
+            return Op::Write(fenced.clone());
+        }
         match cx.rng().below(20) {
             0..=2 => {
                 // A truncate up to what the writer saw: another writer's

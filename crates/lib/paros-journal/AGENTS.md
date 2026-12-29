@@ -19,6 +19,7 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
 | the packets between tasks and handles | `src/wire.rs` |
 | what the journal declares to a simulation (`shard!`), and when a declaration ends | `src/shard.rs` |
 | one loop for each role: node, matchmaker, controller, batcher, unbatcher | `src/task.rs`, `src/task/` |
+| what a node or a replica does while its disk works | `src/task/disk_wait.rs`, `src/task/node/repeat.rs` |
 | the handover of the matchmaker set, which only a controller runs | `src/task/controller/handover.rs` |
 | the helpers and the replicas that answer no controller | `src/task/controller/silence.rs` |
 | the calls of a client and of an operator, the tickets | `src/handle.rs` |

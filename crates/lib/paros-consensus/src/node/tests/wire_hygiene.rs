@@ -546,6 +546,7 @@ fn the_sender_of_a_request_is_its_reply_address() {
         Party::Proxy(ProxyId(0))
     );
     let ack = Message::HeartbeatAck {
+        disk: None,
         from: NodeId(4),
         ballot: ballot(1, 0),
         floor: None,

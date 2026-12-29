@@ -35,6 +35,7 @@
 //! new replica hears no beat. It then tells the nodes where it is
 //! ([`Feedback::ReplicaAnnounce`]).
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use moonpool_buggify::hint;
@@ -49,11 +50,12 @@ use crate::ports::{Clock, LearnedStorage, Network, Records, ReplicaImage};
 use crate::race::{First, first};
 use crate::shard::CopyNow;
 use crate::task::counted::Counted;
+use crate::task::disk_wait::{Around, DiskWait, is_full_batch, learn_places};
 use crate::task::pages::Pages;
 use crate::task::reads::{Reads, Taken, page, page_in_memory};
 use crate::task::relaxed::Relaxed;
 use crate::task::rests::Rests;
-use crate::task::underway::{self, Underway};
+use crate::task::underway::{self, Wanted};
 use crate::task::{TAKE_AT_ONCE, TaskError, next_beat_after, send_alive, send_results};
 use crate::wire::{ClientAnswer, Feedback, Packet};
 
@@ -144,7 +146,7 @@ where
         heard: 0,
         links: Links::default(),
         pages: Pages::default(),
-        underway: Underway::default(),
+        disk_wait: DiskWait::default(),
         rests: Rests::default(),
         id,
         me,
@@ -176,6 +178,30 @@ fn boot<I: paros_consensus::Storage>(
     let nodes: Vec<_> = config.nodes.keys().copied().collect();
     core.extend_pool(&nodes);
     core
+}
+
+/// Runs `$work`, a call of the storage of `$replica`, as [`DiskWait::during`] does,
+/// with the calls `$held`. A macro, because the call borrows the storage and the wait
+/// borrows the rest of the replica.
+macro_rules! in_disk_wait {
+    ($replica:ident, $clock:expr, $held:expr, $work:expr) => {{
+        let held = $held;
+        let (config, me) = ($replica.config, $replica.me);
+        let role = Role::Replica($replica.index);
+        let around = Around {
+            // A former replica does not run at the place that the controller asks.
+            alive: || {
+                let place = config.place(role).filter(|place| place.address == *me)?;
+                Some((role, place.generation))
+            },
+            book: &mut $replica.book,
+            network: &$replica.network,
+            clock: $clock,
+            config,
+            progress: $replica.storage.progress(),
+        };
+        $replica.disk_wait.during(around, None, held, $work).await
+    }};
 }
 
 /// What a replica knows of the other store of its place ([module docs](self)).
@@ -213,8 +239,8 @@ struct Replica<'a, S, N, F> {
     links: Links<Address>,
     /// The pages of the chosen log on their way to each peer.
     pages: Pages,
-    /// The word to the readers while those slots move.
-    underway: Underway,
+    /// What the replica says and hears while it waits for its disk.
+    disk_wait: DiskWait,
     /// The rests of the scrub.
     rests: Rests,
     /// The id of this replica in the messages of the core
@@ -259,8 +285,8 @@ where
             if more {
                 self.core.advance_recovery();
             }
-            more |= self.recall().await?;
-            more |= self.answer_from_disk().await?;
+            more |= self.recall(&clock).await?;
+            more |= self.answer_from_disk(&clock).await?;
             let wait = next_beat.saturating_sub(clock.now());
             if wait.is_zero() {
                 self.beat(&clock).await?;
@@ -270,10 +296,11 @@ where
                 self.take_waiting().await?;
                 continue;
             }
+            let packet = self.disk_wait.receive(&self.network);
             let woken = if more {
-                first(self.network.receive(), std::future::ready(())).await
+                first(packet, std::future::ready(())).await
             } else {
-                first(self.network.receive(), clock.sleep(wait)).await
+                first(packet, clock.sleep(wait)).await
             };
             match woken {
                 First::Left(packet) => {
@@ -292,11 +319,16 @@ where
     /// Takes the packets that already wait, up to [`TAKE_AT_ONCE`] with
     /// the packet that woke the replica, so that one persist covers them.
     /// A read needs no drain first: the core answers it through a batch,
-    /// and `drain` sends that answer after the persist.
+    /// and `drain` sends that answer after the persist. A batch is bounded in bytes too
+    /// ([`is_full_batch`]).
     async fn take_waiting(&mut self) -> Result<(), TaskError> {
+        let mut bytes = 0;
         for _ in 1..TAKE_AT_ONCE {
-            let First::Left(packet) = first(self.network.receive(), std::future::ready(())).await
-            else {
+            if is_full_batch(bytes, &self.config.tunables) {
+                break;
+            }
+            let packet = self.disk_wait.receive(&self.network);
+            let First::Left(packet) = first(packet, std::future::ready(())).await else {
                 break;
             };
             let packet = packet.map_err(TaskError::Network)?;
@@ -304,6 +336,7 @@ where
                 reachable,
                 "paros-journal: a replica persists the packets that wait at once"
             );
+            bytes += packet.record_bytes();
             self.take(packet).await;
         }
         Ok(())
@@ -335,17 +368,25 @@ where
                 self.core.tick();
             }
             self.ticks = self.ticks.saturating_add(1);
-        } else if self.underway.is_due(clock.now(), &self.config.tunables) {
-            let held: Vec<_> = self.reads.waiting().collect();
-            underway::tell(&self.network, held).await;
+        } else if self
+            .disk_wait
+            .underway
+            .is_due(clock.now(), &self.config.tunables)
+        {
+            underway::tell(&self.network, self.waiting()).await;
         }
         self.announce().await;
         let window = self.config.tunables.pending_ticks.max(READ_TTL_TICKS);
         self.reads.expire(self.core_ticks(), window);
         let wait = self.config.tunables.learned_wait;
         let waited = self.relaxed.beat(clock.now(), wait);
-        self.persist(&waited).await?;
+        self.persist(clock, &waited).await?;
         self.scrub(clock).await
+    }
+
+    /// What the handles wait for at this replica: the reads that wait for its log.
+    fn waiting(&self) -> BTreeSet<(Address, Wanted)> {
+        self.reads.waiting().collect()
     }
 
     /// Tells each node where this replica is, when it moved and hears no leader
@@ -394,7 +435,7 @@ where
             );
             return Ok(());
         }
-        let scrub = self.storage.scrub(false).await;
+        let scrub = in_disk_wait!(self, clock, self.waiting(), self.storage.scrub(false));
         let scrub = scrub.map_err(TaskError::Storage)?;
         let tunables = &self.config.tunables;
         self.rests.end((start, clock.now()), scrub, tunables);
@@ -402,24 +443,29 @@ where
     }
 
     /// Writes `writes` as one batch. Whether there was something to write.
-    async fn persist(&mut self, writes: &[WriteOp]) -> Result<bool, TaskError> {
+    async fn persist(&mut self, clock: &impl Clock, writes: &[WriteOp]) -> Result<bool, TaskError> {
         if writes.is_empty() {
             return Ok(false);
         }
-        let durable = self.storage.persist(writes).await;
+        let durable = in_disk_wait!(self, clock, self.waiting(), self.storage.persist(writes));
         durable.map_err(TaskError::Storage)?;
         Ok(true)
     }
 
     /// Reads from the disk the old learned records that the core waits for, a
     /// bounded part of them, and steps them in. Whether it waited for some.
-    async fn recall(&mut self) -> Result<bool, TaskError> {
+    async fn recall(&mut self, clock: &impl Clock) -> Result<bool, TaskError> {
         let slots = self.core.recalls();
         if slots.is_empty() {
             return Ok(false);
         }
         let budget = self.config.core_limits().answer_bytes();
-        let records = self.storage.recall(&slots, budget).await;
+        let records = in_disk_wait!(
+            self,
+            clock,
+            self.waiting(),
+            self.storage.recall(&slots, budget)
+        );
         probe!(
             reachable,
             "paros-journal: a replica reads old records from its disk"
@@ -438,6 +484,7 @@ where
     /// Anything else is not for a replica: a correct peer does not send it
     /// here.
     async fn take(&mut self, packet: Packet) {
+        learn_places(self.config, &mut self.book, &packet);
         if let Some(new) = self.replaced_by() {
             self.take_as_former(&new, packet);
             return;
@@ -604,13 +651,20 @@ where
     /// Reads one page from the disk for the readers that wait for it, and answers
     /// them: as on a node, the packets that wait go before the next page. Returns
     /// whether another page waits.
-    async fn answer_from_disk(&mut self) -> Result<bool, TaskError> {
+    async fn answer_from_disk(&mut self, clock: &impl Clock) -> Result<bool, TaskError> {
         let Some(due) = self.reads.next_page() else {
             return Ok(false);
         };
+        let mut held = self.waiting();
+        held.extend(due.wanted());
         let core = &self.core;
         let from_core = |old: &Records, max, bytes| core.read_log_with(old, due.from, max, bytes);
-        let page = page(&self.config.tunables, &due, &mut self.storage, from_core).await;
+        let page = in_disk_wait!(
+            self,
+            clock,
+            held,
+            page(&self.config.tunables, &due, &mut self.storage, from_core)
+        );
         let answer = page.map_err(TaskError::Storage)?;
         for (reply_to, id) in due.to {
             let answer = answer.clone();
@@ -641,7 +695,7 @@ where
         //    Learned slots alone wait for the next sync ([`Relaxed`]).
         if !writes.is_empty() {
             let writes = self.relaxed.join(writes, clock.now());
-            if self.persist(&writes).await? {
+            if self.persist(clock, &writes).await? {
                 self.reported(&writes);
                 hint!("paros-journal: a replica batch is durable, not sent").await;
             } else {
@@ -731,7 +785,9 @@ mod tests {
         Address, AddressBook, JournalConfig, Place, REPORT_BEATS, Role, endpoint_of,
         replica_node_id,
     };
-    use crate::ports::{Clock, LearnedStorage, Network, Records, Scrub, Scrubbed, Storage};
+    use crate::ports::{
+        Clock, DiskProgress, LearnedStorage, Network, Records, Scrub, Scrubbed, Storage,
+    };
     use crate::task::reads::Reads;
     use crate::task::relaxed::Relaxed;
     use crate::task::rests::Rests;
@@ -759,6 +815,10 @@ mod tests {
     }
 
     impl LearnedStorage for Taken {
+        fn progress(&self) -> DiskProgress {
+            DiskProgress::default()
+        }
+
         fn keep_recent(&mut self, _bytes: u64) {}
 
         fn recall(
@@ -820,7 +880,7 @@ mod tests {
             heard: 0,
             links: super::Links::default(),
             pages: super::Pages::default(),
-            underway: super::Underway::default(),
+            disk_wait: super::DiskWait::default(),
             rests: Rests::default(),
             id: replica_node_id(0),
             me: &config.replicas[0],
@@ -884,6 +944,10 @@ mod tests {
     }
 
     impl LearnedStorage for Disk {
+        fn progress(&self) -> DiskProgress {
+            DiskProgress::default()
+        }
+
         fn keep_recent(&mut self, bytes: u64) {
             self.0.borrow_mut().keep_recent(bytes);
         }
@@ -1101,9 +1165,10 @@ mod tests {
         replica.core.step(heartbeat(3, 1));
         let settle = |replica: &mut Replica<'_, Disk, &Sent, fn(Slot)>| {
             while ended(replica.drain(&Stopped(START))).expect("the disk works")
-                || ended(replica.recall()).expect("the disk works")
-                || ended(replica.answer_from_disk()).expect("the disk works")
-            {}
+                || ended(replica.recall(&Stopped(START))).expect("the disk works")
+                || ended(replica.answer_from_disk(&Stopped(START))).expect("the disk works")
+            {
+            }
         };
         settle(&mut replica);
         assert_eq!(replica.core.replica().window(), Slot(4), "all is on disk");
@@ -1441,6 +1506,10 @@ mod tests {
     }
 
     impl LearnedStorage for Whole<'_> {
+        fn progress(&self) -> DiskProgress {
+            DiskProgress::default()
+        }
+
         fn keep_recent(&mut self, _bytes: u64) {}
 
         fn recall(
@@ -1476,6 +1545,10 @@ mod tests {
     }
 
     impl LearnedStorage for Slow<'_> {
+        fn progress(&self) -> DiskProgress {
+            DiskProgress::default()
+        }
+
         fn keep_recent(&mut self, bytes: u64) {
             self.disk.keep_recent(bytes);
         }

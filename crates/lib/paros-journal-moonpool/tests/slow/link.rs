@@ -66,9 +66,9 @@ impl Leader {
             let key = lost(self.ctx.my_ip());
             self.ctx.state().publish(&key, stats.injected_overloads);
         }
-        if !matches!(
+        if matches!(
             self.judges,
-            Judges::Links | Judges::DeafLinks | Judges::LossyLinks
+            Judges::Beats | Judges::Leaders | Judges::Followers
         ) {
             return;
         }
@@ -117,6 +117,7 @@ pub(super) fn check_lost(judges: Judges, ctx: &SimContext) -> SimulationResult<(
 fn run(judges: Judges, seeds: usize) -> SimulationReport {
     let case = Case {
         repeated: Tunables::DEFAULT.repeated_beats,
+        fast_leader: false,
         judges,
         record: 1 << 20,
         written: 8,

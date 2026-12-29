@@ -5,7 +5,8 @@
 //! on a call that ends so while the journal is steady. A handle that counts no
 //! silence at all would never give up, so the client does not take its word:
 //! it hears from the network, below the handle and below each planted break,
-//! when data moves, and ends the call itself. It cannot tell steady traffic
+//! when data moves on its links or when a task says that the call is on its way
+//! (its own links or its disk move), and ends the call itself. It cannot tell steady traffic
 //! that hides a lost message from data of the call: on a link that never rests,
 //! only the handle ends the call (its links carried their share,
 //! `paros_consensus::links`).

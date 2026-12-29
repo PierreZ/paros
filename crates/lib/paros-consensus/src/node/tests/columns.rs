@@ -31,6 +31,7 @@ fn leader_of(rows: usize, cols: usize, proxies: usize) -> ColocatedNode {
 /// Member `from` answers the beat of `node` that is `age` beats old.
 fn answer(node: &mut ColocatedNode, from: u64, ballot: Ballot, age: u64) {
     node.step(Message::HeartbeatAck {
+        disk: None,
         from: NodeId(from),
         ballot,
         floor: None,
@@ -230,7 +231,7 @@ fn a_recovered_slot_skips_a_column_with_a_late_member() {
         campaign_to_a_round_that_skips(&mut node);
         let reported = (0..4).map(|slot| (Slot(slot), (before, ucmd(1, slot + 1, 1))));
         node.step(promise(1, node.ballot()).accepted(reported.collect()));
-        assert!(node.is_leader());
+        open_recovery(&mut node);
         assert!(pairs(&node, 4).contains(&1), "the pair rule meets it");
         for slot in 0..4 {
             assert_eq!(node.round_column(Slot(slot)), Some(0), "slot {slot}");
@@ -287,6 +288,7 @@ fn a_stray_answer_changes_nothing() {
     let beat = node.beats + 1;
     for (from, beat) in [(3, beat), (7, beat - 1)] {
         node.step(Message::HeartbeatAck {
+            disk: None,
             from: NodeId(from),
             ballot,
             floor: None,

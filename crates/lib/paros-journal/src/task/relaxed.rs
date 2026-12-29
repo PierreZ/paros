@@ -6,11 +6,15 @@
 //! the votes of a quorum hold each chosen value, and the role learns a lost
 //! slot again. A sync for them alone costs the disk as much as the sync of a
 //! vote, so the task keeps them in memory and writes them, in order, in front
-//! of the next batch that needs a sync.
+//! of the next batch that needs a sync, except a win (below).
 //!
 //! What another role counts on stays durable first: a report of a learner
 //! ([`WriteOp::Report`]) needs a sync, so the learned records that it names are
 //! in its batch or in a batch before it.
+//!
+//! One batch does not flush them: the one of a win goes to the disk alone, and they go
+//! on waiting ([`WriteOp::is_win`]). The followers must hear their new leader before a
+//! slow disk wrote large records.
 
 use std::time::Duration;
 
@@ -41,6 +45,11 @@ impl Relaxed {
         let syncs = writes.iter().any(WriteOp::needs_sync);
         if self.held.is_empty() {
             self.since = now;
+        }
+        if WriteOp::is_win(&writes) {
+            let (first, waits) = writes.into_iter().partition(WriteOp::needs_sync);
+            self.held.extend::<Vec<WriteOp>>(waits);
+            return first;
         }
         self.held.append(&mut writes);
         if syncs {
@@ -106,6 +115,24 @@ mod tests {
             relaxed.join(vec![report(3)], WAIT),
             [report(3)],
             "nothing waits"
+        );
+    }
+
+    /// A win does not wait for the learned slots, unless its batch reports them.
+    #[test]
+    fn a_win_goes_before_the_learned_slots() {
+        let win = || WriteOp::Phase2Opened(paros_consensus::Ballot::zero());
+        let mut relaxed = Relaxed::default();
+        assert_eq!(relaxed.join(vec![chosen(0)], WAIT), []);
+        assert_eq!(relaxed.join(vec![chosen(1), win()], WAIT), [win()]);
+        assert_eq!(
+            relaxed.join(vec![report(1)], WAIT),
+            [chosen(0), chosen(1), report(1)]
+        );
+        assert_eq!(relaxed.join(vec![chosen(2)], WAIT), []);
+        assert_eq!(
+            relaxed.join(vec![report(2), win()], WAIT),
+            [chosen(2), report(2), win()]
         );
     }
 

@@ -454,10 +454,7 @@ mod tests {
             },
             Packet::Results(results(tunables)),
             Packet::Reply(results(tunables).replies.swap_remove(0)),
-            Packet::Underway {
-                requests: vec![(ClientId(u64::MAX), RequestId(u64::MAX)); UNDERWAY_IDS],
-                calls: Vec::new(),
-            },
+            underway(),
             Packet::Answer {
                 id: u64::MAX,
                 answer: ClientAnswer::Records {
@@ -471,6 +468,17 @@ mod tests {
         .chain(reads(&whole, &reply_to_read))
         .chain(control(config))
         .collect()
+    }
+
+    /// The largest word that calls are on their way: an id of a request is the
+    /// longest one.
+    fn underway() -> Packet {
+        Packet::Underway {
+            requests: vec![(ClientId(u64::MAX), RequestId(u64::MAX)); UNDERWAY_IDS],
+            calls: Vec::new(),
+            rounds: Vec::new(),
+            basis: true,
+        }
     }
 
     /// The largest page of a client table: `rows` rows with the largest ids,

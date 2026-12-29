@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use paros_consensus::Message;
 use paros_consensus::journal::{ClientId, Request, RequestId};
 
 use crate::config::{Address, Tunables};
@@ -17,6 +18,10 @@ pub(crate) enum Wanted {
     Request(ClientId, RequestId),
     /// A call or a read, by the id of its answer.
     Call(u64),
+    /// The answer to a round of `PreRead`s, by the token of the round.
+    Round(u64),
+    /// The basis of the task.
+    Basis,
 }
 
 /// The word of one task to the handles: at most twice in each
@@ -48,6 +53,28 @@ pub(crate) fn asked(request: &Request) -> Option<(Address, Wanted)> {
     Some((address, Wanted::Request(request.client, request.id)))
 }
 
+/// What the sender of `packet` waits for, when it is a handle or a batcher that
+/// waits.
+pub(crate) fn wanted(packet: &Packet) -> Vec<(Address, Wanted)> {
+    match packet {
+        Packet::Read {
+            reply_to, message, ..
+        } => {
+            let wanted = match message {
+                Message::PreRead { ctx, .. } => vec![Wanted::Round(*ctx)],
+                Message::Read { ctxs, .. } if ctxs.is_empty() => vec![Wanted::Basis],
+                Message::Read { ctxs, .. } => ctxs.iter().copied().map(Wanted::Call).collect(),
+                _ => Vec::new(),
+            };
+            let wanted = wanted.into_iter();
+            wanted.map(|wanted| (reply_to.clone(), wanted)).collect()
+        }
+        Packet::Call { reply_to, id, .. } => vec![(reply_to.clone(), Wanted::Call(*id))],
+        Packet::Propose { requests, .. } => requests.iter().filter_map(asked).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Tells each handle which of its requests and calls, of `held`, are on their
 /// way.
 pub(crate) async fn tell<N: Network>(
@@ -66,13 +93,22 @@ pub(crate) async fn tell<N: Network>(
         for part in held.chunks(UNDERWAY_IDS) {
             let mut requests = Vec::new();
             let mut calls = Vec::new();
+            let mut rounds = Vec::new();
+            let mut basis = false;
             for held in part {
                 match held {
                     Wanted::Request(client, id) => requests.push((*client, *id)),
                     Wanted::Call(id) => calls.push(*id),
+                    Wanted::Round(token) => rounds.push(*token),
+                    Wanted::Basis => basis = true,
                 }
             }
-            let packet = Packet::Underway { requests, calls };
+            let packet = Packet::Underway {
+                requests,
+                calls,
+                rounds,
+                basis,
+            };
             let _ = network.send(&address, packet).await;
         }
     }

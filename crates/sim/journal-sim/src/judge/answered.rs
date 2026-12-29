@@ -1,8 +1,9 @@
 //! The judge of prompt answers: once the journal is steady, every write and
 //! every read is answered, with no call timeout of silence
 //! (`Tunables::call_timeout` of paros-journal) before its answer. The time while
-//! the data of the call still moves does not count: on a slow link a large
-//! write takes longer, and that is no fault of the journal.
+//! the data of the call still moves does not count, on a link or on the disk of a
+//! task that holds the call: on a slow one a large write takes longer, and that is no
+//! fault of the journal.
 //!
 //! After the faults stop, the journal settles in one leader
 //! ([`Settle`]), each batcher, unbatcher, proxy leader and replica runs

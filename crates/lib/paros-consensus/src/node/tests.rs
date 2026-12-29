@@ -271,7 +271,18 @@ fn deliver_filtered(
         let n = node_at(nodes, to);
         n.step(msg);
         queue.extend(drain(n));
+        // The next page of a recovery, as each driver releases it.
+        n.advance_recovery();
+        queue.extend(drain(n));
     }
+}
+
+/// A new leader that recovers values: its first beat leaves, then the first
+/// page of its recovery opens.
+fn open_recovery(n: &mut ColocatedNode) {
+    assert!(n.is_leader(), "a leader recovers");
+    let _ = drain(n);
+    n.advance_recovery();
 }
 
 fn deliver_all(nodes: &mut [ColocatedNode], queue: Vec<(NodeId, Message)>) {

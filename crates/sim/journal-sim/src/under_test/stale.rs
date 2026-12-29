@@ -30,7 +30,7 @@ use paros_consensus::contract::{AcceptorWrite, Party};
 use paros_consensus::journal::command_fingerprint;
 use paros_consensus::{Ballot, Message, NodeId, Slot, WriteOp};
 use paros_journal::config::{Address, JournalConfig, Role};
-use paros_journal::ports::{LearnedStorage, Network, Records, Scrub, Storage};
+use paros_journal::ports::{DiskProgress, LearnedStorage, Network, Records, Scrub, Storage};
 use paros_journal::wire::Packet;
 
 /// How many accepts [`StaleAccepts`] keeps: the oldest goes first.
@@ -73,6 +73,8 @@ pub struct SharedStorage<S> {
     durable: Arc<Mutex<Durable>>,
     /// What the next load leaves in memory.
     recent_bytes: u64,
+    /// What the disk of `store` moved.
+    progress: DiskProgress,
 }
 
 impl<S> Clone for SharedStorage<S> {
@@ -81,14 +83,19 @@ impl<S> Clone for SharedStorage<S> {
             store: Arc::clone(&self.store),
             durable: Arc::clone(&self.durable),
             recent_bytes: self.recent_bytes,
+            progress: self.progress.clone(),
         }
     }
 }
 
 impl<S> SharedStorage<S> {
     /// Shares `store`.
-    pub fn new(store: S) -> Self {
+    pub fn new(store: S) -> Self
+    where
+        S: LearnedStorage,
+    {
         Self {
+            progress: store.progress(),
             store: Arc::new(AsyncMutex::new(store)),
             durable: Arc::default(),
             recent_bytes: u64::MAX,
@@ -152,6 +159,10 @@ where
     S: LearnedStorage<Image = Option<I>>,
     I: paros_consensus::Storage,
 {
+    fn progress(&self) -> DiskProgress {
+        self.progress.clone()
+    }
+
     fn keep_recent(&mut self, bytes: u64) {
         self.recent_bytes = bytes;
     }

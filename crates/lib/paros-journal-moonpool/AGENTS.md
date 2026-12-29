@@ -16,6 +16,7 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
 | the one-way methods and the bytes of a packet | `src/methods.rs` |
 | the stores on moonpool-journal, damage and refusals, the scrub | `src/storage.rs`, `src/storage/` |
 | the time limit of each I/O | `src/storage/bounded.rs` |
+| the I/O in pieces, and the count that says that a disk works | `src/storage/pieces.rs` |
 | the list of a program, whole or lost, never older | `src/storage/list.rs` |
 | the address of a task, the clock and the random values | `src/address.rs`, `src/time.rs` |
 

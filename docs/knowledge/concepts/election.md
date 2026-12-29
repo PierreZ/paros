@@ -65,6 +65,10 @@ A `Ballot` is `{ round: u64, node: NodeId }`, ordered by round, then by node
 8. `pump_leader_recovery` walks `[first_unchosen, next_slot)` one bounded page at a time: a
    reported slot is re-proposed with its value (`RecoveryStep::Recovered`), an unreported slot
    gets `Command::Noop` (`RecoveryStep::Fill`).
+   The leader sends its first beat before the first page, and opens the page with the next batch:
+   on a slow disk the values of a page take longer than an election timeout, and the followers
+   would campaign against a leader that they never heard (D22 of
+   [`paper-departures.md`](../../design/paper-departures.md)).
 
 ```mermaid
 sequenceDiagram

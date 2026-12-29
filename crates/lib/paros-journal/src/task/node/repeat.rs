@@ -1,16 +1,14 @@
 //! The beat that a leader repeats while it waits for its disk, and the answer
-//! to a beat that a follower repeats.
+//! to a beat that a follower repeats ([`crate::task::disk_wait`]).
 //!
-//! A node is one task: while its storage writes a batch or scrubs, it takes
-//! no packet and beats not. On a slow disk one such call outlasts the election
-//! timeout of the followers, and a leader that works would lose its journal
-//! at each of them. A follower is silent in the same way: the leader misses its
-//! answers, and the controller replaces a member that works
-//! (`Policy::silent_windows` of `paros-controller`), again and again on slow
-//! disks (#2189 (a move takes 102 s)). So the node sends its last beat, or its last
-//! answer, again, each time that a tick went by since it left. The time runs
-//! from the packet and not from the call: many short calls in a row keep a node
-//! as silent as a long one.
+//! On a slow disk one call of the storage outlasts the election timeout of the
+//! followers, and a leader that works would lose its journal at each of them. A
+//! follower is silent in the same way: the leader misses its answers, and the
+//! controller replaces a member that works (`Policy::silent_windows` of
+//! `paros-controller`), again and again on slow disks (#2189 (a move takes 102 s)).
+//! So the node sends its last beat, or its last answer, again, each time that a tick
+//! went by since it left. The time runs from the packet and not from the call: many
+//! short calls in a row keep a node as silent as a long one.
 //!
 //! A repeated beat promises nothing new: the node led at its ballot when it sent
 //! it, and the log positions in it only grow, so it says what an
@@ -18,28 +16,25 @@
 //! answer each beat, and the leader counts the answers once its disk answers.
 //! A repeated answer is a copy that the network could make: its positions only
 //! grow too, and it names the beat that it answered, so the leader still sees that
-//! this member is late and sends its rounds to another column of a grid.
+//! this member is late and sends its rounds to another column of a grid. It also
+//! says what the disk of this member does ([`Message::HeartbeatAck`]), so the leader
+//! does not take the vote that waits for that disk for a lost one, and does not send
+//! the values again.
 //!
 //! A copy goes to where each receiver is now: a replica can move during a long
 //! call, and its new place must hear the leader.
 //!
-//! A node whose disk hangs must lose its place. A leader repeats a beat
-//! [`Tunables::repeated_beats`](crate::config::Tunables::repeated_beats) times
-//! at most for one call of its storage. The bound is for one call: a leader whose
-//! disk answers each call just below it stays (L38 of
-//! `docs/design/known-limits.md`). A follower repeats one answer that many times
-//! at most, over all its calls: a follower that hears no new beat goes silent.
+//! A follower that hears no new beat goes silent: the copies of one answer count over
+//! many calls, while its disk moves nothing.
 
-use std::future::Future;
-use std::pin::pin;
 use std::time::Duration;
 
+use paros_consensus::links::Moving;
 use paros_consensus::node::NodeRole;
-use paros_consensus::{Ballot, ColocatedNode, NodeId};
+use paros_consensus::{Ballot, ColocatedNode, Message, NodeId};
 
 use crate::config::AddressBook;
-use crate::ports::{Clock, Network};
-use crate::race::{First, first};
+use crate::ports::Network;
 use crate::wire::Packet;
 
 /// What the last packets of a node said.
@@ -54,7 +49,7 @@ enum Said {
 
 /// The last beat that a node sent as a leader, or its last answer to one.
 #[derive(Debug, Default)]
-pub(super) struct LastBeat {
+pub(crate) struct LastBeat {
     said: Said,
     ballot: Ballot,
     /// Who gets it.
@@ -116,6 +111,11 @@ impl LastBeat {
         }
     }
 
+    /// This packet, while `core` may repeat it.
+    pub(super) fn held_by(&mut self, core: &ColocatedNode) -> Option<&mut Self> {
+        self.holds(core).then_some(self)
+    }
+
     /// Drops the beat at the first tick at which `core` does not lead: a later
     /// campaign has nothing to do with that leadership. It drops an answer at
     /// the first tick at which `core` may not repeat it.
@@ -129,71 +129,86 @@ impl LastBeat {
         }
     }
 
-    /// Runs `work`, a call of the storage of `core`, and sends the beat or the
-    /// answer again each time that a `tick` went by since it left, `most` times
-    /// at most.
-    pub(super) async fn repeated_in<T>(
+    /// When it left, the last time.
+    pub(crate) fn at(&self) -> Duration {
+        self.at
+    }
+
+    /// The copies of this packet that left with no progress of the disk since, over
+    /// all calls of the storage. A beat starts again at each call.
+    pub(crate) fn copies(&self) -> u64 {
+        match self.said {
+            Said::Beat => 0,
+            Said::Answer { copies } => copies,
+        }
+    }
+
+    /// Notes the count of [`Self::copies`].
+    pub(crate) fn copied(&mut self, still: u64) {
+        if let Said::Answer { copies } = &mut self.said {
+            *copies = still;
+        }
+    }
+
+    /// Sends it again at `now`, to where each receiver is. An answer says what the
+    /// disk of this node does.
+    pub(crate) async fn again(
         &mut self,
-        (core, book): (&ColocatedNode, &AddressBook),
-        (network, clock): (&impl Network, &impl Clock),
-        (tick, most): (Duration, u64),
-        work: impl Future<Output = T>,
-    ) -> T {
-        let mut work = pin!(work);
-        if self.holds(core) {
-            // The copies of a beat count for this call, and those of an answer
-            // since it left.
-            let left = match self.said {
-                Said::Beat => most,
-                Said::Answer { copies } => most.saturating_sub(copies),
-            };
-            for _ in 0..left {
-                let next = self.at.saturating_add(tick);
-                let wait = clock.sleep(next.saturating_sub(clock.now()));
-                if let First::Left(done) = first(work.as_mut(), wait).await {
-                    return done;
-                }
-                match &mut self.said {
-                    Said::Beat => {
-                        probe!(
-                            reachable,
-                            "paros-journal: a leader repeats its beat during a disk wait"
-                        );
-                    }
-                    Said::Answer { copies } => {
-                        probe!(
-                            reachable,
-                            "paros-journal: a follower repeats its answer in a disk wait"
-                        );
-                        *copies += 1;
-                    }
-                }
-                self.at = clock.now();
-                for to in self.to.iter().filter_map(|to| book.get(*to)) {
-                    if let Some(packet) = &self.packet {
-                        // A packet that does not leave is lost, as any packet can be.
-                        let _ = network.send(&to, packet.clone()).await;
-                    }
+        book: &AddressBook,
+        network: &impl Network,
+        now: Duration,
+        moving: Moving,
+    ) {
+        self.at = now;
+        let Some(mut packet) = self.packet.clone() else {
+            return;
+        };
+        match self.said {
+            Said::Beat => {
+                probe!(
+                    reachable,
+                    "paros-journal: a leader repeats its beat during a disk wait"
+                );
+            }
+            Said::Answer { .. } => {
+                probe!(
+                    reachable,
+                    "paros-journal: a follower repeats its answer in a disk wait"
+                );
+                if let Packet::Peer {
+                    message: Message::HeartbeatAck { disk, .. },
+                    ..
+                } = &mut packet
+                {
+                    *disk = Some(moving);
                 }
             }
         }
-        work.await
+        for to in self.to.iter().filter_map(|to| book.get(*to)) {
+            // A packet that does not leave is lost, as any packet can be.
+            let _ = network.send(&to, packet.clone()).await;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
+    use std::collections::BTreeSet;
+    use std::future::{Future, poll_fn};
     use std::io;
+    use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
+    use paros_consensus::Slot;
     use paros_consensus::contract::MemStorage;
     use paros_consensus::journal::JournalId;
     use paros_consensus::membership::MatchmakerId;
-    use paros_consensus::{Message, Slot};
 
     use super::*;
-    use crate::config::{Address, JournalConfig, Place, Role, replica_node_id};
+    use crate::config::{Address, JournalConfig, Place, Role, Tunables, replica_node_id};
+    use crate::ports::{Clock, DiskProgress};
+    use crate::task::disk_wait::{Around, DiskWait};
 
     const TICK: Duration = Duration::from_millis(50);
 
@@ -268,30 +283,70 @@ mod tests {
         core
     }
 
-    /// Runs one call of a storage that takes `takes`.
+    /// Runs one call of a storage that takes `takes`, on a disk that moves nothing.
     fn call(world: &World, beat: &mut LastBeat, core: &ColocatedNode, takes: Duration, most: u64) {
-        world.ends.set(world.now.get() + takes);
-        let book = AddressBook::new(&journal(3));
-        let work = std::future::poll_fn(|_| {
+        call_that_moves(world, beat, core, (takes, takes), most);
+    }
+
+    /// The tunables of a node that says no more after `most` ticks.
+    fn tunables(most: u64) -> Tunables {
+        Tunables {
+            tick: TICK,
+            repeated_beats: most,
+            ..Tunables::DEFAULT
+        }
+    }
+
+    /// The same, on a disk that ends a piece after each `piece`.
+    fn call_that_moves(
+        world: &World,
+        beat: &mut LastBeat,
+        core: &ColocatedNode,
+        (takes, piece): (Duration, Duration),
+        most: u64,
+    ) {
+        let start = world.now.get();
+        world.ends.set(start + takes);
+        let mut config = journal(3);
+        config.tunables = tunables(most);
+        let mut book = AddressBook::new(&config);
+        let progress = DiskProgress::default();
+        let mut wait = DiskWait::default();
+        let work = poll_fn(|_| {
+            let pieces = world.now.get().saturating_sub(start).as_nanos() / piece.as_nanos();
+            let pieces = u64::try_from(pieces).expect("a short test");
+            if pieces > progress.bytes() {
+                progress.moved(pieces - progress.bytes());
+            }
             if world.now.get() == world.ends.get() {
                 Poll::Ready(())
             } else {
                 Poll::Pending
             }
         });
-        let mut run = pin!(beat.repeated_in((core, &book), (&world, &world), (TICK, most), work));
-        for _ in 0..1000 {
-            if run
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_ready()
-            {
-                return;
+        {
+            let around = Around {
+                alive: || None,
+                book: &mut book,
+                network: &world,
+                clock: &world,
+                config: &config,
+                progress: progress.clone(),
+            };
+            let mut run = pin!(wait.during(around, beat.held_by(core), BTreeSet::new(), work));
+            let mut ended = false;
+            for _ in 0..1000 {
+                let mut cx = Context::from_waker(Waker::noop());
+                if run.as_mut().poll(&mut cx).is_ready() {
+                    ended = true;
+                    break;
+                }
+                // The node says no more: the disk ends its next piece.
+                let next = world.now.get() + piece;
+                world.now.set(next.min(world.ends.get()));
             }
-            // Nothing is left to repeat: the call goes on alone.
-            world.now.set(world.ends.get());
+            assert!(ended, "the call never ended");
         }
-        panic!("the call never ended");
     }
 
     fn beat(ballot: Ballot) -> LastBeat {
@@ -320,9 +375,10 @@ mod tests {
     /// goes to its new place.
     #[test]
     fn a_repeated_beat_follows_a_replica_that_moves() {
-        let config = journal(3).with_replicas(["replica-0", "replica-1"].map(Address::from));
+        let mut config = journal(3).with_replicas(["replica-0", "replica-1"].map(Address::from));
+        config.tunables = tunables(3);
         let (world, core) = (&World::default(), leader());
-        let book = AddressBook::new(&config);
+        let mut book = AddressBook::new(&config);
         let mut beat = beat(core.ballot());
         beat.to = vec![replica_node_id(0)];
         let work = std::future::poll_fn(|_| {
@@ -336,7 +392,16 @@ mod tests {
             Poll::<()>::Pending
         });
         world.ends.set(TICK * 3);
-        let mut run = pin!(beat.repeated_in((&core, &book), (&world, &world), (TICK, 3), work));
+        let mut wait = DiskWait::default();
+        let around = Around {
+            alive: || None,
+            book: &mut book,
+            network: &world,
+            clock: &world,
+            config: &config,
+            progress: DiskProgress::default(),
+        };
+        let mut run = pin!(wait.during(around, beat.held_by(&core), BTreeSet::new(), work));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(run.as_mut().poll(&mut cx).is_pending());
         let to = ["replica-0", "new", "new"].map(Address::from);
@@ -358,6 +423,16 @@ mod tests {
         let (world, core) = (World::default(), leader());
         call(&world, &mut beat(core.ballot()), &core, TICK * 100, 3);
         assert_eq!(ticks(&world), [1, 2, 3]);
+    }
+
+    /// A disk that ends a piece before the node has said its word `most` times
+    /// works, whatever the length of the call.
+    #[test]
+    fn a_leader_whose_disk_moves_repeats_its_beat_for_the_whole_call() {
+        let (world, core) = (World::default(), leader());
+        let call = (TICK * 21 / 2, TICK * 5 / 2);
+        call_that_moves(&world, &mut beat(core.ballot()), &core, call, 3);
+        assert_eq!(ticks(&world), (1..=10).collect::<Vec<_>>());
     }
 
     /// Node 1 of a journal of three nodes, which heard a beat of node 2, and

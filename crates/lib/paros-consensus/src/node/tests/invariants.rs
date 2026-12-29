@@ -163,7 +163,7 @@ fn the_merge_keeps_the_highest_ballot_report() {
     // The third promise wins the election; the recovered value re-proposed
     // for slot 0 is the highest-ballot report.
     n.step(promise(3, b));
-    assert!(n.is_leader());
+    open_recovery(&mut n);
     let round = n
         .proposer
         .rounds()

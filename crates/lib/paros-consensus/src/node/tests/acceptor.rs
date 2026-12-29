@@ -259,6 +259,7 @@ fn a_stale_beat_ack_does_not_hold_the_leadership() {
             let _ = drain(&mut nodes[0]);
             for from in [1, 2] {
                 nodes[0].step(Message::HeartbeatAck {
+                    disk: None,
                     from: NodeId(from),
                     ballot: acked,
                     floor: None,

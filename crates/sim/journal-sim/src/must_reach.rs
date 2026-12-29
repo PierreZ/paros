@@ -573,12 +573,28 @@ pub const MUST_REACH: &[Must] = &[
         "a node asks for an old record that the disk damaged after the load",
     ),
     mark(
+        "paros-journal: a new leader sends its beat before it takes a write",
+        "a packet ends the campaign of a node with a win, and the beat goes out before the next packet (`task/node.rs`)",
+    ),
+    mark(
         "paros-journal: a leader repeats its beat during a disk wait",
         "a call of the storage of a leader outlasts a tick (`Tunables::repeated_beats`)",
     ),
     mark(
         "paros-journal: a follower repeats its answer in a disk wait",
         "a call of the storage of a follower outlasts a tick (`Tunables::repeated_beats`)",
+    ),
+    mark(
+        "paros-journal: a task keeps a packet that comes in a disk wait",
+        "a packet comes while a node or a replica waits for its disk (`task::disk_wait`)",
+    ),
+    mark(
+        "paros-journal: a client hears in a disk wait that its call is on its way",
+        "a task tells the handles of the packets that it keeps that it works on them",
+    ),
+    mark(
+        "paros-journal: a replica answers in a disk wait that it runs",
+        "a controller asks a replica that waits for its disk",
     ),
     // Each step of a matchmaker handover (MMP §5).
     mark(

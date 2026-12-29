@@ -415,6 +415,8 @@ mod tests {
             Packet::Underway {
                 requests: vec![(ClientId(3), RequestId(9))],
                 calls: vec![12, 13],
+                rounds: vec![4],
+                basis: true,
             },
             Packet::Call {
                 reply_to: Address::from("10.0.0.1:6000/operator"),

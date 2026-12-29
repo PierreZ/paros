@@ -41,7 +41,7 @@ use paros_consensus::matchmaker::{
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Message, NodeId, Slot, Storage as _, WriteOp};
 use paros_journal::config::Address;
-use paros_journal::ports::{LearnedStorage, Network, Records, Scrub, Storage};
+use paros_journal::ports::{DiskProgress, LearnedStorage, Network, Records, Scrub, Storage};
 use paros_journal::wire::{ClientAnswer, ClientCall, Feedback, Packet};
 
 use super::helpers::Program;
@@ -350,6 +350,10 @@ impl<S> LearnedStorage for RecordedStorage<S>
 where
     S: LearnedStorage<Image = Option<NodeImage>>,
 {
+    fn progress(&self) -> DiskProgress {
+        self.inner.progress()
+    }
+
     fn keep_recent(&mut self, bytes: u64) {
         self.inner.keep_recent(bytes);
     }

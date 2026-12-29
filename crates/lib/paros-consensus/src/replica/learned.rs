@@ -301,8 +301,8 @@ impl LearnedLog {
         self.recalled.extend(useful);
     }
 
-    /// The batch that goes out now is synced, and with it every write before
-    /// it: the old records learned again can leave the memory with it.
+    /// The batch that goes out now is synced, and with it every relaxed write
+    /// before it (not so for the batch of a win, [`WriteOp::is_win`]): the old records learned again can leave the memory with it.
     pub(crate) fn note_synced(&mut self) {
         self.healed.clear();
     }

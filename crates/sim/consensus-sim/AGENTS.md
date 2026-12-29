@@ -18,7 +18,8 @@ Test only: `publish = false`, never a dependency of another crate.
   writes that no fsync covers yet: the contract fsyncs only a batch that `MustSync::for_batch`
   marks `Sync`, so a relaxed `SetChosenIndex` may be lost, and a node may boot with a shorter
   chosen prefix than it learned. The traces follow it: a `restart` event carries `upto`, the
-  learned slots at or above it that the restart forgets.
+  learned slots at or above it that the restart forgets. The batch of a win is synced alone
+  (`WriteOp::is_win`): the relaxed writes before it go on waiting.
 - **An oracle shares no code with the code it judges.** The Phase-2 rule
   (`oracle/quorum.rs`) is written again from the papers. Its one link to the core is
   a test that agrees with `AcceptorConfig::has_phase2_quorum` on every subset of small systems.

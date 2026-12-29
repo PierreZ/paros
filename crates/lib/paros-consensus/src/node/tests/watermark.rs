@@ -87,6 +87,7 @@ fn the_leader_carries_the_floor_point_of_f_plus_one_members() {
     assert!(beat_floors(&msgs).iter().all(|f| *f == Slot(0)));
     // Node 1's ack names its watermark: two members reported slot 2.
     nodes[0].step(Message::HeartbeatAck {
+        disk: None,
         from: NodeId(1),
         ballot: nodes[0].ballot(),
         floor: None,
@@ -165,6 +166,7 @@ fn a_compaction_of_one_learner_drops_no_vote() {
 fn a_report_of_a_node_outside_the_configuration_moves_no_point() {
     let mut nodes = two_chosen();
     nodes[0].step(Message::HeartbeatAck {
+        disk: None,
         from: NodeId(9),
         ballot: nodes[0].ballot(),
         floor: None,
@@ -526,4 +528,22 @@ fn a_learner_repeats_its_report_until_a_page_waits() {
     assert_eq!(report(&mut nodes, 1), (Slot(0), false), "one slot waits");
     assert_eq!(report(&mut nodes, 2), (Slot(2), true), "a page waits");
     assert_eq!(report(&mut nodes, 3), (Slot(2), false), "it repeats");
+}
+
+/// A report waits for the sync of every learned record below it, so the beat of a win
+/// brings none: the followers hear their new leader first. The next beat reports.
+#[test]
+fn the_beat_of_a_win_waits_for_no_learned_record() {
+    let mut nodes = two_chosen();
+    let node = &mut nodes[1];
+    campaign(node);
+    let _ = drain(node);
+    node.step(promise(2, node.ballot()));
+    assert!(node.is_leader());
+    let reports = |writes: &[WriteOp]| writes.iter().any(|op| matches!(op, WriteOp::Report(_)));
+    let (msgs, writes) = batch(node);
+    assert_eq!(beat_floors(&msgs), [Slot(0); 2]);
+    assert!(!reports(&writes), "{writes:?}");
+    node.tick();
+    assert!(reports(&batch(node).1), "the second beat reports");
 }
