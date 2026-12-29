@@ -677,6 +677,45 @@ fn a_machine_that_comes_back_keeps_its_votes_and_takes_no_second_node() {
     }
 }
 
+/// A machine gets the seat of a lost one, and stops before it has the store. Another machine
+/// then takes the seat. The first one comes back, and still runs that node: its own
+/// configuration names it, and the one of the journal does not.
+#[test]
+fn a_machine_that_was_silent_since_it_got_a_seat_can_run_it() {
+    let mut cell = cell(8);
+    let before = cell.clone();
+    let has = |cell: &Cell| seats(cell.control())[0].clone();
+    let lose = |cell: &mut Cell, gone: &[u64]| {
+        let mut sees = Sees::new(cell, gone);
+        sees.asks(cell, CONTROLLER_SILENT_AFTER);
+        sees.replace_all(cell);
+    };
+    lose(&mut cell, &[1]);
+    let late = *has(&cell).difference(&has(&before)).next().expect("a seat");
+    lose(&mut cell, &[1, late.0]);
+    assert!(!has(&cell).contains(&late));
+
+    let new = Entry::New {
+        machine: late,
+        socket: socket(late.0),
+    };
+    let mut manifest = Manifest::replay([new, Entry::Plan(Box::new(plan(8)))]).expect("a machine");
+    for (task, work) in work(&manifest, Some(&before)) {
+        manifest.formatted(task.role, work.journal);
+    }
+    let mut left_out = 0;
+    for (task, work) in work(&manifest, Some(&cell)) {
+        let Role::Node(node) = task.role else {
+            continue;
+        };
+        let config = work.journal.config_of(task.role).expect("its task");
+        assert!(config.node_config(node).nodes.contains(&node));
+        let is_left_out = !work.journal.config().nodes.contains_key(&node);
+        left_out += usize::from(is_left_out && work.start == Start::First);
+    }
+    assert_ne!(left_out, 0, "the machine did not run the node before");
+}
+
 /// The machine comes back with an empty disk: it takes no seat that another one has, and
 /// it can take the next one that is free.
 #[test]
