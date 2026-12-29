@@ -162,11 +162,11 @@ gives its tasks to other machines
 
 - **Two witnesses.** A controller of the journal finds a batcher, an unbatcher, a
   proxy leader, a replica, a node or a matchmaker silent, and the machine that runs this
-  controller says so in its report. The cell controller must find the machine silent too. So a slow machine,
-  or a cut between two machines, moves none of them. Nobody asks a controller of a journal
-  from its journal, so the cell controller alone judges it, after ten rounds with no
-  answer (`CONTROLLER_SILENT_AFTER`). A machine whose disk hangs that long, or that is cut
-  from the cell controller alone, loses its controllers of journals. That costs one record
+  controller says so in a report that came after the machine was silent. The cell controller must find the machine silent too. So a cut
+  between two machines moves none of them, and a slow machine is not silent. Nobody asks a controller of a journal
+  from its journal, so the cell controller alone judges it, when its machine was silent
+  for ten seconds (`CONTROLLER_SILENT_AFTER`), from the first ask that found it so to the last one. A machine that is cut
+  from the cell controller alone loses its controllers of journals. That costs one record
   for each journal, and two controllers of a journal at once are safe.
 - **One record** (`Command::Replace`) for a journal and a silent machine, the control
   journal first. It names the machine that loses the tasks. The state refuses it when
@@ -274,10 +274,13 @@ The judges are "whole again" and "seats" of parosd-sim, red with the control
    read of the control journal that began after the call. A slow read holds the call, and the
    client asks another machine meanwhile. A read that fails gives "not ready".
 9. **A new journal goes to machines that answer.** The controller asks every
-   machine in service for its id, once a second. A machine that misses two
-   rounds, one after the other, is silent, and so is an address that gives
-   another id. A new controller knows nothing: it creates no journal before one
-   whole round. `health` gives what it knows, for a person to see. A journal moves its
+   machine in service for its report, at most once a second. An ask has no clock. A
+   machine is silent when the failure detector of the transport says that nobody
+   answers at its address: 4 s after a crash, and up to 14 s after a cut. An address
+   that gives another id makes the old machine silent at once. A machine that is only
+   slow is not silent: it gives its report beside the loop that waits for its disk
+   (`crates/bin/parosd/src/shown.rs`). A new controller knows nothing: it creates no journal before it
+   asked every machine. `health` gives what it knows, for a person to see. A journal moves its
    own votes to its spares with no help of it. The seats of a silent machine go to
    other machines because of it. Only machines that answer are members. A machine that does not answer is a
    spare when no other one is left. With fewer than four that answer, `create`

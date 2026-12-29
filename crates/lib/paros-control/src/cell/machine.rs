@@ -38,7 +38,7 @@ use std::net::SocketAddr;
 use paros_consensus::NodeId;
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::MatchmakerId;
-use paros_journal::config::{JournalConfig, Role};
+use paros_journal::config::Role;
 
 use super::bytes::{Reader, Writer};
 use super::description::Description;
@@ -471,14 +471,6 @@ pub struct Work {
     pub journal: Description,
     /// How it starts.
     pub start: Start,
-}
-
-impl Work {
-    /// The configuration that the task runs with.
-    #[must_use]
-    pub fn config(&self) -> JournalConfig {
-        self.journal.config()
-    }
 }
 
 /// Every task that the machine of `manifest` must run.

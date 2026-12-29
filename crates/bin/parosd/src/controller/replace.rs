@@ -1,12 +1,15 @@
 //! The seats of a silent machine: the controller gives them to other machines.
 //!
 //! The rules are pure, in [`paros_control::cell::replace`]. The controller looks after
-//! each round of the health check. It writes one record at a time, each for one journal
+//! each record, and again and again. It writes one record at a time, each for one journal
 //! and one silent machine, and looks again at once. As for a seat (`controller/seats.rs`), it sends nothing to a
 //! machine: the new one reads the record and starts the tasks, and the old one stops
 //! the ones with no vote when it reads it.
 
+use std::time::Duration;
+
 use moonpool_buggify::hint;
+use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
 use paros_control::cell::{Answer, Command, Done, Step};
 use paros_journal::config::Role;
@@ -19,18 +22,22 @@ use crate::watch::Watch;
 
 impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
     /// The next record that moves tasks. It looks at every journal, so when there is
-    /// none, it looks again only after the next round or the next record.
+    /// none, it looks again only after the next record or [`Settings::health`] later.
+    ///
+    /// [`Settings::health`]: crate::machine::Settings::health
     pub(super) fn move_of(&mut self) -> Option<Command> {
         let after = self.on.settings.replace_after?;
-        let (checks, position) = (self.checks, self.member.position());
-        let now = (position, checks.rounds());
-        if self.still_at == Some(now) {
+        let (position, pause) = (self.member.position(), self.on.settings.health);
+        let now = self.on.providers.time().now();
+        let again = |(at, looked): (_, Duration)| at != position || now >= looked + pause;
+        if !self.still_at.is_none_or(again) {
             return None;
         }
         let cell = self.cell()?;
-        let command = checks.look(|view| cell.replace(view, after)).flatten();
+        let command = self.checks.look(|view| cell.replace(view, after));
+        let command = command.flatten();
         if command.is_none() {
-            self.still_at = Some(now);
+            self.still_at = Some((position, now));
         }
         command
     }

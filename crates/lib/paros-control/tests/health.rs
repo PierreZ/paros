@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use paros_consensus::journal::{JournalId, Seq};
-use paros_control::cell::health::{Health, Report, SILENT_AFTER, View};
+use paros_control::cell::health::{Health, Heard, Report, View};
 use paros_control::cell::{
     Cell, CellId, CellIds, Load, MachineId, Plan, TenantId, UniverseId, WriteLimits,
 };
@@ -45,14 +46,24 @@ fn report(machine: u64, position: u64) -> Report {
     }
 }
 
-/// A round that asks each machine of `asked`; the ones of `answer` give
-/// their id.
-fn round(view: &mut View, asked: &[u64], answer: &[u64]) {
-    let one = |id: &u64| {
-        let report = answer.contains(id).then(|| report(*id, 1));
-        (MachineId(*id), report)
-    };
-    view.round(asked.iter().map(one).collect());
+/// An ask of `machine` ended, and heard this.
+fn hears(view: &mut View, machine: u64, heard: Heard) {
+    hears_at(view, machine, heard, 0);
+}
+
+fn hears_at(view: &mut View, machine: u64, heard: Heard, second: u64) {
+    view.hears(MachineId(machine), heard, Duration::from_secs(second));
+}
+
+fn says(machine: u64) -> Heard {
+    Heard::Report(Box::new(report(machine, 1)))
+}
+
+/// Each machine of `ids` gives its report.
+fn answer(view: &mut View, ids: &[u64]) {
+    for id in ids {
+        hears(view, *id, says(*id));
+    }
 }
 
 const ALL: [u64; 5] = [1, 2, 3, 4, 5];
@@ -64,100 +75,116 @@ fn health(view: &View, machine: u64) -> Option<Health> {
 
 #[test]
 fn a_new_view_knows_nothing() {
-    let mut view = View::new(&cell(), SILENT_AFTER);
+    let mut view = View::new(&cell());
     assert!(
         ALL.iter()
             .all(|id| health(&view, *id) == Some(Health::Unknown))
     );
     assert!(!view.ready() && !view.answers(MachineId(1)));
-    round(&mut view, &ALL, &ALL);
+    answer(&mut view, &ALL);
     assert!(view.ready() && view.answers(MachineId(1)));
 }
 
 #[test]
-fn a_view_is_ready_after_a_whole_round() {
-    let mut view = View::new(&cell(), SILENT_AFTER);
-    // Four machines answer, but nobody asked the fifth one.
-    round(&mut view, &ALL[..4], &ALL);
-    assert!(!view.ready());
-    round(&mut view, &ALL, &ALL);
-    assert!(view.ready());
-}
-
-#[test]
-fn a_view_is_ready_with_four_machines_that_answer() {
-    let mut view = View::new(&cell(), SILENT_AFTER);
-    assert!(!view.whole());
-    round(&mut view, &ALL, &[1, 2, 3]);
+fn a_view_is_ready_when_it_asked_every_machine_and_four_answer() {
+    let mut view = View::new(&cell());
+    answer(&mut view, &ALL[..4]);
+    assert!(!view.whole() && !view.ready(), "nobody asked the last one");
+    hears(&mut view, 5, Heard::Nothing);
+    assert!(view.whole() && view.ready());
+    // And no longer when one of the four dies.
+    hears(&mut view, 1, Heard::Dead);
     assert!(view.whole() && !view.ready());
-    round(&mut view, &ALL, &[1, 2, 3, 4]);
-    assert!(view.ready());
-    // And no longer when they stop.
-    for _ in 0..SILENT_AFTER {
-        round(&mut view, &ALL, &[1, 2, 3]);
-    }
-    assert!(!view.ready());
 }
 
 #[test]
-fn a_machine_is_silent_after_two_misses_in_a_row() {
-    let mut view = View::new(&cell(), SILENT_AFTER);
-    round(&mut view, &ALL, &ALL);
-    let four = &ALL[..4];
-    // One miss, two times, with an answer between them.
-    for answer in [four, &ALL, four] {
-        round(&mut view, &ALL, answer);
+fn a_connection_that_ends_says_nothing_of_the_machine() {
+    let mut view = View::new(&cell());
+    for _ in 0..100 {
+        hears(&mut view, 5, Heard::Nothing);
+        assert_eq!(health(&view, 5), Some(Health::Unknown));
+    }
+    hears(&mut view, 5, says(5));
+    for _ in 0..100 {
+        hears(&mut view, 5, Heard::Nothing);
         assert_eq!(health(&view, 5), Some(Health::Answers));
     }
-    round(&mut view, &ALL, four);
+    // The report is an old one now.
+    let seen = &view.machines()[&MachineId(5)];
+    assert_eq!(
+        (seen.fresh(Duration::ZERO), seen.last()),
+        (None, Some(&report(5, 1)))
+    );
+    // Nor does it bring back a dead one.
+    hears(&mut view, 5, Heard::Dead);
+    hears(&mut view, 5, Heard::Nothing);
+    assert_eq!(health(&view, 5), Some(Health::Silent));
+}
+
+#[test]
+fn a_dead_machine_is_silent_until_it_answers() {
+    let mut view = View::new(&cell());
+    hears(&mut view, 1, Heard::Dead);
+    assert_eq!(health(&view, 1), Some(Health::Silent), "it never answered");
+    answer(&mut view, &ALL);
+    hears_at(&mut view, 5, Heard::Dead, 10);
+    hears_at(&mut view, 5, Heard::Dead, 14);
     assert_eq!(health(&view, 5), Some(Health::Silent));
     assert!(!view.answers(MachineId(5)));
-    // The last report stays. The first good round brings the machine back.
+    // The last report stays, and the silence counts from the first word of it.
     let seen = &view.machines()[&MachineId(5)];
-    assert_eq!((seen.missed(), seen.last()), (2, Some(&report(5, 1))));
-    round(&mut view, &ALL, &ALL);
+    assert_eq!(
+        (seen.fresh(Duration::ZERO), seen.last()),
+        (None, Some(&report(5, 1)))
+    );
+    let second = Duration::from_secs;
+    assert_eq!(seen.silent_since(), Some(second(10)));
+    // Nobody asked after second 14.
+    assert!(seen.silent_for(second(4)) && !seen.silent_for(second(5)));
+    // Nor does a longer time with no ask count.
+    let mut later = view.clone();
+    later.resumes(second(50));
+    hears_at(&mut later, 5, Heard::Dead, 52);
+    let seen = &later.machines()[&MachineId(5)];
+    assert!(seen.silent_for(second(2)) && !seen.silent_for(second(3)));
+    // The first answer brings the machine back.
+    answer(&mut view, &ALL);
+    let seen = &view.machines()[&MachineId(5)];
     assert_eq!(health(&view, 5), Some(Health::Answers));
-    assert_eq!(view.machines()[&MachineId(5)].missed(), 0);
+    assert!(seen.fresh(Duration::ZERO).is_some() && seen.fresh(second(1)).is_none());
+    assert!(seen.silent_since().is_none() && !seen.silent_for(Duration::ZERO));
 }
 
 #[test]
-fn a_machine_that_never_answered_is_unknown_then_silent() {
-    let mut view = View::new(&cell(), SILENT_AFTER);
-    round(&mut view, &ALL, &[]);
-    assert_eq!(health(&view, 1), Some(Health::Unknown));
-    round(&mut view, &ALL, &[]);
-    assert_eq!(health(&view, 1), Some(Health::Silent));
-}
-
-#[test]
-fn another_id_at_the_address_is_a_miss() {
-    let mut view = View::new(&cell(), SILENT_AFTER);
-    for _ in 0..SILENT_AFTER {
-        let asked = BTreeMap::from([(MachineId(5), Some(report(50, 1)))]);
-        view.round(asked);
+fn another_id_at_the_address_makes_a_machine_silent_at_once() {
+    for heard in [says(50), Heard::OtherCell] {
+        let mut view = View::new(&cell());
+        answer(&mut view, &ALL);
+        hears(&mut view, 5, heard);
+        assert_eq!(health(&view, 5), Some(Health::Silent));
+        assert_eq!(
+            view.machines()[&MachineId(5)].last(),
+            Some(&report(5, 1)),
+            "the report of another machine is not its own"
+        );
     }
-    assert_eq!(health(&view, 5), Some(Health::Silent));
-    assert_eq!(view.machines()[&MachineId(5)].last(), None);
 }
 
 #[test]
 fn the_view_holds_the_machines_in_service() {
     let mut cell = cell();
-    let mut view = View::new(&cell, SILENT_AFTER);
-    round(&mut view, &ALL, &ALL);
+    let mut view = View::new(&cell);
+    answer(&mut view, &ALL);
     join(&mut cell, 50, 5);
     join(&mut cell, 6, 6);
     view.follow(&cell);
     assert_eq!(health(&view, 5), None);
     assert_eq!(health(&view, 50), Some(Health::Unknown));
     assert_eq!(health(&view, 6), Some(Health::Unknown));
-    // The others keep what the rounds found. A round that began before the
-    // two came says nothing about them.
+    // The others keep what the asks found. An ask of a machine that left says
+    // nothing.
     assert_eq!(health(&view, 1), Some(Health::Answers));
-    for _ in 0..SILENT_AFTER {
-        round(&mut view, &ALL, &ALL);
-        assert!(view.ready(), "four machines answer");
-    }
-    assert_eq!(health(&view, 50), Some(Health::Unknown));
+    hears(&mut view, 5, says(5));
     assert_eq!(health(&view, 5), None);
+    assert!(view.ready(), "four machines answer");
 }

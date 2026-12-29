@@ -26,6 +26,7 @@ use paros_client::{
 };
 use paros_consensus::journal::JournalView;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
+use paros_control::cell::health::Heard;
 use paros_control::cell::{Cell, Command, Description, MachineId, Step, Task, View};
 use paros_journal::ports::{LearnedStorage, Network, Storage};
 use paros_journal_moonpool::storage::NodeImage;
@@ -378,7 +379,7 @@ impl<'a> Watch for Watched<'a> {
 
     fn late(&self, _: MachineId) {}
 
-    fn round(&self, _: &View) {}
+    fn hears(&self, _: MachineId, _: &Heard, _: &View) {}
 }
 
 /// A journal of the cell, as one machine calls it.

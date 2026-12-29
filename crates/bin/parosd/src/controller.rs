@@ -20,9 +20,9 @@
 //! - When only the lease ran out, the reign waits. It goes on when the election
 //!   gives the same term again: nobody else had the turn.
 //! - It takes one request at a time (`carry_out`), and the next ones wait for
-//!   it. While it does not serve (it waits, takes the journal, reads it or
+//!   it. Only the question who is at the address of a registration runs beside it. While it does not serve (it waits, takes the journal, reads it or
 //!   settles a write), each request gets `NotReady`, and the caller asks again.
-//! - The rounds of the health check run beside the reign (`health`).
+//! - The asks of the health check run beside the reign (`health`).
 //!
 //! It sends no order to a machine or to a journal. Its only output is a record
 //! of the control journal, and the machines read it.
@@ -44,8 +44,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::FutureExt;
-use futures::channel::mpsc::UnboundedSender;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::{self, Either};
+use futures::stream::StreamExt;
 use moonpool_buggify::hint;
 use moonpool_core::{LocalProviders, LocalTimeProvider, RandomProvider, TimeError};
 use moonpool_rpc::{AccessClass, RpcHandle, RpcProviders};
@@ -68,7 +69,7 @@ use crate::metrics::{CONTROLLER, Called, Caller};
 use crate::place::Maps;
 use crate::watch::{CellJournal, Watch};
 use crate::{answer, journal};
-use create::{Asked, Declared};
+use create::{Asked, Declared, What};
 use health::Checks;
 use held::{Held, Holding};
 
@@ -196,6 +197,8 @@ struct Requests {
 /// A request to the controller, and who asked.
 type Request<'a, P, W> = (CallerOf<'a, P, W>, CellControllerRequest);
 
+type CameTo<'a, P, W> = Came<Request<'a, P, W>, Asked<CallerOf<'a, P, W>>>;
+
 impl Requests {
     /// The next request that this cell serves. Every other one gets its answer here.
     async fn next<'a, P: RpcProviders, W: Watch>(
@@ -292,16 +295,24 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
         let holding = Holding::new(term.lease());
         {
             let (checks, on) = (Checks::default(), self.on);
-            let reigning = Reigning::new(self, &holding, &checks);
+            let (visit, mut asking) = unbounded();
+            let (tell_visited, visited) = unbounded();
+            let reigning = Reigning::new(self, &holding, &checks, (visit, visited));
             let office = Arc::clone(&reigning.office);
             let mut reign = pin!(reigning.run());
             loop {
                 // The reign is first: a call that it may make goes before the
                 // round of the election of the same moment.
                 {
-                    // The rounds end with this block.
-                    let rounds = pin!(checks.run(on));
-                    let works = future::select(reign.as_mut(), rounds);
+                    // The asks end with this block.
+                    let visits = register::visits(on, &mut asking, &tell_visited);
+                    let asks = pin!(async {
+                        match future::select(pin!(checks.run(on)), pin!(visits)).await {
+                            Either::Left((error, _)) => error,
+                            Either::Right((never, _)) => match never {},
+                        }
+                    });
+                    let works = future::select(reign.as_mut(), asks);
                     match future::select(works, pin!(term.lost())).await {
                         Either::Left((Either::Left((resigned, _)), _)) => break resigned?,
                         Either::Left((Either::Right((error, _)), _)) => return Err(error),
@@ -342,6 +353,16 @@ fn in_office<T>(office: &Mutex<T>) -> MutexGuard<'_, T> {
     office.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The way of a registration to [`register::visits`], and the way back.
+type Visits<C> = (UnboundedSender<Asked<C>>, UnboundedReceiver<Asked<C>>);
+
+/// What a reign serves next.
+enum Came<R, A> {
+    Request(R),
+    /// A registration whose address was asked.
+    Visited(A),
+}
+
 /// The reign of one term.
 struct Reigning<'a, P: RpcProviders, W: Watch, J> {
     on: &'a Machinery<'a, P, W>,
@@ -354,6 +375,10 @@ struct Reigning<'a, P: RpcProviders, W: Watch, J> {
     member: Member<Held<'a, J, P::Time>, Cell>,
     /// The request that this controller took, while its write has no answer.
     asked: Option<Asked<CallerOf<'a, P, W>>>,
+    /// Takes a registration whose address somebody must ask first.
+    visit: UnboundedSender<Asked<CallerOf<'a, P, W>>>,
+    /// Gives it back, with who is there.
+    visited: UnboundedReceiver<Asked<CallerOf<'a, P, W>>>,
     /// The new journal of that request, declared to a simulation, while the
     /// state does not show its booking.
     declared: Option<Declared>,
@@ -363,9 +388,8 @@ struct Reigning<'a, P: RpcProviders, W: Watch, J> {
     compact_at: Option<Duration>,
     /// The state at this position misses no seat.
     whole_at: Option<Seq>,
-    /// The state at this position moves no task after this many rounds of the health
-    /// check.
-    still_at: Option<(Seq, u64)>,
+    /// The state at this position moved no task at this time.
+    still_at: Option<(Seq, Duration)>,
     /// The journals that got the seats that they missed, since the last time
     /// that none missed any.
     seated: BTreeSet<JournalId>,
@@ -380,6 +404,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         candidate: &'a mut Candidate<'_, P, W, J>,
         holding: &'a Holding<P::Time>,
         checks: &'a Checks,
+        (visit, visited): Visits<CallerOf<'a, P, W>>,
     ) -> Self {
         let on = candidate.on;
         let formed = candidate.formed.clone();
@@ -399,6 +424,8 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                 Tunables::DEFAULT,
             ),
             asked: None,
+            visit,
+            visited,
             declared: None,
             office: Arc::default(),
             compact_at: None,
@@ -520,21 +547,24 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         }
     }
 
-    /// The next request. `None` when none comes before the next round of the
-    /// health check or the next try of a truncate, or when none waits while a
+    /// The next request. `None` when none comes before the next look at the
+    /// silent machines or the next try of a truncate, or when none waits while a
     /// journal misses a seat or a task must move.
-    async fn request(&mut self) -> Result<Option<Request<'a, P, W>>, MachineError> {
+    async fn request(&mut self) -> Result<Option<CameTo<'a, P, W>>, MachineError> {
         let now = self.now();
-        // A machine can be silent since the last round.
-        let round = now + self.on.settings.health;
-        let at = self.compact_at.map_or(round, |at| at.min(round));
+        // A machine can be silent since then.
+        let look = now + self.on.settings.health;
+        let at = self.compact_at.map_or(look, |at| at.min(look));
         let is_whole = self.missing().is_none() && self.move_of().is_none();
         let at = if is_whole { at } else { now };
         let next = self.server.next(self.on);
         let pause = self.on.providers.time().sleep(at.saturating_sub(now));
-        match future::select(pin!(next), pin!(pause)).await {
-            Either::Left((request, _)) => request.map(Some).ok_or_else(gone),
-            Either::Right((slept, _)) => slept.map(|()| None).map_err(|_| gone()),
+        futures::select_biased! {
+            asked = self.visited.select_next_some() => Ok(Some(Came::Visited(asked))),
+            request = pin!(next.fuse()) => {
+                request.map(|request| Some(Came::Request(request))).ok_or_else(gone)
+            }
+            slept = pin!(pause.fuse()) => slept.map(|()| None).map_err(|_| gone()),
         }
     }
 
@@ -545,10 +575,10 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     /// stop the creations.
     async fn serve(&mut self) -> Result<(), MachineError> {
         if let Some(cell) = self.member.state() {
-            self.checks.follow(cell, self.on.settings.silent_after);
+            self.checks.follow(cell);
         }
         if let Some(asked) = self.asked.take() {
-            return self.carry_out(asked).await;
+            return self.takes(asked).await;
         }
         if !self.gave_a_seat && (self.seat().await? || self.replace().await?) {
             self.gave_a_seat = true;
@@ -559,8 +589,10 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         }
         // The next request has its turn now.
         self.gave_a_seat = false;
-        let Some((caller, request)) = self.request().await? else {
-            return Ok(());
+        let (caller, request) = match self.request().await? {
+            Some(Came::Request(request)) => request,
+            Some(Came::Visited(asked)) => return self.carry_out(asked).await,
+            None => return Ok(()),
         };
         let asked = match request {
             CellControllerRequest::Create(asked) => Asked::journal(caller, asked),
@@ -580,8 +612,18 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             }
         };
         match asked {
-            Some(asked) => self.carry_out(asked).await,
+            Some(asked) => self.takes(asked).await,
             None => Ok(()),
         }
+    }
+
+    /// Carries `asked` out, or first asks who is at the address of a registration.
+    async fn takes(&mut self, asked: Asked<CallerOf<'a, P, W>>) -> Result<(), MachineError> {
+        if let What::Machine { .. } = asked.what {
+            // The other end lives as long as the term.
+            let _ = self.visit.unbounded_send(asked);
+            return Ok(());
+        }
+        self.carry_out(asked).await
     }
 }

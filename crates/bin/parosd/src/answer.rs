@@ -117,9 +117,8 @@ pub(crate) fn catalog_of<'a, T: LocalTimeProvider, M: Metrics>(
         }
         CatalogRequest::ListTenants(asked) => gate(cell, newest, &asked.request, None),
         CatalogRequest::Plan(asked) => gate(cell, newest, &asked.request, None),
-        CatalogRequest::Report(asked) => gate(cell, newest, &asked.request, None),
         CatalogRequest::Machines(asked) => gate(cell, newest, &asked.request, None),
-        CatalogRequest::Map(_) => None,
+        CatalogRequest::Report(_) | CatalogRequest::Map(_) => None,
     };
     let Some(why) = why else {
         return Some((caller, request));
@@ -132,9 +131,8 @@ pub(crate) fn catalog_of<'a, T: LocalTimeProvider, M: Metrics>(
         }
         CatalogRequest::ListTenants(asked) => refused!(caller, asked.reply, why, ListReply { map }),
         CatalogRequest::Plan(asked) => refused!(caller, asked.reply, why, PlanReply {}),
-        CatalogRequest::Report(asked) => refused!(caller, asked.reply, why, ReportReply {}),
         CatalogRequest::Machines(asked) => refused!(caller, asked.reply, why, MachinesReply {}),
-        CatalogRequest::Map(_) => Some((caller, request)),
+        CatalogRequest::Report(_) | CatalogRequest::Map(_) => Some((caller, request)),
     }
 }
 
@@ -192,12 +190,13 @@ pub fn map(newest: Option<&Map>) -> MapReply {
     })
 }
 
-/// The answer to `report` of `machine`, with its `tasks`, what the controllers of
+/// The answer to `report` of `machine`, whose copy of the control journal reads
+/// `position` next, with its `tasks`, what the controllers of
 /// journals among them `decided`, what its replicas `copied`, and its `load`.
 #[must_use]
 pub fn report(
     machine: MachineId,
-    cell: Option<&Cell>,
+    position: Option<Seq>,
     tasks: &BTreeMap<Task, TaskHealth>,
     decided: &BTreeMap<Task, Decided>,
     copied: &BTreeMap<Task, Slot>,
@@ -212,7 +211,7 @@ pub fn report(
     tasks.sort_by(|one, other| one.name.cmp(&other.name));
     ReportReply {
         machine: machine.0,
-        position: cell.map(|cell| cell.position().0),
+        position: position.map(|position| position.0),
         tasks,
         status: Status::Done.into(),
         load: Some(load::to_wire(load)),
@@ -429,7 +428,7 @@ pub(crate) fn catalog<T: LocalTimeProvider, M: Metrics>(
             caller.gets(asked.reply, &list_namespaces(cell, &asked.request));
         }
         CatalogRequest::Machines(asked) => caller.gets(asked.reply, &machines(cell)),
-        // The machine answers these itself, with `report` and `map`.
+        // `shown.rs` answers the first one, and the machine the other one, with `map`.
         CatalogRequest::Report(_) | CatalogRequest::Map(_) => {}
     }
 }

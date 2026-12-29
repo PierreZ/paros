@@ -2,12 +2,13 @@
 //! is silent for long.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, Seq};
-use paros_control::cell::health::{SILENT_AFTER, TaskHealth};
+use paros_control::cell::health::{Heard, TaskHealth};
 use paros_control::cell::placement::Fault;
 use paros_control::cell::replace::CONTROLLER_SILENT_AFTER;
 use paros_control::cell::{
@@ -60,12 +61,15 @@ struct Sees {
     gone: BTreeSet<MachineId>,
     /// Whether the controllers of the journals call the tasks silent.
     witness: bool,
+    /// The clock of the controller.
+    now: Duration,
 }
 
 impl Sees {
     fn new(cell: &Cell, gone: &[u64]) -> Self {
         Self {
-            view: View::new(cell, SILENT_AFTER),
+            view: View::new(cell),
+            now: Duration::ZERO,
             gone: gone.iter().copied().map(MachineId).collect(),
             witness: true,
         }
@@ -112,17 +116,20 @@ impl Sees {
         }
     }
 
-    /// `count` rounds of the health check.
-    fn rounds(&mut self, cell: &Cell, count: u32) {
+    /// The controller asks each machine, now and after `lasts`.
+    fn asks(&mut self, cell: &Cell, lasts: Duration) {
         self.view.follow(cell);
-        for _ in 0..count {
-            let machines: Vec<MachineId> = self.view.machines().keys().copied().collect();
-            let asked = machines.into_iter().map(|id| {
-                let answers = !self.gone.contains(&id);
-                (id, answers.then(|| self.report(cell, id)))
-            });
-            let asked = asked.collect();
-            self.view.round(asked);
+        let machines: Vec<MachineId> = self.view.machines().keys().copied().collect();
+        for wait in [Duration::ZERO, lasts] {
+            self.now += wait;
+            for id in &machines {
+                let heard = if self.gone.contains(id) {
+                    Heard::Dead
+                } else {
+                    Heard::Report(Box::new(self.report(cell, *id)))
+                };
+                self.view.hears(*id, heard, self.now);
+            }
         }
     }
 
@@ -143,7 +150,7 @@ impl Sees {
             assert_eq!(grew.count(), 1, "one journal has a newer version");
             written += 1;
             assert!(written < 1000, "a task that moved still moves");
-            self.rounds(cell, 1);
+            self.asks(cell, Duration::ZERO);
         }
         written
     }
@@ -164,7 +171,7 @@ fn each_task_of_machines_that_die_one_after_the_other_moves() {
     for gone in 1..=4 {
         dead.push(gone);
         let mut sees = Sees::new(&cell, &dead);
-        sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+        sees.asks(&cell, CONTROLLER_SILENT_AFTER);
         assert!(sees.replace_all(&mut cell) <= 2, "one record for a journal");
         for (booking, born) in cell.bookings().zip(&born) {
             let now = movable(booking);
@@ -180,7 +187,7 @@ fn each_task_of_machines_that_die_one_after_the_other_moves() {
 }
 
 #[test]
-fn a_task_with_an_index_needs_two_witnesses_and_a_controller_more_rounds() {
+fn a_task_with_an_index_needs_two_witnesses_and_a_controller_more_time() {
     let cell = cell(6);
     let gone = *cell.control().controllers.values().next().expect("one");
     let kinds = |command: Option<Command>| match command {
@@ -199,18 +206,27 @@ fn a_task_with_an_index_needs_two_witnesses_and_a_controller_more_rounds() {
         }
     };
     let mut sees = Sees::new(&cell, &[gone.0]);
-    // One miss is no silence of the machine, whatever the journal says.
-    sees.rounds(&cell, SILENT_AFTER - 1);
+    // A connection that ends is no silence of the machine, whatever the journal says.
+    sees.asks(&cell, Duration::ZERO);
+    let dead = mem::replace(&mut sees.view, View::new(&cell));
+    for id in dead.machines().keys() {
+        let heard = match (*id == gone, dead.machines()[id].last()) {
+            (false, Some(report)) => Heard::Report(Box::new(report.clone())),
+            _ => Heard::Nothing,
+        };
+        sees.view.hears(*id, heard, sees.now);
+    }
     assert_eq!(kinds(sees.next(&cell)), (false, false));
-    sees.rounds(&cell, 1);
+    let half = CONTROLLER_SILENT_AFTER / 2;
+    sees.asks(&cell, half);
     assert_eq!(kinds(sees.next(&cell)), (true, false));
-    sees.rounds(&cell, CONTROLLER_SILENT_AFTER - SILENT_AFTER);
+    sees.asks(&cell, half);
     assert_eq!(kinds(sees.next(&cell)), (true, true));
 
     // The machine is silent, and the journal still hears its helpers.
     let mut alone = Sees::new(&cell, &[gone.0]);
     alone.witness = false;
-    alone.rounds(&cell, CONTROLLER_SILENT_AFTER);
+    alone.asks(&cell, CONTROLLER_SILENT_AFTER);
     assert_eq!(kinds(alone.next(&cell)), (false, true));
 }
 
@@ -223,19 +239,34 @@ fn a_witness_counts_only_now_and_for_the_place_of_now() {
     };
     let gone = cell.control().places[&seat][0];
     let mut sees = Sees::new(&cell, &[gone.0]);
-    sees.rounds(&cell, SILENT_AFTER);
+    sees.asks(&cell, Duration::ZERO);
     let names = |command: Option<Command>| {
         matches!(command, Some(Command::Replace { journal: CONTROL, places, .. })
             if places.contains_key(&seat))
     };
     assert!(names(sees.next(&cell)));
-    // The reports of the controllers of the journal are old: every machine misses
-    // the next round.
-    let every: Vec<u64> = (1..=6).collect();
-    let mut late = Sees::new(&cell, &every);
-    late.view = sees.view.clone();
-    late.rounds(&cell, 1);
-    assert!(!names(late.next(&cell)));
+    // The reports of the controllers of the journal are old: the next ask of
+    // every machine brings none.
+    let kept = sees.view.clone();
+    for id in kept.machines().keys() {
+        sees.view.hears(*id, Heard::Nothing, sees.now);
+    }
+    assert!(!names(sees.next(&cell)));
+    // What they said before the machine was silent is old too.
+    let reports = |view: &mut View, now| {
+        for (id, seen) in kept.machines().iter().filter(|(id, _)| **id != gone) {
+            let report = seen.last().expect("a report").clone();
+            view.hears(*id, Heard::Report(Box::new(report)), now);
+        }
+    };
+    let (now, later) = (sees.now, sees.now + Duration::from_secs(1));
+    sees.view = View::new(&cell);
+    reports(&mut sees.view, now);
+    sees.view.hears(gone, Heard::Dead, later);
+    assert!(!names(sees.next(&cell)));
+    reports(&mut sees.view, later);
+    assert!(names(sees.next(&cell)));
+    sees.view = kept;
 
     // The batcher moves to a machine that then dies too. What the journal said of
     // the place before counts no more.
@@ -246,10 +277,10 @@ fn a_witness_counts_only_now_and_for_the_place_of_now() {
     let mut sees = Sees::new(&cell, &[gone.0, second.0]);
     sees.view = old;
     sees.witness = false;
-    sees.rounds(&cell, SILENT_AFTER);
+    sees.asks(&cell, Duration::ZERO);
     assert!(!names(sees.next(&cell)));
     sees.witness = true;
-    sees.rounds(&cell, 1);
+    sees.asks(&cell, Duration::ZERO);
     assert!(names(sees.next(&cell)));
 }
 
@@ -258,10 +289,10 @@ fn no_free_machine_moves_nothing() {
     // Three machines of five are left, and each one has a task of each role.
     let mut cell = cell(5);
     let mut sees = Sees::new(&cell, &[1, 2]);
-    sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+    sees.asks(&cell, CONTROLLER_SILENT_AFTER);
     sees.replace_all(&mut cell);
     let mut sees = Sees::new(&cell, &[1, 2, 3]);
-    sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+    sees.asks(&cell, CONTROLLER_SILENT_AFTER);
     let before = cell.clone();
     assert_eq!(sees.replace_all(&mut cell), 0);
     assert_eq!(cell, before);
@@ -277,7 +308,7 @@ fn a_machine_of_the_journal_goes_first() {
         let before: Vec<_> = cell.bookings().map(carried).collect();
         let every: Vec<u64> = (1..=gone).collect();
         let mut sees = Sees::new(&cell, &every);
-        sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+        sees.asks(&cell, CONTROLLER_SILENT_AFTER);
         assert_ne!(sees.replace_all(&mut cell), 0);
         // Each of these machines has a node or a matchmaker already, so a new one goes to
         // another machine.
@@ -293,7 +324,7 @@ fn the_fold_judges_each_record() {
     let mut cell = cell(6);
     let gone = *cell.control().controllers.values().next().expect("one");
     let mut sees = Sees::new(&cell, &[gone.0]);
-    sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+    sees.asks(&cell, CONTROLLER_SILENT_AFTER);
     let good = sees.next(&cell).expect("a record");
     let Command::Replace {
         places, controller, ..
@@ -403,7 +434,7 @@ fn a_machine_that_comes_back_does_not_run_what_moved() {
     };
     let had = of_control(&cell, &manifest);
     let mut sees = Sees::new(&cell, &[gone.0]);
-    sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+    sees.asks(&cell, CONTROLLER_SILENT_AFTER);
     assert_eq!(sees.replace_all(&mut cell), 2);
 
     let has = of_control(&cell, &manifest);
@@ -454,7 +485,7 @@ fn a_former_store_stays_until_the_machine_deletes_it() {
     drop(replicas);
     let mut manifest = started(gone);
     let mut sees = Sees::new(&cell, &[gone.0]);
-    sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+    sees.asks(&cell, CONTROLLER_SILENT_AFTER);
     sees.replace_all(&mut cell);
     let cell = &cell;
     let now = |manifest: &Manifest, cell: &Cell| work(manifest, Some(cell));
@@ -574,7 +605,7 @@ fn a_silent_machine_leaves_its_node_and_its_matchmaker() {
     for gone in 1..=4 {
         let every: Vec<u64> = (1..=gone).collect();
         let mut sees = Sees::new(&cell, &every);
-        sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+        sees.asks(&cell, CONTROLLER_SILENT_AFTER);
         assert_ne!(sees.replace_all(&mut cell), 0);
         let left = usize::try_from(8 - gone).expect("small");
         for booking in cell.bookings() {
@@ -601,7 +632,7 @@ fn a_machine_that_comes_back_keeps_its_votes_and_takes_no_second_node() {
     let mut cell = cell(8);
     let gone = MachineId(1);
     let mut sees = Sees::new(&cell, &[gone.0]);
-    sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+    sees.asks(&cell, CONTROLLER_SILENT_AFTER);
     sees.replace_all(&mut cell);
     let votes = |cell: &Cell, on| {
         let tasks = cell.control().tasks();
@@ -640,10 +671,49 @@ fn a_machine_that_comes_back_keeps_its_votes_and_takes_no_second_node() {
     // Every other machine dies in turn: the machine still has one node of the journal.
     for dead in [2, 3] {
         let mut sees = Sees::new(&cell, &(2..=dead).collect::<Vec<_>>());
-        sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+        sees.asks(&cell, CONTROLLER_SILENT_AFTER);
         sees.replace_all(&mut cell);
         assert_eq!(votes(&cell, gone), mine);
     }
+}
+
+/// A machine gets the seat of a lost one, and stops before it has the store. Another machine
+/// then takes the seat. The first one comes back, and still runs that node: its own
+/// configuration names it, and the one of the journal does not.
+#[test]
+fn a_machine_that_was_silent_since_it_got_a_seat_can_run_it() {
+    let mut cell = cell(8);
+    let before = cell.clone();
+    let has = |cell: &Cell| seats(cell.control())[0].clone();
+    let lose = |cell: &mut Cell, gone: &[u64]| {
+        let mut sees = Sees::new(cell, gone);
+        sees.asks(cell, CONTROLLER_SILENT_AFTER);
+        sees.replace_all(cell);
+    };
+    lose(&mut cell, &[1]);
+    let late = *has(&cell).difference(&has(&before)).next().expect("a seat");
+    lose(&mut cell, &[1, late.0]);
+    assert!(!has(&cell).contains(&late));
+
+    let new = Entry::New {
+        machine: late,
+        socket: socket(late.0),
+    };
+    let mut manifest = Manifest::replay([new, Entry::Plan(Box::new(plan(8)))]).expect("a machine");
+    for (task, work) in work(&manifest, Some(&before)) {
+        manifest.formatted(task.role, work.journal);
+    }
+    let mut left_out = 0;
+    for (task, work) in work(&manifest, Some(&cell)) {
+        let Role::Node(node) = task.role else {
+            continue;
+        };
+        let config = work.journal.config_of(task.role).expect("its task");
+        assert!(config.node_config(node).nodes.contains(&node));
+        let is_left_out = !work.journal.config().nodes.contains_key(&node);
+        left_out += usize::from(is_left_out && work.start == Start::First);
+    }
+    assert_ne!(left_out, 0, "the machine did not run the node before");
 }
 
 /// The machine comes back with an empty disk: it takes no seat that another one has, and
@@ -652,7 +722,7 @@ fn a_machine_that_comes_back_keeps_its_votes_and_takes_no_second_node() {
 fn an_empty_machine_takes_the_next_free_seat() {
     let mut cell = cell(7);
     let mut sees = Sees::new(&cell, &[1]);
-    sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+    sees.asks(&cell, CONTROLLER_SILENT_AFTER);
     sees.replace_all(&mut cell);
     let join = cell.join(MachineId(50), socket(1)).expect("a new id");
     let done = cell.apply(Seq(1), join.expect("a record"));
@@ -661,7 +731,7 @@ fn an_empty_machine_takes_the_next_free_seat() {
         assert!(!missing.node && !missing.matchmaker, "{missing:?}");
     }
     let mut sees = Sees::new(&cell, &[2]);
-    sees.rounds(&cell, CONTROLLER_SILENT_AFTER);
+    sees.asks(&cell, CONTROLLER_SILENT_AFTER);
     sees.replace_all(&mut cell);
     for booking in cell.bookings() {
         let [nodes, _] = seats(booking);
@@ -710,7 +780,7 @@ fn a_configuration_learns_the_new_place() {
     };
     let gone = cell.control().places[&seat][0];
     let mut sees = Sees::new(&cell, &[gone.0]);
-    sees.rounds(&cell, SILENT_AFTER);
+    sees.asks(&cell, Duration::ZERO);
     sees.replace_all(&mut cell);
     let now = cell.describe(cell.control());
     assert!(now.is_newer(&born) && !born.is_newer(&now));

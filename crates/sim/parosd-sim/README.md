@@ -246,9 +246,9 @@ that a file grows past 1 MiB, which no small store writes.
   after the faults stop, or
   no controller stays, a machine does not come in service, or the control
   journal does not get shorter.
-- **Health**: a controller still says that a machine answers whose disk is lost,
-  two rounds of the check after the one that ran at the loss. It holds from the
-  first round of a run to the last one. After the faults stop, the controller
+- **Health**: a controller heard an answer at the address of a machine whose disk is
+  lost, and does not say that this machine is silent. One such answer can be on its way at
+  the loss. It holds from the first ask of a run to the last one. After the faults stop, the controller
   says of a machine that it answers when it does not, or the reverse. Or it names
   other tasks of a machine than the cell books on it, or a lost task as one that
   runs. The
@@ -381,7 +381,8 @@ they show only that the judge sees it: `TakesAgainAtOnce` (after a refusal),
 journal of the first one), `PlacesTooEarly` (a new journal while too few machines
 answer), `BooksLost` (a new journal has a member on a machine that lost its
 disk) and `LeavesDeclared` (a journal that nobody created is declared).
-`NeverSilent` is a controller that never says that a machine is silent.
+`NeverSilent` is a controller whose failure detector never says that a machine is dead, so it
+never says that one is silent.
 `HealthHidesTask` is one that says nothing of one task of each machine.
 `HealthTrustsAddress` is one that takes the answer of a new machine for the one of
 the machine that had its address before, and the new machine is never registered, so
