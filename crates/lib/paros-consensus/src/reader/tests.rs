@@ -383,6 +383,9 @@ fn a_renewed_read_outlives_its_window() {
         for ctx in [1, 2] {
             let _ = reader.read(ctx, REPLICA, None);
         }
+        if !in_round {
+            assert!(reader.waiting_reads().eq([1, 2]), "both need a basis");
+        }
         for _ in 0..3 {
             for _ in 0..READ_TTL_TICKS {
                 reader.tick();
