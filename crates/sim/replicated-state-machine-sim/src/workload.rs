@@ -98,7 +98,7 @@ impl MembersWorkload {
             red: Ok(()),
         };
         let mut end = End::new(ctx, &mut settled, &budget);
-        let left = Left::new(&budget);
+        let left = Left::new(ctx, &budget);
         let mut last = pin!(self.new_member(ctx, registry, count, &left).fuse());
         let steps = async {
             let ended = async {

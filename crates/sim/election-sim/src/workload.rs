@@ -121,7 +121,7 @@ impl ElectionWorkload {
         };
         let mut below = Journal::new(ctx, &self.journal, journal, &mut one, below_judges());
         let steps = async {
-            let left = Left::new(&budget);
+            let left = Left::new(ctx, &budget);
             let mut end = End::new(ctx, &mut below, &budget);
             end.settle().await?;
             self.tally.since_last_fault(ctx, SETTLED);

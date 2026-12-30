@@ -26,8 +26,9 @@ use async_trait::async_trait;
 use moonpool_sim::{SimContext, SimulationError, SimulationResult, TimeProvider, chaos_ended_at};
 
 /// How long the end of a run may be not settled or silent, from the last fault
-/// ([`Budget`]). It is a stall detector: a healthy run ends far
-/// before it.
+/// ([`Budget`]). It is a stall detector, and no limit of the whole end: the last
+/// work of a healthy run on hard disks takes many minutes, and each of its actors gets an
+/// answer again and again.
 pub const QUIET_FOR: Duration = Duration::from_secs(120);
 
 /// How many looks in a row must find a run settled.
@@ -121,16 +122,21 @@ pub trait Settled: Send {
 /// - **The last work writes** ([`End::writes`]). The replicas follow the writes, so a condition
 ///   is open again and again on a healthy system. The clock counts only silence.
 ///
-/// Silence is the time in which the last work does not advance ([`Left::advances`]): a disk
-/// that is slow and works is not silent. Each advance gives the silence before it back.
+/// Silence is counted for each actor of the last work (a reader, a writer) that still has
+/// something to do ([`Left::says`]): the time since its own last answer ([`Left::advances`]).
+/// A disk that is slow and works is not silent, and an actor that gets no answer is not hidden
+/// by the others that do. The longest silence is the one that counts. While no actor has
+/// something to do, the silence goes on from the last answer of the last one.
 ///
-/// So the end of a run is finite. The last writes are a fixed number. Each change of the system
+/// So the end of a run is finite. The last writes are a fixed number, but for the ones that
+/// only keep the disk busy beside the readers: those end with the reads, which are a fixed
+/// number. Each change of the system
 /// during the last reads costs at least the looks that prove it settled again, so a system that
 /// changes for ever spends the budget, also when its reads advance all the time.
 #[derive(Debug)]
 pub struct Budget(Mutex<Clock>);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Clock {
     /// Up to when the time is counted below.
     counted: Duration,
@@ -142,23 +148,46 @@ struct Clock {
     writes: bool,
     /// The time in which the run was not settled and nobody wrote.
     unsettled: Duration,
-    /// The other time since the last advance.
+    /// Each actor that still has something to do.
+    actors: BTreeMap<String, Actor>,
+    /// The silence of a run in which no actor has something to do.
     silent: Duration,
     /// The longest silence that ended.
     longest: Duration,
+}
+
+/// An actor of the last work.
+#[derive(Clone, Debug)]
+struct Actor {
+    /// What it still has to do.
+    left: String,
+    /// The other time since its last answer.
+    silent: Duration,
 }
 
 impl Clock {
     /// Counts the time up to `now`.
     fn count(&mut self, now: Duration) {
         let passed = now.saturating_sub(self.counted);
-        if self.is_settled || self.writes {
+        if !self.is_settled && !self.writes {
+            self.unsettled += passed;
+        } else if self.actors.is_empty() {
             self.silent += passed;
         } else {
-            self.unsettled += passed;
+            for actor in self.actors.values_mut() {
+                actor.silent += passed;
+            }
         }
         self.counted = self.counted.max(now);
-        self.longest = self.longest.max(self.silent);
+        self.longest = self.longest.max(self.silence().1);
+    }
+
+    /// The longest silence now, and the actor that it is of.
+    fn silence(&self) -> (&str, Duration) {
+        let actors = self.actors.iter();
+        let actors = actors.map(|(who, actor)| (who.as_str(), actor.silent));
+        let longest = actors.max_by_key(|(_, silent)| *silent);
+        longest.unwrap_or(("the run", self.silent))
     }
 }
 
@@ -172,6 +201,7 @@ impl Budget {
             was_settled: false,
             writes: false,
             unsettled: Duration::ZERO,
+            actors: BTreeMap::new(),
             silent: Duration::ZERO,
             longest: Duration::ZERO,
         }))
@@ -180,8 +210,8 @@ impl Budget {
     /// When it is spent if nothing advances from now on, in simulated time.
     #[must_use]
     pub fn end(&self) -> Duration {
-        let clock = *self.clock();
-        (clock.counted + QUIET_FOR).saturating_sub(clock.unsettled + clock.silent)
+        let clock = self.clock();
+        (clock.counted + QUIET_FOR).saturating_sub(clock.unsettled + clock.silence().1)
     }
 
     /// Is it spent now?
@@ -190,10 +220,10 @@ impl Budget {
         ctx.time().now() > self.end()
     }
 
-    /// The longest silence, the one now included.
+    /// The longest silence of one actor, the one now included.
     #[must_use]
     pub fn longest_silence(&self, ctx: &SimContext) -> Duration {
-        let mut clock = *self.clock();
+        let mut clock = self.clock().clone();
         clock.count(ctx.time().now());
         clock.longest
     }
@@ -213,23 +243,17 @@ impl Budget {
         clock.writes = writes;
     }
 
-    /// The last work advanced at `now`.
-    fn advanced(&self, now: Duration) {
-        let mut clock = self.clock();
-        clock.count(now);
-        clock.silent = Duration::ZERO;
-    }
-
     /// How the budget was spent.
     fn spent(&self, now: Duration) -> String {
-        let mut clock = *self.clock();
+        let mut clock = self.clock().clone();
         clock.count(now);
         if clock.was_settled {
+            let (who, silent) = clock.silence();
             format!(
                 "after it was settled once: of the {QUIET_FOR:?} from the last fault, it was \
-                 not settled for {:.1} s while nobody wrote, and nothing advanced for {:.1} s",
+                 not settled for {:.1} s while nobody wrote, and {who} got no answer for {:.1} s",
                 clock.unsettled.as_secs_f64(),
-                clock.silent.as_secs_f64()
+                silent.as_secs_f64()
             )
         } else {
             format!("within {QUIET_FOR:?} after the last fault")
@@ -243,49 +267,69 @@ impl Budget {
     }
 }
 
-/// What the last work of a run still has to do, for the error of a run that does not end.
-#[derive(Debug)]
+/// The actors of the last work of a run, and what each one still has to do.
+#[derive(Clone, Copy)]
 pub struct Left<'a> {
+    ctx: &'a SimContext,
     budget: &'a Budget,
-    work: Mutex<BTreeMap<String, String>>,
 }
 
 impl<'a> Left<'a> {
-    /// The work of a run within `budget`, with nothing to do yet.
+    /// The work of a run within `budget`.
     #[must_use]
-    pub fn new(budget: &'a Budget) -> Self {
-        Self {
-            budget,
-            work: Mutex::default(),
+    pub fn new(ctx: &'a SimContext, budget: &'a Budget) -> Self {
+        Self { ctx, budget }
+    }
+
+    /// `who` still has to do `what`. The silence of a new actor starts with the one of the
+    /// run before it.
+    pub fn says(&self, who: impl Display, what: impl Display) {
+        let mut clock = self.now();
+        let silent = clock.silent;
+        let actor = clock.actors.entry(who.to_string()).or_insert(Actor {
+            left: String::new(),
+            silent,
+        });
+        actor.left = what.to_string();
+    }
+
+    /// `who` did its work, and is not silent any more.
+    pub fn done(&self, who: impl Display) {
+        let mut clock = self.now();
+        if let Some(actor) = clock.actors.remove(&who.to_string()) {
+            clock.silent = actor.silent;
         }
     }
 
-    /// `who` still has to do `what`.
-    pub fn says(&self, who: impl Display, what: impl Display) {
-        self.lock().insert(who.to_string(), what.to_string());
-    }
-
-    /// `who` did its work.
-    pub fn done(&self, who: impl Display) {
-        self.lock().remove(&who.to_string());
-    }
-
-    /// One more operation of the work got its answer. Work that can repeat for ever on a
+    /// One more operation of `who` got its answer. Work that can repeat for ever on a
     /// settled run, as a call that is refused or a second read of a block in one pass,
     /// advances nothing.
-    pub fn advances(&self, ctx: &SimContext) {
-        self.budget.advanced(ctx.time().now());
+    ///
+    /// # Panics
+    ///
+    /// `who` has nothing to do ([`Self::says`]).
+    pub fn advances(&self, who: impl Display) {
+        let mut clock = self.now();
+        let actor = clock.actors.get_mut(&who.to_string());
+        actor.expect("an actor with work").silent = Duration::ZERO;
     }
 
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, String>> {
-        self.work
-            .lock()
-            .expect("the lock of the work left: a prior task panicked")
+    /// The run did its work, and only waits for another one: it is not silent.
+    pub fn waits(&self) {
+        self.now().silent = Duration::ZERO;
+    }
+
+    /// The clock, with the time counted up to now.
+    fn now(&self) -> MutexGuard<'a, Clock> {
+        let mut clock = self.budget.clock();
+        clock.count(self.ctx.time().now());
+        clock
     }
 
     fn all(&self) -> String {
-        let left = self.lock();
-        let left = left.iter().map(|(who, what)| format!("{who}: {what}"));
+        let clock = self.budget.clock();
+        let left = clock.actors.iter();
+        let left = left.map(|(who, actor)| format!("{who}: {}", actor.left));
         left.collect::<Vec<_>>().join("; ")
     }
 }

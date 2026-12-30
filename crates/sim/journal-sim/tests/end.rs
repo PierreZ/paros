@@ -12,6 +12,15 @@ use moonpool_sim::{
 
 const PACE: Duration = Duration::from_secs(2);
 
+/// Work that takes much longer than the budget.
+const SLOW: Work = Work {
+    passes: 1,
+    writes: false,
+    steps: 20,
+    pause: Duration::from_secs(30),
+    ends: true,
+};
+
 /// What a look of the made-up system finds: it gets the time since the start of the check
 /// and the number of the look, from 1.
 type Look = fn(Duration, u32) -> Vec<Open>;
@@ -38,6 +47,10 @@ struct Odd {
     needs_help: usize,
     /// The time that passes between the first settled state and the last work.
     pause: Duration,
+    /// How many readers read beside the last work.
+    readers: u32,
+    /// The first reader gets no answer.
+    starves: bool,
 }
 
 #[async_trait]
@@ -133,13 +146,14 @@ impl Workload for Ends {
             helped: Vec::new(),
         };
         let mut end = End::new(ctx, &mut fake, &budget);
-        let left = Left::new(&budget);
+        let left = Left::new(ctx, &budget);
         let ended = async {
             // An answer that comes before the run is settled gives it no time.
+            left.says("an early call", "it goes on");
             let early = async {
                 for _ in 0..100 {
                     let _ = ctx.time().sleep(secs(1)).await;
-                    left.advances(ctx);
+                    left.advances("an early call");
                 }
                 std::future::pending::<()>().await;
             };
@@ -147,6 +161,7 @@ impl Workload for Ends {
                 settled = end.settle() => settled?,
                 () = early => unreachable!("the answers end no run"),
             }
+            left.done("an early call");
             let Some(work) = self.work else {
                 return Ok(());
             };
@@ -157,18 +172,37 @@ impl Workload for Ends {
                     for step in 0..work.steps {
                         left.says("the writer", format!("{step} of {} writes", work.steps));
                         let _ = ctx.time().sleep(work.pause).await;
-                        left.advances(ctx);
+                        left.advances("the writer");
                     }
                     if !work.ends && pass == work.passes {
                         left.says("the writer", "no answer");
                         std::future::pending::<()>().await;
                     }
+                    left.done("the writer");
+                };
+                // Three answers for each reader, in half the time that an answer of the
+                // writer takes.
+                let (odd, left) = (self.odd, &left);
+                let reads = (0..odd.readers).map(|reader| async move {
+                    let who = format!("reader {reader}");
+                    left.says(&who, "a read");
+                    if odd.starves && reader == 0 {
+                        std::future::pending::<()>().await;
+                    }
+                    for _ in 0..3 {
+                        let _ = ctx.time().sleep(work.pause / 2).await;
+                        left.advances(&who);
+                    }
+                    left.done(&who);
+                });
+                let works = async {
+                    futures::join!(works, futures::future::join_all(reads));
                     Ok(())
                 };
                 if work.writes && pass == 1 {
-                    end.writes(&left, works).await?;
+                    end.writes(left, works).await?;
                 } else {
-                    end.reads(&left, works).await?;
+                    end.reads(left, works).await?;
                 }
                 end.settle().await?;
                 let unchanged = end.settled_since().is_some_and(|since| since <= started);
@@ -590,4 +624,78 @@ fn an_open_condition_is_charged_only_while_nobody_writes() {
     let went = ends(look, None, Some(stops));
     assert!(went.red().contains("the writer: no answer"), "{went:?}");
     assert!(went.took < secs(10) + QUIET_FOR, "{went:?}");
+}
+
+/// Each reader is done long before the writer, and is not silent then.
+#[test]
+fn readers_that_get_their_answers_are_green() {
+    let odd = Odd {
+        readers: 2,
+        ..Odd::default()
+    };
+    let went = odd_ends(|_, _| Vec::new(), None, Some(SLOW), odd);
+    assert_eq!(went.red, None);
+    assert!(went.took >= secs(600), "{went:?}");
+}
+
+/// The others get their answers for much longer than the budget.
+#[test]
+fn a_reader_that_gets_no_answer_is_red_beside_others_that_do() {
+    for writes in [true, false] {
+        let odd = Odd {
+            readers: 2,
+            starves: true,
+            ..Odd::default()
+        };
+        let work = Work { writes, ..SLOW };
+        let went = odd_ends(|_, _| Vec::new(), None, Some(work), odd);
+        let red = went.red();
+        assert!(
+            red.contains("and reader 0 got no answer for 116.0 s"),
+            "{red}"
+        );
+        assert!(red.contains("reader 0: a read"), "{red}");
+        assert!(went.took <= QUIET_FOR + secs(1), "{went:?}");
+    }
+}
+
+/// A condition is open until the writes end. The time until the run is settled again is
+/// spent for good.
+#[test]
+fn the_wait_after_the_writes_is_charged() {
+    let work = Work {
+        passes: 2,
+        writes: true,
+        steps: 1,
+        pause: secs(16),
+        ends: false,
+    };
+    let look: Look = |now, _| {
+        if (secs(10)..secs(20)).contains(&now) {
+            vec![open("replicas")]
+        } else {
+            Vec::new()
+        }
+    };
+    let went = ends(look, None, Some(work));
+    // Settled after 4 seconds, written at 20, settled at 24, and the last answer at 40.
+    let end = (secs(40) + QUIET_FOR).saturating_sub(secs(4 + 4));
+    assert!((end..end + secs(1)).contains(&went.took), "{went:?}");
+}
+
+/// The silence before the last work counts for its first actor.
+#[test]
+fn a_new_actor_gets_no_new_budget() {
+    let work = Work {
+        steps: 0,
+        ends: false,
+        ..SLOW
+    };
+    let odd = Odd {
+        pause: secs(100),
+        ..Odd::default()
+    };
+    let went = odd_ends(|_, _| Vec::new(), None, Some(work), odd);
+    assert!(went.red().contains("the writer: no answer"), "{went:?}");
+    assert!(went.took <= QUIET_FOR + secs(1), "{went:?}");
 }

@@ -349,7 +349,7 @@ impl JournalWorkload {
         let ctx = last.ctx;
         end.settle().await?;
         self.tally.since_last_fault(ctx, SETTLED);
-        let left = Left::new(budget);
+        let left = Left::new(ctx, budget);
         end.writes(&left, last.write(reader, &left)).await?;
         // The check can write too while a spare is not whole, so the last
         // reads come after it: they read every block that the tail wrote.
@@ -367,8 +367,8 @@ impl JournalWorkload {
                 if gate.ready(last.system.journal()) {
                     return Ok(());
                 }
-                // Another journal still ends. This one did its work, so it is not silent.
-                left.advances(ctx);
+                // Another journal still ends.
+                left.waits();
                 let _ = ctx.time().sleep(AGAIN).await;
                 if gate.closed() {
                     return Ok(());
@@ -1355,13 +1355,13 @@ impl Client<'_> {
     async fn read_up_to(&mut self, end: Seq, reads: Reads<'_>) -> SimulationResult<()> {
         let mut from = Seq(0);
         // An answer that takes these reads further than ever before advances the last work.
-        let (ctx, mut furthest) = (self.ctx, from);
+        let (who, mut furthest) = (self.who(), from);
         let mut advances = |to: Seq| {
             if let Reads::UntilDone(left) = reads
                 && to > furthest
             {
                 furthest = to;
-                left.advances(ctx);
+                left.advances(&who);
             }
         };
         let mut call = self.new_call();
@@ -2528,7 +2528,7 @@ impl<'a> Last<'a> {
     async fn write(&self, reader: &mut Client<'_>, left: &Left<'_>) -> SimulationResult<()> {
         left.says(reader.who(), "the last write is not acknowledged");
         reader.write_once(FOREVER, Size::Drawn).await;
-        left.advances(self.ctx);
+        left.advances(reader.who());
         left.done(reader.who());
         if self.system.writers(self.ctx) == Writers::Many {
             self.writers_answered(left).await?;
@@ -2715,7 +2715,7 @@ impl Last<'_> {
                 match writer.send(call, &op, again).await {
                     Answer::Written { .. } => {
                         written += 1;
-                        left.advances(self.ctx);
+                        left.advances(writer.who());
                     }
                     Answer::Unknown => {
                         unknown = Some((call, op));
@@ -2751,8 +2751,8 @@ impl Last<'_> {
     /// A program writes one block after the other, and beside it a few readers read
     /// all that the journal held at the start, again and again. The writes never stop
     /// before the readers are done, and the program ends its last write. So a journal that
-    /// answers reads only once nobody writes is red: the reads advance no more ([`Budget`]),
-    /// and the judge of prompt answers ([`crate::judge::answered`]) holds each call to its
+    /// answers reads only once nobody writes is red: each reader and the program are silent
+    /// alone ([`Budget`]), and the judge of prompt answers ([`crate::judge::answered`]) holds each call to its
     /// timeout.
     async fn read_beside_writes(&self, left: &Left<'_>) -> SimulationResult<()> {
         let mut writer = self.client(GAP_CLIENT - 1);
@@ -2766,7 +2766,7 @@ impl Last<'_> {
                 format!("{written} of {BESIDE_BLOCKS} blocks are written"),
             );
             writer.write_once(FOREVER, Size::OneBlock).await;
-            left.advances(self.ctx);
+            left.advances(&program);
         }
         left.says(&program, "it writes while the others read");
         // A reader whose pages hold one block is no faster than the writer, so it
@@ -2774,10 +2774,10 @@ impl Last<'_> {
         let written = writer.view.next_seq;
         let read = AtomicBool::new(false);
         let writing = async {
-            // These writes have no end of their own, so they advance nothing: they would
-            // hide readers that get no answer.
+            // They end with the reads, and hide no reader: each one is silent alone.
             while !read.load(Ordering::Relaxed) {
                 writer.write_once(FOREVER, Size::OneBlock).await;
+                left.advances(&program);
             }
             left.done(&program);
             Ok::<(), SimulationError>(())

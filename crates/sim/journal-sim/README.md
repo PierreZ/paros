@@ -221,16 +221,18 @@ check does the rest.
 - **One budget** of 120 s covers all of it. "Settled" is asked only of a journal that the last
   work does not write to:
   - While the last writes run, the replicas follow them, so an open condition is not charged.
-    Only silence is: the time in which no write or read got its answer. Each answer starts the
-    silence again.
+    Only silence is.
   - When nobody writes (each wait, the last reads), the time in which the journal is not settled
     is spent for good: from the last fault until three looks in a row find nothing open, and
     again after each later look that finds something open. While the journal is settled, only
-    silence is charged, and each read that goes further in its pass starts it again.
+    silence is charged.
+  - Silence is counted for each writer and each reader that still has work: the time since its
+    own last answer, for a read one that goes further in its pass. The longest one counts, so
+    a reader that gets no answer is red also while the others get theirs, and the red message
+    names it.
 
   So a hard disk may take minutes, a journal that stops answering is red, and a journal that
-  changes for ever is red too. A block that the program writes only to keep the disk busy
-  starts nothing again.
+  changes for ever is red too.
 - **A red judge** ends the check at the next look. The last reads of the journal, or of the new
   member in `replicated-state-machine-sim`, still go on for the judges that need them. The run
   stays red.
