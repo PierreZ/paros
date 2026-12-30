@@ -354,7 +354,6 @@ impl JournalWorkload {
         // The check can write too while a spare is not whole, so the last
         // reads come after it: they read every block that the tail wrote.
         end.settle().await?;
-        let mut first = true;
         loop {
             let started = ctx.time().now();
             let reads = reader.read_up_to(Seq(u64::MAX), Reads::UntilDone(&left));
@@ -369,9 +368,7 @@ impl JournalWorkload {
                     return Ok(());
                 }
                 // Another journal still ends. This one did its work, so it is not silent.
-                if first {
-                    left.advances(ctx);
-                }
+                left.advances(ctx);
                 let _ = ctx.time().sleep(AGAIN).await;
                 if gate.closed() {
                     return Ok(());
@@ -379,10 +376,6 @@ impl JournalWorkload {
                 gate.reopened(last.system.journal());
                 end.settle().await?;
             }
-            // A journal that changes for ever is read for ever, so only the first
-            // pass advances the last work.
-            first = false;
-            reader.furthest = Seq(u64::MAX);
         }
     }
 
@@ -644,8 +637,6 @@ struct Client<'a> {
     /// a write names the unset uuid and no position, and is sent again only
     /// as the same request of the client table (its ticket).
     many: bool,
-    /// The furthest position that its last reads reached ([`Client::reads_to`]).
-    furthest: Seq,
 }
 
 impl<'a> Client<'a> {
@@ -676,7 +667,6 @@ impl<'a> Client<'a> {
             turns: BTreeMap::new(),
             taken: BTreeMap::new(),
             many: writers == Writers::Many,
-            furthest: Seq(0),
         }
     }
 }
@@ -1364,6 +1354,16 @@ impl Client<'_> {
     /// the largest pages it can.
     async fn read_up_to(&mut self, end: Seq, reads: Reads<'_>) -> SimulationResult<()> {
         let mut from = Seq(0);
+        // An answer that takes these reads further than ever before advances the last work.
+        let (ctx, mut furthest) = (self.ctx, from);
+        let mut advances = |to: Seq| {
+            if let Reads::UntilDone(left) = reads
+                && to > furthest
+            {
+                furthest = to;
+                left.advances(ctx);
+            }
+        };
         let mut call = self.new_call();
         loop {
             if let Reads::UntilDone(left) = reads {
@@ -1378,7 +1378,7 @@ impl Client<'_> {
             match self.send(call, &op, false).await {
                 Answer::Records { blocks, view, .. } => {
                     from = Seq(from.0 + blocks.len() as u64);
-                    self.reads_to(from, reads);
+                    advances(from);
                     if from >= view.next_seq.min(end) {
                         if let Reads::UntilDone(left) = reads {
                             left.done(self.who());
@@ -1388,7 +1388,7 @@ impl Client<'_> {
                 }
                 Answer::Truncated(view) => {
                     from = view.first_seq;
-                    self.reads_to(from, reads);
+                    advances(from);
                 }
                 Answer::Unknown if matches!(reads, Reads::WhileAnswered) => return Ok(()),
                 Answer::Unknown => {
@@ -1403,17 +1403,6 @@ impl Client<'_> {
                 }
             }
             call = self.new_call();
-        }
-    }
-
-    /// An answer took the reads to `from`. The last work of the run advances when this
-    /// client is further than ever before.
-    fn reads_to(&mut self, from: Seq, reads: Reads<'_>) {
-        if let Reads::UntilDone(left) = reads
-            && from > self.furthest
-        {
-            self.furthest = from;
-            left.advances(self.ctx);
         }
     }
 }
@@ -2795,7 +2784,6 @@ impl Last<'_> {
         };
         let reading = readers.into_iter().map(|mut reader| async move {
             for _ in 0..BESIDE_ROUNDS {
-                reader.furthest = Seq(0);
                 reader.read_up_to(written, Reads::UntilDone(left)).await?;
             }
             Ok::<(), SimulationError>(())

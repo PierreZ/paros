@@ -212,20 +212,21 @@ check does the rest.
   is a condition too. In a run of several journals each one has its own
   end and budget, from the same last fault, so a red journal leaves the others to end. The run
   ends at one instant at which all of them are settled (`src/workload/gate.rs`). A journal that
-  only waits for another one is not silent, until it changes.
+  only waits for another one is not silent.
 - **The steps**: the journals settle, the last writes run, the journals settle, the last reads
   run, the journals settle. A journal that changed since the reads started is read again. The
   looks go on beside the writes and the reads.
-- **One budget** of 120 s covers all of it. Until the run is settled for the first time, the
-  clock always runs, from the last fault. After that it counts only silence: each block that
-  is written and each read that goes further starts the silence again, and the longest silence
-  is the time that was left. So a hard disk may take minutes, and a journal that stops
-  answering is red. A block that the program writes only to keep the disk busy, and a second
-  pass of the last reads, start nothing again.
+- **One budget** of 120 s covers all of it. While the run is not settled, the clock always runs,
+  and that time is spent for good: from the last fault until three looks in a row find nothing
+  open, and again after each later look that finds something open. While the run is settled,
+  the clock counts only silence: each block that is written and each read that goes further in
+  its pass starts the silence again. So a hard disk may take minutes, a journal that stops
+  answering is red, and a journal that changes for ever is red too. A block that the program
+  writes only to keep the disk busy starts nothing again.
 - **A red judge** ends the check at the next look. The last reads of the journal, or of the new
   member in `replicated-state-machine-sim`, still go on for the judges that need them. The run
   stays red.
-- **The red message** names the part of the budget, each open condition, how many looks in a
+- **The red message** names how the budget was spent, each open condition, how many looks in a
   row were settled, and the work that is left.
 
 `tests/end.rs` shows the check on a made-up system, with one planted break for each rule.

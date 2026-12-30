@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use journal_sim::end::{AGAIN, Budget, During, End, LOOKS, Left, Open, QUIET_FOR, Settled};
-use moonpool_sim::{SimContext, SimulationBuilder, SimulationResult, TimeProvider, Workload};
+use moonpool_sim::{
+    SimContext, SimulationBuilder, SimulationError, SimulationResult, TimeProvider, Workload,
+};
 
 const PACE: Duration = Duration::from_secs(2);
 
@@ -91,10 +93,12 @@ impl Went {
     }
 }
 
-/// The last work of a run: `steps` answers, one after each `pause`, and then it `ends` or
-/// gets no answer any more.
+/// The last work of a run: at least `passes` passes, and one more while the system changed
+/// since the last one started. Each pass gets `steps` answers, one after each `pause`. The
+/// last one of `passes` then `ends`, or gets no answer any more.
 #[derive(Clone, Copy)]
 struct Work {
+    passes: u32,
     steps: u32,
     pause: Duration,
     ends: bool,
@@ -145,24 +149,32 @@ impl Workload for Ends {
                 return Ok(());
             };
             let _ = ctx.time().sleep(self.odd.pause).await;
-            let works = async {
-                for step in 0..work.steps {
-                    left.says("the writer", format!("{step} of {} writes", work.steps));
-                    let _ = ctx.time().sleep(work.pause).await;
-                    left.advances(ctx);
+            for pass in 1.. {
+                let started = ctx.time().now();
+                let works = async {
+                    for step in 0..work.steps {
+                        left.says("the writer", format!("{step} of {} writes", work.steps));
+                        let _ = ctx.time().sleep(work.pause).await;
+                        left.advances(ctx);
+                    }
+                    if !work.ends && pass == work.passes {
+                        left.says("the writer", "no answer");
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(())
+                };
+                end.beside(&left, works).await?;
+                end.settle().await?;
+                let unchanged = end.settled_since().is_some_and(|since| since <= started);
+                if pass >= work.passes && unchanged {
+                    break;
                 }
-                if !work.ends {
-                    left.says("the writer", "no answer");
-                    std::future::pending::<()>().await;
-                }
-                Ok(())
-            };
-            end.beside(&left, works).await?;
-            end.settle().await
+            }
+            Ok(())
         }
         .await;
         *self.went.lock().expect("one task") = Some(Went {
-            red: ended.err().map(|error| error.to_string()),
+            red: ended.err().map(|error: SimulationError| error.to_string()),
             took: ctx.time().now().saturating_sub(start),
             looks: fake.looks,
             during: fake.during,
@@ -278,6 +290,7 @@ fn a_red_judge_ends_a_settled_run_at_once() {
     assert!(went.took < PACE * 2, "{went:?}");
     // Also beside the last work.
     let work = Work {
+        passes: 1,
         steps: 1,
         pause: secs(30),
         ends: true,
@@ -290,6 +303,7 @@ fn a_red_judge_ends_a_settled_run_at_once() {
 #[test]
 fn a_condition_that_opens_during_the_last_work_is_red() {
     let work = Work {
+        passes: 1,
         steps: 1,
         pause: secs(20),
         ends: true,
@@ -304,7 +318,9 @@ fn a_condition_that_opens_during_the_last_work_is_red() {
     let went = ends(late, None, Some(work));
     let red = went.red();
     assert!(
-        red.contains("after it was settled once: nothing advanced for"),
+        red.contains(
+            "after it was settled once: of the 120s from the last fault, it was not settled"
+        ),
         "{red}"
     );
     assert!(red.contains("copies: the copies is late"), "{red}");
@@ -314,6 +330,7 @@ fn a_condition_that_opens_during_the_last_work_is_red() {
 #[test]
 fn a_condition_that_opens_and_closes_during_the_last_work_starts_the_count_again() {
     let work = Work {
+        passes: 1,
         steps: 1,
         pause: secs(20),
         ends: true,
@@ -356,6 +373,7 @@ fn each_look_reads_the_system_again() {
 #[test]
 fn slow_work_that_advances_is_green() {
     let work = Work {
+        passes: 1,
         steps: 20,
         pause: secs(30),
         ends: true,
@@ -369,6 +387,7 @@ fn slow_work_that_advances_is_green() {
 #[test]
 fn work_that_stops_is_red_after_the_silence_that_is_left() {
     let work = Work {
+        passes: 1,
         steps: 5,
         pause: secs(100),
         ends: false,
@@ -395,6 +414,7 @@ fn work_that_stops_is_red_after_the_silence_that_is_left() {
     assert!((end..end + secs(2)).contains(&went.took), "{went:?}");
     // One silence that is longer than what is left.
     let work = Work {
+        passes: 1,
         steps: 1,
         pause: secs(110),
         ends: true,
@@ -417,6 +437,7 @@ fn a_system_that_shows_its_state_no_more_is_not_settled() {
 #[test]
 fn work_that_ends_after_the_budget_is_red() {
     let work = Work {
+        passes: 1,
         steps: 0,
         pause: Duration::ZERO,
         ends: true,
@@ -448,6 +469,7 @@ fn the_check_helps_only_while_it_waits_and_something_is_open() {
         }
     };
     let work = Work {
+        passes: 1,
         steps: 40,
         pause: secs(1),
         ends: true,
@@ -455,4 +477,58 @@ fn the_check_helps_only_while_it_waits_and_something_is_open() {
     let went = odd_ends(look, None, Some(work), odd);
     assert_eq!(went.red, None, "{went:?}");
     assert_eq!(went.helped, [During::Wait; 2], "{went:?}");
+}
+
+/// Two passes on a system that stays settled, each one longer than the budget.
+#[test]
+fn a_second_slow_pass_that_advances_is_green() {
+    let work = Work {
+        passes: 2,
+        steps: 20,
+        pause: secs(10),
+        ends: true,
+    };
+    let went = ends(|_, _| Vec::new(), None, Some(work));
+    assert_eq!(went.red, None);
+    assert!(went.took >= secs(400), "{went:?}");
+}
+
+/// The work of a system that changes for ever never ends, and always advances.
+#[test]
+fn a_system_that_changes_each_minute_spends_the_budget() {
+    let work = Work {
+        passes: 1,
+        steps: 80,
+        pause: secs(1),
+        ends: true,
+    };
+    let look: Look = |now, _| {
+        if now.as_secs() % 60 >= 57 {
+            vec![open("leader")]
+        } else {
+            Vec::new()
+        }
+    };
+    let went = ends(look, None, Some(work));
+    let red = went.red();
+    assert!(red.contains("it was not settled for 1"), "{red}");
+    assert!(red.contains("leader: the leader is late"), "{red}");
+    // Each change costs at least two paces, so there are 30 of them at most.
+    assert!(went.took < secs(30 * 60), "{went:?}");
+}
+
+#[test]
+fn a_second_pass_that_stops_is_red_after_the_silence_that_is_left() {
+    let work = Work {
+        passes: 2,
+        steps: 20,
+        pause: secs(10),
+        ends: false,
+    };
+    let went = ends(|_, _| Vec::new(), None, Some(work));
+    let red = went.red();
+    assert!(red.contains("the writer: no answer"), "{red}");
+    // It settled in 4 seconds, so 116 seconds are left after the last answer.
+    let end = secs(4 + 400 + 116);
+    assert!((end..end + secs(5)).contains(&went.took), "{went:?}");
 }

@@ -20,8 +20,8 @@ pub const SETTLED: &str = "from the last fault to a settled journal";
 /// whose end is not red.
 pub const WHOLE_END: &str = "from the last fault to the end of the run";
 
-/// The longest time with no answer to the last work of the run, once the journals settled
-/// for the first time, with the wait for the last looks
+/// The longest settled time with no answer to the last work of the run, with the wait for
+/// the last looks
 /// ([`Budget::longest_silence`](crate::end::Budget::longest_silence)).
 pub const SILENCE: &str = "the longest silence after a settled journal";
 

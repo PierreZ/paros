@@ -45,7 +45,7 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
   storage fault from what the journal declares (`shard!`, `record!`). Do not add a limit here.
 - **The end of a run has one budget** (`end::Budget`). A new step of the quiet tail gets no
   limit of its own, and a new condition gets a name. `Left::advances` is only for work that
-  ends: work that can repeat for ever hides a silence.
+  ends on a settled journal: work that can repeat for ever there hides a silence.
 - **No test names a seed.** Replay a red seed with `nightly replay <level> <seed>`.
 - **A task stops at its first failed write** (`Stop::Disk`), and its process restarts and reads
   only what the disk holds (fsyncgate). `Stop::Broken` fails the seed.

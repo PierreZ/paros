@@ -3,7 +3,7 @@
 //!
 //! The faults stopped. The run now ends its work, and must reach a state that stays. One
 //! [`Budget`] covers all of it, from the last fault: no step gets a time of its own, and
-//! once the run was settled only silence counts. A
+//! while the run is settled only silence counts. A
 //! simulation gives its conditions ([`Settled`]), and [`End`] does the rest:
 //!
 //! - [`End::settle`] waits until [`LOOKS`] looks in a row, one [`Settled::pace`] apart, find
@@ -25,8 +25,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use moonpool_sim::{SimContext, SimulationError, SimulationResult, TimeProvider, chaos_ended_at};
 
-/// How long a run may take from the last fault until it is settled, and then how long it may
-/// be silent with what is left ([`Budget`]). It is a stall detector: a healthy run ends far
+/// How long the end of a run may be not settled or silent, from the last fault
+/// ([`Budget`]). It is a stall detector: a healthy run ends far
 /// before it.
 pub const QUIET_FOR: Duration = Duration::from_secs(120);
 
@@ -105,37 +105,48 @@ pub trait Settled: Send {
     }
 }
 
-/// The one budget of the end of a run, or of a quiet gap between two windows of faults. It
-/// has two parts, and the second one gets no time of its own:
+/// The one budget of the end of a run, or of a quiet gap between two windows of faults:
+/// [`QUIET_FOR`] from the last fault, with one clock.
 ///
-/// 1. Until the run is settled for the first time, the clock always runs: from the last
-///    fault, for [`QUIET_FOR`].
-/// 2. After that, the budget counts only silence. The clock stands still while the last work
-///    of the run advances ([`Left::advances`]): a disk that is slow and works is not silent.
-///    The longest silence that it accepts is the time that part 1 did not use. Each advance
-///    starts the silence again. The wait for the last looks advances nothing.
+/// - While the run is not settled, the clock always runs, and that time is spent for good. It
+///   is so from the last fault until [`LOOKS`] looks in a row find nothing open, and again
+///   from each later look that finds something open until as many looks do.
+/// - While the run is settled, the clock counts only silence: it stands still while the last
+///   work advances ([`Left::advances`]). A disk that is slow and works is not silent. Each
+///   advance gives the silence before it back.
+///
+/// So each change of the system costs at least the looks that prove it settled again, and a
+/// run that changes for ever spends its budget, also when its work advances all the time.
 #[derive(Debug)]
 pub struct Budget(Mutex<Clock>);
 
 #[derive(Clone, Copy, Debug)]
 struct Clock {
-    /// The last fault, or in part 2 the start of the silence.
-    since: Duration,
-    /// How long the clock may run from there.
-    limit: Duration,
-    /// The run was settled once: the budget counts only silence.
+    /// Up to when the time is counted below.
+    counted: Duration,
+    /// The run is settled since the last look that says so.
     is_settled: bool,
+    /// The run was settled at least once.
+    was_settled: bool,
+    /// The time in which the run was not settled.
+    unsettled: Duration,
+    /// The settled time since the last advance.
+    silent: Duration,
     /// The longest silence that ended.
     longest: Duration,
 }
 
 impl Clock {
-    /// The silence starts again at `now`.
-    fn restart(&mut self, now: Duration) {
+    /// Counts the time up to `now`.
+    fn count(&mut self, now: Duration) {
+        let passed = now.saturating_sub(self.counted);
         if self.is_settled {
-            self.longest = self.longest.max(now.saturating_sub(self.since));
-            self.since = now;
+            self.silent += passed;
+        } else {
+            self.unsettled += passed;
         }
+        self.counted = self.counted.max(now);
+        self.longest = self.longest.max(self.silent);
     }
 }
 
@@ -144,9 +155,11 @@ impl Budget {
     #[must_use]
     pub fn from_last_fault(ctx: &SimContext) -> Self {
         Self(Mutex::new(Clock {
-            since: chaos_ended_at().unwrap_or_else(|| ctx.time().now()),
-            limit: QUIET_FOR,
+            counted: chaos_ended_at().unwrap_or_else(|| ctx.time().now()),
             is_settled: false,
+            was_settled: false,
+            unsettled: Duration::ZERO,
+            silent: Duration::ZERO,
             longest: Duration::ZERO,
         }))
     }
@@ -155,7 +168,7 @@ impl Budget {
     #[must_use]
     pub fn end(&self) -> Duration {
         let clock = *self.clock();
-        clock.since + clock.limit
+        (clock.counted + QUIET_FOR).saturating_sub(clock.unsettled + clock.silent)
     }
 
     /// Is it spent now?
@@ -164,35 +177,39 @@ impl Budget {
         ctx.time().now() > self.end()
     }
 
-    /// The longest silence of the run after it was settled for the first time, the one now
-    /// included.
+    /// The longest settled time with no advance, the one now included.
     #[must_use]
     pub fn longest_silence(&self, ctx: &SimContext) -> Duration {
         let mut clock = *self.clock();
-        clock.restart(ctx.time().now());
+        clock.count(ctx.time().now());
         clock.longest
     }
 
-    /// The run is settled: part 1 ends, once.
-    fn settled(&self, now: Duration) {
-        let left = self.end().saturating_sub(now);
+    /// A look at `now` proves the run settled, or finds something open.
+    fn looked(&self, now: Duration, is_settled: bool) {
         let mut clock = self.clock();
-        if !clock.is_settled {
-            clock.is_settled = true;
-            clock.limit = left;
-            clock.since = now;
-        }
+        clock.count(now);
+        clock.is_settled = is_settled;
+        clock.was_settled |= is_settled;
     }
 
-    /// How the part of the budget that runs was spent.
+    /// The last work advanced at `now`.
+    fn advanced(&self, now: Duration) {
+        let mut clock = self.clock();
+        clock.count(now);
+        clock.silent = Duration::ZERO;
+    }
+
+    /// How the budget was spent.
     fn spent(&self, now: Duration) -> String {
-        let clock = *self.clock();
-        if clock.is_settled {
+        let mut clock = *self.clock();
+        clock.count(now);
+        if clock.was_settled {
             format!(
-                "after it was settled once: nothing advanced for {:.1} s, and {:.1} s of the \
-                 {QUIET_FOR:?} from the last fault were left",
-                now.saturating_sub(clock.since).as_secs_f64(),
-                clock.limit.as_secs_f64()
+                "after it was settled once: of the {QUIET_FOR:?} from the last fault, it was \
+                 not settled for {:.1} s, and nothing advanced for {:.1} s",
+                clock.unsettled.as_secs_f64(),
+                clock.silent.as_secs_f64()
             )
         } else {
             format!("within {QUIET_FOR:?} after the last fault")
@@ -233,10 +250,11 @@ impl<'a> Left<'a> {
         self.lock().remove(&who.to_string());
     }
 
-    /// One more operation of the work got its answer. Work that can repeat for ever, as a
-    /// call that is refused or a second read of the same block, advances nothing.
+    /// One more operation of the work got its answer. Work that can repeat for ever on a
+    /// settled run, as a call that is refused or a second read of a block in one pass,
+    /// advances nothing.
     pub fn advances(&self, ctx: &SimContext) {
-        self.budget.clock().restart(ctx.time().now());
+        self.budget.advanced(ctx.time().now());
     }
 
     fn lock(&self) -> MutexGuard<'_, BTreeMap<String, String>> {
@@ -313,7 +331,6 @@ impl<'a> End<'a> {
                 return Err(self.stall());
             }
             if self.series.is_some_and(|series| series.seen >= LOOKS) {
-                self.budget.settled(self.ctx.time().now());
                 return Ok(());
             }
             if !self.open.is_empty() {
@@ -370,7 +387,7 @@ impl<'a> End<'a> {
             "liveness: the last work of the run did not end {}: {}; open: {}",
             budget.spent(ctx.time().now()),
             left.all(),
-            named(&self.open)
+            self.open_now()
         )))
     }
 
@@ -388,6 +405,7 @@ impl<'a> End<'a> {
         let now = self.ctx.time().now();
         if !self.open.is_empty() {
             self.series = None;
+            self.budget.looked(now, false);
             self.missed = Some((now, self.open.clone()));
             return Ok(());
         }
@@ -402,7 +420,11 @@ impl<'a> End<'a> {
             series.seen += 1;
             series.last = last;
         }
-        self.most = self.most.max(series.seen);
+        let seen = series.seen;
+        self.most = self.most.max(seen);
+        if seen >= LOOKS {
+            self.budget.looked(now, true);
+        }
         Ok(())
     }
 
@@ -419,19 +441,24 @@ impl<'a> End<'a> {
 
     /// The run is not settled, and the budget is spent.
     fn stall(&self) -> SimulationError {
-        let open = match &self.missed {
+        SimulationError::InvalidState(format!(
+            "liveness: the run did not settle and stay settled {} (seen settled {} of {LOOKS} \
+             times in a row): {}",
+            self.budget.spent(self.ctx.time().now()),
+            self.most.min(LOOKS),
+            self.open_now()
+        ))
+    }
+
+    /// What the last look found open, or else what the last one that was not settled did.
+    fn open_now(&self) -> String {
+        match &self.missed {
             Some((at, missed)) if self.open.is_empty() => {
                 let at = at.as_secs_f64();
                 format!("nothing now, and at {at:.1} s {}", named(missed))
             }
             _ => named(&self.open),
-        };
-        SimulationError::InvalidState(format!(
-            "liveness: the run did not settle and stay settled {} (seen settled {} of {LOOKS} \
-             times in a row): {open}",
-            self.budget.spent(self.ctx.time().now()),
-            self.most.min(LOOKS)
-        ))
+        }
     }
 }
 
