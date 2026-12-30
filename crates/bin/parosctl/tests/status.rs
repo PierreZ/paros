@@ -1,4 +1,4 @@
-//! Each rule of `parosctl status`, from facts made by hand, and the text and
+//! Each rule of `parosctl <thing> status`, from facts made by hand, and the text and
 //! the JSON of each level.
 //!
 //! The cell has five machines, `10.0.0.1` to `10.0.0.5`, machine 2 is the
@@ -241,7 +241,7 @@ fn state(facts: &Facts, name: &str) -> JournalState {
     line(&report(facts), name).state
 }
 
-/// What `status cell` says of `facts`. The report, the first line and the JSON
+/// What `cell status` says of `facts`. The report, the first line and the JSON
 /// agree on whether the cell is available.
 fn answer(facts: &Facts) -> (String, Json) {
     let report = report(facts);
@@ -331,7 +331,7 @@ fn issues(facts: &Facts) -> Vec<String> {
     issues
 }
 
-/// The line of `status cell` that starts with `start`, after its spaces.
+/// The line of `cell status` that starts with `start`, after its spaces.
 fn row(facts: &Facts, start: &str) -> String {
     let (text, _) = answer(facts);
     let mut rows = text.lines().map(str::trim_start);
@@ -646,7 +646,7 @@ fn the_other_levels_of_a_cell_with_one_dead_node() {
     let expected = "\
 The universe is available, but has issues.
 
-The cell 00000000000000ce has issues: parosctl status cell
+The cell 00000000000000ce has issues: parosctl cell status
 
 Universe:
   Id                     - 0000000000000a11
@@ -733,7 +733,7 @@ fn the_status_of_a_journal_gives_the_nodes_of_each_role() {
     let expected = "\
 The journal acme/default/users is available, but has issues.
 
-Node 10.0.0.4:4500 is DOWN: parosctl status node 10.0.0.4:4500
+Node 10.0.0.4:4500 is DOWN: parosctl node status 10.0.0.4:4500
 
 Journal:
   Health                 - HEALING: a spare takes the place of a member that is down or lost its disk
@@ -1205,7 +1205,7 @@ fn a_journal_that_gave_no_answer_is_never_healthy() {
     let (users, available) = view(&users_level(), &facts).expect("an answer");
     assert!(!available);
     let start = "The journal acme/default/users does not answer.\n\n\
-                 Node 10.0.0.4:4500 is DOWN: parosctl status node 10.0.0.4:4500\n\
+                 Node 10.0.0.4:4500 is DOWN: parosctl node status 10.0.0.4:4500\n\
                  Nobody could say which nodes have its roles.\n";
     assert!(users.text.starts_with(start), "{}", users.text);
 }
@@ -1862,7 +1862,7 @@ fn a_node_whose_address_another_cell_has() {
     assert_eq!(messages(&node.json), [""; 0]);
     let (users, _) = view(&users_level(), &facts).expect("an answer");
     let lines = [
-        "Node 10.0.0.4:4500 is DOWN: parosctl status node 10.0.0.4:4500",
+        "Node 10.0.0.4:4500 is DOWN: parosctl node status 10.0.0.4:4500",
         "The address 10.0.0.4:4500 is in another cell: 00000000000000cf.",
     ];
     assert_eq!(messages(&users.json), lines);
@@ -1914,7 +1914,7 @@ fn a_cell_that_nobody_named() {
     facts.cell = None;
     kill(&mut facts, 4);
     let (universe, _) = view(&Level::Universe, &facts).expect("an answer");
-    let line = "The cell 10.0.0.2:4500 has issues: parosctl status cell";
+    let line = "The cell 10.0.0.2:4500 has issues: parosctl cell status";
     assert_eq!(messages(&universe.json), [line]);
     assert!(universe.json["cells"][0]["cell"].is_null());
 }

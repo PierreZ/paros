@@ -32,7 +32,7 @@
 //! - `wall`: the judge of what a tenant sees of the other ones.
 //! - [`ledger`]: what somebody wrote to a journal, and its judge.
 //! - [`planted`]: the breaks that a judge must turn red.
-//! - `status`: the judge of `parosctl status`.
+//! - `status`: the judge of `parosctl <thing> status`.
 //! - [`seats`]: the judge of the seats of the lost machines.
 //! - [`replacements`]: every first machine loses its disk, in turn.
 //! - [`rot`]: ruins one store, where the fault engine allows it.

@@ -31,7 +31,7 @@ lets a visitor use the journal service, a cell of parosd, in the browser. Read
 | cargo-mutants, the assertions | `engineering/mutants.md` (the score of a run, with its date) |
 | the grid quorum system, the column of a slot | `engineering/grid-quorums.md` |
 | `crates/support/paros-wasm` (the `paxos` feature) or a `paros-consensus` type its views read | the step-through traces: run `cargo test -p paros-wasm --test paxos_traces` and commit `website/site/src/traces` |
-| `crates/support/paros-wasm` (the `cell` feature), the JSON of `parosctl status`, or a command of `docs/demo.md` | `website/site/public/playground/` (`website/site/AGENTS.md`, "The playground") |
+| `crates/support/paros-wasm` (the `cell` feature), the JSON of `parosctl <thing> status`, or a command of `docs/demo.md` | `website/site/public/playground/` (`website/site/AGENTS.md`, "The playground") |
 
 Every symbol, path and command a page names must exist: `grep -rn "<symbol>" crates/`
 before you write it. When a page moves, add a redirect in `astro.config.mjs`.

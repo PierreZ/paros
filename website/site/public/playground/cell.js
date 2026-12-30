@@ -9,7 +9,7 @@ export function word(text) {
 }
 
 /**
- * What the picture shows after the answer `json` of `status cell`, on top of `last`:
+ * What the picture shows after the answer `json` of `cell status`, on top of `last`:
  * { cell, silent }. `silent` says why the cell is not known now. `cell` is null
  * until `cell init`; then the last one stays, with the journals that nobody names now.
  */
@@ -56,7 +56,7 @@ export function partOf(journal) {
 /**
  * The parts of the names on `node`, in order, each with the journals that have a
  * role there: [{ title, journals: [{ journal, short, roles }] }]. `answers` maps the
- * name of a journal to its answer of `status journal --json`.
+ * name of a journal to its answer of `journal status --json`.
  */
 export function partsOn(node, answers) {
   const parts = new Map();
@@ -93,7 +93,7 @@ export function moves(before, after) {
 }
 
 /**
- * The roles of one journal on `node`, from `status journal --json`. A node that is
+ * The roles of one journal on `node`, from `journal status --json`. A node that is
  * down runs none, and nobody knows the ones of a node that starts or is cut. The
  * journal does not say its roles when nobody knows them.
  */

@@ -259,7 +259,7 @@ began=$(now)
 controller >/dev/null
 echo "a controller is there $(since "$began") after the last start"
 parosctl tenant create later
-says "$AVAILABLE" parosctl status cell
+says "$AVAILABLE" parosctl cell status
 
 echo "== Prometheus reads the numbers of each machine"
 # number N NAME: a number of machine N with no label.

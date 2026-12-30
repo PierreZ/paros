@@ -67,26 +67,26 @@ read_all() {
   echo "the journal holds its ${#written[@]} records"
 }
 
-# The controller that answers, in the JSON of `status cell'.
+# The controller that answers, in the JSON of `cell status'.
 CONTROLLER='"controller":"\([0-9.:]*\)","controller_state":"up"'
 
 # The number of the machine that is the controller.
 controller() {
   local at n
-  says "$CONTROLLER" parosctl status cell --json
+  says "$CONTROLLER" parosctl cell status --json
   # The code says whether the cell is available, and the text is there anyway.
-  at=$({ parosctl status cell --json || true; } | sed -n "s/.*$CONTROLLER.*/\1/p")
+  at=$({ parosctl cell status --json || true; } | sed -n "s/.*$CONTROLLER.*/\1/p")
   for n in $MACHINES; do [ "$(socket_of "$n")" != "$at" ] || echo "$n"; done
 }
 
 # There is a controller, and it is not machine N.
 controller_is_not() {
   local command
-  command="parosctl status cell --json | grep -v '\"controller\":\"$(socket_of "$1")\"'"
+  command="parosctl cell status --json | grep -v '\"controller\":\"$(socket_of "$1")\"'"
   wait_until "$command" "$CONTROLLER" "$LIMIT"
 }
 
-# The first line of `status cell' for a cell with nothing wrong, and the line of one
+# The first line of `cell status' for a cell with nothing wrong, and the line of one
 # with nothing to heal.
 AVAILABLE="^The cell is available\\.$"
 HEALTHY="^  Journal health  *- Healthy$"
@@ -111,14 +111,19 @@ step_first_record() {
   parosctl namespace create acme/billing
   says "^acme/billing$" parosctl namespace list acme
   parosctl journal create acme/billing/orders
-  says "$AVAILABLE" parosctl status cell
+  says "$AVAILABLE" parosctl cell status
+  says "^$(socket_of 1)  *yes$" parosctl node list
+  says "^[0-9a-f]\{16\}  .*$(socket_of 1)" parosctl cell list
+  says "^acme/billing/orders$" parosctl journal list acme/billing
+  ! parosctl journal list acme/billing | grep -q "acme/default" ||
+    fail "\`journal list acme/billing' lists a journal of another namespace"
   # The code of each level is 0 when what it asks about works.
-  parosctl status universe || fail "\`status universe' ends with code $?"
-  parosctl status cell || fail "\`status cell' ends with code $?"
-  parosctl status node "$(socket_of 1)" || fail "\`status node' ends with code $?"
-  parosctl status tenant acme || fail "\`status tenant' ends with code $?"
-  parosctl status namespace acme/billing || fail "\`status namespace' ends with code $?"
-  parosctl status journal acme/default/orders || fail "\`status journal' ends with code $?"
+  parosctl universe status || fail "\`universe status' ends with code $?"
+  parosctl cell status || fail "\`cell status' ends with code $?"
+  parosctl node status "$(socket_of 1)" || fail "\`node status' ends with code $?"
+  parosctl tenant status acme || fail "\`tenant status' ends with code $?"
+  parosctl namespace status acme/billing || fail "\`namespace status' ends with code $?"
+  parosctl journal status acme/default/orders || fail "\`journal status' ends with code $?"
 }
 
 # `journal write' is refused from a `journal claim' to the next `release'.
@@ -126,14 +131,14 @@ step_claim() {
   local refusal
   echo "== a claimed journal takes no write until its release"
   parosctl journal claim acme/default/orders
-  says "^  Writer  *- only the program that claimed it$" parosctl status journal acme/default/orders
+  says "^  Writer  *- only the program that claimed it$" parosctl journal status acme/default/orders
   if refusal=$(parosctl journal write acme/default/orders no 2>&1); then
     fail "a write to a claimed journal ended with code 0: $refusal"
   fi
   grep -q "is claimed: these records are not in it" <<<"$refusal" ||
     fail "a claimed journal said: $refusal"
   parosctl journal release acme/default/orders
-  says "^  Writer  *- everyone$" parosctl status journal acme/default/orders
+  says "^  Writer  *- everyone$" parosctl journal status acme/default/orders
   read_all
 }
 
@@ -146,17 +151,17 @@ step_forget() {
   # The next command fails after this time. It is several times what a cell that
   # lost no disk needs to come back from a stop of all five.
   export PAROS_TIMEOUT=60
-  # `status journal' names the acceptors now, by row of the grid.
-  says "$HEALTHY" parosctl status cell
+  # `journal status' names the acceptors now, by row of the grid.
+  says "$HEALTHY" parosctl cell status
   # The first acceptor of each row: one whole column of the grid, and no row is
   # left.
-  nodes=$(parosctl status journal acme/default/orders |
+  nodes=$(parosctl journal status acme/default/orders |
     sed -n 's/^  Acceptors, grid row [0-9]* *- \([0-9.:]*\), .*/\1/p')
   lost=
   for n in $MACHINES; do
     ! grep -qxF "$(socket_of "$n")" <<<"$nodes" || lost="$lost $n"
   done
-  [ "$(wc -w <<<"$lost")" -eq 2 ] || fail "\`status journal' does not name two rows of acceptors: $nodes"
+  [ "$(wc -w <<<"$lost")" -eq 2 ] || fail "\`journal status' does not name two rows of acceptors: $nodes"
   # shellcheck disable=SC2086
   kill_machines $MACHINES
   for n in $MACHINES; do
@@ -172,13 +177,13 @@ step_a_machine_dies() {
   leads=$(controller)
   other=$((leads % 5 + 1))
   kill_machines "$other"
-  says "^  $(socket_of "$other")  *(DOWN;" parosctl status cell
+  says "^  $(socket_of "$other")  *(DOWN;" parosctl cell status
   # A role of the journal is on it, or its spare.
-  says "$(socket_of "$other") (DOWN)" parosctl status journal acme/default/orders
+  says "$(socket_of "$other") (DOWN)" parosctl journal status acme/default/orders
   wrote parosctl journal write acme/default/orders "one node is dead"
   read_all
   start_machine "$other"
-  says "$AVAILABLE" parosctl status cell
+  says "$AVAILABLE" parosctl cell status
 }
 
 # Another machine takes its place.
@@ -194,7 +199,7 @@ step_the_controller_dies() {
   wrote parosctl journal write acme/default/orders "the controller is dead"
   read_all
   start_machine "$leads"
-  says "$AVAILABLE" parosctl status cell
+  says "$AVAILABLE" parosctl cell status
 }
 
 # Three of the five machines lose their disks, one after the other: more than the
@@ -205,16 +210,16 @@ step_three_disks_are_lost() {
   for n in 4 1 2; do
     echo "== machine $n loses its disk: it joins again as a new machine"
     # The journals must heal between two losses.
-    says "$HEALTHY" parosctl status cell
+    says "$HEALTHY" parosctl cell status
     began=$(now)
     wipe_machine "$n"
-    # `status cell' says that the address is up once the cell holds the new
+    # `cell status' says that the address is up once the cell holds the new
     # machine there.
-    says "^  $(socket_of "$n")  *(up;" parosctl status cell
+    says "^  $(socket_of "$n")  *(up;" parosctl cell status
     echo "the cell took the new machine $(since "$began") after the start of the wipe"
-    says "$HEALTHY" parosctl status cell
-    echo "\`status cell' says healthy $(since "$began") after the start of the wipe"
-    says "$AVAILABLE" parosctl status cell
+    says "$HEALTHY" parosctl cell status
+    echo "\`cell status' says healthy $(since "$began") after the start of the wipe"
+    says "$AVAILABLE" parosctl cell status
     wrote parosctl journal write acme/default/orders "disk $n is lost"
     read_all
   done

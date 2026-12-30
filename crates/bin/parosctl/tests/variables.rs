@@ -31,7 +31,7 @@ fn an_unknown_variable_is_refused_before_a_wrong_line() {
 #[test]
 fn an_empty_list_of_nodes_is_refused() {
     for variable in ["PAROS_CELL", "PAROS_UNIVERSE"] {
-        let (code, printed) = start(&["status", "cell"], variable, "");
+        let (code, printed) = start(&["cell", "status"], variable, "");
         assert_eq!(code, Some(2), "{printed}");
         assert!(printed.contains("no address is there"), "{printed}");
     }
@@ -39,7 +39,7 @@ fn an_empty_list_of_nodes_is_refused() {
 
 #[test]
 fn a_status_with_no_answer_ends_with_code_1_and_no_error() {
-    let arguments = ["status", "cell", "--cell", "127.0.0.1:1"];
+    let arguments = ["cell", "status", "--cell", "127.0.0.1:1"];
     let mut parosctl = Command::new(env!("CARGO_BIN_EXE_parosctl"));
     let ended = parosctl
         .args(arguments)
@@ -85,7 +85,7 @@ fn a_cell_at_a_wrong_place_gets_a_hint() {
     for line in [
         &["tenant", "list", "--cell", "127.0.0.1:1"][..],
         &["--cell", "127.0.0.1:1", "cell", "init"],
-        &["status", "journal", "a/b/c", "--cell-id=00000000000000ce"],
+        &["journal", "status", "a/b/c", "--cell-id=00000000000000ce"],
     ] {
         let (out, err, code) = alone(line);
         assert_eq!((out.as_str(), code), ("", Some(2)));
@@ -128,7 +128,12 @@ fn an_error_with_json_is_json_and_nothing_else() {
             "usage",
             "<TENANT/NAMESPACE/JOURNAL>",
         ),
-        (&["--json", "status"], "usage", "universe"),
+        (&["--json", "cell"], "usage", "status"),
+        (
+            &["--json", "status", "cell"],
+            "usage",
+            "parosctl cell status",
+        ),
     ] {
         let (out, err, _) = alone(arguments);
         assert_eq!(out, "");

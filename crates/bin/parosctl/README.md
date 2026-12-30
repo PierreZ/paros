@@ -1,7 +1,7 @@
 # parosctl
 
 The command line of a paros universe. Each command names the kind of thing that it
-acts on: `parosctl <thing> <action>`, and `parosctl status <level>` for the health.
+acts on: `parosctl <thing> <action>`. `status` is the action for the health of each thing.
 
 ```
 $ export PAROS_UNIVERSE=127.0.0.1:4501,127.0.0.1:4502
@@ -21,15 +21,19 @@ Did you mean acme/default/orders?
 See all: parosctl journal list acme
 ```
 
+Each command names the thing first, then what to do with it.
+
 | Command | What it does |
 | --- | --- |
 | `cell init` | forms a cell from new nodes |
+| `cell list` | the cells of the universe, with some addresses of each |
+| `node list` | the nodes of a cell, and whether each one is in service |
 | `tenant create`, `tenant list` | the tenants |
 | `namespace create`, `namespace list` | the namespaces of a tenant |
-| `journal create`, `journal list` | the journals of a tenant |
+| `journal create`, `journal list` | the journals of a tenant, or of one namespace (`journal list acme/billing`) |
 | `journal write`, `journal read` | the records of a journal |
 | `journal claim`, `journal release` | one writer for a journal, or everyone again |
-| `status universe`, `cell`, `node`, `tenant`, `namespace`, `journal` | the health of one thing |
+| `universe status`, `cell status`, `node status`, `tenant status`, `namespace status`, `journal status` | the health of one thing |
 | `completion` | prints the completion of a shell, as in `source <(parosctl completion bash)` |
 
 `docs/demo.md` is a tour on a local cell.
@@ -40,7 +44,7 @@ The layout is the one of `fdbcli status`: the verdict and the problems, then tit
 sections, then the details. Here node 2 of 5 is down:
 
 ```
-$ parosctl status cell
+$ parosctl cell status
 The cell is available, but has issues.
 
 Node 127.0.0.1:4502 is DOWN. Start it again.
@@ -103,7 +107,7 @@ worst journal:
   have no spare: the journal works with the others, and is whole when the
   node is back. A new node at the address takes their seats. Until
   then, `status` counts them as down, also when the new node runs a proxy leader,
-  a batcher or an unbatcher already. `status journal` names the roles.
+  a batcher or an unbatcher already. `journal status` names the roles.
 - `HEALING`: the journal changes its members, or must, or the state of a node is
   unknown.
 - `STUCK`: the journal works, and it has no spare for a member that is
@@ -112,16 +116,16 @@ worst journal:
 - `UNAVAILABLE`: too many tasks of one role are down or lost their store. Start the
   nodes that are down.
 
-`status journal` asks each controller of the journal what it does. When one waits, a line
+`journal status` asks each controller of the journal what it does. When one waits, a line
 says for what, for which nodes, and since when: `The repair waits for a spare to replace the
 acceptor of 10.0.0.4:4500, for 35 s.` `Controller details` gives the answer of each
 controller. Each one decides alone, so two can wait for different things for a moment.
 
 The load of a node is the one of its last 5 seconds: `cpu` is the CPU time of its
 `parosd`, where 100% is one core, and `disk` is the part of the time in which its disk
-was busy. `status node` gives more: `Run loop of parosd` is the part of the time in which `parosd` works, and
+was busy. `node status` gives more: `Run loop of parosd` is the part of the time in which `parosd` works, and
 at 100% it can do no more. The controller keeps the last load of a node that no longer
-answers, and `status node` prints it as `Load, when the controller last heard the node`. A number
+answers, and `node status` prints it as `Load, when the controller last heard the node`. A number
 that a node did not measure is absent, or `not measured`. No decision of paros uses these numbers.
 `parosd --metrics` gives them over time to Prometheus.
 
@@ -135,7 +139,7 @@ that a script can match, and [`ISSUES.md`](ISSUES.md) lists the names. `tenant l
 (`tenant`) and `used_by_paros`, which is `true` for the tenant of paros itself.
 `namespace list` gives the same for each `namespace`, with `pinned`: `true` for the one that
 holds the state of its cell and never moves. The `load` of a node has
-`null` for a number that the node did not measure, and `is_old` is `true` when the controller no longer hears the node. `writer` of `status journal` is `everyone`,
+`null` for a number that the node did not measure, and `is_old` is `true` when the controller no longer hears the node. `writer` of `journal status` is `everyone`,
 `claimed`, or `paros` for a journal that only paros writes. Each of its `controllers` has
 the `decision` (`steady`, `no_spare` and the other labels of the metric
 `paros_journal_holding`), whether it `waits`, the nodes that the decision names (`acceptors`,
@@ -151,13 +155,14 @@ $ parosctl journal read acme/default/orders --json
 
 `--universe`, or the variable `PAROS_UNIVERSE`, takes nodes with commas between them. They can
 be of any cell, and one that answers is enough: it gives the map that says which cell has a
-namespace. A command on a name (`tenant`, `namespace`, `journal`, and `status` of one of them) then
+namespace. A command on a name (`tenant`, `namespace` and `journal`) then
 asks the nodes of that cell. `tenant list` shows only the tenants of the cell that answers:
-today a universe has one cell.
+today a universe has one cell. `cell list` reads the map: it names each cell and the
+addresses that the map has of it, some of its nodes.
 
-Three commands are about nodes and not about a name: `cell init`, `status cell` and
-`status node`. They have two more options. `--cell`, or `PAROS_CELL`, names nodes of the cell:
-`cell init` needs it, and `status` asks the nodes of `--universe` without it. `--cell-id`, or
+Four commands are about nodes and not about a name: `cell init`, `cell status`,
+`node list` and `node status`. They have two more options. `--cell`, or `PAROS_CELL`, names nodes of the cell:
+`cell init` needs it, and the others ask the nodes of `--universe` without it. `--cell-id`, or
 `PAROS_CELL_ID`, is the id of the cell that `status` prints. It is not needed: with
 it, the command never works with another cell. A command on a name does not read these
 two variables.
@@ -210,7 +215,7 @@ and from everyone. A program that claims it later can write again. `journal rele
 opens it to everyone again, for example when the program that claimed it is gone.
 **Both stop a program that claimed the journal and still runs:** it is refused at
 its next write. No `parosctl` command writes a claimed journal, also not for the
-person who claimed it: `claim` is there to stop the writes. `status journal` says
+person who claimed it: `claim` is there to stop the writes. `journal status` says
 who writes. When `claim` or `release` gets no
 answer, look there first: a second run stops whoever claimed the journal since.
 

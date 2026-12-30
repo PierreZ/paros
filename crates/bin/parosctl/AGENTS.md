@@ -30,8 +30,9 @@ paros-client and the crates below it, never on parosd.
 
 Rules of the command line:
 
-- A command is a thing and an action (`journal create`), or `status` and a level.
-  A new command goes below its thing.
+- A command is a thing and an action (`journal create`, `cell status`). A new command
+  goes below its thing. A line with the action first is refused, with a hint that names
+  the order: no old path stays.
 - Each line of the output, and each error, names the thing that it is about, by its
   name or address and never by an id. A cell and a universe have no name, so their
   id is it.

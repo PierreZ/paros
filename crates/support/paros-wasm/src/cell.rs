@@ -177,7 +177,7 @@ pub enum State {
 }
 
 /// One node, as the simulated world sees it. What the cell knows of it is in
-/// the answer of `parosctl status cell`.
+/// the answer of `parosctl cell status`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Node {
     /// Its number, from 1.

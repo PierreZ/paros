@@ -8,12 +8,15 @@ use std::time::Duration;
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
-use paros_client::{CellId, Formed, NamespacePath, Seq, TenantName, Value};
+use paros_client::{CellId, Formed, NamespacePath, Seq, TenantName, UniverseId, Value};
+use paros_control::universe::Map;
+use paros_protocol::{MachineOf, MachinesReply};
 use parosctl::data::{committed, escaped, lines, numbered, objects};
 use parosctl::program::Error;
 use parosctl::{
-    CellCommand, CellReach, Cli, Command, CommandError, JournalCommand, JournalPath, Level,
-    NamespaceCommand, NoNodes, Range, Reach, TenantCommand, completion, formed,
+    CellCommand, CellReach, Cli, Command, CommandError, JournalCommand, JournalPath, JournalsOf,
+    NamespaceCommand, NoNodes, NodeCommand, Range, Reach, TenantCommand, UniverseCommand, cells,
+    completion, formed, listed_nodes, misplaced,
 };
 use serde_json::json;
 
@@ -68,9 +71,15 @@ fn a_person_types_a_command_on_a_namespace() {
             Command::Namespace(NamespaceCommand::List { tenant: acme() }),
         ),
         (
-            "status namespace acme/default",
-            Command::Status(Level::Namespace {
+            "namespace status acme/default",
+            Command::Namespace(NamespaceCommand::Status {
                 namespace: namespace(),
+            }),
+        ),
+        (
+            "journal list acme/default",
+            Command::Journal(JournalCommand::List {
+                of: JournalsOf::Namespace(namespace()),
             }),
         ),
     ] {
@@ -127,7 +136,9 @@ fn a_person_types_a_command() {
         ),
         (
             "journal list acme",
-            Command::Journal(JournalCommand::List { tenant: acme() }),
+            Command::Journal(JournalCommand::List {
+                of: JournalsOf::Tenant(acme()),
+            }),
         ),
         (
             "journal write acme/default/orders one -- -two",
@@ -150,25 +161,33 @@ fn a_person_types_a_command() {
                 follow: true,
             }),
         ),
-        ("status universe", Command::Status(Level::Universe)),
         (
-            "status cell",
-            Command::Status(Level::Cell(CellReach::default())),
+            "universe status",
+            Command::Universe(UniverseCommand::Status),
+        ),
+        ("cell list", Command::Cell(CellCommand::List)),
+        (
+            "cell status",
+            Command::Cell(CellCommand::Status(CellReach::default())),
         ),
         (
-            "status node 10.0.1.2:4500",
-            Command::Status(Level::Node {
+            "node list",
+            Command::Node(NodeCommand::List(CellReach::default())),
+        ),
+        (
+            "node status 10.0.1.2:4500",
+            Command::Node(NodeCommand::Status {
                 node: socket(2),
                 cell: CellReach::default(),
             }),
         ),
         (
-            "status tenant acme",
-            Command::Status(Level::Tenant { tenant: acme() }),
+            "tenant status acme",
+            Command::Tenant(TenantCommand::Status { tenant: acme() }),
         ),
         (
-            "status journal acme/default/orders",
-            Command::Status(Level::Journal { journal: journal() }),
+            "journal status acme/default/orders",
+            Command::Journal(JournalCommand::Status { journal: journal() }),
         ),
     ] {
         means(line, command);
@@ -231,13 +250,13 @@ fn a_bad_line_is_refused() {
             "--universe 10.0.1.1:4500 journal read acme/default/orders --limit 0",
             ErrorKind::ValueValidation,
         ),
-        (
-            "status",
-            ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand,
-        ),
-        // The commands with no thing.
+        ("cell", ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand),
+        // The commands with no thing, or with the thing after the action.
         ("init", ErrorKind::InvalidSubcommand),
-        ("status details", ErrorKind::InvalidSubcommand),
+        ("status", ErrorKind::InvalidSubcommand),
+        ("status cell", ErrorKind::InvalidSubcommand),
+        ("list cell", ErrorKind::InvalidSubcommand),
+        ("cell details", ErrorKind::InvalidSubcommand),
         // A name can be in any cell of the universe.
         (
             "tenant list --cell 10.0.1.1:4500",
@@ -271,7 +290,7 @@ fn a_command_asks_the_nodes_of_its_option() {
         cli.nodes().map(<[SocketAddr]>::to_vec)
     };
     let (one, two) = ("10.0.1.1:4500", "10.0.1.2:4500");
-    for command in ["status cell", "status node 10.0.1.2:4500"] {
+    for command in ["cell status", "node list", "node status 10.0.1.2:4500"] {
         // The cell that a person names, else any node of the universe.
         let line = format!("parosctl --universe {one} {command}");
         assert_eq!(nodes(&line), Ok(vec![socket(1)]), "{line}");
@@ -283,7 +302,12 @@ fn a_command_asks_the_nodes_of_its_option() {
     let line = format!("parosctl --universe {one} cell init");
     assert_eq!(nodes(&line), Err(NoNodes::NewCell));
     assert_eq!(nodes(&format!("{line} --cell {two}")), Ok(vec![socket(2)]));
-    let names = ["tenant list", "journal list acme", "status universe"];
+    let names = [
+        "tenant list",
+        "journal list acme",
+        "universe status",
+        "cell list",
+    ];
     for command in names {
         assert_eq!(
             nodes(&format!("parosctl {command}")),
@@ -302,7 +326,7 @@ fn a_command_with_no_node_says_how_to_name_one() {
             "--universe ",
         ),
         (
-            "status cell",
+            "cell status",
             "which cell? No node of it is named",
             "no_cell",
             "--cell ",
@@ -349,6 +373,79 @@ NODE           STATE
     assert_eq!(answer.text, expected);
     let two = json!({"node": "10.0.1.2:4500", "lost_its_disk": true});
     assert_eq!(answer.json["nodes"][1], two);
+}
+
+#[test]
+fn cell_list_prints_one_line_for_each_cell() {
+    let map = Map::of_one(UniverseId(0xab), CellId(0xce), [socket(2), socket(1)]);
+    let expected = "\
+CELL              ADDRESSES
+00000000000000ce  10.0.1.1:4500, 10.0.1.2:4500
+";
+    let answer = cells(&map);
+    assert_eq!(answer.text, expected);
+    let json = json!({
+        "universe": "00000000000000ab",
+        "cells": [{"cell": "00000000000000ce", "addresses": ["10.0.1.1:4500", "10.0.1.2:4500"]}],
+    });
+    assert_eq!(answer.json, json);
+}
+
+#[test]
+fn node_list_prints_the_nodes_in_the_order_of_the_addresses() {
+    let node = |machine, n, in_service| MachineOf {
+        machine,
+        socket: socket(n).to_string(),
+        in_service,
+    };
+    // The node that lost its disk is out of service, and a new one took its address.
+    let reply = MachinesReply {
+        status: 0,
+        machines: vec![node(1, 2, false), node(2, 1, true), node(3, 2, true)],
+    };
+    let answer = listed_nodes(&reply).expect("addresses");
+    let expected = "\
+NODE           IN SERVICE
+10.0.1.1:4500  yes
+10.0.1.2:4500  yes
+10.0.1.2:4500  no
+";
+    assert_eq!(answer.text, expected);
+    let one = |n: u8, in_service| json!({"node": socket(n).to_string(), "in_service": in_service});
+    let all = json!({"nodes": [one(1, true), one(2, true), one(2, false)]});
+    assert_eq!(answer.json, all);
+    let wrong = MachinesReply {
+        status: 0,
+        machines: vec![MachineOf {
+            socket: "machine-1".to_owned(),
+            ..node(1, 1, true)
+        }],
+    };
+    assert!(listed_nodes(&wrong).is_err());
+}
+
+#[test]
+fn an_action_first_gets_the_order_and_an_action_after_its_thing_does_not() {
+    let tip = |line: &str| {
+        let error = Cli::try_parse_from(line.split(' ')).expect_err("a wrong line");
+        misplaced(&error)
+    };
+    for line in [
+        "parosctl status cell",
+        "parosctl list cells",
+        "parosctl status",
+    ] {
+        let said = tip(line).unwrap_or_default();
+        assert!(said.contains("parosctl cell status"), "{line}: {said}");
+    }
+    for line in [
+        "parosctl cell create x",
+        "parosctl universe list",
+        "parosctl node init",
+        "parosctl delete a",
+    ] {
+        assert_eq!(tip(line), None, "{line}");
+    }
 }
 
 #[test]

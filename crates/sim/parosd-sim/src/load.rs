@@ -11,7 +11,7 @@
 //! - **The load is new.** Once the faults stopped, it is the one of the last
 //!   readings. While they run, a report can be late.
 //!
-//! `parosctl status` must give one of these loads too, and once the cell is whole, one
+//! `parosctl <thing> status` must give one of these loads too, and once the cell is whole, one
 //! for each machine that answers. The load is in the memory of the controller only: a whole
 //! cell that nobody uses writes nothing in the control journal ([`IDLE`]).
 

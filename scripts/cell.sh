@@ -248,7 +248,7 @@ named() {
     return
   fi
   if [ "$m" = controller ]; then
-    m=$("$programs/parosctl" status cell --json | sed -n 's/.*"controller":"\([^"]*\)","controller_state":"up".*/\1/p')
+    m=$("$programs/parosctl" cell status --json | sed -n 's/.*"controller":"\([^"]*\)","controller_state":"up".*/\1/p')
   fi
   for n in $MACHINES; do
     if [ "$m" = "$n" ] || [ "$m" = "$(socket_of "$n")" ]; then
@@ -293,7 +293,7 @@ up() {
   "$programs/parosctl" cell init || fail "the cell is not ready. The logs are $dir/1.log to 5.log"
   # The first leaders and the first controller come after init.
   until=$((SECONDS + LIMIT))
-  until printed=$("$programs/parosctl" status cell --json 2>&1) && grep -q '"controller_state":"up"' <<<"$printed"; do
+  until printed=$("$programs/parosctl" cell status --json 2>&1) && grep -q '"controller_state":"up"' <<<"$printed"; do
     if [ "$SECONDS" -ge "$until" ]; then
       echo "$printed" >&2
       fail "the cell is not available after $LIMIT seconds"
@@ -393,7 +393,7 @@ This shell has `parosctl' and `cell'. Try:
   parosctl journal write acme/default/orders hello
   parosctl journal read acme/default/orders
   cell kill controller
-  parosctl status cell
+  parosctl cell status
 The cell runs on after you leave. `cell down' stops it, `cell help' says more.
 TEXT
   export PATH="$dir/bin:$PATH" CELL_DIR="$dir" CELL_PORT="$base" CELL_SHELL=1
@@ -436,8 +436,8 @@ case "$command" in
     # A machine that has just lost its disk runs, so only the cell can say that
     # the records of this disk are on the other ones.
     [ "${3:-}" = --force ] ||
-      { "$programs/parosctl" status cell || true; } | grep '^  Journal health  *- Healthy$' >/dev/null ||
-      fail "the cell is not healthy, so a wipe now can delete records for ever: \`parosctl status cell' says why." \
+      { "$programs/parosctl" cell status || true; } | grep '^  Journal health  *- Healthy$' >/dev/null ||
+      fail "the cell is not healthy, so a wipe now can delete records for ever: \`parosctl cell status' says why." \
         "\`wipe $2 --force' does it anyway"
     each wipe "$2"
     ;;
