@@ -74,17 +74,21 @@ Node details:
   127.0.0.1:4505         (up; 3 journals; cpu 3%; disk 2%; 28.9 GB free)
 ```
 
-`status` needs one node that answers, and no controller. The command ends in 12
-seconds at most, and a fact that it did not read by then prints as `unknown`. A
-`--timeout` below 16 seconds makes it shorter. Then a node that gives no answer is
-`unknown`, because it can be only slow, and it is `DOWN` only when the controller says
-so. A node that answers is `up`, also when the controller does not hear it: then an
-issue names it, because the network between the two can be cut. When no node answered
-in 2 seconds, the cell is unavailable. A journal does not answer when all its nodes
-were asked for 2 seconds or more and no leader answered, which is longer than the
-election of a new one. With less time, its state is `unknown`. The exit code is 0 when
-the thing that it asked about is available, and 1 when it is not: a journal does not
-answer, a node is down, or nobody could say.
+`status` needs one node that answers, and no controller. The command ends as soon as each
+node answered or is known to be dead and the journals answered, and in 10 seconds at most. A fact that it did not
+read by then prints as `unknown`. A `--timeout` below 14 seconds makes it shorter. A node is
+`DOWN` when the controller says so, or when nobody answers at its address and no controller
+says that it is up: `parosctl` knows
+that after about 4 seconds when the address refuses the connection, and after 7 to 14
+seconds when it gives no sign at all. A node that neither answered nor is known to be dead shows `no
+answer yet`, because it can be only slow. In JSON its state is `unknown`. A node that
+answers is `up`, also when the controller does not hear it: then an issue names it,
+because the network between the two can be cut. When no node answered in that time, the
+cell is unavailable. A journal does not answer when all its nodes were asked for 2
+seconds or more and no leader answered, which is longer than the election of a new one.
+With less time, its state is `unknown`. The exit code is 0 when the thing that it asked
+about is available, and 1 when it is not: a journal does not answer, a node is down, or
+nobody could say.
 
 `Fault tolerance` is how many nodes can stop, whichever they are, while the
 weakest journal keeps a quorum of its acceptors, two replicas, and one task of each

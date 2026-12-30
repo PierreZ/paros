@@ -744,11 +744,13 @@ pub struct Answer {
 
 impl Answer {
     /// Whether the text says that a fact is not known. Each such line of a `status`
-    /// says "unknown" or "Nobody could", and no name of a journal has a space.
+    /// says "unknown", "Nobody could", "no answer yet" or "not answer here", and no name of a journal has a
+    /// space.
     #[must_use]
     pub fn has_unknown(&self) -> bool {
         let mut words = (self.text).split(|c: char| c.is_whitespace() || "(),:;".contains(c));
-        self.text.contains("Nobody could ") || words.any(|word| word == "unknown")
+        let says = ["Nobody could ", "no answer yet", "not answer here"];
+        says.iter().any(|says| self.text.contains(says)) || words.any(|word| word == "unknown")
     }
 }
 
@@ -862,17 +864,19 @@ impl Command {
             json,
         };
         let ended = match (self, self.namespace()) {
-            (_, None) => self.answer(near, out).await,
-            (Self::Status(_), Some(path)) => {
-                // `status` says by itself which node is silent, so it waits for the map no
-                // longer than for a node.
-                let wait = status::Limits::of(near.calls().patience()).answer;
-                let found = time.timeout(wait, universe.client_of(&path)).await;
-                match found {
-                    Ok(Ok(there)) => self.answer(&there, out).await,
-                    Ok(Err(_)) | Err(_) => self.answer(near, out).await,
-                }
+            (Self::Status(level), Some(path)) => {
+                // `status` says by itself which node is silent, so the map gets only a
+                // part of its time.
+                let within = status::time_for(near.calls().patience());
+                let started = time.now();
+                let found = time
+                    .timeout(within / status::MAP_PART, universe.client_of(&path))
+                    .await;
+                let there = found.ok().and_then(Result::ok);
+                let within = (started + within).saturating_sub(time.now());
+                status_of(level, there.as_deref().unwrap_or(near), within, out).await
             }
+            (_, None) => self.answer(near, out).await,
             (_, Some(path)) => {
                 let called = universe.call(&path, |there| async move {
                     match self.answer(&there, out).await {
@@ -993,20 +997,25 @@ impl Command {
             Self::Completion { shell } => {
                 return print_completion(*shell, out.terminal, out.json);
             }
-            Self::Status(level) => return status_of(level, client, out).await,
+            Self::Status(level) => {
+                let within = status::time_for(client.calls().patience());
+                return status_of(level, client, within, out).await;
+            }
         };
         out.say(&answer)
     }
 }
 
-/// Prints the `status` of `level`. It fails when what it is about is not available.
+/// Prints the `status` of `level`, which takes `within` at most. It fails when what it is about is
+/// not available.
 async fn status_of<P: RpcProviders, T: Terminal>(
     level: &Level,
     client: &Client<P>,
+    within: Duration,
     out: &Out<'_, T>,
 ) -> Result<(), CommandError> {
-    let limits = status::Limits::of(client.calls().patience());
-    let facts = status::gather_about(client, limits, status::About::of(level)).await;
+    let mut facts = status::gather_about(client, within, status::About::of(level)).await;
+    facts.is_short = status::time_for(client.calls().patience()) < status::LONGEST;
     let viewed = status::view(level, &facts);
     if let Ok((answer, _)) = &viewed {
         out.say(answer)?;
@@ -1016,7 +1025,7 @@ async fn status_of<P: RpcProviders, T: Terminal>(
         Ok((answer, _)) => answer.has_unknown(),
         Err(error) => matches!(error.cause(), CommandError::Unknown(_)),
     };
-    if limits.are_short() && unknown && !out.json {
+    if facts.is_short && unknown && !out.json {
         let more = "This status had little time. Give it more: --timeout SECONDS\n";
         out.terminal.note(more);
     }

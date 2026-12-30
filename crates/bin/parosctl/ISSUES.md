@@ -30,7 +30,7 @@ ones that it does not know.
 | `node_down` | `node` | `cell`, `journal` | The node does not answer. Start it again, unless another cell has its address: then `message` of `cell` says it, and `journal` also has `node_in_other_cell`. |
 | `node_new` | `node` | `cell` | A new node answers at the address of a node that lost its disk. The cell did not take it yet. |
 | `node_lost_disk` | `node` | `cell`, `journal` | The node lost its disk. For `journal`: the tasks of the journal on it are gone. |
-| `node_unknown` | `node` | `cell`, `journal` | Nobody could say if the node is up. It can be only slow. |
+| `node_unknown` | `node` | `cell`, `journal` | Nobody could say if the node is up. It gave no answer yet, and can be only slow. Or it does not answer here, and the controller does not say that it is down. |
 | `node_no_answer` | `node` | `cell` | The node did not answer, and nobody could list the nodes of the cell. |
 | `node_not_heard` | `node` | `cell`, `node` | The node is up, and the controller of the cell does not hear it. The network between the two can be cut, or the controller is slow. |
 | `node_in_other_cell` | `node` | every level | The address is in another cell. When it is the address of a node of this cell that is down, `cell` has only `node_down`. |

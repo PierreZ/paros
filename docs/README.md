@@ -13,6 +13,7 @@ Design, research and notes behind paros. No code here.
   - `journal-calls.md`: the calls of `paros-journal` and what each one promises.
   - `journal-controller.md`: the rules and decisions of `paros-controller`.
   - `known-limits.md`: what the code does not do, as numbered entries.
+  - `timers.md`: every timer of the product, its default, and what it counts.
   - `paper-departures.md`: each rule of the code that its paper does not give, with its check.
 
   The older, larger design of the service (cells, tenants, machines, coordinators, the frontend, the

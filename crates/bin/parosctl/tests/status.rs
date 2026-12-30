@@ -181,6 +181,7 @@ fn well() -> Facts {
     Facts {
         cell: Some(CellId(0xCE)),
         universe: Some(UniverseId(0x0A11)),
+        is_short: false,
         asked: (1..=5).map(|n| (socket(n), Asked::Is(id(n)))).collect(),
         machines: Some((1..=5).map(machine).collect()),
         controller: Some(ControllerFact {
@@ -1939,6 +1940,7 @@ fn dead(asked: RangeInclusive<u8>) -> Facts {
     Facts {
         cell: None,
         universe: None,
+        is_short: false,
         asked: asked.map(|n| (socket(n), Asked::Silent)).collect(),
         machines: None,
         controller: None,
@@ -2023,7 +2025,8 @@ fn an_answer_knows_its_unknown_facts() {
     for (some, text) in &unknown(&facts)[..2] {
         assert!(some, "{text}");
     }
-    // And a cell in which no node answered in time.
+    // And a cell in which no node answered in a short time.
+    facts.is_short = true;
     facts.asked = (1..=5).map(|n| (socket(n), Asked::Late)).collect();
     for (some, text) in unknown(&facts) {
         assert!(some, "{text}");
@@ -2042,11 +2045,12 @@ fn a_node_that_had_little_time_is_not_down() {
 
     facts.controller = None;
     let (cell, _) = view(&of_cell(), &facts).expect("an answer");
-    let says = "Nobody could say if node 10.0.0.4:4500 is up.";
+    let says = "Node 10.0.0.4:4500 gave no answer yet: it can be only slow.";
     assert!(cell.text.contains(says), "{}", cell.text);
     assert!(!cell.text.contains("DOWN"), "{}", cell.text);
 
-    // No node answered at all: that is no outage.
+    // No node answered at all in a short time: that is no outage.
+    facts.is_short = true;
     for n in 1..=5 {
         facts.asked.insert(socket(n), Asked::Late);
     }
@@ -2055,6 +2059,10 @@ fn a_node_that_had_little_time_is_not_down() {
     assert!(cell.text.starts_with("Nobody could say if the cell"));
     assert!(cell.text.contains(says), "{}", cell.text);
     assert_eq!((&cell.json["available"], available), (&Json::Null, false));
+    // In the usual time it is one.
+    facts.is_short = false;
+    let (cell, _) = view(&of_cell(), &facts).expect("an answer");
+    assert_eq!(cell.json["available"], json!(false));
 }
 
 /// Machine 4 lost its disk, and the cell healed: machine 6 took its address, its

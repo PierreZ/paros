@@ -282,7 +282,7 @@ impl Workload for Lists {
                     calls.keep_to(MINE).expect("new calls have no cell");
                     let answer = calls.catalog(|at| at.list_tenants(), &request).await;
                     assert_eq!(answer.err(), Some(CallError::NoneOfCell(OTHER)));
-                    let who = calls.who(machines[0], LATE).await;
+                    let who = calls.who(machines[0]).await;
                     assert_eq!(who, Who::OtherCell(OTHER));
                 }
             }

@@ -2825,7 +2825,7 @@ impl Runtime {
     async fn look_until_silent(&self, at: SocketAddr, end: Duration) -> SimulationResult<()> {
         loop {
             let (said, _) = self.look().await;
-            if said.asked.get(&at) == Some(&false) {
+            if said.asked.get(&at).is_some_and(|asked| asked.is_silent()) {
                 return Ok(());
             }
             if self.over(end) {
