@@ -189,3 +189,5 @@
 .log-table th, .log-table td { padding: 3px 6px; border: 1px solid var(--rule); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 .log-table { table-layout: fixed; }
 .log-table tr.two td { color: var(--fail); font-weight: 700; }
+.scene-check.holds { color: var(--pass); }
+.scene-check.broken { color: var(--fail); font-weight: 700; }

@@ -2006,3 +2006,34 @@ test("/playground/flow/: refuse, drop, a mark, undo, campaign, replace, and a lo
   await expect(page.locator(".wire-list")).toContainText("a.b%41");
   w.check();
 });
+
+// Each scene of the flow playground (public/playground/flow-scenes.js) plays
+// to its end, and the page's own check of what the scene shows holds.
+test("/playground/flow/: every scene plays to its end and shows what it says", async ({ page }) => {
+  const w = watch(page);
+  await page.goto("playground/flow/");
+  await expect(page.locator("#app")).toBeVisible();
+  const ids = await page.locator("#scene option").evaluateAll((all) => all.map((one) => one.value).filter(Boolean));
+  expect(ids.length).toBeGreaterThanOrEqual(8);
+  for (const id of ids) {
+    await page.selectOption("#scene", id);
+    await expect(page.locator("#scene-count")).toHaveText(/^Step 1 of \d+$/);
+    for (let i = 0; i < 20 && (await page.locator("#scene-next").isVisible()); i++) await page.click("#scene-next");
+    await expect(page.locator("#scene-count"), id).toHaveText("The end");
+    await expect(page.locator("#scene-check"), id).toHaveText(/^✓/);
+    await expect(page.locator("#scene-check")).toBeFocused();
+  }
+  // The address keeps the scene and its step.
+  await page.selectOption("#scene", "read");
+  await page.click("#scene-next");
+  await page.click("#scene-next");
+  expect(page.url()).toMatch(/#scene=read&step=2$/);
+  const said = await page.locator("#scene-say").textContent();
+  await page.reload();
+  await expect(page.locator("#scene-say")).toHaveText(said);
+  // A move of the visitor ends the scene.
+  await page.click("#tick");
+  await expect(page.locator("#scene-box")).toBeHidden();
+  expect(page.url()).toContain("#moves=");
+  w.check();
+});

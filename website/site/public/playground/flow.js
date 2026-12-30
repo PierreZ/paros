@@ -2,6 +2,7 @@
 // bundle, class Flow), moved one message at a time by the visitor. The view
 // comes from the engine; this file only draws it and sends moves.
 import { COURSE, columns, encode, grouped, laneName, logLines, movesOf } from "./flow-view.js";
+import { SCENES, sceneOf } from "./flow-scenes.js";
 
 const ROOT = new URL("../", import.meta.url);
 const PAXOS = new URL("paxos/wasm/paros_paxos.js", ROOT);
@@ -42,6 +43,10 @@ let flow;
 let view;
 let moves = [];
 let refused = "";
+// The scene that plays, and the count of its steps done; null when the
+// visitor moves alone.
+let scene = null;
+let step = 0;
 
 function act(move, keep = true) {
   const answer = JSON.parse(flow.act(JSON.stringify(move)));
@@ -56,12 +61,18 @@ function act(move, keep = true) {
 }
 
 function remember() {
+  if (scene) {
+    history.replaceState(null, "", `${location.pathname}${location.search}#scene=${scene.id}&step=${step}`);
+    return;
+  }
   const hash = moves.length ? `#moves=${encode(moves)}` : "";
   history.replaceState(null, "", location.pathname + location.search + hash);
 }
 
 function play(move) {
   const focus = document.activeElement?.dataset?.focus ?? null;
+  // A move of the visitor ends the scene: from here the address keeps moves.
+  scene = null;
   act(move);
   remember();
   draw();
@@ -84,6 +95,41 @@ function reset(list) {
   moves = [];
   for (const move of list) act(move);
   refused = "";
+}
+
+// One step of the scene: its moves, made on the view of this time.
+function runStep(one) {
+  const loop = one.moves;
+  if (loop.repeat) {
+    for (let i = 0; i < loop.max && !loop.done(view); i++) for (const move of loop.repeat) act(move);
+  } else {
+    for (const move of one.moves(view)) act(move);
+  }
+}
+
+function startScene(id, steps) {
+  reset([]);
+  scene = sceneOf(id);
+  step = 0;
+  while (scene && step < Math.min(steps, scene.steps.length)) runStep(scene.steps[step++]);
+}
+
+function drawScene() {
+  const box = $("scene-box");
+  box.hidden = !scene;
+  $("scene").value = scene?.id ?? "";
+  if (!scene) return;
+  const done = step >= scene.steps.length;
+  $("scene-count").textContent = done ? "The end" : `Step ${step + 1} of ${scene.steps.length}`;
+  $("scene-say").textContent = done ? `What it shows: ${scene.shows}.` : scene.steps[step].say;
+  $("scene-next").hidden = done;
+  const check = $("scene-check");
+  check.hidden = !done;
+  if (done) {
+    const holds = scene.check(view) && view.safe;
+    check.className = `scene-check ${holds ? "holds" : "broken"}`;
+    check.textContent = holds ? "✓ It happened, and each slot has one value." : "✗ It did not happen: the engine and the scene disagree.";
+  }
 }
 
 // ---- drawing ------------------------------------------------------------------
@@ -237,6 +283,7 @@ function drawShape() {
 }
 
 function draw() {
+  drawScene();
   drawShape();
   drawSafe();
   drawLanes();
@@ -261,12 +308,33 @@ function wire() {
   $("settle").onclick = () => play({ do: "settle" });
   $("tick").onclick = () => play({ do: "tick" });
   $("undo").onclick = () => {
+    scene = null;
     const kept = moves.slice(0, -1);
     reset(kept);
     remember();
     draw();
   };
+  $("scene").replaceChildren(el("option", "", "Pick a scene…"), ...SCENES.map((one) => {
+    const option = el("option", "", one.title);
+    option.value = one.id;
+    return option;
+  }));
+  $("scene").options[0].value = "";
+  $("scene").onchange = () => {
+    if ($("scene").value) startScene($("scene").value, 0);
+    else { scene = null; reset([]); }
+    remember();
+    draw();
+    if (scene) $("scene-next").focus();
+  };
+  $("scene-next").onclick = () => {
+    runStep(scene.steps[step++]);
+    remember();
+    draw();
+    ($("scene-next").hidden ? $("scene-check") : $("scene-next")).focus();
+  };
   $("reset").onclick = () => {
+    scene = null;
     reset([]);
     remember();
     draw();
@@ -283,7 +351,9 @@ async function main() {
     $("no-wasm").hidden = false;
     return;
   }
-  reset(movesOf(location.hash));
+  const named = new URLSearchParams(location.hash.slice(1));
+  if (sceneOf(named.get("scene"))) startScene(named.get("scene"), Number(named.get("step")) || 0);
+  else reset(movesOf(location.hash));
   $("read-course").href = new URL(COURSE.read, ROOT).href;
   $("app").hidden = false;
   wire();
