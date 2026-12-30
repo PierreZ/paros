@@ -181,6 +181,35 @@ mod tests {
         assert!(on(MachineId(9)) > 0);
     }
 
+    /// The judge of a settled journal hears of no task of the write path in a cell (rule 8 of
+    /// `journal_sim::judge::settle`): [`stopped`] finds each one that is down.
+    #[test]
+    fn each_task_of_the_write_path_that_does_not_run_is_red() {
+        let cell = cell();
+        let roles: BTreeSet<Role> = (cell.bookings())
+            .flat_map(|booking| booking.tasks().map(|(role, _)| role))
+            .collect();
+        let mut kinds = BTreeSet::new();
+        for down in roles {
+            kinds.insert(match down {
+                Role::Batcher(_) => "batcher",
+                Role::Unbatcher(_) => "unbatcher",
+                Role::ProxyLeader(_) => "proxy leader",
+                Role::Replica(_) => "replica",
+                _ => continue,
+            });
+            let runs = |at: SocketAddr, task: &Task| {
+                let mut on = cell.machines().iter();
+                let id = *on.find(|(_, machine)| machine.socket == at)?.0;
+                Some((id, task.role != down))
+            };
+            let red: Vec<Role> = stopped(&cell, runs).map(|task| task.role).collect();
+            assert!(!red.is_empty(), "{down:?}");
+            assert!(red.iter().all(|role| *role == down), "{red:?}");
+        }
+        assert_eq!(kinds.len(), 4);
+    }
+
     #[test]
     fn a_task_that_starts_again_and_does_not_run_is_red() {
         let cell = cell();
