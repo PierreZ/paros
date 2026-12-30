@@ -99,6 +99,8 @@ impl Went {
 #[derive(Clone, Copy)]
 struct Work {
     passes: u32,
+    /// The first pass writes to the system. The others only read.
+    writes: bool,
     steps: u32,
     pause: Duration,
     ends: bool,
@@ -163,7 +165,11 @@ impl Workload for Ends {
                     }
                     Ok(())
                 };
-                end.beside(&left, works).await?;
+                if work.writes && pass == 1 {
+                    end.writes(&left, works).await?;
+                } else {
+                    end.reads(&left, works).await?;
+                }
                 end.settle().await?;
                 let unchanged = end.settled_since().is_some_and(|since| since <= started);
                 if pass >= work.passes && unchanged {
@@ -291,6 +297,7 @@ fn a_red_judge_ends_a_settled_run_at_once() {
     // Also beside the last work.
     let work = Work {
         passes: 1,
+        writes: false,
         steps: 1,
         pause: secs(30),
         ends: true,
@@ -304,6 +311,7 @@ fn a_red_judge_ends_a_settled_run_at_once() {
 fn a_condition_that_opens_during_the_last_work_is_red() {
     let work = Work {
         passes: 1,
+        writes: false,
         steps: 1,
         pause: secs(20),
         ends: true,
@@ -324,13 +332,14 @@ fn a_condition_that_opens_during_the_last_work_is_red() {
         "{red}"
     );
     assert!(red.contains("copies: the copies is late"), "{red}");
-    assert!(went.during.contains(&During::Work));
+    assert!(went.during.contains(&During::Read));
 }
 
 #[test]
 fn a_condition_that_opens_and_closes_during_the_last_work_starts_the_count_again() {
     let work = Work {
         passes: 1,
+        writes: false,
         steps: 1,
         pause: secs(20),
         ends: true,
@@ -374,6 +383,7 @@ fn each_look_reads_the_system_again() {
 fn slow_work_that_advances_is_green() {
     let work = Work {
         passes: 1,
+        writes: false,
         steps: 20,
         pause: secs(30),
         ends: true,
@@ -388,6 +398,7 @@ fn slow_work_that_advances_is_green() {
 fn work_that_stops_is_red_after_the_silence_that_is_left() {
     let work = Work {
         passes: 1,
+        writes: false,
         steps: 5,
         pause: secs(100),
         ends: false,
@@ -415,6 +426,7 @@ fn work_that_stops_is_red_after_the_silence_that_is_left() {
     // One silence that is longer than what is left.
     let work = Work {
         passes: 1,
+        writes: false,
         steps: 1,
         pause: secs(110),
         ends: true,
@@ -438,6 +450,7 @@ fn a_system_that_shows_its_state_no_more_is_not_settled() {
 fn work_that_ends_after_the_budget_is_red() {
     let work = Work {
         passes: 1,
+        writes: false,
         steps: 0,
         pause: Duration::ZERO,
         ends: true,
@@ -470,6 +483,7 @@ fn the_check_helps_only_while_it_waits_and_something_is_open() {
     };
     let work = Work {
         passes: 1,
+        writes: false,
         steps: 40,
         pause: secs(1),
         ends: true,
@@ -484,6 +498,7 @@ fn the_check_helps_only_while_it_waits_and_something_is_open() {
 fn a_second_slow_pass_that_advances_is_green() {
     let work = Work {
         passes: 2,
+        writes: false,
         steps: 20,
         pause: secs(10),
         ends: true,
@@ -498,6 +513,7 @@ fn a_second_slow_pass_that_advances_is_green() {
 fn a_system_that_changes_each_minute_spends_the_budget() {
     let work = Work {
         passes: 1,
+        writes: false,
         steps: 80,
         pause: secs(1),
         ends: true,
@@ -509,18 +525,22 @@ fn a_system_that_changes_each_minute_spends_the_budget() {
             Vec::new()
         }
     };
-    let went = ends(look, None, Some(work));
-    let red = went.red();
-    assert!(red.contains("it was not settled for 1"), "{red}");
-    assert!(red.contains("leader: the leader is late"), "{red}");
-    // Each change costs at least two paces, so there are 30 of them at most.
-    assert!(went.took < secs(30 * 60), "{went:?}");
+    // Also after a pass that writes.
+    for writes in [false, true] {
+        let went = ends(look, None, Some(Work { writes, ..work }));
+        let red = went.red();
+        assert!(red.contains("it was not settled for 1"), "{red}");
+        assert!(red.contains("leader: the leader is late"), "{red}");
+        // Each change costs at least two paces, so there are 30 of them at most.
+        assert!(went.took < secs(30 * 60), "{went:?}");
+    }
 }
 
 #[test]
 fn a_second_pass_that_stops_is_red_after_the_silence_that_is_left() {
     let work = Work {
         passes: 2,
+        writes: false,
         steps: 20,
         pause: secs(10),
         ends: false,
@@ -531,4 +551,43 @@ fn a_second_pass_that_stops_is_red_after_the_silence_that_is_left() {
     // It settled in 4 seconds, so 116 seconds are left after the last answer.
     let end = secs(4 + 400 + 116);
     assert!((end..end + secs(5)).contains(&went.took), "{went:?}");
+}
+
+/// The replicas follow the last writes, so a condition is open for longer than the budget.
+#[test]
+fn an_open_condition_is_charged_only_while_nobody_writes() {
+    let work = Work {
+        passes: 1,
+        writes: true,
+        steps: 60,
+        pause: secs(5),
+        ends: true,
+    };
+    let look: Look = |now, _| {
+        if (secs(10)..secs(300)).contains(&now) {
+            vec![open("replicas")]
+        } else {
+            Vec::new()
+        }
+    };
+    let went = ends(look, None, Some(work));
+    assert_eq!(went.red, None, "{went:?}");
+    // The same work without a write: each answer comes, and the time is spent.
+    let reads = Work {
+        writes: false,
+        ..work
+    };
+    let went = ends(look, None, Some(reads));
+    let red = went.red();
+    assert!(red.contains("replicas: the replicas is late"), "{red}");
+    assert!(went.took < secs(10) + QUIET_FOR, "{went:?}");
+    // Writes that get no answer are red too.
+    let stops = Work {
+        steps: 1,
+        ends: false,
+        ..work
+    };
+    let went = ends(look, None, Some(stops));
+    assert!(went.red().contains("the writer: no answer"), "{went:?}");
+    assert!(went.took < secs(10) + QUIET_FOR, "{went:?}");
 }

@@ -350,14 +350,14 @@ impl JournalWorkload {
         end.settle().await?;
         self.tally.since_last_fault(ctx, SETTLED);
         let left = Left::new(budget);
-        end.beside(&left, last.write(reader, &left)).await?;
+        end.writes(&left, last.write(reader, &left)).await?;
         // The check can write too while a spare is not whole, so the last
         // reads come after it: they read every block that the tail wrote.
         end.settle().await?;
         loop {
             let started = ctx.time().now();
             let reads = reader.read_up_to(Seq(u64::MAX), Reads::UntilDone(&left));
-            end.beside(&left, reads).await?;
+            end.reads(&left, reads).await?;
             end.settle().await?;
             // A report that came since the reads started (a late message of
             // the faults, as a `Stop` that freezes a matchmaker of the old

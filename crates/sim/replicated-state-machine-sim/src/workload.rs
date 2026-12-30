@@ -104,10 +104,10 @@ impl MembersWorkload {
             let ended = async {
                 end.settle().await?;
                 self.tally.since_last_fault(ctx, SETTLED);
-                end.beside(&left, turns(ctx, registry, count, &left))
+                end.writes(&left, turns(ctx, registry, count, &left))
                     .await?;
                 end.settle().await?;
-                end.beside(&left, last.as_mut()).await?;
+                end.reads(&left, last.as_mut()).await?;
                 end.settle().await
             }
             .await;

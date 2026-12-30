@@ -4852,7 +4852,7 @@ fn a_red_judge_is_seen_at_the_next_look() {
     for value in [1, 2] {
         registry.record(2, vote(1, 0, FIFTH, value));
     }
-    stream.look(3, During::Work);
+    stream.look(3, During::Read);
     assert!(stream.red().is_some_and(|red| red.starts_with("judge ")));
 }
 

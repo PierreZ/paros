@@ -216,13 +216,19 @@ check does the rest.
 - **The steps**: the journals settle, the last writes run, the journals settle, the last reads
   run, the journals settle. A journal that changed since the reads started is read again. The
   looks go on beside the writes and the reads.
-- **One budget** of 120 s covers all of it. While the run is not settled, the clock always runs,
-  and that time is spent for good: from the last fault until three looks in a row find nothing
-  open, and again after each later look that finds something open. While the run is settled,
-  the clock counts only silence: each block that is written and each read that goes further in
-  its pass starts the silence again. So a hard disk may take minutes, a journal that stops
-  answering is red, and a journal that changes for ever is red too. A block that the program
-  writes only to keep the disk busy starts nothing again.
+- **One budget** of 120 s covers all of it. "Settled" is asked only of a journal that the last
+  work does not write to:
+  - While the last writes run, the replicas follow them, so an open condition is not charged.
+    Only silence is: the time in which no write or read got its answer. Each answer starts the
+    silence again.
+  - When nobody writes (each wait, the last reads), the time in which the journal is not settled
+    is spent for good: from the last fault until three looks in a row find nothing open, and
+    again after each later look that finds something open. While the journal is settled, only
+    silence is charged, and each read that goes further in its pass starts it again.
+
+  So a hard disk may take minutes, a journal that stops answering is red, and a journal that
+  changes for ever is red too. A block that the program writes only to keep the disk busy
+  starts nothing again.
 - **A red judge** ends the check at the next look. The last reads of the journal, or of the new
   member in `replicated-state-machine-sim`, still go on for the judges that need them. The run
   stays red.

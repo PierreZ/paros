@@ -134,7 +134,7 @@ impl ElectionWorkload {
                 left.done("the journal");
                 Ok(())
             };
-            end.beside(&left, shorter).await?;
+            end.writes(&left, shorter).await?;
             let first = registry.floor();
             left.says("the new candidate", "it did not open the journal");
             let mut opened = None;
@@ -142,7 +142,7 @@ impl ElectionWorkload {
                 opened = Some(self.journal.open(ctx, call_timeout(ctx)).await?);
                 Ok(())
             };
-            end.beside(&left, opens).await?;
+            end.reads(&left, opens).await?;
             let opened = opened.expect("the work that opens the journal ended");
             let pace = Pace::of(ctx, opened.config.tunables.write_bytes).config;
             let mut elected = Elected::new(below, registry, pace.timeout);
@@ -157,7 +157,7 @@ impl ElectionWorkload {
                     registry.record(Event::NewCandidate { first });
                     Ok(())
                 };
-                end.beside(&left, learns).await?;
+                end.reads(&left, learns).await?;
                 end.settle().await
             };
             moonpool_sim::select! {

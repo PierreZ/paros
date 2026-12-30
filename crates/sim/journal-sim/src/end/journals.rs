@@ -142,7 +142,7 @@ impl Stream {
     fn note(&self, now: u64, during: During) {
         let event = match during {
             During::Wait => Event::Poll,
-            During::Work => Event::Look,
+            During::Write | During::Read => Event::Look,
         };
         self.registry.record(now, event);
     }
