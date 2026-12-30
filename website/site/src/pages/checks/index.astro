@@ -182,7 +182,7 @@ const mustDie = (r: Claim) => ([
   ["trace", r.mutants.filter((m) => !BUGS.caught.has(m))],
 ] as [string, string[]][]).filter(([, names]) => names.length > 0);
 ---
-<Doc title="Engineering" kicker="Engineering" section="engineering/" siblings={[]}
+<Doc title="Engineering" kicker="Engineering" section="checks/" siblings={[]}
   description="The safety case of paros-consensus: each claim, the TLA+ model that states it, the trace spec and the walk that hold the code to it, and the mutants that must die. The open rows stay on the page.">
 
   <div class="strip" aria-label="The safety case in figures">
@@ -193,8 +193,8 @@ const mustDie = (r: Claim) => ([
   </div>
 
   <h2 id="read">How to read it</h2>
-  <p>Each row is one safety claim, with its judges: a hand TLA+ model and trace spec at commit <code>301b57d</code>, and a seeded <a href={url("engineering/simulation/")}>walk</a> with its oracle. A <b>checked</b> claim had its models and trace specs green at that tag and has its walk green in CI, a <b>model only</b> claim has no code yet, and an <b>open</b> claim names its issue.</p>
-  <p>"Must die" lists the tests of the judges: a TLC control that fails without its rule, a <a href={url("engineering/mutants/")}>mutant</a> that a walk of CI catches, and one that only a model checked against the traces sees.</p>
+  <p>Each row is one safety claim, with its judges: a hand TLA+ model and trace spec at commit <code>301b57d</code>, and a seeded <a href={url("checks/simulation/")}>walk</a> with its oracle. A <b>checked</b> claim had its models and trace specs green at that tag and has its walk green in CI, a <b>model only</b> claim has no code yet, and an <b>open</b> claim names its issue.</p>
+  <p>"Must die" lists the tests of the judges: a TLC control that fails without its rule, a <a href={url("checks/mutants/")}>mutant</a> that a walk of CI catches, and one that only a model checked against the traces sees.</p>
 
   {[
     { id: "consensus", title: "paros-consensus", rows: CONSENSUS, intro: "The walks run the ColocatedNode, ProxyLeader, ReplicaNode and Matchmaker of the crate." },
@@ -244,8 +244,7 @@ const mustDie = (r: Claim) => ([
 
   <h2 id="pages">The techniques</h2>
   <ol class="index-list">
-    <li><a href={url("engineering/simulation/")}>Simulation</a><span class="desc">Seeded walks with faults on the core, judged by oracles.</span></li>
-    <li><a href={url("engineering/mutants/")}>Mutants and assertions</a><span class="desc">cargo-mutants on the core, and hard assertions in release.</span></li>
-    <li><a href={url("engineering/grid-quorums/")}>Grid quorums</a><span class="desc">Stop acceptors of a grid and see what still works.</span></li>
+    <li><a href={url("checks/simulation/")}>Simulation</a><span class="desc">Seeded walks with faults on the core, judged by oracles.</span></li>
+    <li><a href={url("checks/mutants/")}>Mutants and assertions</a><span class="desc">cargo-mutants on the core, and hard assertions in release.</span></li>
   </ol>
 </Doc>

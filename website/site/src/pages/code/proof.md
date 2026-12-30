@@ -1,7 +1,7 @@
 ---
 layout: ../../layouts/Doc.astro
 kicker: Consensus
-section: consensus/
+section: code/
 title: How it is checked
 description: Each flavor of paros-consensus, with the walks that run the code with faults on, and the trace view that a model can read.
 ---
@@ -14,7 +14,7 @@ order, but it checks the model, not the code.
 ## The technique
 
 Seeded walks run the code with faults on, and oracles judge each step. A flavor with a
-trace view also writes some walks as traces. The [Engineering](../../engineering/) pages show each technique.
+trace view also writes some walks as traces. The [Engineering](../../checks/) pages show each technique.
 
 A [Quint](https://quint-lang.org) model follows each walk with no faulty record, and must allow each
 step of the code. In the table, "oracles only" means that the walk writes no trace.

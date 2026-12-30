@@ -1,7 +1,7 @@
 ---
 layout: ../../layouts/Doc.astro
 kicker: Consensus
-section: consensus/
+section: code/
 title: The deployments
 description: Three deployments and the matchmaker, each a state machine that a driver runs as one process.
 ---

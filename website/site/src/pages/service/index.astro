@@ -16,14 +16,14 @@ const RUN = excerpt(repoFile("docs/demo.md"), "nix run .#compose", "```").replac
 const DEMO = `${REPO}/blob/main/docs/demo.md`;
 const GOALS_MD = `${REPO}/blob/main/docs/design/goals.md`;
 ---
-<Doc title="parosd" kicker="parosd · one cell" section="parosd/"
+<Doc title="parosd" kicker="parosd · one cell" section="service/"
   description="The journal service of paros: one binary on the nodes of a cell, many tenants, and a cell that heals itself.">
   <h2 id="what">What it is</h2>
   <p>One binary, <code>parosd</code>, on the nodes of a cell. It serves journals to many
   tenants: a journal is an ordered, durable list of records. When a node loses its disk, the
   cell moves its journals to other nodes with no operator.</p>
   <p>The state of the cell lives in journals too, and agreement comes from the flavors of{" "}
-  <a href={url("consensus/")}><code>paros-consensus</code></a>.</p>
+  <a href={url("code/")}><code>paros-consensus</code></a>.</p>
 
   <h2 id="run">Run a cell</h2>
   <p><a class="btn primary" href={url("playground/")}>▶ In this browser</a></p>

@@ -60,7 +60,7 @@ Each module's doc (`//!`) says what it does; read it before you change the modul
 | the compartmentalized page, which has its own driver | `src/paxos/trace/compart.rs`, `src/paxos/trace/compart/desk.rs` |
 | the JSON of a step-through, the beats of a story, the rules of a tour run | `src/steps.rs`, `src/steps/story.rs` |
 | the exercises, one file per page | `src/paxos/lab.rs`, `src/paxos/lab/` |
-| the widgets: quorum picker, grid quorums, `Ready` inspector | `src/paxos/picker.rs`, `src/paxos/quorum_reach.rs`, `src/paxos/ready_lab.rs` |
+| the widgets: quorum picker, `Ready` inspector | `src/paxos/picker.rs`, `src/paxos/ready_lab.rs` |
 
 The `applied` log in `world/disk.rs` is this engine's own stand-in for an application, kept to
 teach "chosen is not applied": paros itself runs no application.

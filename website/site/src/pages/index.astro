@@ -15,27 +15,27 @@ const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 // fails the build.
 const CRATES = crates();
 const PAGE_OF: Record<string, [string, string]> = {
-  "paros-consensus": ["consensus/", "the library"],
-  "paros-metrics": ["parosd/", "parosd"],
-  "paros-metrics-prometheus": ["parosd/", "parosd"],
-  "paros-controller": ["parosd/", "parosd"],
-  "paros-journal": ["parosd/", "parosd"],
-  "paros-journal-moonpool": ["parosd/", "parosd"],
-  "paros-journal-port": ["parosd/", "parosd"],
-  "paros-control": ["parosd/", "parosd"],
-  "paros-protocol": ["parosd/", "parosd"],
-  "paros-client": ["parosd/", "parosd"],
-  "parosctl": ["parosd/", "parosd"],
-  "paros-bench": ["parosd/", "parosd"],
-  "parosd": ["parosd/", "parosd"],
-  "paros-replicated-state-machine": ["parosd/", "parosd"],
-  "paros-authz-biscuit": ["parosd/", "parosd"],
-  "paros": ["consensus/deployments/", "the deployments"],
-  "consensus-sim": ["engineering/simulation/", "simulation"],
-  "journal-sim": ["engineering/simulation/", "simulation"],
-  "parosd-sim": ["engineering/simulation/", "simulation"],
-  "replicated-state-machine-sim": ["engineering/simulation/", "simulation"],
-  "election-sim": ["engineering/simulation/", "simulation"],
+  "paros-consensus": ["code/", "the library"],
+  "paros-metrics": ["service/", "parosd"],
+  "paros-metrics-prometheus": ["service/", "parosd"],
+  "paros-controller": ["service/", "parosd"],
+  "paros-journal": ["service/", "parosd"],
+  "paros-journal-moonpool": ["service/", "parosd"],
+  "paros-journal-port": ["service/", "parosd"],
+  "paros-control": ["service/", "parosd"],
+  "paros-protocol": ["service/", "parosd"],
+  "paros-client": ["service/", "parosd"],
+  "parosctl": ["service/", "parosd"],
+  "paros-bench": ["service/", "parosd"],
+  "parosd": ["service/", "parosd"],
+  "paros-replicated-state-machine": ["service/", "parosd"],
+  "paros-authz-biscuit": ["service/", "parosd"],
+  "paros": ["code/deployments/", "the deployments"],
+  "consensus-sim": ["checks/simulation/", "simulation"],
+  "journal-sim": ["checks/simulation/", "simulation"],
+  "parosd-sim": ["checks/simulation/", "simulation"],
+  "replicated-state-machine-sim": ["checks/simulation/", "simulation"],
+  "election-sim": ["checks/simulation/", "simulation"],
   "paros-wasm": ["playground/", "the playground"],
 };
 same("crates of the workspace", "the home page", CRATES.map((c) => c.name), Object.keys(PAGE_OF));
@@ -54,7 +54,7 @@ const spans = (d: string) => d.split("`").map((part, i) => ({ code: i % 2 === 1,
       <div class="actions">
         <a class="btn primary" href={url("paxos/tour/")}>▶ Learn the Paxos flavors</a>
         <a class="btn" href={url("playground/")}>▶ Run a cell in your browser</a>
-        <a class="btn" href={url("consensus/")}>How it is built</a>
+        <a class="btn" href={url("code/")}>How it is built</a>
       </div>
     </div>
 
@@ -81,14 +81,14 @@ const spans = (d: string) => d.split("`").map((part, i) => ({ code: i % 2 === 1,
         <li><b>Checked before merge</b><span>A rule that the papers do not have gets a simulation judge, and a control that fails without it, before it merges.</span></li>
         <li><b>{cap(spelled(EXAMPLES.length))} examples</b><span>Small programs drive the deployments and the roles, and assert what each one shows.</span></li>
       </ul>
-      <p class="aside"><a href={url("consensus/")}>The library</a> · <a href={url("consensus/driver/")}>the driver loop</a> · <a href={url("consensus/deployments/")}>the deployments</a> · <a href={url("consensus/proof/")}>how it is checked</a></p>
+      <p class="aside"><a href={url("code/")}>The library</a> · <a href={url("code/driver/")}>the driver loop</a> · <a href={url("code/deployments/")}>the deployments</a> · <a href={url("code/proof/")}>how it is checked</a></p>
     </Panel>
 
     <Panel num="03" title="The journal" meta="paros-journal">
       <p>One ordered, durable log for each journal id, with four calls: <code>Write</code>, <code>Read</code>, <code>Truncate</code> and <code>SetLeader</code>.
         <code>paros-journal</code> runs one journal on the core, with a controller that heals it.
         It runs in simulation and in its examples, one of them on real sockets.</p>
-      <p class="aside"><a href={`${REPO}/blob/main/docs/design/journal-calls.md`}>What each call promises</a> · <a href={`${REPO}/blob/main/docs/design/known-limits.md`}>its limits</a> ("The journal library"). The service is <a href={url("parosd/")}><code>parosd</code></a>: <a href={url("playground/")}>run a cell in your browser</a>.</p>
+      <p class="aside"><a href={`${REPO}/blob/main/docs/design/journal-calls.md`}>What each call promises</a> · <a href={`${REPO}/blob/main/docs/design/known-limits.md`}>its limits</a> ("The journal library"). The service is <a href={url("service/")}><code>parosd</code></a>: <a href={url("playground/")}>run a cell in your browser</a>.</p>
     </Panel>
 
     <Panel num="04" title="The crates">

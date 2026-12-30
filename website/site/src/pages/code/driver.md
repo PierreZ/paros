@@ -1,7 +1,7 @@
 ---
 layout: ../../layouts/Doc.astro
 kicker: Consensus
-section: consensus/
+section: code/
 widget: true
 title: The driver loop
 description: paros-consensus does no I/O. The driver gives it an input and gets one Ready back, then persists, sends and learns, in that order.

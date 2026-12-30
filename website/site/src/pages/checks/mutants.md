@@ -1,7 +1,7 @@
 ---
 layout: ../../layouts/Doc.astro
 kicker: Engineering
-section: engineering/
+section: checks/
 title: Mutants and assertions
 description: cargo-mutants changes the core one edit at a time, and a test must fail for each edit. Hard assertions, on in release, stop the process at a broken state. The score below is of a dated run.
 ---

@@ -14,7 +14,7 @@ const CARDS = "docs/knowledge/concepts/";
 const SHOWN: Record<string, [string, string]> = {
   "single-decree-paxos": ["Single-decree Paxos", "paxos/single-decree/"],
   "multi-paxos-log": ["Multi-Paxos", "paxos/multi-paxos/"],
-  "persist-before-send": ["The driver loop", "consensus/driver/"],
+  "persist-before-send": ["The driver loop", "code/driver/"],
   "pipelining-and-resend": ["Multi-Paxos", "paxos/multi-paxos/"],
   "catch-up": ["Multi-Paxos", "paxos/multi-paxos/"],
   "election": ["Multi-Paxos", "paxos/multi-paxos/"],
@@ -29,11 +29,11 @@ const SHOWN: Record<string, [string, string]> = {
   "reconfiguration": ["Matchmaker Paxos", "paxos/matchmaker/"],
   "configuration-gc": ["Matchmaker Paxos", "paxos/matchmaker/"],
   "matchmaker-generations": ["Matchmaker Paxos", "paxos/matchmaker/"],
-  "corrupted-storage-recovery": ["The safety case", "engineering/#consensus"],
+  "corrupted-storage-recovery": ["The safety case", "checks/#consensus"],
   "truncation": ["Multi-Paxos", "paxos/multi-paxos/"],
   "boot-safety": ["Break the rule", "paxos/single-decree/#lab=two-values"],
   "writer-fence": ["Multi-Paxos", "paxos/multi-paxos/"],
-  "state-on-a-journal": ["parosd", "parosd/"],
+  "state-on-a-journal": ["parosd", "service/"],
   "journal-controller": ["Matchmaker Paxos", "paxos/matchmaker/"],
 };
 

@@ -46,4 +46,4 @@ are chosen for one slot.
 ## In paros
 
 - `ColocatedNode` runs the [proposer](https://github.com/PierreZ/paros/tree/main/crates/lib/paros-consensus/src/proposer), the [acceptor](https://github.com/PierreZ/paros/tree/main/crates/lib/paros-consensus/src/acceptor) and the [replica](https://github.com/PierreZ/paros/tree/main/crates/lib/paros-consensus/src/replica) of one node.
-- [The driver loop](../../consensus/driver/): persist, then send, then learn, on three live nodes.
+- [The driver loop](../../code/driver/): persist, then send, then learn, on three live nodes.

@@ -27,8 +27,8 @@ const FLAVORS = [
 ];
 const LAYERS = coreLayers();
 const named = FLAVORS.flatMap((f) => f.modules);
-if (new Set(named).size !== named.length) throw new Error("consensus/: a module is in two rows of FLAVORS");
-same("role and deployment modules of paros-consensus", "consensus/", [...LAYERS.roles, ...LAYERS.deployments], named);
+if (new Set(named).size !== named.length) throw new Error("code/: a module is in two rows of FLAVORS");
+same("role and deployment modules of paros-consensus", "code/", [...LAYERS.roles, ...LAYERS.deployments], named);
 // Each example that a row names is a file of the crate: a missing one fails the build.
 for (const f of FLAVORS) for (const e of f.examples) {
   if (!OWN.some((o) => o.name === e)) throw new Error(`consensus/: no example ${e} in crates/lib/paros-consensus/examples`);
@@ -38,7 +38,7 @@ const PAGE_NAMES: Record<string, string> = {
   "compartmentalized": "Compartmentalized", "quorums": "Quorums",
 };
 ---
-<Doc title="paros-consensus" kicker="Consensus" section="consensus/" siblings={[]}
+<Doc title="paros-consensus" kicker="Consensus" section="code/" siblings={[]}
   description="Every Paxos role as a sans-IO state machine, in one Rust library.">
 
   <div class="strip" aria-label="paros-consensus in figures">
@@ -49,7 +49,7 @@ const PAGE_NAMES: Record<string, string> = {
   <h2 id="what">What it is</h2>
   <p><code>paros-consensus</code> holds the Paxos roles as plain state machines. It does no I/O,
   reads no clock and draws no random number, so the same code runs in a test, in a simulation and
-  in this browser. The <a href={url("consensus/driver/")}>driver</a> owns the disk, the network and
+  in this browser. The <a href={url("code/driver/")}>driver</a> owns the disk, the network and
   the timers.</p>
   <p>It is a general library: plain Multi-Paxos or one single-decree choice needs no part of the
   paros journal. The <code>Config</code> names the quorum system, the matchmakers, the proxy
@@ -101,9 +101,9 @@ const PAGE_NAMES: Record<string, string> = {
   </aside>
   <h2 id="pages">The pages</h2>
   <ol class="index-list">
-    <li><a href={url("consensus/driver/")}>The driver loop</a><span class="desc">Input in, one <code>Ready</code> out: persist, then send, then learn.</span></li>
-    <li><a href={url("consensus/deployments/")}>The deployments</a><span class="desc">The three deployments and the matchmaker: what each runs.</span></li>
-    <li><a href={url("consensus/proof/")}>How it is checked</a><span class="desc">Each flavor, with its model, its trace spec and its walks.</span></li>
+    <li><a href={url("code/driver/")}>The driver loop</a><span class="desc">Input in, one <code>Ready</code> out: persist, then send, then learn.</span></li>
+    <li><a href={url("code/deployments/")}>The deployments</a><span class="desc">The three deployments and the matchmaker: what each runs.</span></li>
+    <li><a href={url("code/proof/")}>How it is checked</a><span class="desc">Each flavor, with its model, its trace spec and its walks.</span></li>
   </ol>
 
   <h2 id="in-paros">In paros</h2>

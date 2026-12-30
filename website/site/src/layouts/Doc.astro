@@ -2,13 +2,14 @@
 // A reading page: the title block, the text, and the pages of its section.
 import Base from "./Base.astro";
 import { url } from "../nav";
+import { SECTIONS } from "../sections";
 import { LESSONS, check, lessonsOf, pathOf } from "../course";
 import { CHAPTERS, check as checkTour, played } from "../tour";
 
 interface Sibling { title: string; path: string }
 interface Props {
   frontmatter?: { title: string; description?: string; kicker?: string; section?: string; siblings?: string; trace?: string; widget?: string; lab?: string };
-  /** A live widget of public/engineering.js on this page (#812). */
+  /** A live widget of public/widgets.js on this page (#812). */
   widget?: boolean;
   title?: string;
   description?: string;
@@ -21,32 +22,6 @@ const title = Astro.props.title ?? fm.title;
 const description = Astro.props.description ?? fm.description;
 const kicker = Astro.props.kicker ?? fm.kicker ?? "";
 const section = Astro.props.section ?? fm.section ?? "";
-const PAGES: Record<string, Sibling[]> = {
-  "paxos/": [
-    { title: "Single-decree Paxos", path: "paxos/single-decree/" },
-    { title: "Multi-Paxos", path: "paxos/multi-paxos/" },
-    { title: "Matchmaker Paxos", path: "paxos/matchmaker/" },
-    { title: "Compartmentalized Paxos", path: "paxos/compartmentalized/" },
-    { title: "Quorums", path: "paxos/quorums/" },
-    { title: "Concepts", path: "paxos/concepts/" },
-    { title: "The papers", path: "paxos/papers/" },
-  ],
-  "consensus/": [
-    { title: "paros-consensus", path: "consensus/" },
-    { title: "The driver loop", path: "consensus/driver/" },
-    { title: "The deployments", path: "consensus/deployments/" },
-    { title: "How it is checked", path: "consensus/proof/" },
-  ],
-  "parosd/": [
-    { title: "parosd", path: "parosd/" },
-  ],
-  "engineering/": [
-    { title: "The safety case", path: "engineering/" },
-    { title: "Simulation", path: "engineering/simulation/" },
-    { title: "Mutants and assertions", path: "engineering/mutants/" },
-    { title: "Grid quorums", path: "engineering/grid-quorums/" },
-  ],
-};
 // A Paxos page names its step-through trace (#811): src/traces/<name>.json,
 // recorded from paros-consensus by `cargo test -p paros-wasm --test paxos_traces`.
 const traces = import.meta.glob("../traces/*.json", { eager: true, import: "default" });
@@ -77,7 +52,7 @@ const course = fm.trace ? lessonsOf(fm.trace).map((l) => {
 // (`paxos_trace`).
 const engine = { wasm: url("paxos/wasm/paros_paxos.js"), call: "paxos_trace", source: "paros-consensus" };
 const widget = Astro.props.widget ?? Boolean(fm.widget);
-const siblings = Astro.props.siblings ?? PAGES[section] ?? [];
+const siblings = Astro.props.siblings ?? SECTIONS[section] ?? [];
 const here = Astro.url.pathname;
 const i = siblings.findIndex((s) => here.endsWith("/" + s.path));
 const prev = i > 0 ? siblings[i - 1] : undefined;
@@ -103,7 +78,7 @@ const next = i >= 0 && i < siblings.length - 1 ? siblings[i + 1] : undefined;
     {trace && <script is:inline src={url("steps.js")} />}
     {chapters.length > 0 && <script is:inline type="application/json" id="tour" set:html={JSON.stringify(tourData).replace(/</g, "\\u003c")} />}
     {chapters.length > 0 && <script is:inline src={url("tour.js")} />}
-    {widget && <script is:inline type="module" src={url("engineering.js")} />}
+    {widget && <script is:inline type="module" src={url("widgets.js")} />}
     {paxosLab && <script is:inline type="module" src={url("lab.js")} />}
     {(prev || next) && (
       <nav class="pager label" aria-label="Next and previous pages">

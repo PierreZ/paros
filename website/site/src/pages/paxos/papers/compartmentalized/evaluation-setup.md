@@ -57,5 +57,5 @@ The rest of the test:
 ## In paros
 
 - paros publishes no measurement of its own.
-- The paper writes nothing to disk. paros [persists before it sends](../../../../consensus/deployments/), so
+- The paper writes nothing to disk. paros [persists before it sends](../../../../code/deployments/), so
   these results do not tell its speed.

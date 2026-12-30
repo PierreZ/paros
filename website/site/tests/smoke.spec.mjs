@@ -1,6 +1,6 @@
 // The browser smoke test of the site (#1362 (browser smoke test and link
 // check)). It drives the live parts that run paros-consensus in wasm
-// (public/steps.js, story.js, lab.js, engineering.js, course.js) on the
+// (public/steps.js, story.js, lab.js, widgets.js, course.js) on the
 // built site, as a reader does, and fails on:
 //   - a console error or warning, an uncaught exception, a failed request
 //     or an answer of 400 or more, on any page;
@@ -622,26 +622,9 @@ test("/paxos/quorums/: the quorum picker answers from the wasm", async ({ page }
   w.check();
 });
 
-test("/engineering/grid-quorums/: the quorum widget answers from the wasm", async ({ page }) => {
+test("/code/driver/: the Ready widget elects a leader and commits a write", async ({ page }) => {
   const w = watch(page);
-  await page.goto("engineering/grid-quorums/");
-  const widget = page.locator('[data-widget="quorums"]');
-  await expect(widget.locator(".strip")).toContainText("CAN FINISH");
-  // Stop acceptors until no election can finish: one partition loses its majority.
-  const cells = widget.locator(".qcell");
-  await expect(cells.first()).toBeVisible();
-  for (let i = 0; i < (await cells.count()) && !(await widget.locator(".strip").textContent()).includes("BLOCKED"); i++) {
-    await cells.nth(i).click();
-  }
-  await expect(widget.locator(".strip")).toContainText("BLOCKED");
-  await expect(widget.locator(".eng-verdict")).toContainText("every acceptor of one row");
-  await keepsFocus(cells.last());
-  w.check();
-});
-
-test("/consensus/driver/: the Ready widget elects a leader and commits a write", async ({ page }) => {
-  const w = watch(page);
-  await page.goto("consensus/driver/");
+  await page.goto("code/driver/");
   const widget = page.locator('[data-widget="ready"]');
   const node0 = widget.locator(".lab-node").first();
   await expect(node0).toBeVisible();
@@ -1442,7 +1425,7 @@ test("papers: on a phone, the bar at the bottom and a swipe change the page", as
   // The swipe back goes to the page before in the course, and not in the history:
   // a browser has its own "back" on the same swipe.
   // The headless shell has no such "back", so the test reads the rule too.
-  await page.goto("consensus/");
+  await page.goto("code/");
   await page.goto(path);
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).overscrollBehaviorX)).toBe("none");
   const asked = [];
