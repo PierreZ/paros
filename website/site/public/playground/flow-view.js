@@ -62,12 +62,17 @@ export function encode(moves) {
   }).join(".");
 }
 
+/** The moves in an address: the raw text after `#moves=`, never decoded twice. */
+export function movesOf(hash) {
+  return decode(/^#moves=(.*)$/.exec(hash)?.[1] ?? "");
+}
+
 export function decode(text) {
   if (!text) return [];
   const moves = [];
   for (const word of text.split(".")) {
     const [head, rest] = [word[0], word.slice(1)];
-    const number = Number(rest);
+    const number = rest === "" ? NaN : Number(rest);
     const move = {
       d: { do: "deliver", id: number }, x: { do: "drop", id: number }, n: { do: "next" }, s: { do: "settle" },
       t: { do: "tick" }, r: { do: "read", replica: number }, c: { do: "crash", who: rest },

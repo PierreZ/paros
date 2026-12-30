@@ -1,7 +1,7 @@
 // The flow playground's reading of the engine's view (public/playground/flow-view.js).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COURSE, GROUPS, columns, decode, encode, grouped, logLines } from "../../public/playground/flow-view.js";
+import { COURSE, GROUPS, columns, decode, encode, grouped, logLines, movesOf } from "../../public/playground/flow-view.js";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -28,7 +28,11 @@ test("the moves go into the address and come back the same", () => {
   ];
   assert.deepEqual(decode(encode(moves)), moves);
   assert.deepEqual(decode(""), []);
-  assert.deepEqual(decode("dzz.q.n"), [{ do: "next" }], "a word that means nothing is left out");
+  assert.deepEqual(decode("dzz.q.d.r.n"), [{ do: "next" }], "a word that means nothing is left out");
+  // Through a real address, as the page reads it back.
+  const odd = [{ do: "write", value: "a.b" }, { do: "write", value: "100%41" }, { do: "write", value: "x#y&z=1" }];
+  assert.deepEqual(movesOf(new URL(`x:#moves=${encode(odd)}`).hash), odd);
+  assert.deepEqual(movesOf(""), []);
 });
 
 test("a slot with two values is marked, with the names of who learned each", () => {

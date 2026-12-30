@@ -16,7 +16,7 @@ import { url } from "../../../nav";
     <div class="titleblock">
       <div class="kicker label">Playground</div>
       <h1>Follow one write through every role</h1>
-      <p class="lede">One journal of paros, as a cell runs it: a grid of four acceptors and a spare, three matchmakers, and three of each other role. The code of <code>paros-consensus</code> runs in this page. You move each message.</p>
+      <p class="lede">One journal of paros, in the shape that a cell gives it. The code of <code>paros-consensus</code> runs in this page, and you move each message.</p>
     </div>
     <PlayTabs here="playground/flow/" />
 
@@ -26,15 +26,16 @@ import { url } from "../../../nav";
     <div id="app" hidden>
       <div class="controls">
         <form id="write" class="inline"><label for="value">Write</label><input id="value" type="text" maxlength="32" value="hello" autocomplete="off" /><button class="btn" type="submit">✎ Write</button></form>
-        <label>Read at <select id="replica"><option value="0">replica 0</option><option value="1">replica 1</option><option value="2">replica 2</option></select></label><button class="btn" type="button" id="read">Read</button>
+        <label>Read at <select id="replica"></select></label><button class="btn" type="button" id="read">Read</button><a class="aside" id="read-course">how a read works</a>
         <button class="btn" type="button" id="next" title="The oldest message lands">→ Next message</button>
-        <button class="btn" type="button" id="settle" title="Every message lands, in order, until nothing is in flight">⇥ Settle</button>
+        <button class="btn" type="button" id="settle" title="Every message lands, in order, until nothing is in flight or a limit is reached">⇥ Settle</button>
         <button class="btn" type="button" id="tick" title="One beat of the clock on each role: a batcher sends what it holds, a leader beats, a stalled round starts again">⏱ Tick</button>
         <button class="btn" type="button" id="undo">↶ Undo</button>
         <button class="plain" type="button" id="reset">Start again</button>
         <span class="aside" id="count"></span>
       </div>
-      <p class="safe" id="safe" role="status"></p>
+      <p class="aside" id="shape"></p>
+      <p class="safe" id="safe"></p>
 
       <Panel num="01" title="What happened">
         <ul class="said" id="said" aria-live="polite"></ul>
@@ -42,7 +43,7 @@ import { url } from "../../../nav";
       </Panel>
 
       <Panel num="02" title="In flight">
-        <p class="aside" id="wire-count"></p>
+        <p class="aside" id="wire-count" tabindex="-1"></p>
         <div class="wire" id="wire"></div>
       </Panel>
 

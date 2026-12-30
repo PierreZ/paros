@@ -1,7 +1,7 @@
 // The flow playground: one journal of paros-consensus in wasm (the `paxos`
 // bundle, class Flow), moved one message at a time by the visitor. The view
 // comes from the engine; this file only draws it and sends moves.
-import { COURSE, columns, decode, encode, grouped, laneName, logLines } from "./flow-view.js";
+import { COURSE, columns, encode, grouped, laneName, logLines, movesOf } from "./flow-view.js";
 
 const ROOT = new URL("../", import.meta.url);
 const PAXOS = new URL("paxos/wasm/paros_paxos.js", ROOT);
@@ -19,10 +19,14 @@ function svg(tag, attrs) {
   for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
   return node;
 }
-function button(text, title, onclick, cls = "btn small") {
-  const b = el("button", cls, text);
+// A button with a name of its own (`label`), and a key that keeps the focus
+// on it when the page draws again.
+function button(text, label, title, onclick, key) {
+  const b = el("button", "btn small", text);
   b.type = "button";
-  if (title) b.title = title;
+  b.setAttribute("aria-label", label);
+  b.title = title;
+  b.dataset.focus = key;
   b.onclick = onclick;
   return b;
 }
@@ -57,9 +61,20 @@ function remember() {
 }
 
 function play(move) {
+  const focus = document.activeElement?.dataset?.focus ?? null;
   act(move);
   remember();
   draw();
+  refocus(focus);
+}
+
+// After a move the page draws again: the focus goes back to the same
+// control, or to the first message, or to the list of messages.
+function refocus(key) {
+  if (!key) return;
+  const same = document.querySelector(`[data-focus="${CSS.escape(key)}"]`);
+  const next = same ?? (key.startsWith("msg:") ? document.querySelector(".wire-list button") : null);
+  (next ?? $("wire-count")).focus();
 }
 
 function reset(list) {
@@ -76,6 +91,9 @@ function reset(list) {
 function drawSafe() {
   const safe = $("safe");
   safe.className = `safe ${view.safe ? "holds" : "broken"}`;
+  // Only a broken rule is announced.
+  if (view.safe) safe.removeAttribute("role");
+  else safe.setAttribute("role", "alert");
   safe.textContent = view.safe
     ? `One value for each slot: holds. ${view.log.length} slot(s) chosen.`
     : "One value for each slot: BROKEN. Two roles learned two values at one slot.";
@@ -95,14 +113,13 @@ function laneCard(lane) {
     return card;
   }
   const hands = el("div", "lane-hands");
-  if (lane.up) {
-    hands.append(button("Crash", `${lane.name} stops`, () => play({ do: "crash", who: lane.id })));
-    if (lane.kind === "acceptor" && !lane.leads) hands.append(button("Campaign", `${lane.name} asks to lead at a higher ballot`, () => play({ do: "campaign", who: lane.id })));
-  } else {
-    hands.append(button("Restart", `${lane.name} starts again`, () => play({ do: "restart", who: lane.id })));
-  }
-  if (lane.kind === "acceptor" && !lane.spare && view.leader) {
-    hands.append(button("Replace", `The leader moves the journal to a grid without ${lane.name}`, () => play({ do: "replace", dead: lane.id })));
+  const hand = (text, title, move) => hands.append(button(text, `${text} ${lane.name}`, title, () => play(move), `lane:${lane.id}:${text}`));
+  if (lane.up) hand("Crash", `${lane.name} stops`, { do: "crash", who: lane.id });
+  else hand("Restart", `${lane.name} starts again`, { do: "restart", who: lane.id });
+  if (lane.can_campaign) hand("Campaign", `${lane.name} asks to lead at a higher ballot`, { do: "campaign", who: lane.id });
+  const spareLeft = view.lanes.some((one) => one.kind === "acceptor" && one.spare);
+  if (lane.kind === "acceptor" && !lane.spare && view.leader && spareLeft) {
+    hand("Replace", `The leader moves the journal to a grid without ${lane.name}, with the spare in it`, { do: "replace", dead: lane.id });
   }
   card.append(hands);
   return card;
@@ -134,8 +151,8 @@ function drawWire() {
   const picture = svg("svg", {
     viewBox: `0 0 ${col.size * wide} ${top + Math.max(rows, 1) * tall + 6}`,
     class: "wire-picture",
-    role: "img",
-    "aria-label": `${rows} message(s) in flight`,
+    // The list under the picture says the same, with buttons.
+    "aria-hidden": "true",
   });
   for (const [id, x] of col) {
     const cx = x * wide + wide / 2;
@@ -168,8 +185,9 @@ function drawWire() {
     const facts = [message.ballot && `ballot ${message.ballot}`, message.slot !== null && message.slot !== undefined && `slot ${message.slot}`].filter(Boolean);
     if (facts.length) li.append(el("span", "aside", facts.join(", ")));
     li.append(el("span", "summary", message.summary));
-    li.append(button("Deliver", "It lands now", () => play({ do: "deliver", id: message.id })));
-    li.append(button("Drop", "The network loses it", () => play({ do: "drop", id: message.id })));
+    const what = `${message.kind} from ${laneName(view, message.from)} to ${laneName(view, message.to)}`;
+    li.append(button("Deliver", `Deliver ${what}`, "It lands now", () => play({ do: "deliver", id: message.id }), `msg:${message.id}:Deliver`));
+    li.append(button("Drop", `Drop ${what}`, "The network loses it", () => play({ do: "drop", id: message.id }), `msg:${message.id}:Drop`));
     list.append(li);
   }
   $("wire-count").textContent = view.wire.length ? `${view.wire.length} message(s) in flight. Click a mark, or Deliver, to make it land.` : "Nothing is in flight.";
@@ -201,7 +219,25 @@ function drawSaid() {
   $("count").textContent = `${moves.length} move(s)`;
 }
 
+// What the journal holds, counted from the lanes of the engine.
+function drawShape() {
+  const count = (kind, pick = () => true) => view.lanes.filter((lane) => lane.kind === kind && pick(lane)).length;
+  $("shape").textContent = `This journal: ${count("acceptor", (l) => !l.spare)} acceptors in a grid and ${count("acceptor", (l) => l.spare)} spare, ${count("matchmaker")} matchmakers, ${count("batcher")} batchers, ${count("proxy")} proxy leaders, ${count("replica")} replicas and ${count("unbatcher")} unbatchers.`;
+  const select = $("replica");
+  const chosen = select.value;
+  select.replaceChildren(...view.lanes.filter((lane) => lane.kind === "replica").map((lane) => {
+    const option = el("option", "", lane.up ? lane.name : `${lane.name} (down)`);
+    option.value = lane.id.slice(1);
+    option.disabled = !lane.up;
+    return option;
+  }));
+  const up = [...select.options].find((o) => o.value === chosen && !o.disabled) ?? [...select.options].find((o) => !o.disabled);
+  if (up) select.value = up.value;
+  $("read").disabled = !up;
+}
+
 function draw() {
+  drawShape();
   drawSafe();
   drawLanes();
   drawWire();
@@ -247,8 +283,8 @@ async function main() {
     $("no-wasm").hidden = false;
     return;
   }
-  const hash = new URLSearchParams(location.hash.slice(1));
-  reset(decode(hash.get("moves")));
+  reset(movesOf(location.hash));
+  $("read-course").href = new URL(COURSE.read, ROOT).href;
   $("app").hidden = false;
   wire();
   draw();

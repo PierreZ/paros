@@ -482,6 +482,13 @@ fn a_refused_move_changes_nothing() {
         })
         .expect_err("acceptor 1 leads");
     assert_eq!(why.0, "acceptor 1 leads already");
+    let n2 = flow
+        .view()
+        .lanes
+        .into_iter()
+        .find(|lane| lane.id == "n2")
+        .expect("n2");
+    assert!(n2.can_campaign, "a follower may campaign");
     assert_eq!(serde_json::to_string(&flow.view()).expect("a view"), before);
 }
 
