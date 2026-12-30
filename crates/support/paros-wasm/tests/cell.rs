@@ -1,7 +1,9 @@
 //! The live cell, driven as the page drives it: the tour of `docs/demo.md`, and
 //! the refusals.
 
-use paros_wasm::cell::{Act, Exit, Fault, From, Live, NODES, Printed, Reply, Request, State, Step};
+use paros_wasm::cell::{
+    Act, Exit, Fault, From, Live, MOST_NODES, NODES, Printed, Reply, Request, State, Step,
+};
 
 /// A cell that heals does it far before this simulated time.
 const NEVER_MS: u64 = 600_000;
@@ -27,9 +29,14 @@ struct Page {
 }
 
 impl Page {
-    /// A new page on `seed`, with the cell formed.
+    /// A new page on `seed`, with the cell of five nodes formed.
     fn new(seed: u64) -> Self {
-        let mut live = Live::new(seed);
+        Self::of(seed, NODES)
+    }
+
+    /// A new page on `seed`, with the cell of `nodes` nodes formed.
+    fn of(seed: u64, nodes: u8) -> Self {
+        let mut live = Live::new(seed, nodes);
         let mut asked = String::new();
         let last = went(ask(&mut live, &mut asked, &Request::Advance { ms: 1_000 }));
         let mut page = Self {
@@ -274,7 +281,7 @@ fn a_command_that_follows_runs_beside_another_and_stops() {
 /// The commands start with the simulation, and a cut before that holds for them.
 #[test]
 fn a_cut_before_the_first_step_cuts_the_commands_too() {
-    let mut live = Live::new(7);
+    let mut live = Live::new(7, NODES);
     let mut done = |request| live.request(request);
     let (fault, node) = (Fault::Cut, 3);
     assert_eq!(done(Request::Break(Act { fault, node })), Reply::Waits);
@@ -308,7 +315,7 @@ fn a_cell_with_no_visitor_has_no_fault() {
 
 #[test]
 fn a_request_that_is_not_possible_is_refused_with_its_bound() {
-    let mut live = Live::new(5);
+    let mut live = Live::new(5, NODES);
     let refused = |live: &mut Live, json: &str, why: &str| {
         let reply = live.ask(json);
         assert!(
@@ -439,4 +446,26 @@ fn a_quoted_record_keeps_its_signs_and_a_command_has_an_exit_status() {
         1,
         "the cell is not available"
     );
+}
+
+#[test]
+fn a_large_cell_moves_every_task_of_a_dead_node() {
+    for seed in 1..=2 {
+        let mut page = Page::of(seed, MOST_NODES);
+        page.until("tenant create acme", "acme");
+        page.until(
+            "journal create acme/default/orders",
+            "acme/default/orders created",
+        );
+        page.until("status cell", "Healthy");
+        let dead = if page.controller() == 3 { 2 } else { 3 };
+        page.act(Fault::Kill, dead);
+        // The node stays down, and the other nodes hold each of its tasks.
+        page.until(
+            "status cell",
+            &format!("10.0.1.{dead}:4500          (DOWN; 0 journals)"),
+        );
+        page.until("status cell", "Journal health         - Healthy");
+        assert_eq!(page.state(dead), State::Down);
+    }
 }

@@ -1,6 +1,6 @@
 ---
 // The playground (#2045 (the demo of a cell in the browser)): a live cell of five
-// nodes in the browser. The scripts are public/playground/, and the engine is the
+// to nine nodes in the browser. The scripts are public/playground/, and the engine is the
 // feature `cell` of crates/support/paros-wasm, which scripts/build-wasm.sh stages
 // into public/playground/wasm/.
 import { existsSync, readFileSync } from "node:fs";
@@ -11,7 +11,10 @@ import { REPO, url } from "../../nav";
 import { ROOT, journalRoles, lineWith, repoFile, spelled } from "../../lib/source.mjs";
 
 const ROLES = journalRoles();
-const NODES = Number(/= (\d+);/.exec(lineWith(repoFile("crates/support/paros-wasm/src/cell.rs"), "pub const NODES"))![1]);
+const ENGINE = repoFile("crates/support/paros-wasm/src/cell.rs");
+const constant = (name: string) => Number(/= (\d+);/.exec(lineWith(ENGINE, `pub const ${name}:`))![1]);
+const [NODES, FEWEST, MOST] = ["NODES", "FEWEST_NODES", "MOST_NODES"].map(constant);
+const COUNTS = Array.from({ length: MOST - FEWEST + 1 }, (_, i) => FEWEST + i);
 // What the reader downloads. A build without the wasm has no size to show.
 const WASM = ROOT + "website/site/public/playground/wasm/paros_cell_bg.wasm";
 const megabytes = existsSync(WASM) ? (gzipSync(readFileSync(WASM)).length / 1e6).toFixed(1) : null;
@@ -24,7 +27,7 @@ const SPEEDS = [1, 2, 5, 10];
     <div class="titleblock">
       <div class="kicker label">Playground</div>
       <h1>Run a cell of paros in this page</h1>
-      <p class="lede">{cap(spelled(NODES))} nodes run the code of <code>parosd</code>, with nothing to install. Create a journal, write to it, crash a node, and see the cell heal.</p>
+      <p class="lede">{cap(spelled(FEWEST))} to {spelled(MOST)} nodes run the code of <code>parosd</code>, with nothing to install. Create a journal, write to it, crash a node, and see the cell heal.</p>
     </div>
 
     <p id="no-wasm" class="callout" data-tag="No cell here" hidden>This browser has no WebAssembly or no web workers. <a href={`${REPO}/blob/main/docs/demo.md`}>Run the cell on your machine</a>.</p>
@@ -36,6 +39,8 @@ const SPEEDS = [1, 2, 5, 10];
         {megabytes && <span class="aside" id="size">{megabytes} MB, compressed</span>}
         <button class="btn" type="button" id="pause">❚❚ Pause</button>
         <label>Speed <select id="speed">{SPEEDS.map((n) => <option value={n} selected={n === 2}>{n}×</option>)}</select></label>
+        <label title="More nodes leave more room to heal, and make the clock slower">Nodes <select id="count">{COUNTS.map((n) => <option value={n} selected={n === NODES}>{n}</option>)}</select></label>
+        <span class="aside" id="count-note"></span>
         <label title="The same seed and the same clicks at the same times give the same run">Seed <input id="seed" type="number" min="0" value="1" inputmode="numeric" /></label>
       </div>
       <div class="callout failed" id="failed" data-tag="The cell stopped" role="alert" hidden><p id="failed-say"></p><pre id="why"></pre></div>
@@ -53,7 +58,9 @@ const SPEEDS = [1, 2, 5, 10];
         <div class="nodes" id="nodes">
           {Array.from({ length: NODES }, (_, i) => <div class="node off"><div class="node-head"><b>Node {i + 1}</b></div></div>)}
         </div>
-        <div class="journals" id="journals" role="group" aria-label="The journal that the picture shows"></div>
+        <div class="journals" id="journals" aria-label="The health of each journal"></div>
+        <h3 class="label">Last moves</h3>
+        <ul class="moves" id="moves" aria-live="polite"></ul>
       </Panel>
 
       <div class="hands">
@@ -75,6 +82,7 @@ const SPEEDS = [1, 2, 5, 10];
         <ul>
           <li>The network, the disks and the clock are simulated. Nothing here measures paros.</li>
           <li>No fault comes by itself: a node fails only when you click.</li>
+          <li>A node that comes back gets spares. Nothing moves back to it: the cell does not balance its load.</li>
           <li>A reload deletes the cell. A hidden tab stops its clock.</li>
         </ul>
       </aside>

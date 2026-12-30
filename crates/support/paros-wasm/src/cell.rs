@@ -1,6 +1,6 @@
 //! A live cell for one person (#2045 (demo of a cell in the browser)).
 //!
-//! Five nodes run the library of `parosd`, and each command runs the library of
+//! Five to nine nodes run the library of `parosd`, and each command runs the library of
 //! `parosctl`, on the simulated network, disk and clock of moonpool. [`Live`]
 //! drives them: the caller gives it a [`Request`] and gets a [`Reply`], both as
 //! JSON for a web page ([`Live::ask`]). Nothing moves between two calls.
@@ -31,8 +31,16 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
-/// The nodes of the cell.
+/// The nodes of a cell when the visitor does not choose.
 pub const NODES: u8 = 5;
+
+/// The fewest nodes of a cell: one for each acceptor of a journal, and one more,
+/// so that a journal can be created while a node is down.
+pub const FEWEST_NODES: u8 = 5;
+
+/// The most nodes of a cell. More of them make the clock of the cell slow in a
+/// browser.
+pub const MOST_NODES: u8 = 9;
 
 /// The most commands of one time: those that run, and the wrong lines of this step.
 pub const COMMANDS: usize = 8;
@@ -224,7 +232,7 @@ struct Inner {
 struct Shared(Arc<Mutex<Inner>>);
 
 impl Shared {
-    fn new() -> Self {
+    fn new(nodes: u8) -> Self {
         let node = |node| Node {
             node,
             address: socket(node),
@@ -233,7 +241,7 @@ impl Shared {
             disks: 1,
         };
         Self(Arc::new(Mutex::new(Inner {
-            nodes: (1..=NODES).map(|n| (n, node(n))).collect(),
+            nodes: (1..=nodes).map(|n| (n, node(n))).collect(),
             acts: VecDeque::new(),
             lines: VecDeque::new(),
             commands: BTreeMap::new(),
@@ -242,6 +250,11 @@ impl Shared {
             operator: None,
             printed: Vec::new(),
         })))
+    }
+
+    /// The number of each node, from 1.
+    fn numbers(&self) -> Vec<u8> {
+        self.with(|inner| inner.nodes.keys().copied().collect())
     }
 
     fn with<T>(&self, f: impl FnOnce(&mut Inner) -> T) -> T {
@@ -283,8 +296,9 @@ impl Inner {
     fn refuses(&self, act: Act) -> Option<String> {
         let Act { fault, node } = act;
         let Some(it) = self.nodes.get(&node) else {
+            let most = self.nodes.len();
             return Some(format!(
-                "there is no node {node}: the nodes are 1 to {NODES}"
+                "there is no node {node}: the nodes are 1 to {most}"
             ));
         };
         // One act of a node at a time, so that each one meets the node that its
@@ -372,22 +386,27 @@ pub struct Live {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl Live {
-    /// Starts five nodes with empty disks. `parosctl cell init` forms the cell.
+    /// Starts `nodes` nodes with empty disks, [`FEWEST_NODES`] to [`MOST_NODES`].
+    /// `parosctl cell init` forms the cell.
     ///
     /// # Panics
     ///
-    /// When this thread holds another [`Live`]. Any other refusal of moonpool is
-    /// a bug here.
+    /// When `nodes` is out of these bounds, or this thread holds another [`Live`].
+    /// Any other refusal of moonpool is a bug here.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
     #[must_use]
-    pub fn new(seed: u64) -> Self {
+    pub fn new(seed: u64, nodes: u8) -> Self {
         #[cfg(target_arch = "wasm32")]
         console_error_panic_hook::set_once();
-        let shared = Shared::new();
-        let (nodes, faults) = (shared.clone(), shared.clone());
+        assert!(
+            (FEWEST_NODES..=MOST_NODES).contains(&nodes),
+            "a cell has {FEWEST_NODES} to {MOST_NODES} nodes, not {nodes}"
+        );
+        let shared = Shared::new(nodes);
+        let (processes, faults) = (shared.clone(), shared.clone());
         let simulation = SimulationBuilder::new()
-            .processes(usize::from(NODES), move || {
-                Box::new(node::Process(nodes.clone()))
+            .processes(usize::from(nodes), move || {
+                Box::new(node::Process(processes.clone()))
             })
             // The visitor may stop every node, and lose every disk.
             .faults(GroupFaults::Unprotected)
