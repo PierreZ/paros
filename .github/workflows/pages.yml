@@ -1,15 +1,17 @@
 name: Deploy the site to GitHub Pages
 
+# The site: built and checked on a pull request that changes one of its
+# inputs, and deployed to GitHub Pages from main.
 on:
   push:
     branches: ["main"]
   # Build and test (never deploy) a pull request that touches the site, its
-  # tooling, or a crate that its wasm or its pages show (#1362). The Concepts
-  # page is built from the knowledge base (concepts.astro reads
-  # docs/knowledge/concepts.md and docs/knowledge/concepts/*.md, the only files
-  # outside website/ that a page is built from), so a change there builds the
-  # site too. The link check also reads the repository files that the site
-  # links to; this filter does not cover all of them yet (#1469).
+  # tooling, or a file that a page is built from. The build logs each file
+  # that it reads, and scripts/check-reads.mjs fails when this filter does not
+  # match one of them. The Concepts page reads the knowledge base with a glob
+  # of Vite, which the log does not see. The link check also reads the
+  # repository files that the site links to; this filter does not cover all of
+  # them yet (#1469).
   pull_request:
     paths:
       - "website/**"
@@ -17,20 +19,19 @@ on:
       - "docs/knowledge/concepts/**"
       - "crates/support/paros-wasm/**"
       - "crates/lib/paros-consensus/**"
-      # src/lib/source.mjs reads these at build time: the examples of every
-      # library crate, the table of goals, the oracles and the flavors of
-      # consensus-sim, the crates and their descriptions, the layers of the
-      # core.
+      # src/lib/source.mjs reads these at build time.
       - "crates/lib/*/examples/**"
+      - "crates/bin/*/examples/**"
+      - "crates/lib/paros-journal/README.md"
       - "crates/*/*/Cargo.toml"
-      - "docs/design/goals.md"
-      # /playground/ reads the roles of a journal and the commands of its tour
-      # there, and /parosd/ the command that starts a cell.
+      - "docs/design/**"
       - "docs/demo.md"
-      - "crates/sim/consensus-sim/src/oracle/**"
-      - "crates/sim/consensus-sim/src/cluster/flavor.rs"
-      # scripts/check-lists.mjs reads the trace views (Spec::name).
-      - "crates/sim/consensus-sim/src/cluster/trace.rs"
+      - "docs/walk-traces.md"
+      - "crates/sim/consensus-sim/src/**"
+      - "crates/sim/consensus-sim/tests/mutants.rs"
+      - "crates/sim/*/README.md"
+      - "crates/sim/journal-sim/src/level.rs"
+      - ".github/workflows/**"
       - "scripts/layers.sh"
       - "scripts/check-core-layers.sh"
       - "Cargo.toml"
@@ -68,15 +69,6 @@ jobs:
       - name: Build the site (Astro, #810 (website redo 1/4))
         id: site
         run: nix develop --command bash -c 'cd website/site && npm ci --no-audit --no-fund && npm run build'
-      # The site links files at other refs than main (the tag v0.2.0-alpha.1,
-      # and old files at a full commit hash): fetch every tag and each commit
-      # that a built page names, so the link check can read them.
-      - name: Fetch the tags and commits that the site links
-        run: |
-          git fetch --depth 1 origin 'refs/tags/*:refs/tags/*'
-          grep -rhoE 'github\.com/PierreZ/paros/(tree|blob)/[0-9a-f]{40}/' website/site/dist \
-            | grep -oE '[0-9a-f]{40}' | sort -u \
-            | xargs -r -n1 git fetch --depth 1 origin
       - name: Check every link of the built site (#1362)
         run: nix develop --command bash -c 'cd website/site && npm run check-links'
       # It runs after a red link check too, so one run reports both.

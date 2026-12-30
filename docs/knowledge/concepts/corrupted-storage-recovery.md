@@ -31,7 +31,7 @@ overwrite a committed entry. CTRL is "safe + highly available in all cases".
 
 | Role | State | Durable? |
 |---|---|---|
-| Store (`paros-storage` on `moonpool-journal`, at the tag `v0.2.0-alpha.1`) | each entry's identity apart from its value; two checksummed copies of the metainfo | yes |
+| Store (`NodeStore` of `paros-journal-moonpool`, on `moonpool-journal`) | each entry's identity apart from its value; two checksummed copies of the metainfo | yes |
 | Acceptor | its readable records, and the `faulty` set: slot → ballot of a record it can no longer read | the records yes; the faulty set is rebuilt by the boot scan |
 | Replica half of a node (`replica/learned.rs`) | its learned records, and the `faulty` set of learned records it can no longer read | the records yes (relaxed writes); the faulty set is rebuilt by the boot scan |
 | Leader (`Election`, then `RepairProbe`) | per faulty slot: the `have` reports, the qualifying answers, the blocked slots | no |
@@ -39,14 +39,14 @@ overwrite a committed entry. CTRL is "safe + highly available in all cases".
 The store follows [PAR §3.3] (CLSTORE). It tells a torn write (never acknowledged: discarded) from
 a damaged entry whose persist record survived. A damage in the last batch of a one-sync commit is
 **ambiguous**, because a crash and rot look alike there (CTRL Theorem A.1). Both damaged and
-ambiguous accepted entries are reported faulty, with their identity (the `journal.rs` module doc).
+ambiguous accepted entries are reported faulty, with their identity.
 
 The torn-write rule holds only for a batch that was never acknowledged. A commit's metainfo names
 its own batch as the **high-water mark** (moonpool #411 (void only above the high-water mark)).
 At or below the mark, a slot whose record and entry are both damaged is a double fault, and the
-journal refuses to open; it is never discarded as a torn tail. An idle journal's last batch would
-stay above the mark for a long time, so the store writes its metainfo once after
-`idle_witness_ticks` quiet beats (#991 (metainfo write on idle), `LogStorage::idle_beat`).
+journal refuses to open; it is never discarded as a torn tail. Each batch that writes also writes
+the metainfo, so no acknowledged batch stays above the mark (`paros-journal-moonpool`
+`storage/node.rs`).
 
 ## 4. Normal flow
 
@@ -113,9 +113,8 @@ order.
 - **A metainfo rolled back.** Two lost writes of one update put the older metainfo back, and the
   promise with it. The log proves it in two ways. A batch of a later open than the metainfo makes
   the journal refuse to open (moonpool #412). A held ballot, accepted or faulty, above the promise
-  makes the acceptor's boot refuse the journal (#992 (rolled-back promise),
-  `paros::storage::boot::check_promise`): a corruption verdict for that journal, not an assert
-  that stops the process.
+  makes the store refuse the load: a refusal for that journal, not an assert that stops the
+  process.
 - **A rotted persist record.** The scrub reads the persist records of its page again
   (moonpool-journal's `verify_records`). A damaged one is found while its entry stands, and the
   next append of the slot writes both again (#992 (scrub of records)). Without it, a second fault
@@ -175,11 +174,10 @@ for every other slot.
 | The faulty set and the tri-state page | `paros-consensus/src/acceptor.rs`: `Acceptor::faulty()`, `PromisePage` |
 | The decision rule | `paros-consensus/src/proposer.rs`: `qualifying_answers`, `slot_decidable`; `proposer/election.rs` (the faulty-slot tally) |
 | The repair probe | `paros-consensus/src/proposer/probe.rs`: `RepairProbe`; `paros-consensus/src/node.rs`: `REPAIR_TIMEOUT_ELECTIONS` |
-| Detection | `paros-storage/src/journal.rs` (the module doc's *Corruption* section) |
-| The tail witness | `paros-storage/src/journal/node.rs`: `JournalStorage::idle_beat`; `paros-roles/src/node/shared.rs`: `Shared::idle_beat` |
-| The promise check | `paros-storage/src/boot.rs`: `check_promise`; `paros-roles/src/node/journals.rs`: `boot_journal` |
-| The record scrub | `paros-storage/src/journal/node.rs`: `JournalStorage::scrub`, `judge` |
-| The design | `docs/analysis/storage/ctrl-multipaxos-restatement.md`, `docs/analysis/storage/clstore-record-contract.md` |
+| Detection and refusal | `paros-journal-moonpool/src/storage/files.rs`: `damaged_keys`, `refused` |
+| The metainfo witness | `paros-journal-moonpool/src/storage/node.rs`: each batch that writes sets the metainfo |
+| The record scrub | `paros-journal-moonpool/src/storage/node.rs`: `NodeStore::scrub`; `paros-journal/src/task/node.rs` (the scrub of a node) |
+| The design | `docs/analysis/storage/ctrl-multipaxos-restatement.md` |
 
 **Judges today:**
 
@@ -192,8 +190,7 @@ for every other slot.
 - `ONE_VALUE` judges each step; `Mutant::HideFaulty` (a `Promise` that drops its faulty records)
   is refused by the trace check ([`specs/tla/node/FaultsTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/FaultsTrace.tla)).
 - The models: the faulty entries of CTRL and the repair probe in [`specs/tla/truncation/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/truncation/), CTRL on
-  a grid in [`specs/tla/ctrl-grid/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/ctrl-grid/). Journal segments left `paros-consensus`; their copies were
-  checked in [`specs/tla/ctrl-segments/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/ctrl-segments).
+  a grid in [`specs/tla/ctrl-grid/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/ctrl-grid/).
 
 **Divergences from the sources:**
 
@@ -209,10 +206,6 @@ for every other slot.
 ## 10. Pitfalls
 
 - **Faulty counted as none.** Two values for one slot (R2, and a red demo the restatement records).
-- **Faulty counted as none in the seal end.** A seal end from readable votes only lands at or
-  below a chosen slot whose top copy rotted; the new grid then writes a second value above the
-  end, and the retire stops the acceptors that hold the chosen copy ([`specs/tla/seal-ctrl/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/seal-ctrl),
-  control `end_readable` (at commit `1c225fd`)).
 - **Asking only the newest configuration.** A successor whose members never held the slot filled
   it with `Noop` while the departed member that held its only clean copy was down. The sweep went
   red on two values for one slot (#267, witness 9147512841470386050; the `slot_decidable` doc).

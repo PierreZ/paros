@@ -7,8 +7,8 @@ An acceptor's answer is a promise about its future: "I will refuse every ballot 
 stable storage **before** the answer leaves. paros makes this order structural: the core hands
 the driver one batch, `Ready`, whose writes the driver persists before it sends the batch's
 messages. A leader may safely make one exception: its own `Accept`s may leave before its
-own vote is durable (#578 (leader sends Accept before its own fsync)). The driver of
-`v0.2.0-alpha.1` did so; the node task of paros-journal persists first.
+own vote is durable ([PML §4.2]). The node task of paros-journal does not take it: it persists
+first.
 
 ## 1. Problem
 
@@ -81,20 +81,15 @@ sequenceDiagram
     D->>A: advance()
 ```
 
-**The leader exception** (#578, commit `25d00a7`). A leader's `Accept` promises nothing about
-the leader's own state: it asks the others to vote. So the driver of `v0.2.0-alpha.1` sent a batch's
-`Accept`s **before** its flush, and the rest of the batch after it (`split_early` and `send_early` in
-`paros-roles/src/node/ready.rs`, at the tag `v0.2.0-alpha.1`). The leader's own vote counts only once it is durable: the
-loop steps nothing of the journal until the flush returns. [PML §4.2] describes the same
-optimization: the master "writes after sending accept; others write before sending ack". etcd-raft
-documents it too, after Raft thesis §10.2.1 ([etcd-raft replication §1]).
+**The leader exception.** A leader's `Accept` promises nothing about the leader's own state: it
+asks the others to vote. So a driver may send a batch's `Accept`s **before** its flush, and the
+rest of the batch after it, as long as the leader's own vote counts only once it is durable.
+[PML §4.2] describes this optimization: the master "writes after sending accept; others write
+before sending ack". etcd-raft documents it too, after Raft thesis §10.2.1 ([etcd-raft
+replication §1]). Only a batch that does not raise the promise could send early: a `SetPromise`
+makes every message of its batch wait for the flush.
 
-`split_early` sends nothing early when the batch raises the promise (`SetPromise`): every
-message of such a batch waits for the flush ("only from a batch that does not raise the
-promise", the `split_early` doc).
-
-**The journal's flight rule** (#1255 (journal sans-IO contract),
-[`docs/journal/04-roles.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/04-roles.md) §J4.2). The journal's roles replace the one batch in flight
+**The journal's flight rule** (#1255 (journal sans-IO contract)). The journal's roles replace the one batch in flight
 with ids: each persist batch has an id, each send names the persist id it waits on, and the
 driver transmits a send only once that batch is durable. The driver may then pipeline and group
 commit. A reply that writes nothing (a second copy of a `Prepare` at the promised ballot) waits
@@ -111,11 +106,6 @@ rule: no message is sent until "all Entries written by any previous Ready batch"
   `WriteOp` doc). No answer left, so the node may forget those scalars, except what a record
   proves: a vote is a promise of its ballot, and a vote at a ballot of the node's own says that it
   won that ballot. The store raises both at the boot, and the core refuses to boot without them.
-- **A crash after an early `Accept`, before the leader's own fsync** (the driver of
-  `v0.2.0-alpha.1`; the node task of paros-journal sends nothing before its persist). That driver
-  names this moment with `hint!("accepts sent, own vote not durable")`. The leader's copy is lost, never a
-  decision: a slot is chosen only by a quorum of durable votes, and the restarted node
-  campaigns under a fresh ballot (the `send_early` comment).
 - **A relaxed chosen index lost.** The node boots with a lower chosen index. A follower pulls
   the prefix again on the leader's next beat. A leader advertises the lower value in its beat,
   and a follower that is ahead pushes the prefix back (catch-up card).
@@ -158,9 +148,6 @@ flight.
 
 - One fsync per acceptor per batch on the write path, one per promise on Phase 1.
 - Batching amortizes the fsync: one `Ready` can carry many records.
-- Before #578, a write paid two flushes in series: the leader's, then the followers'. After it,
-  the two run in parallel. On `parosctl bench --local 3` (at the tag `v0.2.0-alpha.1`) with 5 ms per flush, throughput went
-  from 41.5 to 74.8 writes/s and p50 from 23.3 to 11.9 ms (commit `25d00a7`).
 - A batch that only learns slots and moves the chosen index pays no fsync (`MustSync::Relaxed`).
   In paros-journal, where each write to the store is synced, a node and a replica keep such a batch
   in memory and write it in front of the next batch that needs a sync (except the batch of a win, `WriteOp::is_win`: the
@@ -186,8 +173,6 @@ etcd-raft's.
 
 - `"a batch persists no promise or record above the promise in memory"` (`Ready::writes`).
 - `"a promise or a vote is always fsync'd"` (`MustSync::for_batch`).
-- `"no Accept waits behind a flush that keeps the promise"` and `"every Accept of the batch left
-  before its flush"` (`paros-roles/src/node/ready.rs`, at the tag `v0.2.0-alpha.1`).
 
 **Judges today:**
 
@@ -204,14 +189,11 @@ etcd-raft's.
   or a replica names only slots that its disk holds. Its controls are
   `a_store_that_holds_a_report_before_its_slots_turns_red` and
   `a_report_that_leaves_before_its_slots_are_durable_turns_red`.
-- The journal state
-  model treats the acceptor's state as memory, a queue of writes and a disk
-  ([`specs/tla/journal-state/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/journal-state), #1309 (the state is the disk)).
 
 **Divergences from the sources:**
 
-- [PMS §2.5] says nothing about the leader's own vote. paros follows [PML §4.2]: the leader's
-  `Accept`s leave first.
+- [PMS §2.5] says nothing about the leader's own vote. [PML §4.2] lets the leader's `Accept`s
+  leave first; the node task of paros-journal persists first, the simpler order.
 - [PML §4.2] counts five naive disk writes per instance. paros writes the proposer's state not
   at all: the proposer is volatile, and its allocator frontier is the acceptor's own log
   (`record_own_round`).
@@ -221,15 +203,14 @@ etcd-raft's.
 
 - **A storage fault that lies.** A failed writeback can leave the kernel's page clean with the
   bytes not on disk, so a retried fsync "succeeds" (fsyncgate). paros drops the cached pages of a
-  store's files at every open, so the open reads what the device holds (#720, commit `f21c0a7`,
-  [`docs/architecture/05-failure-model-and-zones.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/05-failure-model-and-zones.md)). Persist before send is only as strong as
-  the fsync.
+  store's files at every open, so the open reads what the device holds (#720). Persist before
+  send is only as strong as the fsync.
 - **Async drivers.** The `Ready` accessors borrow node buffers, so a guard must not be held
   across an `.await`. The driver copies the buckets, calls `advance()`, awaits its I/O, then
   calls `advance_recovery` (the `Ready` doc).
-- **An early message that promises.** Only `Accept` may leave early. A `Promise` or an
-  `Accepted` in the early half would be a safety bug. `split_early` keeps them late by
-  construction: only `Message::Accept` goes into the early half.
+- **An early message that promises.** Only `Accept` may leave before the flush. A `Promise` or
+  an `Accepted` that left early would be a safety bug: it promises the state that the flush
+  writes.
 
 ## 11. Relatives
 

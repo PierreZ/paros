@@ -1,8 +1,8 @@
 //! The fault levels: the faults go up one level at a time.
 //!
-//! Pierre's order (2026-12-11): start with almost no fault, and raise the
-//! level each time the journal is green at the level below, until every
-//! fault family is on for the whole run. Each level holds every fault of the
+//! The first level has almost no fault, and each level is raised only once
+//! the journal is green at the level below, up to every fault family on for
+//! the whole run. Each level holds every fault of the
 //! levels below it. A level never goes back down, and no judge is made less
 //! strict to pass a level. The `buggify!` points of the system under test
 //! fire at every level, [`Level::Calm`] included: moonpool-sim turns
@@ -19,7 +19,7 @@
 //! | [`Level::Wipe`] | the disk of a process is wiped; the system decides which processes may lose their disk | the journal heals with nobody watching, and a wiped node never comes back under its id |
 //! | [`Level::TornWrite`] | a torn write at a crash, failed syncs, short transfers, writeback errors and writes that fail with `EIO`, a slow disk | a torn batch keeps all or nothing, and a task whose disk fails crashes its process, which restarts and heals |
 //! | [`Level::Rot`] | a rotted, misdirected or phantom write, a read that fails with `EIO` | a rotted record is seen at boot: a faulty entry is healed from the promise quorum, and a store that refuses on damage loses its task, which never runs again under its id (as a wipe), and the journal heals around it |
-//! | [`Level::Top`] | every family above, a subset drawn for each seed, plus a busy CPU, a machine that is alive but slow and moonpool's buggify knobs (`Chaos::BuggifyKnobs`, new at this level) | stage 1 is done |
+//! | [`Level::Top`] | every family above, a subset drawn for each seed, plus a busy CPU, a machine that is alive but slow and moonpool's buggify knobs (`Chaos::BuggifyKnobs`, new at this level) | every judge holds with these faults together |
 //!
 //! **Near the limit**: the faults are as bad as they can be without
 //! leaving the journal unable to heal or to go on. No level keeps a fault
@@ -34,10 +34,9 @@
 //! processes takes the kinds of fault that the level gives
 //! ([`Level::kinds`]).
 //!
-//! No process is lost for good at any level (Pierre, 2026-12-11): a process
-//! always restarts. Below [`Level::Wipe`] it restarts with its data. From
-//! [`Level::Wipe`] on (step 5 of the plan, and #1770 (matchmaker faults in
-//! journal-sim) for the matchmakers), a process may restart with an empty disk:
+//! No process is lost for good at any level: a process always restarts.
+//! Below [`Level::Wipe`] it restarts with its data. From [`Level::Wipe`] on,
+//! a process may restart with an empty disk:
 //! a regime of its own draws only wipes, as many processes at a time as the
 //! crashes. So a seed at this level always has reboots, whatever its swarm
 //! draws. Each surface runs in swarm mode: each seed turns on a subset of

@@ -28,25 +28,44 @@
 /* ---- the picture ---- */
 
 .health { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-height: 3.2em; font-size: 13px; }
-.nodes { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; margin: 10px 0; }
-.node { display: flex; flex-direction: column; min-height: 268px; padding: 8px 10px; border: 1px solid var(--rule-strong); background: var(--panel); }
-.node.off { color: var(--muted); border-style: dashed; }
-.node.down { border-color: var(--fail); }
-.node.cut { border-color: var(--fault); border-style: dashed; }
+/* The board: a column for each node, a row for each kind of role of a journal. */
+.board-box { margin: 10px 0; }
+.board { width: 100%; table-layout: fixed; border-collapse: collapse; font: 12px var(--font-mono); }
+.board th.label, .board tbody th { width: 150px; }
+.board th, .board td { padding: 3px 4px; border: 1px solid var(--rule); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.board thead th.node { background: var(--panel); font-weight: 400; }
+.board th.node.off { color: var(--muted); border-style: dashed; }
+.board th.node.down { border-color: var(--fail); box-shadow: inset 0 3px 0 var(--fail); }
+.board th.node.cut { border-color: var(--fault); border-style: dashed; }
+.board th.node.focus { box-shadow: inset 0 -3px 0 var(--accent); }
+.board .pick { padding: 0; border: 0; background: none; color: var(--fg); font: inherit; cursor: pointer; text-decoration: underline; }
+.board .leads, .board .ctl { color: var(--accent); }
+.board .about { color: var(--muted); font-size: 11px; }
+.board tbody th { font-weight: 400; color: var(--muted); }
+.board tr.jhead th { padding-top: 8px; color: var(--fg); background: var(--bg); }
+.board tr.jhead .part { color: var(--muted); font-weight: 600; text-transform: uppercase; font-size: 11px; letter-spacing: 0.04em; }
+.board tr.jhead .name { font-weight: 600; }
+.board td { text-align: center; }
+.board td.place.spare { color: var(--muted); }
+.board td.place.down { color: var(--fail); }
+/* A role that came to this place a short time ago, and the place that it left. */
+.board td.place.lit { background: var(--accent); color: var(--bg); }
+.board td.gone { color: var(--muted); outline: 1px dashed var(--muted); outline-offset: -3px; }
 .node-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.node .leads { color: var(--accent); }
-.node .about { color: var(--muted); font-size: 11px; }
-.parts { flex: 1; margin: 6px 0; }
-.part h4 { margin: 6px 0 0; color: var(--muted); font: 600 11px var(--font-mono); text-transform: uppercase; letter-spacing: 0.04em; }
-.roles { margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.5; }
-.roles li { margin: 2px 0; }
-.roles .name { font-weight: 600; }
-.roles .role { margin-right: 0.8ch; }
-.roles .actor { color: var(--accent); }
-.roles .spare { color: var(--muted); }
-.roles .down { color: var(--fail); }
-/* A role that came to this node a short time ago. */
-.roles .lit { background: var(--accent); color: var(--bg); padding: 0 3px; }
+.node-panel { margin: 8px 0; font-size: 13px; }
+.node-panel .part h4, .part h4 { margin: 8px 0 2px; color: var(--muted); font: 600 11px var(--font-mono); text-transform: uppercase; letter-spacing: 0.04em; }
+.holds { margin: 4px 0 8px; border-collapse: collapse; font: 12px var(--font-mono); }
+.holds caption { text-align: left; font-weight: 600; }
+.holds th, .holds td { padding: 1px 10px 1px 0; text-align: left; font-weight: 400; }
+.holds td.down { color: var(--fail); }
+.panel-faults { display: none; }
+@media (max-width: 600px) {
+  .board th.label, .board tbody th { width: 96px; }
+  .board thead .about, .board thead .faults, .board thead .chip-status { display: none; }
+  .panel-faults { display: flex; }
+  .board .word { display: none; }
+  .board td { font-size: 10px; padding: 3px 1px; }
+}
 .faults { display: flex; flex-wrap: wrap; gap: 6px; }
 .faults button {
   min-height: 32px; padding: 0 8px; border: 1px solid var(--fault); background: var(--bg); color: var(--fault);
@@ -111,3 +130,64 @@
   /* 16 px: a phone then does not zoom into the field. */
   .play input, .play select, .play .block .field { font-size: 16px; }
 }
+.journal .waits { flex-basis: 100%; color: var(--muted); font-size: 12px; }
+.journal:has(.waits) { flex-wrap: wrap; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.board td.place.unknown, .board td.place[class*="lost"] { color: var(--fault); }
+.board-key { margin: 4px 0 8px; font: 12px var(--font-mono); color: var(--muted); }
+.board-key dt { display: inline; color: var(--fg); }
+.board-key dd { display: inline; margin: 0 1.2ch 0 0.5ch; }
+.board-key dt.key-lit { background: var(--accent); color: var(--bg); padding: 0 3px; }
+
+/* ---- the two playgrounds ---- */
+
+.play-tabs { display: flex; flex-wrap: wrap; gap: 0; margin: 0 0 16px; border-bottom: 1px solid var(--rule-strong); }
+.play-tabs a { display: flex; flex-direction: column; padding: 8px 14px; border: 1px solid transparent; border-bottom: 0; color: var(--fg); text-decoration: none; }
+.play-tabs a .desc { color: var(--muted); font-size: 12px; }
+.play-tabs a[aria-current="page"] { border-color: var(--rule-strong); background: var(--panel); box-shadow: inset 0 3px 0 var(--accent); }
+
+/* ---- the flow of one journal ---- */
+
+.flow form.inline { display: flex; align-items: center; gap: 6px; }
+.flow #value { width: 14ch; }
+.flow .btn.small { min-height: 28px; padding: 0 8px; font-size: 12px; }
+.safe { margin: 0 0 16px; padding: 8px 12px; border: 1px solid var(--rule); font: 13px var(--font-mono); }
+.safe.holds { border-color: var(--pass); color: var(--pass); }
+.safe.broken { border-color: var(--fail); color: var(--fail); font-weight: 700; }
+.said { margin: 0; padding-left: 18px; font-size: 14px; min-height: 1.5em; }
+.refused { margin: 6px 0 0; color: var(--fail); font-size: 13px; min-height: 1em; }
+
+.wire { overflow-x: auto; }
+.wire-picture { display: block; width: 100%; min-width: 640px; max-height: 70vh; }
+.wire-picture .lane-rule { stroke: var(--rule); stroke-width: 1; }
+.wire-picture .lane-label { fill: var(--muted); font: 10px var(--font-mono); }
+.wire-picture .mark { cursor: pointer; }
+.wire-picture .flight { stroke: var(--msg); stroke-width: 1.5; }
+.wire-picture .head, .wire-picture .dot { fill: var(--msg); }
+.wire-picture .mark:hover .flight { stroke: var(--accent); stroke-width: 3; }
+.wire-picture .mark:hover .head, .wire-picture .mark:hover .dot { fill: var(--accent); }
+.wire-list { margin: 8px 0 0; padding-left: 22px; font-size: 13px; }
+.wire-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 3px 0; border-bottom: 1px solid var(--rule); }
+.wire-list .kind { font: 700 12px var(--font-mono); }
+.wire-list .path { font: 12px var(--font-mono); }
+.wire-list .summary { flex: 1 1 260px; }
+
+.groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.group h3 { margin: 0 0 6px; }
+.group .lanes { display: flex; flex-direction: column; gap: 6px; }
+.group .lanes.grid { display: grid; grid-template-columns: 1fr 1fr; }
+.lane { padding: 6px 8px; border: 1px solid var(--rule); font-size: 13px; }
+.lane.leads { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.lane.spare { border-style: dashed; }
+.lane.down { border-color: var(--fail); color: var(--muted); }
+.lane-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-weight: 700; }
+.lane-line, .lane .heard { font: 12px var(--font-mono); }
+.lane .heard { color: var(--pass); }
+.lane-hands { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+
+.log-table { width: 100%; border-collapse: collapse; font: 13px var(--font-mono); }
+.log-table th, .log-table td { padding: 3px 6px; border: 1px solid var(--rule); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.log-table { table-layout: fixed; }
+.log-table tr.two td { color: var(--fail); font-weight: 700; }
+.scene-check.holds { color: var(--pass); }
+.scene-check.broken { color: var(--fail); font-weight: 700; }

@@ -1,0 +1,39 @@
+---
+// The CI workflows and their jobs, with the comment of each one.
+import Doc from "../../layouts/Doc.astro";
+import { REPO, url } from "../../nav";
+import { ciWorkflows } from "../../lib/source.mjs";
+const FLOWS = ciWorkflows();
+const BLOB = `${REPO}/blob/main/.github/workflows`;
+---
+<Doc title="What runs on each change?" kicker="The checks" section="checks/"
+  description="Each pull request runs only the jobs that can find something in what it changes. The nights run the simulations again on many more seeds.">
+  <p>A pull request merges on green CI and after a review. A path filter skips a job only when a
+  script shows that every change of the inputs of the job still runs it.</p>
+
+  {FLOWS.map((w) => (
+    <>
+      <h2 id={w.file.replace(/\.yml$/, "")}><a href={`${BLOB}/${w.file}`}><code>{w.file}</code></a>{w.nightly && " · every night"}</h2>
+      <table>
+        <thead><tr><th>Job</th><th>What it runs</th></tr></thead>
+        <tbody>
+          <tr><td><i>{w.name}</i></td><td>{w.says}</td></tr>
+          {w.jobs.map((j) => <tr><td><code>{j.job}</code></td><td>{j.says}</td></tr>)}
+        </tbody>
+      </table>
+    </>
+  ))}
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>A pull request mutates only the lines of the core that it changes (<a href={url("checks/mutants/")}>mutants</a>).</li>
+      <li>TLC on the models runs on a laptop, not in CI (<a href={url("checks/models/")}>models</a>).</li>
+    </ul>
+  </aside>
+
+  <h2 id="in-the-code">In the code</h2>
+  <ul>
+    <li><a href={`${REPO}/blob/main/scripts/ci-plan.py`}><code>scripts/ci-plan.py</code></a>: which jobs a pull request needs.</li>
+    <li><a href={`${REPO}/blob/main/scripts/check.sh`}><code>scripts/check.sh</code></a>: the fast checks, also on a laptop.</li>
+  </ul>
+</Doc>

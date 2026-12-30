@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { repoFile } from "./source.mjs";
-import { FAULTS, TOUR, free, heard, moves, numberOf, partOf, partsOn, record, rolesOn, shown, time, word } from "../../public/playground/cell.js";
+import { FAULTS, TOUR, board, cameFrom, cameText, listed, moveText, free, ghosts, keep, mark, stateClass, heard, moves, numberOf, partOf, partsOn, record, rolesOn, shown, time, word } from "../../public/playground/cell.js";
 
 test("a word is quoted when parosctl would cut it", () => {
   assert.equal(word("acme/default/orders"), "acme/default/orders");
@@ -62,8 +62,8 @@ test("a move is a role that leaves a node and goes to another one", () => {
   const before = { journal: "j", roles: [role("a", "acceptor"), role("b", "acceptor", true), role("a", "proxy leader")] };
   const after = { journal: "j", roles: [role("b", "acceptor"), role("a", "acceptor", true), role("c", "proxy leader")] };
   assert.deepEqual(moves(before, after), [
-    { journal: "j", seat: "acceptor", left: ["a"], took: ["b"] },
-    { journal: "j", seat: "spare acceptor", left: ["b"], took: ["a"] },
+    { journal: "j", seat: "acceptor", left: ["a"], took: ["b"], swap: true },
+    { journal: "j", seat: "spare acceptor", left: ["b"], took: ["a"], swap: true },
     { journal: "j", seat: "proxy leader", left: ["a"], took: ["c"] },
   ]);
   assert.deepEqual(moves(after, after), []);
@@ -127,4 +127,77 @@ test("a fault of the tour waits for a healthy cell and for the engine", () => {
   const start = TOUR.find((step) => step.act?.(view).fault === "start");
   assert.match(start.why({ ...view, nodes: [{ node: 2, state: "up" }] }), /Skip/);
   assert.equal(start.why({ ...view, acts: [{ fault: "start", node: 2 }], nodes: [{ node: 2, state: "down" }] }), null);
+});
+
+test("the board has a row for each kind of role of a journal, and a place for each node", () => {
+  const nodes = [{ node: 1, address: "a", state: "up" }, { node: 2, address: "b", state: "down" }];
+  const roles = [
+    { role: "acceptor", node: "a", spare: false, state: "up", grid_row: 1, log_percent: null },
+    { role: "acceptor", node: "b", spare: true, state: "up", grid_row: null, log_percent: null },
+    { role: "replica", node: "b", spare: false, state: "up", grid_row: null, log_percent: 100 },
+  ];
+  const answers = new Map([["acme/default/orders", { journal: "acme/default/orders", state: "healthy", roles }], ["paros/cell-1/control", { roles: null }]]);
+  const [block, ...rest] = board(nodes, answers);
+  assert.deepEqual(rest, []);
+  assert.equal(block.part, "Tenant acme");
+  assert.equal(block.short, "default/orders");
+  // The kinds come in the order of the path of a write.
+  assert.deepEqual(block.rows.map((row) => row.kind), ["acceptor", "replica"]);
+  const [acceptor, replica] = block.rows;
+  assert.deepEqual(acceptor.places.map((place) => place && `${place.mark} ${place.state}`), ["r1 up", "○ down"]);
+  assert.deepEqual(replica.places.map((place) => place && place.mark), [null, "100%"]);
+  assert.deepEqual(acceptor.places[1].seats, ["spare acceptor"]);
+  assert.equal(mark({ role: "batcher", spare: false }), "●");
+  // A member and a spare of one kind on one node share a place, with both marks.
+  const both = board([nodes[0]], new Map([["j", { journal: "j", roles: [roles[0], { ...roles[1], node: "a" }] }]]));
+  assert.deepEqual(both[0].rows[0].places.map((place) => [place.mark, place.spare]), [["r1 ○", false]]);
+});
+
+test("a place that a role left says where it went, from its newest move", () => {
+  const nodes = [{ node: 1, address: "a" }, { node: 2, address: "b" }, { node: 3, address: "c" }];
+  // The newest move comes first.
+  const moved = [
+    { at: 9_000, journal: "j", seat: "proxy leader", left: ["a"], took: ["c"] },
+    { at: 8_000, journal: "j", seat: "proxy leader", left: ["a"], took: ["b"] },
+    { at: 8_000, journal: "j", seat: "spare acceptor", left: ["b"], took: [] },
+    { at: 1_000, journal: "j", seat: "replica", left: ["c"], took: ["a"] },
+  ];
+  const gone = ghosts(moved, 10_000, 5_000, nodes);
+  assert.equal(gone.get("j|proxy leader|a"), "→3");
+  // A spare seat is a place of its kind; a role that goes to no node is gone.
+  assert.equal(gone.get("j|acceptor|b"), "→ gone");
+  // A move older than the window leaves no mark.
+  assert.equal(gone.has("j|replica|c"), false);
+  assert.equal(cameFrom(moved, "j", "proxy leader", "c").at, 9_000);
+  assert.equal(cameFrom(moved, "j", "proxy leader", "b").at, 8_000);
+  assert.equal(cameFrom(moved, "j", "replica", "b"), undefined);
+  // "Last moves" keeps the newest two here, and the board each move of the window.
+  assert.deepEqual(keep(moved, 10_000, 2, 5_000).map((one) => one.at), [9_000, 8_000, 8_000]);
+  assert.equal(stateClass("lost its store"), "lost-its-store");
+});
+
+test("a member and its spare that change nodes are one swap", () => {
+  const before = { journal: "j", roles: [{ role: "matchmaker", node: "n2", spare: false }, { role: "matchmaker", node: "n3", spare: true }] };
+  const after = { journal: "j", roles: [{ role: "matchmaker", node: "n3", spare: false }, { role: "matchmaker", node: "n2", spare: true }] };
+  const moved = moves(before, after);
+  assert.deepEqual(moved.map((one) => [one.seat, one.swap]), [["matchmaker", true], ["spare matchmaker", true]]);
+  const other = { journal: "j", roles: [{ role: "matchmaker", node: "n3", spare: false }, { role: "matchmaker", node: "n4", spare: true }] };
+  assert.ok(moves(before, other).every((one) => !one.swap), "a spare that goes to a third node is no swap");
+});
+
+test("a swap is one line of Last moves, with true words, and the panel says it", () => {
+  const where = (nodes) => nodes.map((n) => `node ${n}`).join(", ");
+  const member = { at: 1, journal: "j", seat: "matchmaker", left: ["2"], took: ["3"], swap: true };
+  const spare = { at: 1, journal: "j", seat: "spare matchmaker", left: ["3"], took: ["2"], swap: true };
+  const plain = { at: 0, journal: "j", seat: "proxy leader", left: ["2"], took: ["4"] };
+  assert.deepEqual(listed([member, spare, plain], 6), [member, plain]);
+  assert.equal(moveText(member, where), "matchmaker and its spare swap seats: the matchmaker goes from node 2 to node 3, and node 2 keeps a spare matchmaker");
+  assert.equal(moveText(plain, where), "proxy leader, node 2 → node 4");
+  assert.equal(cameText(spare, where, "4.0 s"), "spare since its swap with node 3, at 4.0 s");
+  assert.equal(cameText(member, where, "4.0 s"), "came from node 2, at 4.0 s");
+  assert.equal(cameText(undefined, where, ""), "");
+  // Two members of one kind that swap in one answer are one swap too.
+  const before = { journal: "j", roles: [["a", false], ["b", false], ["c", true], ["d", true]].map(([node, s]) => ({ role: "acceptor", node, spare: s })) };
+  const after = { journal: "j", roles: [["c", false], ["d", false], ["a", true], ["b", true]].map(([node, s]) => ({ role: "acceptor", node, spare: s })) };
+  assert.ok(moves(before, after).every((one) => one.swap));
 });

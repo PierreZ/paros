@@ -1,0 +1,33 @@
+---
+// Run a cell: the steps of docs/demo.md, each with its first command.
+import Doc from "../../layouts/Doc.astro";
+import { REPO, url } from "../../nav";
+import { demoSteps } from "../../lib/source.mjs";
+const STEPS = demoSteps();
+const DEMO = `${REPO}/blob/main/docs/demo.md`;
+---
+<Doc title="How do you run a cell?" kicker="The service" section="service/"
+  description="Five machines on one host form a cell. Create a journal, write to it, then break machines and see that no record is lost.">
+  <p>You need Linux, Nix, Docker and a clone of paros. Type the <code>parosctl</code> commands in the shell
+  that <code>nix run .#compose</code> opens, and the <code>docker compose</code> commands in a second terminal.
+  <a href={DEMO}><code>docs/demo.md</code></a> has what each step prints.</p>
+
+  {STEPS.map((s) => (
+    <>
+      <h2 id={s.id}>{s.step}</h2>
+      <pre><code>{s.run}</code></pre>
+    </>
+  ))}
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>There is no TLS and no credential: who reaches a node can do everything.</li>
+      <li>Linux x86_64 is tested. The image builds on Linux only.</li>
+    </ul>
+  </aside>
+
+  <h2 id="see-it">See it</h2>
+  <ul>
+    <li><a href={url("playground/")}>The playground</a>: the same commands on a cell in this browser.</li>
+  </ul>
+</Doc>

@@ -22,9 +22,8 @@
 //!    any handover the registry in the successor equals the complete
 //!    reconstruction.
 //!
-//! The matchmaker interaction verification (`docs/analysis/consensus/
-//! matchmaker-interaction-verification.md`) added the claims the nodes'
-//! side of the contract rests on, judged at the same granularity:
+//! The claims the nodes' side of the contract rests on, judged at the same
+//! granularity:
 //!
 //! 4. **a completed matchmaking is complete** — every node runs the real
 //!    candidate tally ([`Matchmaking`], pages and cursors included), and at

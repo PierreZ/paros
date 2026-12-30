@@ -1,0 +1,13 @@
+---
+// The map of a section: each page after the index, with its question. Every
+// section index shows it, in the same place.
+import { pagesOf } from "../sections";
+import { url } from "../nav";
+interface Props { section: string }
+const pages = pagesOf(Astro.props.section);
+---
+<nav class="section-map" aria-label="The pages of this section">
+  <ol class="index-list">
+    {pages.map((p) => <li><a href={url(p.path)}>{p.title}</a><span class="desc">{p.desc}</span></li>)}
+  </ol>
+</nav>

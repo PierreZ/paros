@@ -1,0 +1,48 @@
+---
+// The failure contract: the classes and the contract role by role, read from
+// docs/design/failure-contract.md.
+import Doc from "../../layouts/Doc.astro";
+import { REPO, url } from "../../nav";
+import { pointsOf, repoFile, tablesIn } from "../../lib/source.mjs";
+const TEXT = repoFile("docs/design/failure-contract.md");
+const [CLASSES] = tablesIn(TEXT, "The classes");
+const RULES = pointsOf(TEXT, "The classes");
+const [ROLES] = tablesIn(TEXT, "The contract, role by role");
+const DOC = `${REPO}/blob/main/docs/design/failure-contract.md`;
+---
+<Doc title="What happens when a machine dies?" kicker="The service" section="service/"
+  description="Each role of a journal has a class. The class says what the journal does at once, and what one owner replaces in the background.">
+  <p>One lost machine never stops a journal and loses no write. The party that sees a silence goes
+  around it at once, and only the journal controller turns a silence into a replacement.</p>
+
+  <table>
+    <thead><tr>{CLASSES[0].map((h) => <th>{h}</th>)}</tr></thead>
+    <tbody>{CLASSES.slice(1).map((r) => <tr>{r.map((c) => <td>{c}</td>)}</tr>)}</tbody>
+  </table>
+
+  <h2 id="rules">For every class</h2>
+  <table>
+    <thead><tr><th>Rule</th><th>What it says</th></tr></thead>
+    <tbody>{RULES.map((p) => <tr><td>{p.lead}</td><td>{p.says}</td></tr>)}</tbody>
+  </table>
+
+  <h2 id="roles">Role by role</h2>
+  <p>The last column says what the code on <code>main</code> does today.</p>
+  <table>
+    <thead><tr>{ROLES[0].map((h) => <th>{h}</th>)}</tr></thead>
+    <tbody>{ROLES.slice(1).map((r) => <tr>{r.map((c) => <td>{c}</td>)}</tr>)}</tbody>
+  </table>
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>With no spare machine, a journal stays degraded and says so.</li>
+      <li>A second loss in the same class before the heal is inside the contract only when the shape of the journal tolerates it.</li>
+    </ul>
+  </aside>
+
+  <h2 id="in-the-code">In the code</h2>
+  <ul>
+    <li><a href={DOC}><code>docs/design/failure-contract.md</code></a>: the contract, what a move costs, and how each write completes.</li>
+    <li><a href={url("checks/faults/")}>Which faults a run survives</a>: the simulation of these failures.</li>
+  </ul>
+</Doc>

@@ -35,4 +35,4 @@ This is a good first step, but three problems of MultiPaxos are still there:
 ## In paros
 
 - paros does not build Mencius. A proxy leader and a replica can each run in its own process; the
-  proposer and the acceptor stay together in one node: [the deployments](../../../../consensus/deployments/).
+  proposer and the acceptor stay together in one node: [the deployments](../../../../code/deployments/).

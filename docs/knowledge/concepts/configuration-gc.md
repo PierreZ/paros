@@ -227,9 +227,7 @@ A node that stopped at the release instead left every later campaign short of a 
 | A released slot that keeps answering | `paros-consensus/src/node/feedback.rs`: `retirement_unchecked`; `paros-controller/src/rules.rs`: rule 6; `consensus-sim/src/cluster/retire.rs`: `retire` |
 | The matchmaker's watermark | `paros-consensus/src/matchmaker/state.rs`: `MatchmakerHardState` |
 | The client | `paros-client/src/lib.rs`: `retire` |
-| The node's answer | `paros-roles/src/node/operator.rs`: `retire_refusal` |
-| The operator in a cell | `paros-coordinator/src/tenant/moves.rs`: step 3 of a move retires the old member with the watermark as evidence |
-| The analysis | `docs/analysis/consensus/matchmaker-gc-and-generations.md` |
+| The node's answer | `paros-journal/src/task/node.rs`: `retire` |
 | The TLA+ model | [`specs/tla/matchmaker/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/matchmaker/) (#1200): scenarios 1 and 2, the effective floor and the retirement above it, with the controls `gc_early`, `retire_one_ack` and `retire_removed` |
 
 **Judges today:**

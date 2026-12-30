@@ -45,4 +45,4 @@ was never chosen.
 ## In paros
 
 - [`ProxyLeader`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/proxy_leader.rs), [`Batcher`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/batcher.rs), [`ReplicaNode`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/replica_node.rs) and the [leaderless read](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/quorum_read.rs).
-- [The deployments](../../consensus/deployments/#proxyleader): `ProxyLeader` and `ReplicaNode`, each its own process.
+- [The deployments](../../code/deployments/#proxyleader): `ProxyLeader` and `ReplicaNode`, each its own process.

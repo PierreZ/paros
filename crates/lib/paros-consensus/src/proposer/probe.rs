@@ -358,12 +358,6 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     /// refuses the `Prepare`, and the probe would wait for an answer that
     /// never comes until the repair timeout ends the leadership.
     ///
-    /// **Proved by mutation** (#409): emptied, it survived the mutation
-    /// hunt's 300 seeds until the split-floor scenario
-    /// (`paros_sim::world::split_floor`) made a leader jump with its probe
-    /// blocked below the point; it is now caught in seeds 81..=100 by "a
-    /// repair probe surviving a trim-point jump keeps only retained slots".
-    ///
     /// # Panics
     ///
     /// If an assertion on its own invariants, preconditions or postconditions

@@ -15,8 +15,8 @@
 #   its observation features only (`serde`, `tracing`, `assertions`). These
 #   features only observe: they decide nothing and do no I/O.
 # - The examples of a pure crate build with its dev-dependencies, and they are
-#   the proof that a program uses the crate with no runtime (#1370 (journal
-#   examples), whose crates were removed on 2026-11-24). So with no feature on, its normal and dev dependencies
+#   the proof that a program uses the crate with no runtime. So with no
+#   feature on, its normal and dev dependencies
 #   together are workspace crates only.
 #
 # The facade `paros` is checked with its default features: an adapter (a

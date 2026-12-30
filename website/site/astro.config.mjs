@@ -26,10 +26,7 @@ const tricky = {
   "allocator-frontier": "multi-paxos",
   "faulty-records": "multi-paxos",
 };
-// The pages of the old parosd docs: the service before the rewrite is at the tag
-// v0.2.0-alpha.1, and /parosd/ says how to run it. The five design pages of
-// parosd (layers, control, machines, names and tokens, universe) left on
-// 2026-12-03: /parosd/ links the parked design.
+// The old pages of the service: each one goes to the service section.
 const parosd = {
   "admin-views": "", bench: "", "journal-api": "", metrics: "", tls: "",
   cells: "", roles: "", tokens: "",
@@ -41,21 +38,29 @@ const redirects = {
   "/play.html": "/paxos/",
   "/sandbox": "/playground/",
   "/sandbox/app": "/playground/",
-  "/docs": "/parosd/",
-  "/docs/quickstart": "/parosd/",
-  "/docs/reference": "/parosd/",
+  "/docs": "/service/",
+  "/docs/quickstart": "/service/",
+  "/docs/reference": "/service/",
   "/docs/playground": "/playground/",
-  "/engineering/same-code": "/engineering/",
-  "/engineering/swarm": "/engineering/",
-  "/engineering/durable-writes": "/engineering/",
-  "/engineering/fsync": "/engineering/",
-  "/engineering/dogfooding": "/engineering/",
-  "/engineering/sans-io": "/consensus/driver/",
+  "/engineering": "/checks/",
+  "/engineering/same-code": "/checks/",
+  "/engineering/swarm": "/checks/",
+  "/engineering/durable-writes": "/checks/",
+  "/engineering/fsync": "/checks/",
+  "/engineering/dogfooding": "/checks/",
+  "/engineering/sans-io": "/code/driver/",
+  "/engineering/simulation": "/checks/simulation/",
+  "/engineering/mutants": "/checks/mutants/",
+  "/engineering/grid-quorums": "/paxos/quorums/",
+  "/consensus": "/code/",
+  "/consensus/driver": "/code/driver/",
+  "/consensus/deployments": "/code/deployments/",
+  "/consensus/proof": "/checks/walks/",
+  "/parosd": "/service/",
   "/paxos/play": "/paxos/",
   "/paxos/tricky": "/paxos/",
   "/paxos/beyond-multi-paxos": "/paxos/",
   "/beyond-multi-paxos.html": "/paxos/",
-  // The Journal pages left with the journal of design A (2026-11-24).
   "/journal": "/",
 };
 for (const p of ["calls", "segments", "matchmakers", "quorums-and-failures", "controller", "live", "checks"]) {
@@ -70,7 +75,7 @@ for (const p of multi) {
   redirects[`/${p}.html`] = "/paxos/multi-paxos/";
 }
 for (const [p, to] of Object.entries(tricky)) redirects[`/paxos/tricky/${p}`] = `/paxos/${to}/`;
-for (const [p, to] of Object.entries(parosd)) redirects[`/parosd/${p}`] = `/parosd/${to}`;
+for (const [p, to] of Object.entries(parosd)) redirects[`/parosd/${p}`] = `/service/${to}`;
 
 // Astro does not put the base in front of a redirect's target.
 const BASE = "/paros";

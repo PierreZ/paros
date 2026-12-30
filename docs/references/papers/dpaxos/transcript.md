@@ -433,49 +433,6 @@ performance gains over Multi-Paxos and leaderless alternatives for spatially-loc
 
 ---
 
-## Why this matters for `paros`
-
-- **Expanding/Delegate/Leader Zone quorums are not adopted.** paros keeps classic FPaxos-style
-  cross-phase intersection (every Phase-1 quorum vs. every Phase-2 quorum, never only
-  quorum-vs-quorum) judged entirely through `membership.rs`'s phase-split predicates
-  (`has_phase1_quorum` / `has_phase2_quorum`); DPaxos's intra-intersection relaxation, its
-  `intent`-tracking and its garbage collector for stale intents have no counterpart because paros
-  never ships a Leader Election quorum smaller than its intersection obligation in the first
-  place. [`docs/architecture/05-failure-model-and-zones.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/05-failure-model-and-zones.md) §5 reaches the WPaxos-adjacent conclusion for the same reason:
-  shrinking Phase-1 at the expense of zone survival is a trade paros's single-region,
-  multi-AZ deployment doesn't need to make.
-- **Leader Handoff (§4.4) mapped directly onto `ColocatedNode::relinquish_to`** (since
-  removed from the core): "a leader sends `relinquish()` at most once for any slot, and
-  refrains from acting as leader for those slots afterward", and "if the message is lost,
-  neither leader may act, only a Leader Election round can recover". The paper frames Handoff as general to any Paxos variant, not DPaxos-specific,
-  which is exactly how paros's `node/handoff.rs` treats it (independent of matchmakers,
-  reconfiguration, or any particular deployment shape).
-- **One place paros goes beyond the paper.** DPaxos's rule ("at most once per slot, then refrain")
-  is sufficient for a single hop but the design note records that paros's *simulation* found a gap
-  the paper does not address: a duplicated/delayed `Relinquish` can let a node that already
-  stepped down re-install a stale authority if handoffs chain (A -> C -> D). paros's fix is **not**
-  a durable fence (which the paper's model implicitly assumes is unnecessary, since it does not
-  discuss multi-hop replay) but a stricter structural rule: only the ballot's original Phase-1
-  minter may ever relinquish it (`LeadershipOrigin::Elected`), so a chain of handoffs costs an
-  ordinary election, never a second relinquish. This is a concrete instance of paros's
-  "simulation-driven development" doctrine finding an edge case a paper's prose proof does not
-  cover.
-- **Zone-centric Replication quorums (`fd + 1` nodes in `fz + 1` zones) parallel paros's
-  `AcceptorConfig` zone labels** (§3.4 Tenant modes, §5 Failure model and zones of
-  [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture)): both tie a quorum's shape to zone membership recorded with the
-  configuration rather than read live. paros does not adopt DPaxos's *dynamic* Leader Zone
-  migration protocol (the three-step register/transition/complete sequence over a dedicated
-  Leader Zone Instance) because paros has no analogous "second Paxos instance just to move where
-  leadership is allowed to start": `relinquish_to` moves the leader directly, and
-  `Reconfigure`/matchmaker-quorum reconfiguration ([`docs/architecture/03-3-coordinators-and-placement.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/03-3-coordinators-and-placement.md) §3.3 Coordinators and
-  placement, and AGENTS.md's "Matchmaking, reconfiguration, GC, generations" section) is the
-  mechanism for moving where the *acceptors* themselves live.
-- **Read leases (§4.5) are not adopted.** paros's reads are leaderless quorum reads
-  (`quorum_read.rs`, the Compartmentalized Paxos-style read [`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2.5 describes:
-  a Phase-1 quorum vote on watermarks, no leader on the read path), not a leader-local lease. The
-  implicit lease-via-accept-message technique (no extra round trip, lease vote piggybacked on the
-  ordinary Phase-2 ack) has no counterpart there.
-
 ## Selected references (from the paper's bibliography)
 
 - Lamport, *The Part-Time Parliament* (1998); Lamport, *Paxos Made Simple* (2001): the base

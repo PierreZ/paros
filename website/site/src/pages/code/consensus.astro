@@ -1,7 +1,6 @@
 ---
-// The Consensus section (#1349 (Consensus, Journal and parosd page groups)):
-// the paros-consensus crate, a general Paxos library. The Paxos pages teach
-// each flavor; these pages show how the library builds it.
+// The paros-consensus crate, a general Paxos library. The Paxos pages teach
+// each flavor; this page shows where the library builds it.
 import Doc from "../../layouts/Doc.astro";
 import { REPO, url } from "../../nav";
 import { coreLayers, examples } from "../../lib/source.mjs";
@@ -17,28 +16,28 @@ const ex = (name: string) => `${SRC}/examples/${name}.rs`;
 // the code with no row, or a row that names a module that is gone, fails the build.
 const FLAVORS = [
   { flavor: "Single-decree Paxos", types: ["decree::Decree"], modules: ["decree"], page: "single-decree", examples: ["single_decree"] },
-  { flavor: "Multi-Paxos", types: ["ColocatedNode"], modules: ["node", "proposer", "acceptor", "replica", "belief"], page: "multi-paxos", examples: ["grow"], stages: "stages 1, 2" },
-  { flavor: "Matchmaker Paxos", types: ["Matchmaker", "MatchmakerReconfigurer"], modules: ["matchmaker", "matchmaking", "collector"], page: "matchmaker", examples: ["grow"], stages: "stages 1, 3, 6, 7" },
-  { flavor: "Proxy leaders", types: ["ProxyLeader"], modules: ["proxy_leader"], page: "compartmentalized", examples: ["grow"], stages: "stage 5" },
+  { flavor: "Multi-Paxos", types: ["ColocatedNode"], modules: ["node", "proposer", "acceptor", "replica", "belief"], page: "multi-paxos", examples: ["grow"] },
+  { flavor: "Matchmaker Paxos", types: ["Matchmaker", "MatchmakerReconfigurer"], modules: ["matchmaker", "matchmaking", "collector"], page: "matchmaker", examples: ["grow"] },
+  { flavor: "Proxy leaders", types: ["ProxyLeader"], modules: ["proxy_leader"], page: "compartmentalized", examples: ["grow"] },
   { flavor: "Batchers", types: ["batcher::Batcher", "batcher::Unbatcher"], modules: ["batcher"], page: "compartmentalized", examples: [] },
-  { flavor: "Replicas", types: ["ReplicaNode"], modules: ["replica_node"], page: "compartmentalized", examples: ["grow"], stages: "stage 5" },
-  { flavor: "Leaderless reads", types: ["reader::Reader", "quorum_read::HeldReads"], modules: ["reader", "quorum_read"], page: "compartmentalized", examples: ["grow"], stages: "stage 4" },
-  { flavor: "Grid quorums", types: ["membership::QuorumSystem"], modules: [], page: "quorums", examples: ["grow"], stages: "stage 4" },
+  { flavor: "Replicas", types: ["ReplicaNode"], modules: ["replica_node"], page: "compartmentalized", examples: ["grow"] },
+  { flavor: "Leaderless reads", types: ["reader::Reader", "quorum_read::HeldReads"], modules: ["reader", "quorum_read"], page: "compartmentalized", examples: ["grow"] },
+  { flavor: "Grid quorums", types: ["membership::QuorumSystem"], modules: [], page: "quorums", examples: ["grow"] },
 ];
 const LAYERS = coreLayers();
 const named = FLAVORS.flatMap((f) => f.modules);
-if (new Set(named).size !== named.length) throw new Error("consensus/: a module is in two rows of FLAVORS");
-same("role and deployment modules of paros-consensus", "consensus/", [...LAYERS.roles, ...LAYERS.deployments], named);
+if (new Set(named).size !== named.length) throw new Error("code/: a module is in two rows of FLAVORS");
+same("role and deployment modules of paros-consensus", "code/consensus/", [...LAYERS.roles, ...LAYERS.deployments], named);
 // Each example that a row names is a file of the crate: a missing one fails the build.
 for (const f of FLAVORS) for (const e of f.examples) {
-  if (!OWN.some((o) => o.name === e)) throw new Error(`consensus/: no example ${e} in crates/lib/paros-consensus/examples`);
+  if (!OWN.some((o) => o.name === e)) throw new Error(`code/consensus/: no example ${e} in crates/lib/paros-consensus/examples`);
 }
 const PAGE_NAMES: Record<string, string> = {
   "single-decree": "Single decree", "multi-paxos": "Multi-Paxos", "matchmaker": "Matchmaker",
   "compartmentalized": "Compartmentalized", "quorums": "Quorums",
 };
 ---
-<Doc title="paros-consensus" kicker="Consensus" section="consensus/" siblings={[]}
+<Doc title="What is in the consensus core?" kicker="The code" section="code/"
   description="Every Paxos role as a sans-IO state machine, in one Rust library.">
 
   <div class="strip" aria-label="paros-consensus in figures">
@@ -49,7 +48,7 @@ const PAGE_NAMES: Record<string, string> = {
   <h2 id="what">What it is</h2>
   <p><code>paros-consensus</code> holds the Paxos roles as plain state machines. It does no I/O,
   reads no clock and draws no random number, so the same code runs in a test, in a simulation and
-  in this browser. The <a href={url("consensus/driver/")}>driver</a> owns the disk, the network and
+  in this browser. The <a href={url("code/driver/")}>driver</a> owns the disk, the network and
   the timers.</p>
   <p>It is a general library: plain Multi-Paxos or one single-decree choice needs no part of the
   paros journal. The <code>Config</code> names the quorum system, the matchmakers, the proxy
@@ -65,7 +64,7 @@ const PAGE_NAMES: Record<string, string> = {
             <td>{f.flavor}</td>
             <td>{f.types.map((t, i) => <>{i > 0 && ", "}<code>{t}</code></>)}<br /><small>modules: {f.modules.length ? f.modules.map((m, i) => <>{i > 0 && ", "}<code>{m}</code></>) : <><code>membership</code>, a foundation</>}</small></td>
             <td><a href={url(`paxos/${f.page}/`)}>{PAGE_NAMES[f.page]}</a></td>
-            <td>{f.examples.length ? f.examples.map((e, i) => <>{i > 0 && ", "}<a href={ex(e)}><code>{e}</code></a></>) : "none yet"}{f.stages && `, ${f.stages}`}</td>
+            <td>{f.examples.length ? f.examples.map((e, i) => <>{i > 0 && ", "}<a href={ex(e)}><code>{e}</code></a></>) : "its unit tests"}</td>
           </tr>
         ))}
       </tbody>
@@ -99,14 +98,7 @@ const PAGE_NAMES: Record<string, string> = {
       <li>It knows no tenant and no cell. A crate above the core adds them.</li>
     </ul>
   </aside>
-  <h2 id="pages">The pages</h2>
-  <ol class="index-list">
-    <li><a href={url("consensus/driver/")}>The driver loop</a><span class="desc">Input in, one <code>Ready</code> out: persist, then send, then learn.</span></li>
-    <li><a href={url("consensus/deployments/")}>The deployments</a><span class="desc">The three deployments and the matchmaker: what each runs.</span></li>
-    <li><a href={url("consensus/proof/")}>How it is checked</a><span class="desc">Each flavor, with its model, its trace spec and its walks.</span></li>
-  </ol>
-
-  <h2 id="in-paros">In paros</h2>
+  <h2 id="in-the-code">In the code</h2>
   <ul>
     <li><a href={`${SRC}/README.md`}><code>crates/lib/paros-consensus/README.md</code></a>: the entry point.</li>
     <li><a href={`${SRC}/src/lib.rs`}><code>src/lib.rs</code></a>: the crate root and its quick start, a doc test.</li>

@@ -1,0 +1,53 @@
+---
+// The five simulations: what each one runs and how many judges it has, read
+// from each crate (Cargo.toml, README.md) and from the oracles of consensus-sim.
+import Doc from "../../layouts/Doc.astro";
+import { REPO, url } from "../../nav";
+import { simulations } from "../../lib/source.mjs";
+const SIMS = simulations();
+const TREE = `${REPO}/tree/main`;
+---
+<Doc title="What runs in simulation?" kicker="The checks" section="checks/"
+  description="Five simulations run the code that ships, with faults on, from the pure core to a whole cell. A seed is a run, so a red seed replays.">
+  <p>Each simulation runs the production code under <a href="https://github.com/PierreZ/moonpool">moonpool</a>,
+  with no <code>Sim</code> variant of a type. A seed is one run: the same seed gives the same messages, faults and
+  results, so a red seed replays on a laptop.</p>
+
+  <table>
+    <thead><tr><th>Simulation</th><th>What it runs</th><th>Judges</th></tr></thead>
+    <tbody>
+      {SIMS.map((s) => (
+        <tr>
+          <td><a href={`${TREE}/${s.path}`}><code>{s.name}</code></a></td>
+          <td>{s.runs}</td>
+          <td class="tnum"><a href={url(s.name === "consensus-sim" ? "checks/claims/" : `checks/judges/#${s.name}`)}>{s.judges.length}</a></td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+
+  <h2 id="layers">One layer at a time</h2>
+  <p><code>consensus-sim</code> walks the pure state machines with a test driver. The four others run the
+  real tasks on simulated machines, disks and links: a journal, a state machine and an election on it,
+  and a cell of parosd with its machines.</p>
+
+  <h2 id="rules">The rules of a run</h2>
+  <ul>
+    <li>A red seed is a finding. No list of seeds or failures is excused.</li>
+    <li>Faults stay inside the contract of the code: a disk keeps what an fsync covered.</li>
+    <li>A workload finishes its work, and the end of a run waits for a healthy state.</li>
+    <li>A rare place of the code must be reached: a probe of the core in <code>consensus-sim</code>, a must-reach point in the others. CI fails when one is never reached.</li>
+  </ul>
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>A simulation runs in one process of the host. A real kernel, disk and network are not in it.</li>
+      <li>A run is finite. A model checks every order of events on small sizes (<a href={url("checks/models/")}>models</a>).</li>
+    </ul>
+  </aside>
+
+  <h2 id="in-the-code">In the code</h2>
+  <ul>
+    <li><a href={`${TREE}/crates/sim`}><code>crates/sim/</code></a>: the five simulations, each with its <code>README.md</code> and <code>AGENTS.md</code>.</li>
+  </ul>
+</Doc>

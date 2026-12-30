@@ -1,6 +1,6 @@
 // The browser smoke test of the site (#1362 (browser smoke test and link
 // check)). It drives the live parts that run paros-consensus in wasm
-// (public/steps.js, story.js, lab.js, engineering.js, course.js) on the
+// (public/steps.js, story.js, lab.js, widgets.js, course.js) on the
 // built site, as a reader does, and fails on:
 //   - a console error or warning, an uncaught exception, a failed request
 //     or an answer of 400 or more, on any page;
@@ -622,26 +622,9 @@ test("/paxos/quorums/: the quorum picker answers from the wasm", async ({ page }
   w.check();
 });
 
-test("/engineering/grid-quorums/: the quorum widget answers from the wasm", async ({ page }) => {
+test("/code/driver/: the Ready widget elects a leader and commits a write", async ({ page }) => {
   const w = watch(page);
-  await page.goto("engineering/grid-quorums/");
-  const widget = page.locator('[data-widget="quorums"]');
-  await expect(widget.locator(".strip")).toContainText("CAN FINISH");
-  // Stop acceptors until no election can finish: one partition loses its majority.
-  const cells = widget.locator(".qcell");
-  await expect(cells.first()).toBeVisible();
-  for (let i = 0; i < (await cells.count()) && !(await widget.locator(".strip").textContent()).includes("BLOCKED"); i++) {
-    await cells.nth(i).click();
-  }
-  await expect(widget.locator(".strip")).toContainText("BLOCKED");
-  await expect(widget.locator(".eng-verdict")).toContainText("every acceptor of one row");
-  await keepsFocus(cells.last());
-  w.check();
-});
-
-test("/consensus/driver/: the Ready widget elects a leader and commits a write", async ({ page }) => {
-  const w = watch(page);
-  await page.goto("consensus/driver/");
+  await page.goto("code/driver/");
   const widget = page.locator('[data-widget="ready"]');
   const node0 = widget.locator(".lab-node").first();
   await expect(node0).toBeVisible();
@@ -1442,7 +1425,7 @@ test("papers: on a phone, the bar at the bottom and a swipe change the page", as
   // The swipe back goes to the page before in the course, and not in the history:
   // a browser has its own "back" on the same swipe.
   // The headless shell has no such "back", so the test reads the rule too.
-  await page.goto("consensus/");
+  await page.goto("code/");
   await page.goto(path);
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).overscrollBehaviorX)).toBe("none");
   const asked = [];
@@ -1508,8 +1491,8 @@ for (const width of [1280, 390]) {
     await expect(page.locator("#health")).toHaveText("healthy", waits);
     await expect(page.locator(".node", { hasText: "disk 2" })).toContainText("Node 4");
     // The first journal has every row of its grid on nodes that run.
-    const orders = page.locator(".node.up .roles li", { has: page.locator(".name", { hasText: /^default\/orders$/ }) });
-    await expect(orders.locator(".role.up", { hasText: "acceptor, row" })).toHaveCount(4, waits);
+    const orders = page.locator('.board tr[data-journal="acme/default/orders"][data-role="acceptor"]');
+    await expect(orders.locator("td.place.up:not(.spare)", { hasText: /^r[12]$/ })).toHaveCount(4, waits);
     const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(wide, "no sideways scroll").toBeLessThanOrEqual(0);
     w.check();
@@ -1619,7 +1602,7 @@ test("/playground/: a cell of seven nodes moves the tasks of a dead node", async
   const w = watch(page);
   await page.goto("playground/");
   await page.selectOption("#count", "7");
-  await expect(page.locator(".node")).toHaveCount(7);
+  await expect(page.locator(".board th.node")).toHaveCount(7);
   await page.selectOption("#speed", "10");
   await page.click("#start");
   const next = page.locator("#tour-next");
@@ -1630,11 +1613,20 @@ test("/playground/: a cell of seven nodes moves the tasks of a dead node", async
   }
   const health = page.locator("#health");
   await expect(health).toHaveText("healthy", waits);
-  const nodes = page.locator(".node");
+  const nodes = page.locator(".board th.node");
   await expect(nodes).toHaveCount(7);
-  // Each node shows the journals of the cell, and the tenant of its journal.
-  await expect(nodes.nth(0).locator(".part h4").first()).toHaveText("Cell", waits);
-  await expect(page.locator(".part h4", { hasText: "Tenant acme" }).first()).toBeVisible(waits);
+  // The board has a block for each journal, by part: the cell first, then the tenant.
+  await expect(page.locator(".board tr.jhead .part").first()).toHaveText("Cell", waits);
+  await expect(page.locator(".board tr.jhead", { hasText: "Tenant acme" })).toBeVisible(waits);
+  // A click on a node opens all that it holds, in words.
+  await nodes.nth(0).locator(".pick").click();
+  await expect(page.locator("#node-panel h3")).toContainText("Node 1");
+  await expect(page.locator("#node-panel")).toContainText(/It holds \d+ roles? in \d+ journals?/);
+  await expect(page.locator("#node-panel .part h4").first()).toHaveText(/^(Cell|Tenant acme)$/, waits);
+  // The board draws again as the cell runs, and the focus stays on the node.
+  const before = await page.textContent("#time");
+  await expect(page.locator("#time")).not.toHaveText(before, waits);
+  await expect(nodes.nth(0).locator(".pick")).toBeFocused();
   // A node that is not the controller, and has a task that a move can take.
   const leads = await nodes.evaluateAll((all) => all.findIndex((one) => one.querySelector(".leads")));
   const dead = leads === 2 ? 3 : 2;
@@ -1647,12 +1639,82 @@ test("/playground/: a cell of seven nodes moves the tasks of a dead node", async
   // The cell heals with the node down, and the page says what moved where.
   const moved = page.locator("#moves li", { hasText: `node ${dead + 1} →` });
   await expect(moved.first()).toBeVisible(waits);
-  await expect(page.locator(".roles .role.lit").first()).toBeAttached(waits);
+  // The place that a role took is lit, and the place that it left says where it went.
+  await expect(page.locator(".board td.place.lit").first()).toBeAttached(waits);
+  await expect(page.locator(".board td.gone", { hasText: /^→/ }).first()).toBeAttached(waits);
+  // The panel of a node that took a role says where the role came from.
+  await page.click("#pause");
+  const took = await page.locator(".board td.place.lit").first().getAttribute("data-node");
+  await nodes.nth(Number(took) - 1).locator(".pick").click();
+  await expect(page.locator("#node-panel")).toContainText(/came from (node \d+|nowhere: it is new), at \d/);
+  await page.click("#pause");
   await expect(page.locator(".journal", { hasText: "acme/default/orders" })).toContainText("healthy", waits);
   const log = page.locator("#log");
   await expect(log).toContainText("20 s went by", waits);
   await expect(log).toContainText("$ parosctl journal write acme/default/orders 'record 2'");
   await expect(log.locator(".line.note", { hasText: "records written to acme/default/orders" })).toHaveText(/^[1-9]\d* records written/);
+  w.check();
+});
+
+// On a phone the heads of the board show only the number of a node, and the fault
+// buttons are in the panel of the node.
+test("/playground/: at 390 px a node is broken from its panel", async ({ browser }) => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const w = watch(page);
+  await page.goto("playground/");
+  await page.selectOption("#speed", "10");
+  await page.click("#start");
+  await page.click("#tour-next");
+  await expect(page.locator("#tour-count")).toHaveText(/^Tour 2\//, waits);
+  const second = page.locator(".board th.node").nth(1);
+  await expect(second.locator('[data-fault="kill"]')).toBeHidden();
+  await second.locator(".pick").click();
+  await page.locator('#node-panel [data-act="kill"]').click();
+  await expect(second).toHaveClass(/\bdown\b/, waits);
+  await expect(page.locator('#node-panel [data-act="start"]')).toBeVisible();
+  w.check();
+  await page.close();
+});
+
+// A node added while the cell runs joins it, and "Go to the next change" runs the
+// cell up to the next move or change of health, then gives the speed back.
+test("/playground/: an added node joins the cell, and the cell runs to the next change", async ({ page }) => {
+  test.setTimeout(300_000);
+  const w = watch(page);
+  await page.goto("playground/");
+  await page.selectOption("#speed", "10");
+  await page.click("#start");
+  const next = page.locator("#tour-next");
+  for (const step of [2, 3, 4]) {
+    await next.click();
+    await expect(page.locator("#tour-count")).toHaveText(new RegExp(`^Tour ${step}/`), waits);
+  }
+  const health = page.locator("#health");
+  await expect(health).toHaveText("healthy", waits);
+  const cards = page.locator(".board th.node");
+  await expect(cards).toHaveCount(5);
+  // Add a node: a sixth card comes, up, and the tile offers the seventh.
+  await page.click("#add-node");
+  await expect(cards).toHaveCount(6);
+  await expect(cards.nth(5)).toHaveClass(/\bup\b/, waits);
+  await expect(page.locator("#add-node")).toHaveText("+ Add node 7");
+  await expect(health).toHaveText("healthy", waits);
+  // Kill a node that is not the controller, and go to the next change.
+  const leads = await cards.evaluateAll((all) => all.findIndex((one) => one.querySelector(".leads")));
+  const dead = leads === 1 ? 2 : 1;
+  await cards.nth(dead).locator('[data-fault="kill"]').click();
+  const rush = page.locator("#rush");
+  await rush.click();
+  await expect(rush).toHaveText("■ Stop");
+  const log = page.locator("#log");
+  // A kill is a change: the run stops at a move or at a change of health, not at its far limit.
+  await expect(rush).toHaveText("⏭ Go to the next change", waits);
+  await expect(log.locator(".line.note").last()).toHaveText(/^(A role moved|The health changed) at /);
+  // The speed comes back: the bar says no more "to the next change".
+  await expect(page.locator("#rate")).not.toHaveText("to the next change");
+  // The cell heals with the node down. The chip of the health comes first, then the issues.
+  await expect(health).toHaveText(/^healthy/, waits);
+  await expect(cards.nth(dead)).toContainText("✕ down");
   w.check();
 });
 
@@ -1662,17 +1724,17 @@ test("/playground/: a cell of seven nodes moves the tasks of a dead node", async
 // for each write that did not end, and a controller that stays writes that a node is
 // gone. So while the controller is one of the two, another node has to lead.
 async function threeToStop(page) {
-  const nodes = page.locator(".node");
-  const look = () => nodes.evaluateAll((all) => {
-    // The roles of the control journal of the cell, and no spare.
-    const has = (one, role) => [...one.querySelectorAll(".roles li")]
-      .filter((li) => li.querySelector(".name")?.textContent === "control")
-      .some((li) => [...li.querySelectorAll(".role:not(.spare)")].some((it) => role.test(it.textContent)));
-    const at = (test) => all.flatMap((one, n) => (test(one) ? [n] : []));
-    const rows = [/acceptor, row 1/, /acceptor, row 2/].map((row) => at((one) => has(one, row)));
-    const stay = rows.find((row) => row.length === 2 && row.every((n) => has(all[n], /matchmaker/)));
-    const [leads] = at((one) => one.querySelector(".leads"));
-    return { rows, stay, leads };
+  const nodes = page.locator(".board th.node");
+  const look = () => page.evaluate(() => {
+    // The roles of the control journal of the cell, and no spare, by the index of the node.
+    const on = (role, mark) => [...document.querySelectorAll(`.board tr[data-role="${role}"][data-journal$="/control"] td.place:not(.spare)`)]
+      .filter((td) => mark.test(td.textContent)).map((td) => Number(td.dataset.node) - 1);
+    const rows = [/^r1$/, /^r2$/].map((row) => on("acceptor", row));
+    const matchmakers = on("matchmaker", /●/);
+    const stay = rows.find((row) => row.length === 2 && row.every((n) => matchmakers.includes(n)));
+    const heads = [...document.querySelectorAll(".board th.node")];
+    const leads = heads.findIndex((one) => one.querySelector(".leads"));
+    return { rows, stay, leads: leads < 0 ? undefined : leads };
   });
   const end = Date.now() + NEVER;
   while (Date.now() < end) {
@@ -1744,7 +1806,7 @@ test("/playground/: three dead nodes, the keyboard, Skip, and too many commands"
   await expect(page.locator(".journal", { hasText: "acme/default/orders" })).toContainText("no answer", waits);
   for (const at of dead) await nodes.nth(at).locator('[data-fault="start"]').click();
   await expect(health).toHaveText("healthy", waits);
-  await expect(page.locator(".roles .role.up").first()).toBeVisible(waits);
+  await expect(page.locator(".board td.place.up").first()).toBeVisible(waits);
 
   // The commands of the visitor can take the last place. The page says it.
   const follow = page.locator('.block[data-act="follow"] .go');
@@ -1771,6 +1833,8 @@ test("/playground/: a cell that stops leaves nothing of itself, and says why", a
   await startCell(page);
   await page.click("#tour-next");
   await expect(page.locator(".journal", { hasText: "/control" })).toBeVisible(waits);
+  // The cell can list its journals before `cell init` ends: wait for its end.
+  await expect(page.locator("#running .stop")).toHaveCount(0, waits);
   // A command that runs has a Stop, which goes with the cell.
   await page.click("#pause");
   await page.fill("#line", "tenant list");
@@ -1802,4 +1866,174 @@ test("/playground/: a bundle that does not load says so, and a new start works",
   await expect(page.locator("#failed")).toBeVisible(waits);
   await expect(page.locator(".node.off")).toHaveCount(5);
   await expect(page.locator("[data-fault]")).toHaveCount(0);
+});
+
+// The flow playground (public/playground/flow.js, the class Flow of the
+// `paxos` bundle): a write goes through every role and the client hears it;
+// a dead proxy leader costs a new round; the address plays the moves again.
+test("/playground/flow/: a write reaches the client, a dead proxy leader heals, and the address keeps the moves", async ({ page }) => {
+  const w = watch(page);
+  await page.goto("playground/flow/");
+  await expect(page.locator("#app")).toBeVisible();
+  await expect(page.locator("#safe")).toHaveText(/^One value for each slot: holds/);
+  const client = page.locator('.lane[data-lane="client"]');
+
+  // One write: the batcher holds it until its beat, then every message lands.
+  await page.fill("#value", "first");
+  await page.click("#write button");
+  await page.click("#next");
+  await expect(page.locator("#said")).toContainText("Batcher 0 holds the write");
+  await page.click("#tick");
+  await expect(page.locator(".wire-list li").first()).toBeVisible();
+  await expect(page.locator(".wire-picture .mark")).toHaveCount(await page.locator(".wire-list li").count());
+  await page.click("#settle");
+  await expect(client).toContainText("The client hears: written at position 0");
+  await expect(page.locator("#log-body tr")).toHaveCount(1);
+  await expect(page.locator("#log-body")).toContainText("first");
+  await expect(page.locator("#wire-count")).toHaveText("Nothing is in flight.");
+
+  // A crashed acceptor keeps its disk.
+  await page.locator('.lane[data-lane="n1"]').getByRole("button", { name: "Crash" }).click();
+  await page.locator('.lane[data-lane="n1"]').getByRole("button", { name: "Restart" }).click();
+  await expect(page.locator("#said")).toContainText("Acceptor 1 starts again, from its disk.");
+  // Acceptor 1 starts as a follower: the clocks elect a leader again.
+  for (let i = 0; i < 40 && (await page.locator(".lane.leads").count()) === 0; i++) {
+    await page.click("#tick");
+    if (await page.locator("#settle").isEnabled()) await page.click("#settle");
+  }
+  await expect(page.locator(".lane.leads")).toHaveCount(1);
+
+  // The proxy leader that gets the next slot dies before it sends the
+  // Accepts; the leader's open round starts again at its next ballot.
+  await page.fill("#value", "second");
+  await page.click("#write button");
+  await page.click("#next");
+  await page.click("#tick");
+  let proxy = null;
+  for (let i = 0; i < 40 && proxy === null && (await page.locator("#next").isEnabled()); i++) {
+    await page.click("#next");
+    proxy = /hands the slot to proxy leader (\d)/.exec(await page.locator("#said").textContent())?.[1] ?? null;
+  }
+  expect(proxy, "the leader hands the slot to a proxy leader").not.toBeNull();
+  await page.locator(`.lane[data-lane="p${proxy}"]`).getByRole("button", { name: "Crash" }).click();
+  await page.click("#settle");
+  await expect(client).not.toContainText("position 1");
+  for (let i = 0; i < 40 && !(await client.textContent()).includes("position 1"); i++) {
+    await page.click("#tick");
+    if (await page.locator("#settle").isEnabled()) await page.click("#settle");
+  }
+  await expect(client).toContainText("The client hears: written at position 1");
+  await expect(page.locator("#safe")).toHaveText(/^One value for each slot: holds/);
+
+  // A reload plays the same moves again.
+  const shown = async () => Promise.all(["#count", "#log-body", "#lanes", "#wire-count"].map((id) => page.locator(id).textContent()));
+  const before = await shown();
+  expect(page.url()).toContain("#moves=");
+  await page.reload();
+  await expect(page.locator("#app")).toBeVisible();
+  expect(await shown()).toEqual(before);
+
+  // A role name opens its course page.
+  await expect(page.locator('.lane[data-lane="p2"] a.course')).toHaveAttribute("href", /compartmentalized\/proxy-leaders\/$/);
+  w.check();
+});
+
+// The other moves of the flow playground: a refused move, a drop, a click on a
+// mark, Undo, a campaign, the spare that comes into the grid, an address with
+// odd values, and the width at 390 px with a long value.
+test("/playground/flow/: refuse, drop, a mark, undo, campaign, replace, and a long value at 390 px", async ({ page }) => {
+  const w = watch(page);
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto("playground/flow/");
+  await expect(page.locator("#app")).toBeVisible();
+  const count = page.locator("#count");
+
+  // A refused move: the leader has no Campaign button, and a replica that
+  // is down cannot be picked for a read.
+  await expect(page.locator('.lane[data-lane="n1"]').getByRole("button", { name: /^Campaign/ })).toHaveCount(0);
+  await page.locator('.lane[data-lane="r1"]').getByRole("button", { name: /^Crash/ }).click();
+  await expect(page.locator('#replica option[value="1"]')).toHaveAttribute("disabled", "");
+
+  // A long value with no space does not make the page scroll sideways.
+  const long = "x".repeat(32);
+  await page.fill("#value", long);
+  await page.click("#write button");
+  await page.click("#next");
+  await page.click("#tick");
+  await page.click("#settle");
+  await expect(page.locator("#log-body")).toContainText(long);
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(wide, "no sideways scroll").toBeLessThanOrEqual(0);
+
+  // A drop takes the message off the wire; a click on its mark delivers the next.
+  await page.click("#tick");
+  const before = await page.locator(".wire-list li").count();
+  expect(before).toBeGreaterThan(1);
+  await page.locator(".wire-list li").first().getByRole("button", { name: /^Drop/ }).click();
+  await expect(page.locator(".wire-list li")).toHaveCount(before - 1);
+  await expect(page.locator(".wire-list li").first().getByRole("button", { name: /^Deliver/ })).toBeFocused();
+  const id = await page.locator(".wire-picture .mark").first().getAttribute("data-id");
+  await page.locator(".wire-picture .mark").first().dispatchEvent("click");
+  await expect(page.locator(`.wire-list li[data-id="${id}"]`)).toHaveCount(0);
+  await page.click("#settle");
+
+  // Undo takes back the last move.
+  const moves = await count.textContent();
+  await page.click("#tick");
+  await page.click("#undo");
+  await expect(count).toHaveText(moves);
+
+  // Acceptor 2 campaigns, then wins at a higher ballot.
+  await page.locator('.lane[data-lane="n2"]').getByRole("button", { name: /^Campaign/ }).click();
+  await expect(page.locator("#said")).toContainText("Acceptor 2 campaigns");
+  await expect(page.locator('.lane[data-lane="n2"]').getByRole("button", { name: /^Campaign/ })).toHaveCount(0);
+  await page.click("#settle");
+  await expect(page.locator('.lane.leads')).toHaveAttribute("data-lane", "n2");
+
+  // The leader replaces acceptor 3 with the spare.
+  await page.locator('.lane[data-lane="n3"]').getByRole("button", { name: /^Replace/ }).click();
+  await expect(page.locator("#said")).toContainText("acceptor 5 comes in and acceptor 3 goes out");
+  for (let i = 0; i < 10 && (await page.locator("#settle").isEnabled()); i++) await page.click("#settle");
+  await expect(page.locator('.lane[data-lane="n3"]')).toHaveClass(/spare/);
+  await expect(page.locator('.lane[data-lane="n5"]')).not.toHaveClass(/spare/);
+  await expect(page.locator("#safe")).toHaveText(/^One value for each slot: holds/);
+
+  // Odd values come back the same from the address.
+  await page.fill("#value", "a.b%41");
+  await page.click("#write button");
+  await page.reload();
+  await expect(page.locator("#app")).toBeVisible();
+  await expect(page.locator(".wire-list")).toContainText("a.b%41");
+  w.check();
+});
+
+// Each scene of the flow playground (public/playground/flow-scenes.js) plays
+// to its end, and the page's own check of what the scene shows holds.
+test("/playground/flow/: every scene plays to its end and shows what it says", async ({ page }) => {
+  const w = watch(page);
+  await page.goto("playground/flow/");
+  await expect(page.locator("#app")).toBeVisible();
+  const ids = await page.locator("#scene option").evaluateAll((all) => all.map((one) => one.value).filter(Boolean));
+  expect(ids.length).toBeGreaterThanOrEqual(8);
+  for (const id of ids) {
+    await page.selectOption("#scene", id);
+    await expect(page.locator("#scene-count")).toHaveText(/^Step 1 of \d+$/);
+    for (let i = 0; i < 20 && (await page.locator("#scene-next").isVisible()); i++) await page.click("#scene-next");
+    await expect(page.locator("#scene-count"), id).toHaveText("The end");
+    await expect(page.locator("#scene-check"), id).toHaveText(/^✓/);
+    await expect(page.locator("#scene-check")).toBeFocused();
+  }
+  // The address keeps the scene and its step.
+  await page.selectOption("#scene", "read");
+  await page.click("#scene-next");
+  await page.click("#scene-next");
+  expect(page.url()).toMatch(/#scene=read&step=2$/);
+  const said = await page.locator("#scene-say").textContent();
+  await page.reload();
+  await expect(page.locator("#scene-say")).toHaveText(said);
+  // A move of the visitor ends the scene.
+  await page.click("#tick");
+  await expect(page.locator("#scene-box")).toBeHidden();
+  expect(page.url()).toContain("#moves=");
+  w.check();
 });

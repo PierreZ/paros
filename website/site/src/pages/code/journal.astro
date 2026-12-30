@@ -1,0 +1,42 @@
+---
+// The journal library: what it adds to the core, and its reading order, read
+// from crates/lib/paros-journal/README.md.
+import Doc from "../../layouts/Doc.astro";
+import { REPO, url } from "../../nav";
+import { readingOrder, repoFile } from "../../lib/source.mjs";
+const ORDER = readingOrder(repoFile("crates/lib/paros-journal/README.md"), "Reading order");
+const CRATE = `${REPO}/tree/main/crates/lib/paros-journal`;
+---
+<Doc title="How is a journal built on the core?" kicker="The code" section="code/"
+  description="paros-journal runs one journal of Matchmaker Paxos as a few tasks, with a handle of four calls and a controller that heals it with nobody watching.">
+  <p>A program adds <code>paros-journal</code>, runs a few tasks, and has a durable, ordered, fenced journal.
+  Each task is one plain loop for one kind of role: it takes one input, steps its role of the core, writes the batch,
+  and only then sends.</p>
+  <p>The library does no I/O. A program gives it four traits: the storage, the network, the clock and the
+  random values. <code>paros-journal-moonpool</code> gives them on moonpool, in a simulation or on real sockets.</p>
+
+  <h2 id="order">Read it in this order</h2>
+  <table>
+    <thead><tr><th>File</th><th>What it holds</th></tr></thead>
+    <tbody>{ORDER.map((o) => <tr><td>{o.files.map((f, i) => <>{i > 0 && " "}<a href={`${CRATE}/${f}`}><code>{f}</code></a></>)}</td><td>{o.says}</td></tr>)}</tbody>
+  </table>
+
+  <h2 id="controller">A controller that heals</h2>
+  <p>A journal controller follows the rules of <code>paros-controller</code>, a pure function of what the
+  roles report. It replaces a node that stays silent with a spare, and it is the one owner of the matchmaker set.
+  It persists nothing, and two controllers at one time are safe: the leader takes a move only as a compare-and-set.</p>
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>It knows no tenant and no cell: <code>parosd</code> runs it for each journal of a cell.</li>
+      <li>A wiped node never runs again under its id. It answers that it is lost, and the controller replaces it.</li>
+    </ul>
+  </aside>
+
+  <h2 id="in-the-code">In the code</h2>
+  <ul>
+    <li><a href={`${CRATE}/README.md`}><code>paros-journal/README.md</code></a>: the library, its reading order and its controller.</li>
+    <li><a href={url("service/journal/")}>What a journal promises</a>: each call and its answers.</li>
+    <li><a href={url("checks/judges/#journal-sim")}>The judges of journal-sim</a>: the simulation of this crate.</li>
+  </ul>
+</Doc>

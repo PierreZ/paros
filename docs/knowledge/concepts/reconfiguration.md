@@ -159,7 +159,7 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
 | The registration of a move | `paros-consensus/src/node/matchmaking.rs`; `paros-consensus/src/matchmaker/state.rs`: `RegistrationKind` |
 | The stored configuration and the owner's order | `paros-consensus/src/node/reconfigure.rs`: `ColocatedNode::order_configuration`; `paros-controller` |
 | The client | `paros-client/src/lib.rs`: `reconfigure`, `reconfigure_to` |
-| Who asks in a cell | `paros-coordinator/src/tenant/moves.rs`: a move off a draining machine reconfigures onto the machines that stay |
+| Who asks in a cell | `crates/bin/parosd/src/controller/replace.rs`: the cell controller gives the seats of a silent machine to other machines; the journal controller (`paros-controller`) then reconfigures onto them |
 
 **Judges today:**
 

@@ -1,8 +1,8 @@
 ---
 layout: ../../layouts/Doc.astro
-kicker: Consensus
-section: consensus/
-title: The deployments
+kicker: The code
+section: code/
+title: Which roles run in one process?
 description: Three deployments and the matchmaker, each a state machine that a driver runs as one process.
 ---
 
@@ -114,7 +114,7 @@ generation with a single decree (stages 1, 3, 6 and 7).
 </ul>
 </aside>
 
-## In paros
+## In the code
 
 - [`node.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node.rs), [`proxy_leader.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/proxy_leader.rs),
   [`replica_node.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/replica_node.rs), [`matchmaker.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/matchmaker.rs) and

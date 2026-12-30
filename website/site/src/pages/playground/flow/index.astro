@@ -1,0 +1,83 @@
+---
+// The flow playground: Compartmentalized Paxos on one journal, in the shape
+// of a journal of parosd, moved one message at a time. The scripts are
+// public/playground/flow.js and flow-view.js, and the engine is the class
+// Flow of the feature `paxos` of crates/support/paros-wasm
+// (src/paxos/flow.rs), which scripts/build-wasm.sh stages into
+// public/paxos/wasm/.
+import Base from "../../../layouts/Base.astro";
+import Panel from "../../../components/Panel.astro";
+import PlayTabs from "../../../components/PlayTabs.astro";
+import { url } from "../../../nav";
+---
+<Base title="Playground: the flow of one journal" section="playground/" wide description="One journal of paros, every role of Compartmentalized Paxos, one message at a time: write, read, lose a message, crash a role, and see who sends what to whom.">
+  <link slot="head" rel="stylesheet" href={url("playground/playground.css")} />
+  <div class="play flow">
+    <div class="titleblock">
+      <div class="kicker label">Playground</div>
+      <h1>Follow one write through every role</h1>
+      <p class="lede">One journal of paros, in the shape that a cell gives it. The code of <code>paros-consensus</code> runs in this page, and you move each message.</p>
+    </div>
+    <PlayTabs here="playground/flow/" />
+
+    <p id="no-wasm" class="callout" data-tag="No engine here" hidden>The page needs paros-consensus compiled to WebAssembly, and this browser did not load it.</p>
+    <noscript><p class="callout" data-tag="No engine here">The page needs JavaScript.</p></noscript>
+
+    <div id="app" hidden>
+      <div class="controls">
+        <label>Scene <select id="scene"></select></label>
+      </div>
+      <div class="tour" id="scene-box" hidden>
+        <span class="label" id="scene-count"></span>
+        <span id="scene-say"></span>
+        <button class="btn primary" type="button" id="scene-next">Play this step</button>
+        <span class="scene-check" id="scene-check" role="status" tabindex="-1" hidden></span>
+      </div>
+      <div class="controls">
+        <form id="write" class="inline"><label for="value">Write</label><input id="value" type="text" maxlength="32" value="hello" autocomplete="off" /><button class="btn" type="submit">✎ Write</button></form>
+        <label>Read at <select id="replica"></select></label><button class="btn" type="button" id="read">Read</button><a class="aside" id="read-course">how a read works</a>
+        <button class="btn" type="button" id="next" title="The oldest message lands">→ Next message</button>
+        <button class="btn" type="button" id="settle" title="Every message lands, in order, until nothing is in flight or a limit is reached">⇥ Settle</button>
+        <button class="btn" type="button" id="tick" title="One beat of the clock on each role: a batcher sends what it holds, a leader beats, a stalled round starts again">⏱ Tick</button>
+        <button class="btn" type="button" id="undo">↶ Undo</button>
+        <button class="plain" type="button" id="reset">Start again</button>
+        <span class="aside" id="count"></span>
+      </div>
+      <p class="aside" id="shape"></p>
+      <p class="safe" id="safe"></p>
+
+      <Panel num="01" title="What happened">
+        <ul class="said" id="said" aria-live="polite"></ul>
+        <p class="refused" id="refused" role="alert"></p>
+      </Panel>
+
+      <Panel num="02" title="In flight">
+        <p class="aside" id="wire-count" tabindex="-1"></p>
+        <div class="wire" id="wire"></div>
+      </Panel>
+
+      <Panel num="03" title="The roles">
+        <div class="groups" id="lanes"></div>
+      </Panel>
+
+      <Panel num="04" title="The log">
+        <table class="log-table"><thead><tr><th>Slot</th><th>Value</th><th>Learned by</th></tr></thead><tbody id="log-body"></tbody></table>
+        <p class="aside" id="log-empty">No slot is chosen yet.</p>
+      </Panel>
+    </div>
+
+    <div class="about-page">
+      <aside class="callout" data-tag="What it shows">
+        <ul>
+          <li>Each role is the code of <code>paros-consensus</code>, with no change. A driver in the page carries the messages, as <code>parosd</code> does over the network.</li>
+          <li>The network does only what you click: a message lands, or it is lost. The clock moves one tick when you click Tick.</li>
+          <li>The disks are in memory. An acceptor, a replica or a matchmaker that crashes keeps its disk. A batcher, a proxy leader or an unbatcher holds nothing on disk.</li>
+          <li>The elections of the acceptors have fixed clocks, so the same clicks give the same journal. A cell draws them at random.</li>
+          <li>The address keeps your moves, or the scene and its step: a reload, or a link that you send, plays them again. A move of yours ends a scene.</li>
+        </ul>
+      </aside>
+      <p class="aside">The paper behind each role: Compartmentalized Paxos and Matchmaker Paxos, in <a href={url("paxos/papers/")}>the papers</a>. A click on the name of a role opens its page.</p>
+    </div>
+  </div>
+  <script is:inline type="module" src={url("playground/flow.js")}></script>
+</Base>

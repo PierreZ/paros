@@ -103,15 +103,3 @@ Stopping        = ∀ i, j < i, v ∈ StopCmd, w : Chosen(j, b, v) ⇒ ¬Chosen(
 instance.) Progress holds under the usual conditions (a unique leader of a high enough ballot, a
 nonfaulty quorum, no higher ballot started), though "the proof that they ensure progress is more
 difficult". The authors also wrote a formal hand proof.
-
-## Relevance to paros
-
-- A journal segment ends with a seal: the first leader of the next grid writes the segment's end
-  slot once ([`docs/journal/03-segments-and-records.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/03-segments-and-records.md) §J3.1). Stoppable Paxos is the paper way to
-  do this inside the log: the end is a chosen stopping command, and the next segment is the next
-  stoppable state machine, numbered from `i + 1`.
-- Our seal end is "one above the highest slot where its Phase 1 saw a vote in the old grid", written
-  in the register after Phase 1. Stoppable Paxos instead decides the stop at a slot by Paxos, with
-  the voiding rule for a stop that a later-ballot vote above it shows was never chosen.
-- The concatenation of stoppable machines matches Delos's chain of loglets
-  (`../delos-virtual-consensus/`), with the seal decided by consensus rather than by the MetaStore.

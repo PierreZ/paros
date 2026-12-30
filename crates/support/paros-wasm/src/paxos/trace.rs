@@ -22,7 +22,7 @@
 //! (committed, diffed in CI).
 
 pub(crate) mod compart;
-mod content;
+pub(in crate::paxos) mod content;
 mod pages;
 mod words;
 
