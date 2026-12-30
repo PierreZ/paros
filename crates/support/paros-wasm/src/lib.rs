@@ -4,7 +4,7 @@
 //! - [`paxos`] (feature `paxos`): the engine of the step-through diagrams
 //!   of the site's `/paxos/` pages. It drives `paros-consensus` by hand and
 //!   depends on nothing else.
-//! - [`cell`] (feature `cell`): a live cell. Five nodes of `parosd` and the
+//! - [`cell`] (feature `cell`): a live cell. Five to nine nodes of `parosd` and the
 //!   commands of `parosctl` run on the simulated world of moonpool.
 //!
 //! Each tool is built alone into its own `.wasm` bundle

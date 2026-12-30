@@ -3,23 +3,20 @@
 // cell is a new worker, so nothing of a cell that failed stays.
 //
 // From the page:
-//   {type: "start", seed}         loads the bundle and starts the nodes
+//   {type: "start", seed, nodes}  loads the bundle and starts the nodes
 //   {type: "ask", id, request}    a `Request` of the engine
 //   {type: "speed", value}        simulated ms for each real ms
 //   {type: "pause", value}        stops the clock, or lets it go on
-//   {type: "pick", journal}       the journal that the picture shows
 // To the page:
 //   {type: "started"}
 //   {type: "reply", id, reply}
 //   {type: "went", step, rate, full}  one step: what was printed, the nodes, the
 //                                 acts; `full`: no command is left for the picture
 //   {type: "saw", what, at, json} an answer for the picture, asked at the time `at`
-//   {type: "follows", journal}    the journal of the picture changed
 //   {type: "failed", message}     no step follows
 //
 // Only clicks cross to the cell. The picture asks its questions at fixed simulated
 // times, so the same seed and the same clicks at the same times give the same run.
-import { lookAt } from "./cell.js";
 import init, { Live } from "./wasm/paros_cell.js";
 
 // The simulated time of one step. It is the same at each speed, so the speed
@@ -44,21 +41,14 @@ function ask(request) {
 
 // ---- the picture: read-only commands of parosctl, one at a time ----
 
-const look = { journal: null, picked: false, round: [], command: null, what: null, at: 0, text: "", next: 0, full: false };
+// `journals`: the names that the last answer of `status cell` gave. Each round
+// asks for each of them.
+const look = { journals: [], round: [], command: null, what: null, at: 0, text: "", next: 0, full: false };
 
 function questions() {
   const round = [["tenants", "tenant list"], ["cell", "status cell"]];
-  if (look.journal) round.push(["journal", `status journal ${look.journal}`]);
+  for (const journal of look.journals) round.push(["journal", `status journal ${journal}`]);
   return round;
-}
-
-/** Shows `journal` from now on. What was asked for another one is dropped. */
-function follow(journal) {
-  if (journal === look.journal) return;
-  look.journal = journal;
-  look.round = look.round.filter(([what]) => what !== "journal");
-  look.next = 0;
-  send({ type: "follows", journal });
 }
 
 /** Takes what the picture asked out of `step`, and asks the next question. */
@@ -75,11 +65,13 @@ function watch(step) {
     // An answer that was stopped halfway is no answer.
     try { json = JSON.parse(look.text); } catch { /* the next round asks again */ }
     look.command = null;
-    const other = look.what === "journal" && json?.journal && json.journal !== look.journal;
-    if (json && !other) send({ type: "saw", what: look.what, at: look.at, json });
-    if (!look.round.length && !other) look.next = step.now_ms + LOOK_MS;
-    // An answer that does not know every journal moves the picture nowhere.
-    if (look.what === "cell" && json?.cell && json.every_journal_is_known) follow(lookAt(look.journal, json.journals, look.picked));
+    if (json) send({ type: "saw", what: look.what, at: look.at, json });
+    if (!look.round.length) look.next = step.now_ms + LOOK_MS;
+    // A journal that the cell does not name now stays asked for.
+    if (look.what === "cell" && json?.cell && json.journals) {
+      const named = json.journals.map((one) => one.journal);
+      look.journals = json.every_journal_is_known ? named : [...new Set([...look.journals, ...named])];
+    }
   }
   if (!look.round.length) {
     if (step.now_ms < look.next) return;
@@ -132,7 +124,7 @@ self.onmessage = async ({ data }) => {
   try {
     if (data.type === "start") {
       await init();
-      live = new Live(BigInt(data.seed));
+      live = new Live(BigInt(data.seed), data.nodes);
       send({ type: "started" });
       go();
     } else if (data.type === "ask") {
@@ -143,9 +135,6 @@ self.onmessage = async ({ data }) => {
     } else if (data.type === "pause") {
       paused = data.value;
       if (live && !paused) go();
-    } else if (data.type === "pick") {
-      look.picked = true;
-      follow(data.journal);
     }
   } catch (error) {
     fail(String(error));

@@ -5,7 +5,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use moonpool_sim::{FaultContext, FaultInjector, RebootKind, SimulationResult, TimeProvider as _};
 
-use super::{Act, Fault, Inner, NODES, Shared, State, TICK, socket};
+use super::{Act, Fault, Inner, Shared, State, TICK, socket};
 
 /// moonpool ends a cut by itself after one hour. A cut of the visitor lasts until
 /// they heal it, so each one starts again after this time.
@@ -34,7 +34,12 @@ impl Visitor {
     }
 
     fn cut_again(&self, ctx: &FaultContext) -> SimulationResult<()> {
-        for node in (1..=NODES).filter(|node| self.is_cut(&ip(*node))) {
+        for node in self
+            .0
+            .numbers()
+            .into_iter()
+            .filter(|node| self.is_cut(&ip(*node)))
+        {
             for other in self.others(ctx, node) {
                 ctx.partition(&ip(node), &other)?;
             }
