@@ -38,19 +38,59 @@ export function numberOf(address, nodes) {
 
 const OF_PAROS = /^paros\//;
 
-/**
- * The journal that the picture shows, after `shown`. It stays. But the first
- * journal of a visitor takes the place of one that paros uses itself, when no click
- * `picked` that one.
- */
-export function lookAt(shown, journals, picked = false) {
-  const names = journals.map((one) => one.journal);
-  if (names.includes(shown) && (picked || !OF_PAROS.test(shown))) return shown;
-  return names.find((name) => !OF_PAROS.test(name)) ?? (names.includes(shown) ? shown : names[0] ?? null);
-}
-
 /** Whether paros itself uses the journal. */
 export const ofParos = (journal) => OF_PAROS.test(journal);
+
+/**
+ * Where a journal belongs: the cell, the universe, paros, or a tenant. `rank`
+ * orders the parts, and `short` is the name in its part.
+ */
+export function partOf(journal) {
+  const [first, second = "", ...rest] = journal.split("/");
+  if (first === "paros" && /^cell\b/.test(second)) return { title: "Cell", rank: 0, short: rest.join("/") || second };
+  if (first === "paros" && /^universe\b/.test(second)) return { title: "Universe", rank: 1, short: rest.join("/") || second };
+  if (first === "paros") return { title: "paros", rank: 2, short: [second, ...rest].join("/") };
+  return { title: `Tenant ${first}`, rank: 3, short: [second, ...rest].join("/") };
+}
+
+/**
+ * The parts of the names on `node`, in order, each with the journals that have a
+ * role there: [{ title, journals: [{ journal, short, roles }] }]. `answers` maps the
+ * name of a journal to its answer of `journal status --json`.
+ */
+export function partsOn(node, answers) {
+  const parts = new Map();
+  const names = [...answers.keys()].sort();
+  for (const journal of names) {
+    const roles = rolesOn(node, answers.get(journal));
+    if (!roles.length) continue;
+    const { title, rank, short } = partOf(journal);
+    if (!parts.has(title)) parts.set(title, { title, rank, journals: [] });
+    parts.get(title).journals.push({ journal, short, roles });
+  }
+  return [...parts.values()].sort((a, b) => a.rank - b.rank || a.title.localeCompare(b.title));
+}
+
+/** The name of a role with its seat, as `rolesOn` writes it, and its node. */
+const seats = (journal) => (journal?.roles ?? []).map((one) => ({ seat: one.spare ? `spare ${one.role}` : one.role, node: one.node }));
+
+/**
+ * What moved in one journal between two answers: for each role, the nodes that
+ * left it and the nodes that took it. A vote that goes from a member to a spare
+ * is a move of both seats.
+ */
+export function moves(before, after) {
+  if (!before?.roles || !after?.roles) return [];
+  const all = (list, seat) => list.filter((one) => one.seat === seat).map((one) => one.node);
+  const [old, now] = [seats(before), seats(after)];
+  const names = [...new Set([...old, ...now].map((one) => one.seat))];
+  return names.flatMap((seat) => {
+    const [was, is] = [all(old, seat), all(now, seat)];
+    const left = was.filter((node) => !is.includes(node));
+    const took = is.filter((node) => !was.includes(node));
+    return left.length || took.length ? [{ journal: after.journal, seat, left, took }] : [];
+  });
+}
 
 /**
  * The roles of one journal on `node`, from `journal status --json`. A node that is
@@ -62,6 +102,7 @@ export function rolesOn(node, journal) {
   const now = { down: "down", starting: "unknown" }[node.state] ?? (node.cut ? "unknown" : null);
   return journal.roles.filter((one) => one.node === node.address).map(({ role, spare, state, grid_row }) => ({
     text: spare ? `spare ${role}` : grid_row === null ? role : `${role}, row ${grid_row}`,
+    seat: spare ? `spare ${role}` : role,
     spare,
     state: now ?? state,
   }));
@@ -99,11 +140,11 @@ const down = ({ nodes }) => nodes.find((node) => node.state === "down")?.node ??
  * cell answered before the last fault, and `silent` why it does not answer now.
  */
 export const TOUR = [
-  { say: "Five nodes run with empty disks. Form a cell from them.", run: "cell init" },
+  { say: "The nodes run with empty disks. Form a cell from them.", run: "cell init" },
   { say: "Create a tenant.", run: "tenant create acme" },
   { say: "Create a journal. The picture then shows its roles on the nodes.", run: `journal create ${ORDERS}` },
   { say: "Write a record.", run: `journal write ${ORDERS} hello` },
-  { say: "Crash a node.", act: () => ({ fault: "kill", node: 2 }), why: all(healthy, can("kill", 2)) },
+  { say: "Crash a node. Its votes go to a spare, and in about a minute other nodes run its tasks: each move lights up.", act: () => ({ fault: "kill", node: 2 }), why: all(healthy, can("kill", 2)) },
   { say: "Write again, with one node down.", run: `journal write ${ORDERS} 'one node is down'` },
   { say: "Read the journal.", run: `journal read ${ORDERS}` },
   { say: "Start the node again.", act: () => ({ fault: "start", node: 2 }), why: (view) => (view.nodes.some((node) => node.node === 2 && node.state === "up") ? "Node 2 is up. Skip this step." : can("start", 2)(view)) },

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { repoFile } from "./source.mjs";
-import { FAULTS, TOUR, free, lookAt, heard, numberOf, record, rolesOn, shown, time, word } from "../../public/playground/cell.js";
+import { FAULTS, TOUR, free, heard, moves, numberOf, partOf, partsOn, record, rolesOn, shown, time, word } from "../../public/playground/cell.js";
 
 test("a word is quoted when parosctl would cut it", () => {
   assert.equal(word("acme/default/orders"), "acme/default/orders");
@@ -39,16 +39,37 @@ test("the picture keeps the last cell while nobody knows it", () => {
   assert.deepEqual(part.cell.journals, [one("a", "short"), one("b", "unknown")]);
 });
 
-test("the picture stays on its journal, and leaves one of paros for the first one of a visitor", () => {
-  const journals = ["paros/cell-1/control", "acme/default/orders", "acme/default/bills"].map((journal) => ({ journal }));
-  assert.equal(lookAt("acme/default/bills", journals), "acme/default/bills");
-  assert.equal(lookAt("gone", journals), "acme/default/orders");
-  assert.equal(lookAt("paros/cell-1/control", journals), "acme/default/orders");
-  assert.equal(lookAt(null, journals.slice(0, 1)), "paros/cell-1/control");
-  assert.equal(lookAt("paros/cell-1/control", journals, true), "paros/cell-1/control");
-  const election = { journal: "paros/cell-1/election" };
-  assert.equal(lookAt(election.journal, [journals[0], election]), election.journal);
-  assert.equal(lookAt(null, []), null);
+test("a node shows its journals by part: the cell, the universe, then each tenant", () => {
+  assert.deepEqual(partOf("paros/cell-1f/election"), { title: "Cell", rank: 0, short: "election" });
+  assert.deepEqual(partOf("paros/universe/directory"), { title: "Universe", rank: 1, short: "directory" });
+  assert.deepEqual(partOf("acme/default/orders"), { title: "Tenant acme", rank: 3, short: "default/orders" });
+  const role = (node, role, spare = false) => ({ node, role, spare, state: "up", grid_row: null });
+  const answers = new Map([
+    ["zeta/default/a", { roles: [role("a", "replica")] }],
+    ["acme/default/orders", { roles: [role("a", "batcher"), role("b", "replica")] }],
+    ["paros/cell-1/control", { roles: [role("a", "acceptor", true)] }],
+    ["paros/cell-1/election", { roles: [role("b", "acceptor")] }],
+  ]);
+  const parts = partsOn({ address: "a", state: "up" }, answers);
+  assert.deepEqual(parts.map((part) => part.title), ["Cell", "Tenant acme", "Tenant zeta"]);
+  assert.deepEqual(parts[0].journals.map((one) => `${one.short}: ${one.roles.map((r) => r.text)}`), ["control: spare acceptor"]);
+  // A journal with no role on the node is not there.
+  assert.deepEqual(partsOn({ address: "c", state: "up" }, answers), []);
+});
+
+test("a move is a role that leaves a node and goes to another one", () => {
+  const role = (node, role, spare = false) => ({ node, role, spare });
+  const before = { journal: "j", roles: [role("a", "acceptor"), role("b", "acceptor", true), role("a", "proxy leader")] };
+  const after = { journal: "j", roles: [role("b", "acceptor"), role("a", "acceptor", true), role("c", "proxy leader")] };
+  assert.deepEqual(moves(before, after), [
+    { journal: "j", seat: "acceptor", left: ["a"], took: ["b"] },
+    { journal: "j", seat: "spare acceptor", left: ["b"], took: ["a"] },
+    { journal: "j", seat: "proxy leader", left: ["a"], took: ["c"] },
+  ]);
+  assert.deepEqual(moves(after, after), []);
+  // The first answer, or one that does not know the roles, moves nothing.
+  assert.deepEqual(moves(undefined, after), []);
+  assert.deepEqual(moves(before, { journal: "j", roles: null }), []);
 });
 
 test("the roles of a node name the grid row and the spares", () => {

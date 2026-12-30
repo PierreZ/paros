@@ -13,7 +13,7 @@ use moonpool_sim::{SimContext, SimulationError, SimulationResult, TimeProvider a
 use parosctl::terminal::Terminal;
 use parosctl::{CellCommand, Cli, Command, program};
 
-use super::{Exit, From, NODES, Shared, TICK, socket};
+use super::{Exit, From, Shared, TICK, socket};
 
 pub(super) struct Operator(pub(super) Shared);
 
@@ -62,7 +62,7 @@ const STOPPED: u8 = 130;
 /// Runs one command to its end, as `main` of `parosctl` does, and gives its exit
 /// status.
 async fn run(shared: &Shared, ctx: &SimContext, command: u32, mut cli: Cli) -> u8 {
-    let nodes = || (1..=NODES).map(socket).collect();
+    let nodes = || shared.numbers().into_iter().map(socket).collect();
     if cli.reach.machines.is_empty() {
         cli.reach.machines = nodes();
     }

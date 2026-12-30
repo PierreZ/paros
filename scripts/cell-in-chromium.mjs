@@ -48,7 +48,7 @@ const seen = await page.evaluate(
   async ([tour, seed]) => {
     const bundle = await import("/paros_cell.js");
     const wasm = await bundle.default();
-    const live = new bundle.Live(BigInt(seed));
+    const live = new bundle.Live(BigInt(seed), 5);
     const started = performance.now();
     for (let at = 0; at < tour.length; at += 2) {
       const reply = live.ask(tour[at]);

@@ -1,13 +1,17 @@
-// The playground: a live cell of five nodes in a web worker (worker.js), its
+// The playground: a live cell of five to nine nodes in a web worker (worker.js), its
 // picture, the blocks that write `parosctl` lines, and a terminal. Each click
 // prints the line that it runs. The cell itself is the libraries of parosd and
 // parosctl (crates/support/paros-wasm, "The live cell").
-import { FAULTS, TOUR, free, heard, numberOf, ofParos, record, rolesOn, shown, time, word } from "./cell.js";
+import { FAULTS, TOUR, free, heard, moves, numberOf, ofParos, partOf, partsOn, record, shown, time, word } from "./cell.js";
 
 const $ = (id) => document.getElementById(id);
 // The most lines of the terminal: an old line goes when a new one comes.
 const LINES = 400;
 const WAITS = "The clock is paused: it goes on with Resume.";
+// How long a role that moved stays lit, in simulated ms.
+const LIT = 15_000;
+// The most moves that the picture lists.
+const MOVES = 6;
 
 function el(tag, props = {}, ...children) {
   const made = Object.assign(document.createElement(tag), props);
@@ -43,9 +47,12 @@ const fresh = () => ({
   silent: null,
   // The commands of the visitor leave no room for a question of the picture.
   full: false,
-  // The journal of the picture: its name, and what the cell says of it.
-  follows: null,
-  journal: null,
+  // The last answer of `journal status` for each journal, by name.
+  answers: new Map(),
+  // The roles that moved, the last one first: { at, journal, seat, left, took }.
+  moved: [],
+  // When each role came to a node: "journal|address|seat" to the time.
+  lit: new Map(),
   // The requests that the worker did not answer yet, by id.
   asked: new Map(),
   // The commands that the terminal shows, by the number of the engine.
@@ -83,6 +90,7 @@ function start() {
   $("running").replaceChildren();
   const seed = Math.max(0, Math.floor(Number($("seed").value) || 0));
   $("seed").value = String(seed);
+  const count = Number($("count").value);
   const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
   state.worker = worker;
   worker.onmessage = ({ data }) => {
@@ -92,7 +100,7 @@ function start() {
     if (state.worker === worker) failed(event.message || "the worker does not start");
   };
   worker.postMessage({ type: "speed", value: Number($("speed").value) });
-  worker.postMessage({ type: "start", seed });
+  worker.postMessage({ type: "start", seed, nodes: count });
   clock();
   draw();
 }
@@ -112,9 +120,6 @@ function receive(data) {
     went(data);
   } else if (data.type === "saw") {
     saw(data);
-  } else if (data.type === "follows") {
-    state.follows = data.journal;
-    state.journal = null;
   } else if (data.type === "failed") {
     failed(data.message);
   }
@@ -146,8 +151,18 @@ function saw({ what, at, json }) {
   if (what === "cell") {
     state.cellAt = at;
     Object.assign(state, heard(state.cell, json));
+    // A journal that the cell does not have now has no roles.
+    if (json.every_journal_is_known && json.journals) {
+      const named = new Set(json.journals.map((one) => one.journal));
+      for (const name of state.answers.keys()) if (!named.has(name)) state.answers.delete(name);
+    }
   }
-  if (what === "journal") state.journal = json.error ? null : json;
+  if (what === "journal" && !json.error && json.journal) {
+    const moved = moves(state.answers.get(json.journal), json);
+    for (const one of moved) for (const node of one.took) state.lit.set(`${one.journal}|${node}|${one.seat}`, at);
+    state.moved = [...moved.map((one) => ({ at, ...one })).reverse(), ...state.moved].slice(0, MOVES);
+    state.answers.set(json.journal, json);
+  }
 }
 
 function went({ step, rate, full }) {
@@ -186,15 +201,18 @@ function print(from, text, at, command = null) {
   add(line);
 }
 
-/** Runs a line of `parosctl`, and prints it as a shell does. */
-function run(line, done = () => {}) {
+/** Runs a line of `parosctl`, and prints it as a shell does. `done` gets whether
+ * it worked, and whether the engine refused to run it. A `quiet` line prints
+ * nothing when the engine refuses it. */
+function run(line, done = () => {}, quiet = false) {
   const prompt = el("div", { className: "line prompt" }, `$ ${shown(line)}`);
   ask({ ask: "run", line }, (reply) => {
+    if (quiet && reply.reply === "refused") return done(false, true);
     add(prompt);
     if (reply.reply === "refused") {
       speaker = null;
       print("note", refusal(reply), 0);
-      return done(false);
+      return done(false, true);
     }
     // Under the terminal, so that it stays when the first lines of the command go.
     const stop = el("button", { className: "stop", type: "button", textContent: `Stop ${shown(line)}`, title: "Stops the command, as Ctrl-C" });
@@ -227,6 +245,47 @@ function act(one, done = () => {}) {
     }
     done(reply.reply !== "refused");
   });
+}
+
+// ---- a loop of writes ----
+
+// The longest loop, in seconds of the cell.
+const LONGEST = 600;
+const secondsOf = (text) => (/^\d+$/.test(text.trim()) && Number(text) >= 1 && Number(text) <= LONGEST ? Number(text) : null);
+
+/**
+ * Writes one record after the other to `journal` for `seconds` of the cell. Each
+ * write is a line of `parosctl`, as a person in a shell loop types it. A write
+ * that fails is counted, and the loop goes on.
+ */
+function writeFor(journal, seconds) {
+  const mine = state;
+  const end = state.step.now_ms + seconds * 1000;
+  const counts = { written: 0, failed: 0 };
+  let stopped = false;
+  const stop = el("button", { className: "stop", type: "button", textContent: `Stop the writes to ${journal}` });
+  const finish = (why) => {
+    stop.remove();
+    if (mine !== state) return;
+    speaker = null;
+    print("note", `${counts.written} records written to ${journal}, ${counts.failed} writes failed: ${why}.`, 0);
+    draw();
+  };
+  stop.onclick = () => { stopped = true; };
+  $("running").append(stop);
+  const one = (n) => {
+    // A new cell or a cell that failed ends the loop: its Stop went with it.
+    if (mine !== state || state.phase !== "runs") return;
+    if (stopped) return finish("stopped");
+    if (state.step.now_ms >= end) return finish(`${seconds} s went by`);
+    run(`journal write ${word(journal)} ${record(`record ${n}`)}`, (worked, refused) => {
+      // A refused line did not run: it waits for a free place.
+      if (refused) return setTimeout(() => one(n), 250);
+      counts[worked ? "written" : "failed"] += 1;
+      one(n + 1);
+    }, true);
+  };
+  one(1);
 }
 
 // ---- the tour ----
@@ -293,21 +352,38 @@ function drawNode(card, node, number) {
     return;
   }
   const { acts, controllerNode } = view();
-  const roles = rolesOn(node, state.journal);
+  const now = state.step?.now_ms ?? 0;
+  const parts = partsOn(node, state.answers).map((part) => ({
+    ...part,
+    journals: part.journals.map((one) => ({
+      ...one,
+      roles: one.roles.map((role) => ({ ...role, lit: now - (state.lit.get(`${one.journal}|${node.address}|${role.seat}`) ?? -LIT) < LIT })),
+    })),
+  }));
   const mine = acts.filter((one) => one.node === node.node).map((one) => one.fault);
   const leads = controllerNode === node.node;
   card.className = `node ${node.state}${node.cut ? " cut" : ""}`;
-  redraw(card, [node, roles, mine, leads], () => {
+  redraw(card, [node, parts, mine, leads], () => {
     const head = el("div", { className: "node-head" }, el("b", { textContent: `Node ${node.node}` }));
     if (leads) head.append(el("span", { className: "leads", textContent: "★", title: "The controller of the cell" }));
     head.append(chip(...STATE[node.state]));
     if (node.cut) head.append(chip("✕ cut", "shared"));
     const about = el("div", { className: "about", textContent: node.address });
     if (node.disks > 1) about.append(` · disk ${node.disks}`);
-    const list = el("ul", { className: "roles" }, ...roles.map((one) => el("li", {
-      className: `${one.spare ? "spare" : ""} ${one.state}`,
-      textContent: `${GLYPH[one.state] ?? "?"} ${one.text}`,
-    })));
+    // The cell has an actor beside its journals: its controller.
+    const cell = parts.find((part) => part.title === "Cell") ?? (leads ? { title: "Cell", journals: [] } : null);
+    const others = parts.filter((part) => part !== cell);
+    const shownParts = cell ? [cell, ...others] : others;
+    const list = el("div", { className: "parts" }, ...shownParts.map((part) => {
+      const items = part.journals.map((one) => el("li", {},
+        el("span", { className: "name", textContent: one.short, title: one.journal }), " ",
+        ...one.roles.map((role) => el("span", {
+          className: `role ${role.spare ? "spare" : ""} ${role.state}${role.lit ? " lit" : ""}`,
+          textContent: `${GLYPH[role.state] ?? "?"} ${role.text}`,
+        }))));
+      if (part === cell && leads) items.unshift(el("li", { className: "actor", textContent: "★ controller of the cell" }));
+      return el("section", { className: "part" }, el("h4", { textContent: part.title }), el("ul", { className: "roles" }, ...items));
+    }));
     const buttons = Object.entries(FAULTS).filter(([fault]) => mine.includes(fault)).map(([fault, text]) => {
       const button = el("button", { type: "button", textContent: text });
       button.dataset.fault = fault;
@@ -323,6 +399,10 @@ function drawPicture() {
   const box = $("nodes");
   const now = nodes();
   // The page itself has the empty nodes.
+  // One card for each node, or for each node that Start makes.
+  const count = now.length || Number($("count").value);
+  while (box.childElementCount < count) box.append(el("div", { className: "node off" }));
+  while (box.childElementCount > count) box.lastElementChild.remove();
   for (const [at, card] of [...box.children].entries()) drawNode(card, now[at], at + 1);
   const { cell, silent, full } = state;
   const { old } = view();
@@ -336,13 +416,17 @@ function drawPicture() {
   });
   // The state of a journal from before a fault says nothing of it now.
   const known = !old && !silent;
-  redraw($("journals"), [journals(), state.follows, known], () => journals().map((one) => {
+  redraw($("journals"), [journals(), known], () => journals().map((one) => {
     const says = known ? chip(one.state, HEALTH[one.state]) : chip("not known now");
-    const button = el("button", { type: "button", className: "journal" }, one.journal, " ", says);
-    button.setAttribute("aria-pressed", String(one.journal === state.follows));
-    button.onclick = () => { state.worker.postMessage({ type: "pick", journal: one.journal }); };
-    return button;
+    return el("span", { className: "journal" }, one.journal, " ", says);
   }));
+  const where = (addresses) => addresses.map((address) => `node ${numberOf(address, now) ?? address}`).join(", ");
+  redraw($("moves"), [state.moved], () => state.moved.map((one) => el("li", {},
+    el("span", { className: "at", textContent: time(one.at) }), " ",
+    `${ofParos(one.journal) ? partOf(one.journal).short : one.journal}: ${one.seat}, `,
+    one.left.length ? where(one.left) : "new",
+    " → ",
+    one.took.length ? where(one.took) : "gone")));
 }
 
 // ---- the blocks ----
@@ -354,9 +438,10 @@ const mine = () => journals().map((one) => one.journal).filter((name) => !ofParo
 const journal = list("journal", "Journal", mine);
 const names = () => mine().map((name) => name.split("/").at(-1));
 const owned = (yes) => ({ journal: name }) => {
-  // Only the journal of the picture has a known writer, and only while it answers.
-  if (state.journal?.journal !== name || !state.journal.writer) return null;
-  return (state.journal.writer === "everyone") === yes ? null : yes ? "It is claimed." : "It is not claimed.";
+  // The writer is known only while the journal answers.
+  const writer = state.answers.get(name)?.writer;
+  if (!writer) return null;
+  return (writer === "everyone") === yes ? null : yes ? "It is claimed." : "It is not claimed.";
 };
 
 const BLOCKS = [
@@ -374,6 +459,12 @@ const BLOCKS = [
   },
   { id: "read", parts: ["journal read", journal] },
   { id: "follow", parts: ["journal read", journal, "--follow"] },
+  {
+    id: "loop",
+    parts: ["journal write", journal, "for", text("seconds", "Seconds", () => "30"), "s"],
+    why: ({ seconds }) => (secondsOf(seconds) ? null : `Give 1 to ${LONGEST} seconds.`),
+    go: ({ journal: name, seconds }) => writeFor(name, secondsOf(seconds)),
+  },
   { id: "claim", parts: ["journal claim", journal], why: owned(true) },
   { id: "release", parts: ["journal release", journal], why: owned(false) },
   { id: "status-cell", parts: ["cell status"] },
@@ -399,7 +490,8 @@ const mounted = BLOCKS.map((spec) => {
   const go = () => {
     if (isOff(button)) return;
     const values = valuesOf(one);
-    run(spec.line?.(values) ?? spec.parts.map((part) => (typeof part === "string" ? part : word(values[part.key]))).join(" "));
+    if (spec.go) spec.go(values);
+    else run(spec.line?.(values) ?? spec.parts.map((part) => (typeof part === "string" ? part : word(values[part.key]))).join(" "));
     for (const input of Object.values(inputs)) if (input.tagName === "INPUT") input.dataset.edited = "";
     draw();
   };
@@ -422,8 +514,7 @@ function drawBlock(one) {
       continue;
     }
     const options = part.options();
-    // The blocks go with the picture until the visitor picks another journal.
-    const wanted = part.key === "journal" && !input.dataset.edited ? state.follows : input.value;
+    const wanted = input.value;
     redraw(input, options, () => (options.length ? options : [""]).map((value) => el("option", { value, textContent: value || "none" })));
     if (options.includes(wanted) && input.value !== wanted) input.value = wanted;
     if (!options.length) empty ??= part.key === "tenant" ? "Create a tenant first." : "Create a journal first.";
@@ -451,6 +542,7 @@ function drawBar() {
   put($("start"), phase === "off" ? "▶ Start the cell" : "Start again");
   $("start").classList.toggle("primary", phase === "off" || phase === "failed");
   $("start").disabled = phase === "loading";
+  put($("count-note"), phase === "runs" && nodes().length !== Number($("count").value) ? "on the next start" : "");
   $("line").disabled = phase !== "runs";
   $("failed").hidden = phase !== "failed";
   put($("why"), state.error ?? "");
@@ -474,6 +566,7 @@ function mount() {
   $("blocks").replaceChildren(...mounted.map((one) => one.block));
   $("start").onclick = start;
   $("pause").onclick = () => { paused = !paused; clock(); draw(); };
+  $("count").onchange = () => draw();
   $("speed").onchange = () => { state.worker?.postMessage({ type: "speed", value: Number($("speed").value) }); draw(); };
   $("tour-next").onclick = next;
   $("tour-skip").onclick = () => { state.tour += 1; state.touring = false; draw(); };

@@ -4,7 +4,7 @@
 #
 #   paxos   bundle paros_paxos: the engine of the step-through diagrams of the
 #           Paxos, Consensus and Engineering pages, on paros-consensus only
-#   cell    bundle paros_cell: a live cell (#2045), five parosd and parosctl on
+#   cell    bundle paros_cell: a live cell (#2045), five to nine parosd and parosctl on
 #           a simulated network, disk and clock, for the playground
 #
 #   scripts/build-wasm.sh              build, then stage paxos into
