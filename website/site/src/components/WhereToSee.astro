@@ -4,7 +4,8 @@ import { url } from "../nav";
 import { PARTS } from "../where";
 import { SECTIONS } from "../sections";
 const TITLE = new Map(Object.values(SECTIONS).flat().map((p) => [p.path, p.title]));
-TITLE.set("playground/", "The playground");
+TITLE.set("playground/", "A cell");
+TITLE.set("playground/flow/", "The flow of one journal");
 const COLS = [["learn", "Learn"], ["play", "Play"], ["service", "The service"], ["code", "The code"], ["checks", "The checks"]] as const;
 ---
 <table class="where">

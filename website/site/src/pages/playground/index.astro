@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import Base from "../../layouts/Base.astro";
 import Panel from "../../components/Panel.astro";
+import PlayTabs from "../../components/PlayTabs.astro";
 import { REPO, url } from "../../nav";
 import { ROOT, journalRoles, lineWith, repoFile, spelled } from "../../lib/source.mjs";
 
@@ -29,6 +30,7 @@ const SPEEDS = [1, 2, 5, 10];
       <h1>Run a cell of paros in this page</h1>
       <p class="lede">{cap(spelled(FEWEST))} to {spelled(MOST)} nodes run the code of <code>parosd</code>, with nothing to install. Create a journal, write to it, crash a node, and see the cell heal.</p>
     </div>
+    <PlayTabs here="playground/" />
 
     <p id="no-wasm" class="callout" data-tag="No cell here" hidden>This browser has no WebAssembly or no web workers. <a href={`${REPO}/blob/main/docs/demo.md`}>Run the cell on your machine</a>.</p>
     <noscript><p class="callout" data-tag="No cell here">The cell needs JavaScript.</p></noscript>
