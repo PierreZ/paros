@@ -3187,6 +3187,17 @@ fn rule_1b_adopts_a_registration_whose_silent_member_leaves_a_column() {
     assert_eq!(decide(&view), adopt(2, ballot(3, 2), one_down));
 }
 
+/// The newest registration wins also when a silent member leaves one of its
+/// columns: the leader of its campaign replaces that member.
+#[test]
+fn rule_1b_takes_the_newest_registration_over_one_with_every_column() {
+    let one_down = AcceptorConfig::new(ids(&[2, 3, 4, 5]), QuorumSystem::grid(2, 2));
+    let low = Some((ballot(3, 2), majority(&[2, 3, 4])));
+    let high = Some((ballot(4, 3), one_down.clone()));
+    let view = blocked_view(&[low, high, None]);
+    assert_eq!(decide(&view), adopt(2, ballot(4, 3), one_down));
+}
+
 /// A blocked node that cannot address the members of the registration does
 /// not stop the search: the next blocked node gets the adoption, and its
 /// leadership then heals the first one.
