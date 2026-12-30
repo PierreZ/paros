@@ -8,7 +8,7 @@ use moonpool_sim::{RebootKind, SimContext, SimulationError, SimulationResult, Ti
 use paros_metrics::NoMetrics;
 use parosd::{Found, MachineError, Reports, Settings};
 
-use super::{Shared, State, socket};
+use super::{Shared, State, TICK, socket};
 
 /// Whoever runs `parosd` starts it again after this time, when it asks for that.
 /// It is the time of `compose.yaml`.
@@ -31,8 +31,16 @@ impl moonpool_sim::Process for Process {
         let mut mine = numbers.iter().copied();
         let mine = mine.find(|node| socket(*node).ip().to_string() == ctx.my_ip());
         let node = mine.ok_or_else(|| SimulationError::InvalidState("no such node".to_owned()))?;
+        // A node that is off waits until the visitor adds it.
+        while shared.state(node) == Some(State::Off) {
+            moonpool_sim::select! {
+                () = ctx.shutdown().cancelled() => return Ok(()),
+                slept = ctx.time().sleep(TICK) => slept.map_err(|_| SimulationError::InvalidState("the clock stopped".to_owned()))?,
+            }
+        }
         shared.set(node, State::Up);
-        let others: Vec<SocketAddr> = numbers
+        let others: Vec<SocketAddr> = shared
+            .added()
             .into_iter()
             .filter(|other| *other != node)
             .map(socket)

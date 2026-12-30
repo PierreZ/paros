@@ -325,8 +325,16 @@ fn a_request_that_is_not_possible_is_refused_with_its_bound() {
     };
     let act = |fault, node| format!(r#"{{"ask":"break","fault":"{fault}","node":{node}}}"#);
     refused(&mut live, "{", "not a request");
-    refused(&mut live, &act("kill", 6), "the nodes are 1 to 5");
-    refused(&mut live, &act("kill", 0), "the nodes are 1 to 5");
+    refused(&mut live, &act("kill", 10), "the nodes are 1 to 9");
+    refused(&mut live, &act("kill", 0), "the nodes are 1 to 9");
+    // A node that is off can only be added.
+    for fault in ["kill", "wipe", "cut", "heal"] {
+        refused(
+            &mut live,
+            &act(fault, 6),
+            "node 6 is not in the cell: Start adds it",
+        );
+    }
     refused(&mut live, r#"{"ask":"advance","ms":0}"#, "1 to 60000");
     refused(&mut live, r#"{"ask":"advance","ms":60001}"#, "1 to 60000");
     refused(&mut live, r#"{"ask":"stop","command":9}"#, "does not run");
@@ -467,5 +475,25 @@ fn a_large_cell_moves_every_task_of_a_dead_node() {
         );
         page.until("status cell", "Journal health         - Healthy");
         assert_eq!(page.state(dead), State::Down);
+    }
+}
+
+#[test]
+fn a_node_that_is_off_joins_the_cell_when_it_is_added() {
+    for seed in 1..=2 {
+        let mut page = Page::new(seed);
+        assert_eq!(page.state(NODES + 1), State::Off);
+        page.until("tenant create acme", "acme");
+        page.until("status cell", "Healthy");
+        let added = NODES + 1;
+        page.act(Fault::Start, added);
+        page.until("status cell", &format!("10.0.1.{added}:4500          (up;"));
+        // A dead node now leaves room: its tasks move to the new one.
+        page.until(
+            "journal create acme/default/orders",
+            "acme/default/orders created",
+        );
+        page.until("status cell", "Journal health         - Healthy");
+        assert_eq!(page.state(added), State::Up);
     }
 }

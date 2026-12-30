@@ -1630,7 +1630,7 @@ test("/playground/: a cell of seven nodes moves the tasks of a dead node", async
   }
   const health = page.locator("#health");
   await expect(health).toHaveText("healthy", waits);
-  const nodes = page.locator(".node");
+  const nodes = page.locator(".node:not(.add)");
   await expect(nodes).toHaveCount(7);
   // Each node shows the journals of the cell, and the tenant of its journal.
   await expect(nodes.nth(0).locator(".part h4").first()).toHaveText("Cell", waits);
@@ -1653,6 +1653,51 @@ test("/playground/: a cell of seven nodes moves the tasks of a dead node", async
   await expect(log).toContainText("20 s went by", waits);
   await expect(log).toContainText("$ parosctl journal write acme/default/orders 'record 2'");
   await expect(log.locator(".line.note", { hasText: "records written to acme/default/orders" })).toHaveText(/^[1-9]\d* records written/);
+  w.check();
+});
+
+// A node added while the cell runs joins it, and "Go to the next change" runs the
+// cell up to the next move or change of health, then gives the speed back.
+test("/playground/: an added node joins the cell, and the cell runs to the next change", async ({ page }) => {
+  test.setTimeout(300_000);
+  const w = watch(page);
+  await page.goto("playground/");
+  await page.selectOption("#speed", "10");
+  await page.click("#start");
+  const next = page.locator("#tour-next");
+  for (const step of [2, 3, 4]) {
+    await next.click();
+    await expect(page.locator("#tour-count")).toHaveText(new RegExp(`^Tour ${step}/`), waits);
+  }
+  const health = page.locator("#health");
+  await expect(health).toHaveText("healthy", waits);
+  const cards = page.locator(".node:not(.add)");
+  await expect(cards).toHaveCount(5);
+  // Add a node: a sixth card comes, up, and the tile offers the seventh.
+  await page.click("text=+ Add node 6");
+  await expect(cards).toHaveCount(6);
+  await expect(cards.nth(5)).toHaveClass(/\bup\b/, waits);
+  await expect(page.locator(".node.add")).toHaveText("+ Add node 7");
+  await expect(health).toHaveText("healthy", waits);
+  // Kill a node that is not the controller, and go to the next change.
+  const leads = await cards.evaluateAll((all) => all.findIndex((one) => one.querySelector(".leads")));
+  const dead = leads === 1 ? 2 : 1;
+  await cards.nth(dead).locator('[data-fault="kill"]').click();
+  const rush = page.locator("#rush");
+  await rush.click();
+  await expect(rush).toHaveText("■ Stop");
+  const log = page.locator("#log");
+  await expect(log.locator(".line.note", { hasText: /^(A role moved|The health changed|Nothing changed)/ }).first()).toBeVisible(waits);
+  await expect(rush).toHaveText("⏭ Go to the next change");
+  // It runs again to the next change until the cell is healthy with the node down.
+  // The chip of the health comes first, then what the cell says of its issues.
+  for (let tries = 0; tries < 20 && !(await health.textContent()).startsWith("healthy"); tries++) {
+    await rush.click();
+    await expect(rush).toHaveText("■ Stop");
+    await expect(rush).toHaveText("⏭ Go to the next change", waits);
+  }
+  await expect(health).toHaveText(/^healthy/);
+  await expect(cards.nth(dead)).toContainText("✕ down");
   w.check();
 });
 

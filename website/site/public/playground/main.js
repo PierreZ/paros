@@ -12,6 +12,11 @@ const WAITS = "The clock is paused: it goes on with Resume.";
 const LIT = 15_000;
 // The most moves that the picture lists.
 const MOVES = 6;
+// "Go to the next change" runs the cell as fast as the browser can, and stops when a
+// role moves, the health of the cell or of a journal changes, or this much
+// simulated time went by with no change.
+const RUSH = 1_000;
+const RUSH_MS = 120_000;
 
 function el(tag, props = {}, ...children) {
   const made = Object.assign(document.createElement(tag), props);
@@ -57,6 +62,10 @@ const fresh = () => ({
   asked: new Map(),
   // The commands that the terminal shows, by the number of the engine.
   commands: new Map(),
+  // While "Go to the next change" runs: when it began. Else null.
+  rush: null,
+  // How many nodes the cell had at its start.
+  startedWith: 0,
   tour: 0,
   // Whether the step of the tour runs.
   touring: false,
@@ -66,7 +75,9 @@ let state = fresh();
 let ids = 0;
 let paused = false;
 
-const nodes = () => (state.phase === "runs" ? state.step?.nodes ?? [] : []);
+// The nodes of the world, with the ones that are off: they are not in the cell yet.
+const world = () => (state.phase === "runs" ? state.step?.nodes ?? [] : []);
+const nodes = () => world().filter((node) => node.state !== "off");
 const journals = () => (state.phase === "runs" ? state.cell?.journals ?? [] : []);
 
 function view() {
@@ -91,6 +102,7 @@ function start() {
   const seed = Math.max(0, Math.floor(Number($("seed").value) || 0));
   $("seed").value = String(seed);
   const count = Number($("count").value);
+  state.startedWith = count;
   const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
   state.worker = worker;
   worker.onmessage = ({ data }) => {
@@ -144,7 +156,16 @@ function ask(request, answered) {
   state.worker.postMessage({ type: "ask", id: ids, request });
 }
 
-function saw({ what, at, json }) {
+function saw(heard) {
+  const before = healthOf();
+  const seen = state.moved.length;
+  look(heard);
+  if (state.rush === null) return;
+  if (state.moved.length !== seen) settle(`A role moved at ${time(heard.at)}: see Last moves.`);
+  else if (healthOf() !== before) settle(`The health changed at ${time(heard.at)}.`);
+}
+
+function look({ what, at, json }) {
   if (what === "tenants" && json.tenants) {
     state.tenants = json.tenants.filter((one) => !one.used_by_paros).map((one) => one.tenant);
   }
@@ -165,8 +186,28 @@ function saw({ what, at, json }) {
   }
 }
 
+/** Ends "Go to the next change", and says why in the terminal. */
+function settle(why) {
+  if (state.rush === null) return;
+  state.rush = null;
+  state.worker?.postMessage({ type: "speed", value: Number($("speed").value) });
+  print("note", why, 0);
+}
+
+function rush() {
+  if (state.rush !== null) return settle("You stopped the run to the next change.");
+  state.rush = state.step?.now_ms ?? 0;
+  paused = false;
+  clock();
+  state.worker.postMessage({ type: "speed", value: RUSH });
+  draw();
+}
+
+const healthOf = () => [state.cell?.state, ...[...state.answers.values()].map((one) => `${one.journal}:${one.state}`)].join(" ");
+
 function went({ step, rate, full }) {
   Object.assign(state, { step, rate, full });
+  if (state.rush !== null && step.now_ms - state.rush > RUSH_MS) settle(`Nothing changed in ${RUSH_MS / 1000} s of the cell.`);
   for (const one of step.printed) {
     if (one.command === null) print("world", one.text, one.at_ms);
     else print(one.from, one.text, one.at_ms, one.command);
@@ -401,9 +442,24 @@ function drawPicture() {
   // The page itself has the empty nodes.
   // One card for each node, or for each node that Start makes.
   const count = now.length || Number($("count").value);
-  while (box.childElementCount < count) box.append(el("div", { className: "node off" }));
-  while (box.childElementCount > count) box.lastElementChild.remove();
-  for (const [at, card] of [...box.children].entries()) drawNode(card, now[at], at + 1);
+  const cards = () => [...box.querySelectorAll(".node:not(.add)")];
+  while (cards().length < count) box.insertBefore(el("div", { className: "node off" }), box.querySelector(".add"));
+  while (cards().length > count) cards().at(-1).remove();
+  for (const [at, card] of cards().entries()) drawNode(card, now[at], at + 1);
+  // The next node that is off and that Start can add.
+  const { acts } = view();
+  const next = world().find((node) => node.state === "off" && acts.some((one) => one.fault === "start" && one.node === node.node));
+  let tile = box.querySelector(".add");
+  if (!next) tile?.remove();
+  else {
+    if (!tile) {
+      tile = el("button", { type: "button", className: "node add" });
+      box.append(tile);
+    }
+    put(tile, `+ Add node ${next.node}`);
+    tile.title = "It joins the cell with an empty disk, as a new machine.";
+    tile.onclick = () => act({ fault: "start", node: next.node });
+  }
   const { cell, silent, full } = state;
   const { old } = view();
   redraw($("health"), [state.phase, cell?.state, cell?.issues, old, silent, full], () => {
@@ -416,9 +472,11 @@ function drawPicture() {
   });
   // The state of a journal from before a fault says nothing of it now.
   const known = !old && !silent;
-  redraw($("journals"), [journals(), known], () => journals().map((one) => {
+  redraw($("journals"), [journals(), known, [...state.answers.values()].map((one) => one.issues)], () => journals().map((one) => {
     const says = known ? chip(one.state, HEALTH[one.state]) : chip("not known now");
-    return el("span", { className: "journal" }, one.journal, " ", says);
+    // What its controllers wait for, as `status journal` says it.
+    const waits = known ? (state.answers.get(one.journal)?.issues ?? []).map((issue) => issue.message) : [];
+    return el("span", { className: "journal" }, one.journal, " ", says, ...waits.map((why) => el("span", { className: "waits", textContent: why })));
   }));
   const where = (addresses) => addresses.map((address) => `node ${numberOf(address, now) ?? address}`).join(", ");
   redraw($("moves"), [state.moved], () => state.moved.map((one) => el("li", {},
@@ -536,13 +594,16 @@ function drawBar() {
   put($("time"), step ? time(step.now_ms) : "0.0 s");
   const wanted = Number($("speed").value);
   const slow = rate !== null && rate < wanted * 0.8;
-  put($("rate"), phase === "loading" ? "loading" : paused ? "paused" : slow ? `${rate.toFixed(1)}× at most` : "");
+  const rushing = state.rush !== null;
+  put($("rate"), phase === "loading" ? "loading" : paused ? "paused" : rushing ? "to the next change" : slow ? `${rate.toFixed(1)}× at most` : "");
+  put($("rush"), rushing ? "■ Stop" : "⏭ Go to the next change");
+  $("rush").disabled = phase !== "runs" || !state.cell;
   put($("pause"), paused ? "▶ Resume" : "❚❚ Pause");
   $("pause").disabled = phase !== "runs";
   put($("start"), phase === "off" ? "▶ Start the cell" : "Start again");
   $("start").classList.toggle("primary", phase === "off" || phase === "failed");
   $("start").disabled = phase === "loading";
-  put($("count-note"), phase === "runs" && nodes().length !== Number($("count").value) ? "on the next start" : "");
+  put($("count-note"), phase === "runs" && state.startedWith !== Number($("count").value) ? "on the next start" : "");
   $("line").disabled = phase !== "runs";
   $("failed").hidden = phase !== "failed";
   put($("why"), state.error ?? "");
@@ -566,6 +627,7 @@ function mount() {
   $("blocks").replaceChildren(...mounted.map((one) => one.block));
   $("start").onclick = start;
   $("pause").onclick = () => { paused = !paused; clock(); draw(); };
+  $("rush").onclick = rush;
   $("count").onchange = () => draw();
   $("speed").onchange = () => { state.worker?.postMessage({ type: "speed", value: Number($("speed").value) }); draw(); };
   $("tour-next").onclick = next;
