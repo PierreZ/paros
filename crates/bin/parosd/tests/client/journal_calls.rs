@@ -1526,7 +1526,8 @@ async fn appended(
     }
 }
 
-/// The view of the journal, once it answers ([`settled`]).
+/// The view of the journal, asked again after each call with no answer, as
+/// [`settled`] does.
 async fn viewed(
     ctx: &SimContext,
     journal: &mut Journal<'_, SimProviders>,
