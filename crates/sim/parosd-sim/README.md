@@ -276,7 +276,7 @@ that a file grows past 1 MiB, which no small store writes.
   write, gives every record and moves its matchmakers off the machine, and the
   new set serves. After it, every journal settles, every task with no disk runs
   and `status` tells the truth.
-- **Status**: `parosctl status` shows as one that answers a machine that was
+- **Status**: `parosctl <thing> status` shows as one that answers a machine that was
   down for the whole command, or one whose address a new machine has. Or it shows a
   journal that is short of a role, and does not name a role on such a machine. After the
   faults stop, it does not come to the truth: the machines with their members
@@ -294,7 +294,7 @@ that a file grows past 1 MiB, which no small store writes.
   the judge of the waits is off, because it takes time until the numbers are true.
 - **Load** (`src/load.rs`): the load that a machine reports is not the one between two
   readings of its host, one after the other, in one life. A number that the host does not
-  tell is there, or once the faults stopped, `parosctl status` gives an old load, or none.
+  tell is there, or once the faults stopped, `parosctl <thing> status` gives an old load, or none.
   Or the control journal grows while nobody uses a whole cell.
 - A machine stops with no fault of its disk, or an assert fails. Any fault of its
   disk since its start, or damage that is there, explains a stop: the judge does
@@ -388,7 +388,7 @@ never says that one is silent.
 `HealthTrustsAddress` is one that takes the answer of a new machine for the one of
 the machine that had its address before, and the new machine is never registered, so
 that it stays there.
-The names in `Status` are a `parosctl status` that takes no answer for an answer
+The names in `Status` are a `parosctl <thing> status` that takes no answer for an answer
 (`StatusTrustsSilence`), does not look which machine has an address
 (`StatusTrustsAddress`), believes the first controller or the first members of a
 journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), does not know which

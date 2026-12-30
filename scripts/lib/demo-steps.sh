@@ -112,8 +112,11 @@ step_first_record() {
   says "^acme/billing$" parosctl namespace list acme
   parosctl journal create acme/billing/orders
   says "$AVAILABLE" parosctl cell status
-  says "^$(socket_of 1)$" parosctl node list
-  says "^[0-9a-f]\{16\}  " parosctl cell list
+  says "^$(socket_of 1)  *yes$" parosctl node list
+  says "^[0-9a-f]\{16\}  .*$(socket_of 1)" parosctl cell list
+  says "^acme/billing/orders$" parosctl journal list acme/billing
+  ! parosctl journal list acme/billing | grep -q "acme/default" ||
+    fail "\`journal list acme/billing' lists a journal of another namespace"
   # The code of each level is 0 when what it asks about works.
   parosctl universe status || fail "\`universe status' ends with code $?"
   parosctl cell status || fail "\`cell status' ends with code $?"

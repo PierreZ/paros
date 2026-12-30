@@ -1024,7 +1024,7 @@ impl Runtime {
         Ok(())
     }
 
-    /// One `parosctl status`. With two cells in the run, the person names the machines
+    /// One `parosctl <thing> status`. With two cells in the run, the person names the machines
     /// of both, and the id of their own cell.
     async fn look(&self) -> (Report, status::Positions) {
         match self.person() {
@@ -1047,7 +1047,7 @@ impl Runtime {
         Some(client)
     }
 
-    /// Runs `parosctl status` at random moments until `end`, and at the start
+    /// Runs `parosctl <thing> status` at random moments until `end`, and at the start
     /// of a long move.
     async fn look_often(&self, end: Duration) -> SimulationResult<()> {
         while !self.over(end) {

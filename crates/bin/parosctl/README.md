@@ -1,7 +1,7 @@
 # parosctl
 
 The command line of a paros universe. Each command names the kind of thing that it
-acts on: `parosctl <thing> <action>`, and `parosctl status <level>` for the health.
+acts on: `parosctl <thing> <action>`. `status` is the action for the health of each thing.
 
 ```
 $ export PAROS_UNIVERSE=127.0.0.1:4501,127.0.0.1:4502
@@ -27,10 +27,10 @@ Each command names the thing first, then what to do with it.
 | --- | --- |
 | `cell init` | forms a cell from new nodes |
 | `cell list` | the cells of the universe, with some addresses of each |
-| `node list` | the nodes of a cell |
+| `node list` | the nodes of a cell, and whether each one is in service |
 | `tenant create`, `tenant list` | the tenants |
 | `namespace create`, `namespace list` | the namespaces of a tenant |
-| `journal create`, `journal list` | the journals of a tenant |
+| `journal create`, `journal list` | the journals of a tenant, or of one namespace (`journal list acme/billing`) |
 | `journal write`, `journal read` | the records of a journal |
 | `journal claim`, `journal release` | one writer for a journal, or everyone again |
 | `universe status`, `cell status`, `node status`, `tenant status`, `namespace status`, `journal status` | the health of one thing |

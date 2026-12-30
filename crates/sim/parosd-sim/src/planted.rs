@@ -116,27 +116,27 @@ pub enum Break {
     /// that the machine stays at the old address. The check of the id itself has
     /// its tests in paros-control.
     HealthTrustsAddress,
-    /// `parosctl status` takes a machine that does not answer for one that
+    /// `parosctl <thing> status` takes a machine that does not answer for one that
     /// does.
     StatusTrustsSilence,
-    /// `parosctl status` does not look which machine answers at an address.
+    /// `parosctl <thing> status` does not look which machine answers at an address.
     StatusTrustsAddress,
-    /// `parosctl status` believes the first controller for ever.
+    /// `parosctl <thing> status` believes the first controller for ever.
     StatusKeepsController,
-    /// `parosctl status` believes the first members of a journal for ever.
+    /// `parosctl <thing> status` believes the first members of a journal for ever.
     StatusKeepsMembers,
     /// `status` does not know which tasks lost their store.
     StatusForgetsLostTasks,
-    /// `parosctl status` does not look at the replicas, the proxy leaders, the
+    /// `parosctl <thing> status` does not look at the replicas, the proxy leaders, the
     /// batchers and the unbatchers.
     StatusForgetsRoles,
-    /// `parosctl status` shows the spare tasks of a machine that lost its disk.
+    /// `parosctl <thing> status` shows the spare tasks of a machine that lost its disk.
     StatusKeepsLostSpares,
-    /// `parosctl status` gives the first number of records that it saw for ever.
+    /// `parosctl <thing> status` gives the first number of records that it saw for ever.
     StatusKeepsRecords,
-    /// `parosctl status` does not say the records, or counts one too many.
+    /// `parosctl <thing> status` does not say the records, or counts one too many.
     StatusMiscountsRecords,
-    /// `parosctl status` says that a journal which one program claimed is open
+    /// `parosctl <thing> status` says that a journal which one program claimed is open
     /// to everyone, and the other way round.
     StatusMistakesTheWriter,
     /// `journal status` says that no controller waits, or that it waits for another
@@ -144,14 +144,14 @@ pub enum Break {
     StatusMistakesTheWait,
     /// `journal status` says that each controller decided just now.
     StatusForgetsTheTime,
-    /// `parosctl status` says a wrong id: of its cell, or of the cell of a machine that
+    /// `parosctl <thing> status` says a wrong id: of its cell, or of the cell of a machine that
     /// is in another one.
     StatusMistakesTheCell,
-    /// `parosctl status` says of one machine of another cell that it is silent.
+    /// `parosctl <thing> status` says of one machine of another cell that it is silent.
     StatusForgetsAnotherCell,
     /// `parosctl namespace status` shows the journals of the whole tenant.
     StatusMixesNamespaces,
-    /// `parosctl status` has no time limit for its facts.
+    /// `parosctl <thing> status` has no time limit for its facts.
     StatusHasNoLimit,
     /// A client of a created journal that takes the place again links to the
     /// last block that it wrote, not to the end of the chain.

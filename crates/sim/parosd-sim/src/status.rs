@@ -1,4 +1,4 @@
-//! The judge of `parosctl status`: what it prints is true.
+//! The judge of `parosctl <thing> status`: what it prints is true.
 //!
 //! **While the faults run**, the cell changes during the calls of a `status`,
 //! so the judge holds only what no moment of the calls can excuse. A machine

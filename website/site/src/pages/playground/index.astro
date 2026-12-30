@@ -80,7 +80,7 @@ const SPEEDS = [1, 2, 5, 10];
       </aside>
       <h2 class="label">The roles of a journal</h2>
       <dl class="kv" data-from="docs/demo.md">{ROLES.map((one) => <><dt>{one.role}</dt><dd>{one.does}</dd></>)}</dl>
-      <p class="aside">The picture asks <code>parosctl cell status --json</code> again one second of the cell after its last answers. To do more on your machine, read <a href={`${REPO}/blob/main/docs/demo.md`}><code>docs/demo.md</code></a>.</p>
+      <p class="aside">The picture asks <code>parosctl tenant list</code>, <code>cell status</code> and <code>journal status</code> with <code>--json</code> again one second of the cell after its last answers. To do more on your machine, read <a href={`${REPO}/blob/main/docs/demo.md`}><code>docs/demo.md</code></a>.</p>
     </div>
   </div>
   <script is:inline type="module" src={url("playground/main.js")}></script>

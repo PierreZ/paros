@@ -14,9 +14,9 @@ use paros_protocol::{MachineOf, MachinesReply};
 use parosctl::data::{committed, escaped, lines, numbered, objects};
 use parosctl::program::Error;
 use parosctl::{
-    CellCommand, CellReach, Cli, Command, CommandError, JournalCommand, JournalPath,
+    CellCommand, CellReach, Cli, Command, CommandError, JournalCommand, JournalPath, JournalsOf,
     NamespaceCommand, NoNodes, NodeCommand, Range, Reach, TenantCommand, UniverseCommand, cells,
-    completion, formed, listed_nodes,
+    completion, formed, listed_nodes, misplaced,
 };
 use serde_json::json;
 
@@ -76,6 +76,12 @@ fn a_person_types_a_command_on_a_namespace() {
                 namespace: namespace(),
             }),
         ),
+        (
+            "journal list acme/default",
+            Command::Journal(JournalCommand::List {
+                of: JournalsOf::Namespace(namespace()),
+            }),
+        ),
     ] {
         means(line, command);
     }
@@ -130,7 +136,9 @@ fn a_person_types_a_command() {
         ),
         (
             "journal list acme",
-            Command::Journal(JournalCommand::List { tenant: acme() }),
+            Command::Journal(JournalCommand::List {
+                of: JournalsOf::Tenant(acme()),
+            }),
         ),
         (
             "journal write acme/default/orders one -- -two",
@@ -384,23 +392,28 @@ CELL              ADDRESSES
 }
 
 #[test]
-fn node_list_prints_the_nodes_in_the_cell() {
+fn node_list_prints_the_nodes_in_the_order_of_the_addresses() {
     let node = |machine, n, in_service| MachineOf {
         machine,
         socket: socket(n).to_string(),
         in_service,
     };
-    // The node that lost its disk left the cell, and a new one took its address.
+    // The node that lost its disk is out of service, and a new one took its address.
     let reply = MachinesReply {
         status: 0,
         machines: vec![node(1, 2, false), node(2, 1, true), node(3, 2, true)],
     };
     let answer = listed_nodes(&reply).expect("addresses");
-    assert_eq!(answer.text, "NODE\n10.0.1.1:4500\n10.0.1.2:4500\n");
-    assert_eq!(
-        answer.json,
-        json!({"nodes": ["10.0.1.1:4500", "10.0.1.2:4500"]})
-    );
+    let expected = "\
+NODE           IN SERVICE
+10.0.1.1:4500  yes
+10.0.1.2:4500  yes
+10.0.1.2:4500  no
+";
+    assert_eq!(answer.text, expected);
+    let one = |n: u8, in_service| json!({"node": socket(n).to_string(), "in_service": in_service});
+    let all = json!({"nodes": [one(1, true), one(2, true), one(2, false)]});
+    assert_eq!(answer.json, all);
     let wrong = MachinesReply {
         status: 0,
         machines: vec![MachineOf {
@@ -409,6 +422,30 @@ fn node_list_prints_the_nodes_in_the_cell() {
         }],
     };
     assert!(listed_nodes(&wrong).is_err());
+}
+
+#[test]
+fn an_action_first_gets_the_order_and_an_action_after_its_thing_does_not() {
+    let tip = |line: &str| {
+        let error = Cli::try_parse_from(line.split(' ')).expect_err("a wrong line");
+        misplaced(&error)
+    };
+    for line in [
+        "parosctl status cell",
+        "parosctl list cells",
+        "parosctl status",
+    ] {
+        let said = tip(line).unwrap_or_default();
+        assert!(said.contains("parosctl cell status"), "{line}: {said}");
+    }
+    for line in [
+        "parosctl cell create x",
+        "parosctl universe list",
+        "parosctl node init",
+        "parosctl delete a",
+    ] {
+        assert_eq!(tip(line), None, "{line}");
+    }
 }
 
 #[test]

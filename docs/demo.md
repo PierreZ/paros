@@ -47,9 +47,10 @@ A command is a thing and what to do with it: `parosctl journal create`. Each thi
 
 ```sh
 parosctl cell list                 # each cell of the universe
-parosctl node list                 # the nodes of the cell
+parosctl node list                 # the nodes of the cell, and if each is in service
 parosctl tenant list               # acme, and paros, the tenant of paros itself
 parosctl journal list acme         # acme/billing/orders and acme/default/orders
+parosctl journal list acme/billing # acme/billing/orders only
 ```
 
 `parosctl` alone lists the things, and `parosctl journal` the commands of one. With `--json`,

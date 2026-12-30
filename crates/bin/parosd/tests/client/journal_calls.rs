@@ -527,7 +527,10 @@ impl First {
             }
             Case::NoJournal => unreachable!("it ended before the journal"),
             Case::ReleasedClaim => released_claim(ctx, run).await,
-            Case::Namespaces => two_namespaces(ctx).await,
+            Case::Namespaces => {
+                two_namespaces(ctx).await?;
+                lists(ctx).await
+            }
         }
     }
 }
@@ -612,6 +615,11 @@ async fn two_namespaces(ctx: &SimContext) -> SimulationResult<()> {
     );
     let tenant = journals(&["tenant", "status", TENANT]).await?;
     assert_eq!(tenant, [&bills[..], &[ORDERS]].concat());
+    // A list of one namespace has no journal of the other one.
+    let listed = "JOURNAL\nacme/billing/bills\nacme/billing/orders\n";
+    assert_eq!(prints(&["journal", "list", "acme/billing"]).await?, listed);
+    let listed = format!("JOURNAL\n{}\n{}\n{ORDERS}\n", bills[0], bills[1]);
+    assert_eq!(prints(&["journal", "list", TENANT]).await?, listed);
 
     let own = prints(&["namespace", "list", "paros"]).await?;
     assert!(
@@ -647,6 +655,11 @@ async fn two_namespaces(ctx: &SimContext) -> SimulationResult<()> {
             "tenant bank does not exist",
         ),
         (["tenant", "status", "bank"], "tenant bank does not exist"),
+        (
+            ["journal", "list", "acme/bills"],
+            "namespace acme/bills does not exist",
+        ),
+        (["journal", "list", "bank"], "tenant bank does not exist"),
     ] {
         assert_eq!(
             parosctl(ctx, &words).await?,
@@ -654,6 +667,45 @@ async fn two_namespaces(ctx: &SimContext) -> SimulationResult<()> {
             "{words:?}"
         );
     }
+    Ok(())
+}
+
+/// `node list` and `cell list` name each node of the one cell, in service, in the order of
+/// the addresses.
+async fn lists(ctx: &SimContext) -> SimulationResult<()> {
+    let prints = async |words: &[&str]| parosctl(ctx, words).await?.map_err(failed);
+    let mut nodes: Vec<SocketAddr> = cell::nodes()
+        .split(',')
+        .map(|node| node.parse().map_err(failed))
+        .collect::<Result<_, _>>()?;
+    nodes.sort_unstable();
+    let width = nodes
+        .iter()
+        .map(|node| node.to_string().len())
+        .max()
+        .unwrap_or(0);
+    let rows = nodes
+        .iter()
+        .map(|node| format!("{:<width$}  yes\n", node.to_string()));
+    let listed = format!(
+        "{:<width$}  IN SERVICE\n{}",
+        "NODE",
+        rows.collect::<String>()
+    );
+    assert_eq!(prints(&["node", "list"]).await?, listed);
+    let cells = prints(&["--json", "cell", "list"]).await?;
+    let cells: serde_json::Value = serde_json::from_str(&cells).map_err(failed)?;
+    let one = cells["cells"].as_array().cloned().unwrap_or_default();
+    assert_eq!(one.len(), 1, "{cells}");
+    let addresses = one[0]["addresses"].as_array().cloned().unwrap_or_default();
+    let known = |address: &serde_json::Value| {
+        let address = address.as_str().and_then(|text| text.parse().ok());
+        address.is_some_and(|address: SocketAddr| nodes.contains(&address))
+    };
+    assert!(
+        !addresses.is_empty() && addresses.iter().all(known),
+        "{cells}"
+    );
     Ok(())
 }
 

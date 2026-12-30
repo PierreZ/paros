@@ -1,4 +1,4 @@
-//! Each rule of `parosctl status`, from facts made by hand, and the text and
+//! Each rule of `parosctl <thing> status`, from facts made by hand, and the text and
 //! the JSON of each level.
 //!
 //! The cell has five machines, `10.0.0.1` to `10.0.0.5`, machine 2 is the

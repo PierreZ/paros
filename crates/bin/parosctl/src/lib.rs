@@ -35,7 +35,7 @@ use paros_client::{
 };
 use paros_control::cell::Shape;
 use paros_control::universe::Map;
-use paros_protocol::{MachinesReply, MachinesRequest};
+use paros_protocol::{MachineOf, MachinesReply, MachinesRequest};
 use serde_json::{Value as Json, json};
 
 use crate::terminal::Terminal;
@@ -153,20 +153,25 @@ pub fn misplaced(error: &clap::Error) -> Option<&'static str> {
                  Every other command finds the cell itself: name any node with --universe",
             )
         }
-        _ => {
+        (ErrorKind::InvalidSubcommand, _) => {
             let Some(ContextValue::String(word)) = error.get(ContextKind::InvalidSubcommand) else {
                 return None;
             };
+            // Only a word in the place of the thing: after a thing, clap lists its actions.
+            let usage = error.get(ContextKind::Usage).map(ToString::to_string);
+            let is_first =
+                usage.is_some_and(|usage| usage.contains("parosctl [OPTIONS] <COMMAND>"));
             let is_action = Cli::command().get_subcommands().any(|thing| {
                 thing
                     .get_subcommands()
                     .any(|action| action.get_name() == word)
             });
-            (error.kind() == ErrorKind::InvalidSubcommand && is_action).then_some(
+            (is_first && is_action).then_some(
                 "The thing goes first, then what to do with it, as in `parosctl cell status'\n\
                  See the things: parosctl --help",
             )
         }
+        _ => None,
     }
 }
 
@@ -374,11 +379,11 @@ pub enum JournalCommand {
         #[arg(value_name = "TENANT/NAMESPACE/JOURNAL")]
         journal: JournalPath,
     },
-    /// List the journals of a tenant
+    /// List the journals of a tenant, or of one of its namespaces
     List {
-        /// The tenant.
-        #[arg(value_parser = tenant_name)]
-        tenant: TenantName,
+        /// The tenant, as in `acme`, or one namespace of it, as in `acme/billing`.
+        #[arg(value_name = "TENANT[/NAMESPACE]", value_parser = journals_of_text)]
+        of: JournalsOf,
     },
     /// Write records at the end of a journal
     ///
@@ -466,6 +471,24 @@ pub enum Level {
         /// The journal.
         journal: JournalPath,
     },
+}
+
+/// Whose journals [`JournalCommand::List`] prints.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JournalsOf {
+    /// Every namespace of a tenant.
+    Tenant(TenantName),
+    /// One namespace.
+    Namespace(NamespacePath),
+}
+
+/// [`JournalsOf`] as a person types it: `tenant` or `tenant/namespace`.
+fn journals_of_text(text: &str) -> Result<JournalsOf, BadName> {
+    if text.contains('/') {
+        namespace_path(text).map(JournalsOf::Namespace)
+    } else {
+        tenant_name(text).map(JournalsOf::Tenant)
+    }
 }
 
 /// The records that [`JournalCommand::Read`] prints.
@@ -929,10 +952,13 @@ impl Command {
                 TenantCommand::Create { name: tenant } | TenantCommand::Status { tenant },
             )
             | Self::Namespace(NamespaceCommand::List { tenant })
-            | Self::Journal(JournalCommand::List { tenant }) => {
-                Some(NamespacePath::default_of(tenant.clone()))
-            }
-            Self::Namespace(
+            | Self::Journal(JournalCommand::List {
+                of: JournalsOf::Tenant(tenant),
+            }) => Some(NamespacePath::default_of(tenant.clone())),
+            Self::Journal(JournalCommand::List {
+                of: JournalsOf::Namespace(namespace),
+            })
+            | Self::Namespace(
                 NamespaceCommand::Create { namespace } | NamespaceCommand::Status { namespace },
             ) => Some(namespace.clone()),
             Self::Journal(
@@ -1095,9 +1121,8 @@ impl Command {
                     }),
                 }
             }
-            Self::Journal(JournalCommand::List { tenant }) => {
-                let journals = journals_of(client, tenant).await;
-                names(&journals.map_err(|error| CommandError::of_tenant(error, tenant))?)
+            Self::Journal(JournalCommand::List { of }) => {
+                names(&listed_journals(client, of).await?)
             }
             Self::Journal(JournalCommand::Write { journal, records }) => {
                 return if records.is_empty() {
@@ -1159,6 +1184,26 @@ async fn status_of<P: RpcProviders, T: Terminal>(
         Ok(())
     } else {
         Err(CommandError::NotAvailable)
+    }
+}
+
+/// The journals that `journal list` prints for `of`.
+async fn listed_journals<P: RpcProviders>(
+    client: &Client<P>,
+    of: &JournalsOf,
+) -> Result<Vec<JournalPath>, CommandError> {
+    match of {
+        JournalsOf::Tenant(tenant) => (journals_of(client, tenant).await)
+            .map_err(|error| CommandError::of_tenant(error, tenant)),
+        JournalsOf::Namespace(namespace) => {
+            let listed = client.namespace(namespace.clone()).list().await;
+            let listed = listed.map_err(|error| CommandError::of_namespace(error, namespace))?;
+            let journals = listed.into_iter().map(|(journal, _)| JournalPath {
+                of: namespace.clone(),
+                journal,
+            });
+            Ok(journals.collect())
+        }
     }
 }
 
@@ -1243,22 +1288,25 @@ pub fn cells(map: &Map) -> Answer {
     }
 }
 
-/// What `node list` prints: the nodes of the cell that `reply` names. A node that lost
-/// its disk left the cell, and is not there.
+/// What `node list` prints: each node that `reply` names, in the order of the addresses,
+/// and whether it is in service. A node that lost its disk is out of service, and a new
+/// node can have its address.
 ///
 /// # Errors
 ///
-/// [`CommandError::Client`], when the reply has an address that is no address.
+/// [`ClientError::Version`], when the reply has an address that is no address: this
+/// program does not read what the cell writes.
 pub fn listed_nodes(reply: &MachinesReply) -> Result<Answer, CommandError> {
-    let nodes = reply.machines.iter().filter(|one| one.in_service);
-    let nodes = nodes.map(|one| one.socket.parse::<SocketAddr>());
-    let nodes: BTreeSet<SocketAddr> = nodes
-        .collect::<Result<_, _>>()
-        .map_err(|_| CommandError::Client(ClientError::Version))?;
-    let names: Vec<String> = nodes.iter().map(ToString::to_string).collect();
+    let node = |one: &MachineOf| Some((one.socket.parse::<SocketAddr>().ok()?, !one.in_service));
+    let nodes: Option<BTreeSet<(SocketAddr, bool)>> = reply.machines.iter().map(node).collect();
+    let nodes = nodes.ok_or(CommandError::Client(ClientError::Version))?;
+    let word = |out: bool| if out { "no" } else { "yes" };
+    let rows = (nodes.iter()).map(|(socket, out)| vec![socket.to_string(), word(*out).to_owned()]);
+    let each =
+        (nodes.iter()).map(|(socket, out)| json!({"node": socket.to_string(), "in_service": !out}));
     Ok(Answer {
-        text: table(&["NODE"], names.iter().map(|name| vec![name.clone()])),
-        json: json!({"nodes": names}),
+        text: table(&["NODE", "IN SERVICE"], rows),
+        json: json!({"nodes": each.collect::<Vec<_>>()}),
     })
 }
 

@@ -18,7 +18,7 @@
 //!   its disk must find its own cell among them.
 //! - **The mixed client.** It has the machines of both cells and the id of its own
 //!   one, and asks the questions of the judge "wall" ([`crate::wall`]). Each
-//!   `parosctl status` has the same list and the same id, and must say which machines
+//!   `parosctl <thing> status` has the same list and the same id, and must say which machines
 //!   are of the other cell ([`crate::status`]).
 //!
 //! Every created journal has the same name in both cells, and the first tenants too in a

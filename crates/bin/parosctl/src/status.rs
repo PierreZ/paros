@@ -1,4 +1,4 @@
-//! What `parosctl status` says of a cell: the rules, and the text and the JSON
+//! What `parosctl <thing> status` says of a cell: the rules, and the text and the JSON
 //! of each level.
 //!
 //! ```text

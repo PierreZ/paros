@@ -545,7 +545,7 @@ library in its own machine, and the journal of the election is the only server.
   least are in force. So a cell of more machines can lose any number of the others for good,
   one after the other, but only four of these. After a fifth one the cell has no
   controller. A new empty machine at the address of a lost one takes its register.
-- `parosctl status` and `parosctl cell init` take the descriptions of the two
+- `parosctl <thing> status` and `parosctl cell init` take the descriptions of the two
   journals of the cell from the first machine that answers. It can be one that did not
   read the last seats yet. Then `status` shows an older cell, and `init` can
   refuse a cell that healed.
@@ -560,7 +560,7 @@ library in its own machine, and the journal of the election is the only server.
   (#2090 (a silent replica slows writes)). `parosctl cell status` says that some
   writes are slow.
 - A new machine runs the proxy leaders, the batchers and the unbatchers of the
-  one that it replaces before it has their seats. `parosctl status` counts them as
+  one that it replaces before it has their seats. `parosctl <thing> status` counts them as
   down until the seats are there: no call says that they run.
 - `parosctl cell status` counts a replica that starts from an empty store as whole while
   it catches up. `parosctl journal status` says how much of the log it holds.
