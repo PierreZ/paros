@@ -579,7 +579,7 @@ function drawPicture() {
   const known = !old && !silent;
   redraw($("journals"), [journals(), known, [...state.answers.values()].map((one) => one.issues)], () => journals().map((one) => {
     const says = known ? chip(one.state, HEALTH[one.state]) : chip("not known now");
-    // What its controllers wait for, as `status journal` says it.
+    // What its controllers wait for, as `journal status` says it.
     const waits = known ? (state.answers.get(one.journal)?.issues ?? []).map((issue) => issue.message) : [];
     return el("span", { className: "journal" }, one.journal, " ", says, ...waits.map((why) => el("span", { className: "waits", textContent: why })));
   }));
