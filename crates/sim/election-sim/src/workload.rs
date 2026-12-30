@@ -136,7 +136,14 @@ impl ElectionWorkload {
             };
             end.beside(&left, shorter).await?;
             let first = registry.floor();
-            let opened = self.journal.open(ctx, call_timeout(ctx)).await?;
+            left.says("the new candidate", "it did not open the journal");
+            let mut opened = None;
+            let opens = async {
+                opened = Some(self.journal.open(ctx, call_timeout(ctx)).await?);
+                Ok(())
+            };
+            end.beside(&left, opens).await?;
+            let opened = opened.expect("the work that opens the journal ended");
             let pace = Pace::of(ctx, opened.config.tunables.write_bytes).config;
             let mut elected = Elected::new(below, registry, pace.timeout);
             let mut end = End::new(ctx, &mut elected, &budget);
