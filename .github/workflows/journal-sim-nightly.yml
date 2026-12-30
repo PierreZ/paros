@@ -268,9 +268,17 @@ jobs:
           # A report that is not there or that was cut fails here too.
           reports=()
           for level in calm reboot messages cuts longdown wipe tornwrite rot top; do
-            for run in cell cell-more cell-4 cell-6 cell-waves cell-aimed cell-replaces cell-beside cell-shipped-stores; do
+            for run in cell cell-more cell-4 cell-6 cell-8 cell-waves cell-aimed cell-replaces cell-beside cell-shipped-stores; do
               reports+=("target/nightly/$level-$run.log")
             done
+          done
+          # A run of a cell that is not in the list above gives its marks to no judge.
+          for log in target/nightly/*-cell*.log; do
+            [ -e "$log" ] || continue
+            if [[ " ${reports[*]} " != *" $log "* ]]; then
+              echo "NOT JUDGED $log: add its run to the list of the reports of the cell"
+              status=1
+            fi
           done
           target/campaigns/cell judge --sum target/nightly/cell.sum "${reports[@]}" || status=1
           exit "$status"
