@@ -41,13 +41,13 @@ function ask(request) {
 
 // ---- the picture: read-only commands of parosctl, one at a time ----
 
-// `journals`: the names that the last answer of `status cell` gave. Each round
+// `journals`: the names that the last answer of `cell status` gave. Each round
 // asks for each of them.
 const look = { journals: [], round: [], command: null, what: null, at: 0, text: "", next: 0, full: false };
 
 function questions() {
-  const round = [["tenants", "tenant list"], ["cell", "status cell"]];
-  for (const journal of look.journals) round.push(["journal", `status journal ${journal}`]);
+  const round = [["tenants", "tenant list"], ["cell", "cell status"]];
+  for (const journal of look.journals) round.push(["journal", `journal status ${journal}`]);
   return round;
 }
 

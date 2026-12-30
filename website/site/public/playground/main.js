@@ -52,7 +52,7 @@ const fresh = () => ({
   silent: null,
   // The commands of the visitor leave no room for a question of the picture.
   full: false,
-  // The last answer of `status journal` for each journal, by name.
+  // The last answer of `journal status` for each journal, by name.
   answers: new Map(),
   // The roles that moved, the last one first: { at, journal, seat, left, took }.
   moved: [],
@@ -628,8 +628,8 @@ const BLOCKS = [
   },
   { id: "claim", parts: ["journal claim", journal], why: owned(true) },
   { id: "release", parts: ["journal release", journal], why: owned(false) },
-  { id: "status-cell", parts: ["status cell"] },
-  { id: "status-journal", parts: ["status journal", journal] },
+  { id: "status-cell", parts: ["cell status"] },
+  { id: "status-journal", parts: ["journal status", journal] },
 ];
 
 const mounted = BLOCKS.map((spec) => {

@@ -25,6 +25,8 @@
 //!   campaign counts to show what a run tried.
 //! - [`workload`] and [`campaign`]: the one workload with swarm testing,
 //!   and the run of many seeds at one level.
+//! - [`end`]: the one check of the end of a run, for this simulation and for those of the
+//!   libraries above the journal.
 //! - [`must_reach`]: the rare paths that the nightly run must reach on
 //!   some seed, each with the rule it proves.
 //! - [`night`]: how many seeds of each night reached each entry, and the
@@ -38,6 +40,7 @@
 
 pub mod campaign;
 pub mod edges;
+pub mod end;
 pub mod event;
 pub mod helix;
 pub mod inputs;

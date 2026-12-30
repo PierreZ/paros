@@ -199,7 +199,7 @@ impl Error {
             }
             Self::Command(error) => error.hint(),
             Self::TimedOut { .. } => Some(
-                "See what is wrong: parosctl status cell\nWait longer: --timeout SECONDS"
+                "See what is wrong: parosctl cell status\nWait longer: --timeout SECONDS"
                     .to_owned(),
             ),
             Self::Listen(_) | Self::Network(_) => None,
@@ -334,7 +334,7 @@ pub async fn run<P: RpcProviders>(
         }
     };
     // `status` says by itself what does not answer.
-    let speaks = !matches!(cli.command, Command::Status { .. });
+    let speaks = cli.command.level().is_none();
     let limit = terminal.limit(after, speaks);
     match select(pin!(ended), pin!(limit)).await {
         Either::Left((ended, _)) => ended,

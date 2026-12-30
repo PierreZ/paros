@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use election_sim::event::{Act, Event, Life, NEMESIS, Turn};
-use election_sim::judge::{Run, may_end, reds};
+use election_sim::judge::{Run, reds, unsettled};
 use election_sim::line::act;
 use election_sim::truth::Truth;
 use paros_client::election::State;
@@ -500,11 +500,12 @@ fn the_tail_goes_on_while_a_record_is_missing() {
     let events = good();
     let mut records: BTreeMap<u64, Act> = (0..).zip(records()).collect();
     let ends = |records: &BTreeMap<u64, Act>| {
-        may_end(Run {
+        let open = unsettled(Run {
             events: &events,
             records,
             seen: &BTreeMap::new(),
-        })
+        });
+        open.is_empty()
     };
     assert!(ends(&records));
     // The last record showed, and the read of the one below it is under way.

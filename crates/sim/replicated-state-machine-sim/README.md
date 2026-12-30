@@ -61,18 +61,20 @@ A campaign runs in one of the two writer modes of a member:
    Each part of the history of the ledger is a write then. With one writer, the
    members of such a seed propose no more once their turns would take about 80 s on
    the network of the seed, by an estimate from its write times. The whole tail must end 120 s after the
-   faults stopped, and the work that was left takes a part of that time.
+   last fault, and the work that was left takes a part of that time ("The end of a run" in
+   `crates/sim/journal-sim/README.md`).
    The line also loses one transfer on its way in the turn of some members,
    the first read of the floor after a truncate with no answer, and most
    answers to a copy of a write that landed.
    With many writers, such a write can also land after some more reads. A new member then
    starts from the checkpoint at the floor, and every member must reach the
-   end that it read.
+   end that it read. The journal must be settled then too. The error names each member that is
+   late and each condition of the journal that is open.
 
 The report prints two times, each with the seed that has the longest one: `from the last fault
 to a settled journal` and `from the last fault to the end of the run`. The first one includes the
-15 s of attacks after the faults and the work that was left. A tail that its limit cuts records the limit as
-the end of the run. Nothing judges these times.
+15 s of attacks after the faults and the work that was left. A run whose end is red records no
+end. Nothing judges these times.
 
 ## The judges
 

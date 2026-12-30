@@ -6,15 +6,20 @@
 //! it ([`journal_sim::workload::work`]). Work that is left when the faults of the
 //! journal stop goes on without them.
 //! The quiet tail then waits until the journal settled, as journal-sim does
-//! ([`journal_sim::workload::settle`]). Each member in turn then takes the
+//! ([`journal_sim::end`]). Each member in turn then takes the
 //! writer (on a journal with one), applies one transfer, writes a checkpoint and truncates. Once
 //! the journal settled again, nobody writes any more, and a new member
 //! starts from the checkpoint at the floor. Every member must reach the end
 //! that the new one read.
 
+use std::pin::pin;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures::FutureExt;
+use futures::future::FusedFuture;
+use journal_sim::end::journals::{Journal, OneWrite};
+use journal_sim::end::{Budget, During, End, Left, Open, Settled};
 use journal_sim::event::{CallId, Registry as JournalRegistry};
 use journal_sim::judge;
 use journal_sim::longest::{SETTLED, WHOLE_END};
@@ -22,7 +27,7 @@ use journal_sim::operation::{Answer, Block, Digest, LeaderUuid, Operation, Seq, 
 use journal_sim::system::{Connection, JournalClient, System};
 use journal_sim::under_test::{Opened, ParosJournal};
 use journal_sim::workload::{
-    OneWrite, Tail, Tally, record_drawn, settle,
+    Tally, record_drawn,
     work::{self, ATTACKS_FOR, until_done},
 };
 use moonpool_sim::{
@@ -69,64 +74,60 @@ impl MembersWorkload {
         }
     }
 
-    /// The quiet tail, until `end`. An error says what did not end; a member
-    /// that never ends its part is left to the judge `converge`.
+    /// The quiet tail, within the one budget of the end of the run. It ends with a
+    /// journal that is settled.
     async fn tail(
         &self,
         ctx: &SimContext,
         registry: &Registry,
         count: usize,
-        end: u64,
     ) -> SimulationResult<()> {
+        let budget = Budget::from_last_fault(ctx);
         let Connection { client, driver } = self.journal.connect(ctx).await?;
-        let journal = async {
-            let below = JournalRegistry::of(ctx.state(), self.journal.journal());
-            let mut tail = Tail::default();
-            let mut one = OneBlock {
-                ctx,
-                journal: client.as_ref(),
-                writers: self.writers,
-                calls: 0,
-            };
-            let system: &dyn System = &self.journal;
-            settle(
-                ctx,
-                &below,
-                system,
-                client.as_ref(),
-                &mut one,
-                &mut tail,
-                end,
-            )
-            .await?;
-            self.tally.since_last_fault(ctx, SETTLED);
-            for member in 0..count {
-                registry.record(Event::Turn(member));
-                while registry.phase().turn.is_some() {
-                    let _ = ctx.time().sleep(POLL).await;
+        let journal = client.as_ref();
+        let mut one = OneBlock {
+            ctx,
+            journal,
+            writers: self.writers,
+            calls: 0,
+        };
+        let below = Journal::new(ctx, &self.journal, journal, &mut one, below_judges());
+        let mut settled = Members {
+            journal: below,
+            registry,
+            red: Ok(()),
+        };
+        let mut end = End::new(ctx, &mut settled, &budget);
+        let left = Left::new(ctx, &budget);
+        let mut last = pin!(self.new_member(ctx, registry, count, &left).fuse());
+        let steps = async {
+            let ended = async {
+                end.settle().await?;
+                self.tally.since_last_fault(ctx, SETTLED);
+                end.writes(&left, turns(ctx, registry, count, &left))
+                    .await?;
+                end.settle().await?;
+                end.reads(&left, last.as_mut()).await?;
+                end.settle().await
+            }
+            .await;
+            if ended.is_err() && !last.is_terminated() {
+                // The run is red. The new member still reads the journal in the time that is
+                // left, so that the judge `once` gets the last state of each member.
+                let left = budget.end().saturating_sub(ctx.time().now());
+                moonpool_sim::select! {
+                    _ = last => {}
+                    _ = ctx.time().sleep(left) => {}
                 }
             }
-            while registry.phase().joining != 0 {
-                let _ = ctx.time().sleep(POLL).await;
-            }
-            settle(
-                ctx,
-                &below,
-                system,
-                client.as_ref(),
-                &mut one,
-                &mut tail,
-                end,
-            )
-            .await
+            ended
         };
         moonpool_sim::select! {
-            () = driver => return Err(SimulationError::IoError(
+            () = driver => Err(SimulationError::IoError(
                 "the network runtime of the workload stopped".into(),
             )),
-            settled = journal => settled?,
+            ended = steps => ended,
         }
-        self.new_member(ctx, registry, count).await
     }
 
     /// Starts the new member, and waits until every member reached the end
@@ -136,7 +137,9 @@ impl MembersWorkload {
         ctx: &SimContext,
         registry: &Registry,
         count: usize,
+        left: &Left<'_>,
     ) -> SimulationResult<()> {
+        left.says("the new member", "it did not read the journal");
         let Opened {
             handle,
             config,
@@ -165,7 +168,8 @@ impl MembersWorkload {
             let tail = program.position();
             registry.record(Event::Tail(tail));
             program.end_at(tail);
-            while judges::converge(&registry.events()).is_err() {
+            while let Err(open) = judges::converge(&registry.events()) {
+                left.says("the new member", open);
                 let _ = ctx.time().sleep(POLL).await;
             }
         };
@@ -176,6 +180,70 @@ impl MembersWorkload {
             () = reads => Ok(()),
         }
     }
+}
+
+/// Gives each member its turn, and waits until no member joins.
+async fn turns(
+    ctx: &SimContext,
+    registry: &Registry,
+    count: usize,
+    left: &Left<'_>,
+) -> SimulationResult<()> {
+    for member in 0..count {
+        left.says("the turns", format!("member {member} did not end its turn"));
+        registry.record(Event::Turn(member));
+        while registry.phase().turn.is_some() {
+            let _ = ctx.time().sleep(POLL).await;
+        }
+    }
+    left.says("the turns", "a member still joins");
+    while registry.phase().joining != 0 {
+        let _ = ctx.time().sleep(POLL).await;
+    }
+    left.done("the turns");
+    Ok(())
+}
+
+/// The journal of a run, and the judges of the safety of its members.
+struct Members<'a> {
+    journal: Journal<'a>,
+    registry: &'a Registry,
+    red: Result<(), String>,
+}
+
+#[async_trait]
+impl Settled for Members<'_> {
+    fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
+        self.red = judges::broken(&self.registry.events());
+        self.journal.look(ctx, during)
+    }
+
+    fn broken(&self) -> Result<(), String> {
+        self.journal.broken()?;
+        self.red.clone()
+    }
+
+    fn pace(&self) -> Duration {
+        self.journal.pace()
+    }
+
+    async fn help(&mut self, ctx: &SimContext, end: Duration) {
+        self.journal.help(ctx, end).await;
+    }
+
+    async fn rest(&mut self, ctx: &SimContext, time: Duration, during: During) {
+        self.journal.rest(ctx, time, during).await;
+    }
+}
+
+/// The judges of the promises, the votes, the stores and the client table of the journal
+/// below: a break there explains a red judge above it.
+fn below_judges() -> Vec<Box<dyn judge::Judge>> {
+    vec![
+        Box::new(judge::votes::Votes::default()),
+        Box::new(judge::stores::Stores::default()),
+        Box::new(judge::once::Once::default()),
+    ]
 }
 
 /// The write that the journal asks for while it settles
@@ -215,7 +283,7 @@ impl OneBlock<'_> {
 
 #[async_trait]
 impl OneWrite for OneBlock<'_> {
-    async fn try_write(&mut self, end: u64) {
+    async fn try_write(&mut self, end: Duration) {
         if self.writers == Writers::Many {
             // Zero is the unset uuid. The journal takes the write at its
             // end, whatever position it names.
@@ -225,7 +293,7 @@ impl OneWrite for OneBlock<'_> {
         // The refusal names the writer, and the next call replaces it.
         let mut old = None;
         for _ in 0..2 {
-            if self.ctx.time().now() >= Duration::from_millis(end) {
+            if self.ctx.time().now() >= end {
                 return;
             }
             let lead = Operation::SetLeader {
@@ -292,16 +360,9 @@ impl Workload for MembersWorkload {
         work::quiet(ctx, &self.journal);
         let count = ctx.topology().ips_in_group(GROUP).len();
         registry.record(Event::Members(count));
-        let end = work::tail_end(ctx, self.early.is_some());
         registry.record(Event::Quiet);
-        let ended = moonpool_sim::select! {
-            ended = self.tail(ctx, &registry, count, end) => ended,
-            // A settle that fails says why just after its end. The judge
-            // `converge` names the member that is missing.
-            _ = ctx.time().sleep(work::tail_for(ctx, end)) => Ok(()),
-        };
+        let ended = self.tail(ctx, &registry, count).await;
         if ended.is_ok() {
-            // A tail that its limit cuts records the limit.
             self.tally.since_last_fault(ctx, WHOLE_END);
         }
         let events = registry.events();
@@ -324,15 +385,8 @@ impl Workload for MembersWorkload {
             "member restarted",
             boots.saturating_sub(count + ends) as u64,
         );
-        // The promises, the votes, the stores and the client table of the
-        // journal below: a break there explains a red judge above it.
-        let journal: Vec<Box<dyn judge::Judge>> = vec![
-            Box::new(judge::votes::Votes::default()),
-            Box::new(judge::stores::Stores::default()),
-            Box::new(judge::once::Once::default()),
-        ];
         let mut red = judges::reds(&events);
-        for (name, verdict) in judge::judge(journal, &below.since(0)) {
+        for (name, verdict) in judge::judge(below_judges(), &below.since(0)) {
             if let judge::Verdict::Red { at, why } = verdict {
                 red.push(format!(
                     "judge {name} of the journal: red at event {at}: {why}"

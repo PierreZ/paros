@@ -39,7 +39,7 @@ flavors), Play (a cell of parosd in the browser), The service, The code and The 
 | a CI workflow or job, its comment | `checks/ci.astro` |
 | a paper departure | `checks/departures.astro` |
 | `crates/support/paros-wasm` (the `paxos` feature) or a `paros-consensus` type its views read | the step-through traces: run `cargo test -p paros-wasm --test paxos_traces` and commit `website/site/src/traces` |
-| `crates/support/paros-wasm` (the `cell` feature), the JSON of `parosctl status`, or a command of `docs/demo.md` | `website/site/public/playground/` (`website/site/AGENTS.md`, "The playground") |
+| `crates/support/paros-wasm` (the `cell` feature), the JSON of `parosctl <thing> status`, or a command of `docs/demo.md` | `website/site/public/playground/` (`website/site/AGENTS.md`, "The playground") |
 
 Every symbol, path and command a page names must exist: `grep -rn "<symbol>" crates/`
 before you write it. When a page moves, add a redirect in `astro.config.mjs`.

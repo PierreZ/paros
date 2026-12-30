@@ -77,18 +77,18 @@ step_a_machine_dies
 breaks_and_heals() {
   local node n
   echo "== $1: the journal goes on"
-  # The journal is on its acceptors, and `status journal' says which ones.
-  says "$HEALTHY" parosctl status cell
-  node=$(parosctl status journal acme/default/orders |
+  # The journal is on its acceptors, and `journal status' says which ones.
+  says "$HEALTHY" parosctl cell status
+  node=$(parosctl journal status acme/default/orders |
     sed -n 's/^  Acceptors, grid row 1  *- \([0-9.:]*\), .*/\1/p')
   n=$(for n in $MACHINES; do [ "$(socket_of "$n")" != "$node" ] || echo "$n"; done)
-  [ -n "$n" ] || fail "\`status journal' names no acceptor of the journal"
+  [ -n "$n" ] || fail "\`journal status' names no acceptor of the journal"
   ${2//@/parosd$n}
-  says "^  $node  *(DOWN;" parosctl status cell
+  says "^  $node  *(DOWN;" parosctl cell status
   wrote parosctl journal write acme/default/orders "$1"
   read_all
   ${3//@/parosd$n}
-  says "$AVAILABLE" parosctl status cell
+  says "$AVAILABLE" parosctl cell status
 }
 breaks_and_heals "a frozen machine" "docker compose pause @" "docker compose unpause @"
 breaks_and_heals "a cut of the network" \
@@ -105,7 +105,7 @@ docker compose kill
 began=$(now)
 scripts/compose.sh up
 read_all
-says "$AVAILABLE" parosctl status cell
+says "$AVAILABLE" parosctl cell status
 echo "all five are back after $(since "$began")"
 
 # ends CODE TEXT ARGS..: a container of machine 1, which must end with CODE and

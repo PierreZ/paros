@@ -4,7 +4,7 @@
 //! The machine records into [`Watch::metrics`](crate::Watch::metrics), and
 //! does not know where the numbers go. No label names a tenant, a journal, a
 //! machine or an id: a client creates tenants and journals, and must not create
-//! series. `parosctl status` has the names.
+//! series. `parosctl <thing> status` has the names.
 //!
 //! The stores and the networks of the tasks are in [`paros_journal::measured`].
 

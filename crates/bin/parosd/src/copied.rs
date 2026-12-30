@@ -1,5 +1,5 @@
 //! How much of the log of its journal each replica of this machine durably holds. A
-//! person sees it in `parosctl status journal`: a replica that took the place of a
+//! person sees it in `parosctl journal status`: a replica that took the place of a
 //! lost one copies the log first.
 
 use std::collections::BTreeMap;

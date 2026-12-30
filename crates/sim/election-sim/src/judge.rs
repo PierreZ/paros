@@ -87,6 +87,26 @@ pub fn reds(run: Run<'_>) -> Vec<String> {
         .collect()
 }
 
+/// Is a judge of the safety of the election red now? It asks the ones whose answer cannot
+/// turn green again. The others read records that a read can still show.
+///
+/// # Errors
+///
+/// The first judge that is red.
+pub fn broken(run: Run<'_>) -> Result<(), String> {
+    let rules: [(&str, Judge); 5] = [
+        ("agreement", agreement),
+        ("terms", terms),
+        ("learns", learns),
+        ("reads", reads),
+        ("contract", contract),
+    ];
+    for (name, rule) in rules {
+        rule(run).map_err(|why| format!("judge {name}: {why}"))?;
+    }
+    Ok(())
+}
+
 fn agreement(run: Run<'_>) -> Result<(), String> {
     let mut seen: BTreeMap<u64, (usize, u64)> = BTreeMap::new();
     for event in run.events {
@@ -407,11 +427,82 @@ fn quiet(events: &[Event]) -> Result<&[Event], String> {
 }
 
 /// How long one leader must lead with no change, in timeouts of a session: a
-/// candidate that is wrongly silent is ended in this time.
-const STEADY: u64 = 2;
+/// candidate that is wrongly silent is ended in this time. The looks of the quiet tail
+/// that count span as much ([`crate::settled`]).
+pub const STEADY: u64 = 2;
+
+/// Why a rule is broken, all of it, or nothing.
+fn all(why: &[String]) -> Result<(), String> {
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(why.join("; "))
+    }
+}
+
+/// The leader that every answer names since some time after the faults stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reign {
+    /// The turn of the leader.
+    pub turn: Turn,
+    /// The time of the first answer that names it, with no other answer after it.
+    pub since: u64,
+    /// The time of the last answer.
+    pub until: u64,
+}
+
+/// The answers after the faults stopped: the time, the member that asked, and the turn.
+fn answers(events: &[Event]) -> Result<Vec<(u64, usize, Option<Turn>)>, String> {
+    let answers = quiet(events)?.iter().filter_map(|event| match event {
+        Event::Leader {
+            at, member, turn, ..
+        } => Some((*at, *member, *turn)),
+        _ => None,
+    });
+    Ok(answers.collect())
+}
+
+/// The leader of the end of `run`.
+///
+/// # Errors
+///
+/// Nobody leads.
+pub fn reign(run: Run<'_>) -> Result<Reign, String> {
+    let answers = answers(run.events)?;
+    let (until, _, leader) = *answers
+        .last()
+        .ok_or("nobody learned who leads after the faults stopped")?;
+    let turn = leader.ok_or("nobody leads at the end")?;
+    // The same leader in every answer of the last part of the run.
+    let since = answers
+        .iter()
+        .rev()
+        .take_while(|(_, _, named)| *named == Some(turn))
+        .last()
+        .map_or(until, |(at, _, _)| *at);
+    Ok(Reign { turn, since, until })
+}
 
 fn stays(run: Run<'_>) -> Result<(), String> {
+    let (_, timeout, ..) = election(run.events)?;
+    let Reign { turn, since, until } = reign(run)?;
+    let mut why = Vec::new();
+    let steady = until - since;
+    if steady < STEADY * timeout {
+        why.push(format!(
+            "the leader {turn:?} of the end led for {steady} ms with no change, less than \
+             {STEADY} timeouts of {timeout} ms"
+        ));
+    }
+    why.extend(leads(run).err());
+    all(&why)
+}
+
+/// Does one leader lead now: every member that is there names it, and it alone believes
+/// that it leads?
+fn leads(run: Run<'_>) -> Result<(), String> {
     let (_, timeout, _, count) = election(run.events)?;
+    let Reign { turn, until, .. } = reign(run)?;
     let gone: BTreeSet<usize> = run
         .events
         .iter()
@@ -420,56 +511,29 @@ fn stays(run: Run<'_>) -> Result<(), String> {
             _ => None,
         })
         .collect();
-    let quiet = quiet(run.events)?;
-    let answers: Vec<(u64, usize, Option<Turn>)> = quiet
+    let heard: BTreeSet<usize> = answers(run.events)?
         .iter()
-        .filter_map(|event| match event {
-            Event::Leader {
-                at, member, turn, ..
-            } => Some((*at, *member, *turn)),
-            _ => None,
-        })
-        .collect();
-    let (end, _, leader) = *answers
-        .last()
-        .ok_or("nobody learned who leads after the faults stopped")?;
-    let leader = leader.ok_or("nobody leads at the end")?;
-    // The same leader in every answer of the last part of the run.
-    let start = answers
-        .iter()
-        .rev()
-        .take_while(|(_, _, turn)| *turn == Some(leader))
-        .last()
-        .map_or(end, |(at, _, _)| *at);
-    let steady = end - start;
-    if steady < STEADY * timeout {
-        return Err(format!(
-            "the leader {leader:?} of the end led for {steady} ms with no change, less than \
-             {STEADY} timeouts of {timeout} ms"
-        ));
-    }
-    let heard: BTreeSet<usize> = answers
-        .iter()
-        .filter(|(at, _, _)| *at + timeout >= end)
+        .filter(|(at, _, _)| *at + timeout >= until)
         .map(|(_, member, _)| *member)
         .collect();
-    if let Some(member) = (0..=count).find(|m| !gone.contains(m) && !heard.contains(m)) {
-        return Err(format!("member {member} does not learn who leads any more"));
-    }
+    let mut why: Vec<String> = (0..=count)
+        .filter(|member| !gone.contains(member) && !heard.contains(member))
+        .map(|member| format!("member {member} does not learn who leads any more"))
+        .collect();
     let mut believers = BTreeSet::new();
-    for event in quiet {
+    for event in quiet(run.events)? {
         if let Event::Believes { at, turn } = event
-            && *at + timeout >= end
+            && *at + timeout >= until
         {
             believers.insert(*turn);
         }
     }
-    if believers != BTreeSet::from([leader]) {
-        return Err(format!(
-            "every member names {leader:?} as the leader, and {believers:?} believe that they lead"
+    if believers != BTreeSet::from([turn]) {
+        why.push(format!(
+            "the last answer names {turn:?} as the leader, and {believers:?} believe that they lead"
         ));
     }
-    Ok(())
+    all(&why)
 }
 
 /// The registers that went for good need not be in force. Each other one answers
@@ -494,22 +558,32 @@ fn whole(run: Run<'_>) -> Result<(), String> {
         return Ok(());
     };
     let is_out = |place: &usize| set >> place & 1 == 0 && !gone.contains(place);
-    match (0..registers.ok_or("the run names no election")?).find(is_out) {
-        Some(place) => Err(format!(
-            "register {place} answers after the faults stopped, and it is not in force"
-        )),
-        None => Ok(()),
-    }
+    let out: Vec<String> = (0..registers.ok_or("the run names no election")?)
+        .filter(is_out)
+        .map(|place| {
+            format!("register {place} answers after the faults stopped, and it is not in force")
+        })
+        .collect();
+    all(&out)
 }
 
-/// May the quiet tail end now? One leader stayed, the registers that are there are in
-/// force, the journal got shorter, and no record is missing below one that a read showed. A member reads
+/// What is open now in the quiet tail, by the name of its judge. Nothing is open when one
+/// leader leads, the registers that are there are in force, the journal got shorter, and
+/// no record is missing below one that a read showed. A member reads
 /// several pages at once, so a later record can show first: the read of the
-/// others is still under way. A record that is lost keeps the tail open to its
-/// last second, and the judges are red then.
+/// others is still under way. How long the leader led is not said here.
 #[must_use]
-pub fn may_end(run: Run<'_>) -> bool {
-    stays(run).is_ok() && whole(run).is_ok() && short(run).is_ok() && Truth::of(run.records).is_ok()
+pub fn unsettled(run: Run<'_>) -> Vec<(&'static str, String)> {
+    let truth = |run: Run<'_>| Truth::of(run.records).map(drop);
+    let rules: [(&'static str, Judge); 4] = [
+        ("stays", leads),
+        ("whole", whole),
+        ("short", short),
+        ("truth", truth),
+    ];
+    let open = rules.into_iter();
+    open.filter_map(|(name, rule)| Some((name, rule(run).err()?)))
+        .collect()
 }
 
 /// How often the journal lets records go in the quiet tail.
@@ -518,6 +592,7 @@ const CUTS: usize = 2;
 fn short(run: Run<'_>) -> Result<(), String> {
     let (_, _, every, _) = election(run.events)?;
     let quiet = quiet(run.events)?;
+    let mut why = Vec::new();
     let mut floors: Vec<u64> = Vec::new();
     let mut length = 0;
     for event in quiet {
@@ -529,26 +604,25 @@ fn short(run: Run<'_>) -> Result<(), String> {
     floors.dedup();
     let cuts = floors.len().saturating_sub(1);
     if cuts < CUTS {
-        return Err(format!(
+        why.push(format!(
             "the journal let records go {cuts} times after the faults stopped, less than {CUTS}"
         ));
     }
     if length > 3 * every {
-        return Err(format!(
+        why.push(format!(
             "the journal ends with {length} records, more than three checkpoints of {every}"
         ));
     }
-    let first = quiet
-        .iter()
-        .find_map(|event| match event {
-            Event::NewCandidate { first } => Some(*first),
-            _ => None,
-        })
-        .ok_or("no new candidate joined after the faults stopped")?;
-    if first == 0 {
-        return Err("the new candidate did not start from a checkpoint".into());
+    let first = quiet.iter().find_map(|event| match event {
+        Event::NewCandidate { first } => Some(*first),
+        _ => None,
+    });
+    match first {
+        None => why.push("no new candidate joined after the faults stopped".into()),
+        Some(0) => why.push("the new candidate did not start from a checkpoint".into()),
+        Some(_) => {}
     }
-    Ok(())
+    all(&why)
 }
 
 /// A leader writes a checkpoint at `checkpoint_every` records after the last

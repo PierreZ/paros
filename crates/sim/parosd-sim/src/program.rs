@@ -1024,7 +1024,7 @@ impl Runtime {
         Ok(())
     }
 
-    /// One `parosctl status`. With two cells in the run, the person names the machines
+    /// One `parosctl <thing> status`. With two cells in the run, the person names the machines
     /// of both, and the id of their own cell.
     async fn look(&self) -> (Report, status::Positions) {
         match self.person() {
@@ -1047,7 +1047,7 @@ impl Runtime {
         Some(client)
     }
 
-    /// Runs `parosctl status` at random moments until `end`, and at the start
+    /// Runs `parosctl <thing> status` at random moments until `end`, and at the start
     /// of a long move.
     async fn look_often(&self, end: Duration) -> SimulationResult<()> {
         while !self.over(end) {
@@ -1262,7 +1262,7 @@ impl Runtime {
 
     /// The numbers come to the truth of the journals of the cell, whose machines are in
     /// `health`: one node leads each, and its controllers wait for what it misses. Then
-    /// `status journal` says the same of a journal, with the member ([`Looker::waits`]).
+    /// `journal status` says the same of a journal, with the member ([`Looker::waits`]).
     ///
     /// A controller moves its matchmakers before it waits for a node. So after the
     /// harness stops a machine, [`Self::go_on_without`] first waits for that move

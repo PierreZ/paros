@@ -49,6 +49,24 @@ pub fn reds(events: &[Event]) -> Vec<String> {
         .collect()
 }
 
+/// Is a judge of the safety of the members red now? It asks the ones whose answer cannot
+/// turn green again.
+///
+/// # Errors
+///
+/// The first judge that is red.
+pub fn broken(events: &[Event]) -> Result<(), String> {
+    let rules: [(&str, Judge); 3] = [
+        ("agreement", agreement),
+        ("fresh", fresh),
+        ("contract", contract),
+    ];
+    for (name, rule) in rules {
+        rule(events).map_err(|why| format!("judge {name}: {why}"))?;
+    }
+    Ok(())
+}
+
 fn agreement(events: &[Event]) -> Result<(), String> {
     let mut seen: BTreeMap<u64, (usize, u64)> = BTreeMap::new();
     for event in events {
@@ -283,30 +301,39 @@ pub(crate) fn converge(events: &[Event]) -> Result<(), String> {
             _ => {}
         }
     }
-    if let Some(member) = (0..count).find(|member| !done.contains(member)) {
-        return Err(format!(
-            "member {member} did not take the writer, apply a transfer, write a checkpoint and \
-             truncate after the faults stopped"
-        ));
-    }
-    let tail = quiet
-        .iter()
-        .find_map(|event| match event {
-            Event::Tail(tail) => Some(*tail),
-            _ => None,
+    let mut why: Vec<String> = (0..count)
+        .filter(|member| !done.contains(member))
+        .map(|member| {
+            format!(
+                "member {member} did not take the writer, apply a transfer, write a checkpoint \
+                 and truncate after the faults stopped"
+            )
         })
-        .ok_or("the new member did not read the journal after the faults stopped")?;
-    for member in 0..=count {
-        let reached = quiet.iter().any(|event| {
-            matches!(event, Event::Final { member: of, position, .. }
-                if *of == member && *position == tail)
-        });
-        if !reached {
-            return Err(format!(
+        .collect();
+    let tail = quiet.iter().find_map(|event| match event {
+        Event::Tail(tail) => Some(*tail),
+        _ => None,
+    });
+    if let Some(tail) = tail {
+        let reached = |of: usize| {
+            quiet.iter().any(|event| {
+                matches!(event, Event::Final { member, position, .. }
+                    if *member == of && *position == tail)
+            })
+        };
+        let behind = (0..=count).filter(|member| !reached(*member));
+        why.extend(behind.map(|member| {
+            format!(
                 "member {member} did not reach the end {tail} of the journal after the faults \
                  stopped"
-            ));
-        }
+            )
+        }));
+    } else {
+        why.push("the new member did not read the journal after the faults stopped".into());
     }
-    Ok(())
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(why.join("; "))
+    }
 }

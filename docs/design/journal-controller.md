@@ -15,7 +15,7 @@
 - **A hold says why, and for whom.** Its reason names the members that it waits for, when it
   knows them: an acceptor that did not answer, or a matchmaker that does not serve the set. The
   machine of the controller keeps the last decision and since when it stands, in memory, and
-  gives them in its report. `parosctl status journal` asks these machines and prints it. It is
+  gives them in its report. `parosctl journal status` asks these machines and prints it. It is
   for a person: no rule reads it.
 - **Five orders.** Three are calls of today to a node. `Configure` replaces a silent acceptor
   with a spare: the owner's order (`ColocatedNode::order_configuration`, "Who chooses the acceptor configuration" below). `Retire` retires a node outside each

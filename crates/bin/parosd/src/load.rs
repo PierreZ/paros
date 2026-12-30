@@ -1,6 +1,6 @@
 //! The load of this machine: the last window between two readings of the
 //! counters of its host. The controller asks for it with the report of the
-//! machine, and a person sees it in `parosctl status`.
+//! machine, and a person sees it in `parosctl <thing> status`.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
