@@ -26,7 +26,8 @@ use async_trait::async_trait;
 use moonpool_sim::{SimContext, SimulationError, SimulationResult, TimeProvider, chaos_ended_at};
 
 /// How long the end of a run may be not settled or silent, from the last fault
-/// ([`Budget`]). It is a stall detector, and no limit of the whole end: the last
+/// ([`Budget`]). A simulation of a whole cell has its own value ([`Budget::new`]).
+/// It is a stall detector, and no limit of the whole end: the last
 /// work of a healthy run on hard disks takes many minutes, and each of its actors gets an
 /// answer again and again.
 pub const QUIET_FOR: Duration = Duration::from_secs(120);
@@ -75,10 +76,13 @@ pub trait Settled: Send {
     /// Each condition that is not true now, read again at each look. A change since the
     /// last look (a new leader, a new configuration) is a condition too. Empty when the run
     /// is settled.
-    fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open>;
+    ///
+    /// A look that asks the system takes time. The end of the last work can drop such a
+    /// look: a change that it found must then be open at the next one.
+    async fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open>;
 
-    /// The time that the last look speaks of. It is `now`, except for a system that shows
-    /// its state only from time to time.
+    /// The time that the last look speaks of, when it began at `now`. It is `now`, except
+    /// for a system that shows its state only from time to time.
     fn speaks_of(&self, now: Duration) -> Duration {
         now
     }
@@ -110,7 +114,8 @@ pub trait Settled: Send {
 }
 
 /// The one budget of the end of a run, or of a quiet gap between two windows of faults:
-/// [`QUIET_FOR`] from the last fault, with one clock.
+/// a limit from the last fault, with one clock. A stop that a test itself makes after the
+/// run settled is a fault too, and has a budget of its own.
 ///
 /// "Settled" is asked only of a system that the last work does not write to:
 ///
@@ -138,6 +143,8 @@ pub struct Budget(Mutex<Clock>);
 
 #[derive(Clone, Debug)]
 struct Clock {
+    /// How long the run may be not settled or silent.
+    limit: Duration,
     /// Up to when the time is counted below.
     counted: Duration,
     /// The run is settled since the last look that says so.
@@ -195,8 +202,16 @@ impl Budget {
     /// [`QUIET_FOR`] from the last fault, or from now in a run that had no faults.
     #[must_use]
     pub fn from_last_fault(ctx: &SimContext) -> Self {
+        let from = chaos_ended_at().unwrap_or_else(|| ctx.time().now());
+        Self::new(QUIET_FOR, from)
+    }
+
+    /// `limit` from the last fault, which was at `from`.
+    #[must_use]
+    pub fn new(limit: Duration, from: Duration) -> Self {
         Self(Mutex::new(Clock {
-            counted: chaos_ended_at().unwrap_or_else(|| ctx.time().now()),
+            limit,
+            counted: from,
             is_settled: false,
             was_settled: false,
             writes: false,
@@ -211,13 +226,21 @@ impl Budget {
     #[must_use]
     pub fn end(&self) -> Duration {
         let clock = self.clock();
-        (clock.counted + QUIET_FOR).saturating_sub(clock.unsettled + clock.silence().1)
+        (clock.counted + clock.limit).saturating_sub(clock.unsettled + clock.silence().1)
     }
 
     /// Is it spent now?
     #[must_use]
     pub fn is_spent(&self, ctx: &SimContext) -> bool {
         ctx.time().now() > self.end()
+    }
+
+    /// How much of it is spent now.
+    #[must_use]
+    pub fn used(&self, ctx: &SimContext) -> Duration {
+        let mut clock = self.clock().clone();
+        clock.count(ctx.time().now());
+        clock.unsettled + clock.silence().1
     }
 
     /// The longest silence of one actor, the one now included.
@@ -247,16 +270,17 @@ impl Budget {
     fn spent(&self, now: Duration) -> String {
         let mut clock = self.clock().clone();
         clock.count(now);
+        let limit = clock.limit;
         if clock.was_settled {
             let (who, silent) = clock.silence();
             format!(
-                "after it was settled once: of the {QUIET_FOR:?} from the last fault, it was \
+                "after it was settled once: of the {limit:?} from the last fault, it was \
                  not settled for {:.1} s while nobody wrote, and {who} got no answer for {:.1} s",
                 clock.unsettled.as_secs_f64(),
                 silent.as_secs_f64()
             )
         } else {
-            format!("within {QUIET_FOR:?} after the last fault")
+            format!("within {limit:?} after the last fault")
         }
     }
 
@@ -334,7 +358,8 @@ impl<'a> Left<'a> {
     }
 }
 
-/// Looks in a row that found the run settled.
+/// Looks in a row that found the run settled. The time of a look is the one at which it
+/// began.
 #[derive(Clone, Copy, Debug)]
 struct Series {
     /// The time of its first look.
@@ -389,7 +414,7 @@ impl<'a> End<'a> {
     /// A judge is red, or the budget is spent. The error names each open condition.
     pub async fn settle(&mut self) -> SimulationResult<()> {
         loop {
-            self.look(During::Wait)?;
+            self.look(During::Wait).await?;
             // A look after the end proves nothing: the run was not settled in time.
             if self.budget.is_spent(self.ctx) {
                 return Err(self.stall());
@@ -448,7 +473,7 @@ impl<'a> End<'a> {
             loop {
                 let rest = self.next_look();
                 self.what.rest(ctx, rest, during).await;
-                if let Err(red) = self.look(during) {
+                if let Err(red) = self.look(during).await {
                     return red;
                 }
             }
@@ -473,7 +498,7 @@ impl<'a> End<'a> {
         {
             return ended;
         }
-        self.look(during)?;
+        self.look(during).await?;
         Err(SimulationError::InvalidState(format!(
             "liveness: the last work of the run did not end {}: {}; open: {}",
             budget.spent(ctx.time().now()),
@@ -490,14 +515,15 @@ impl<'a> End<'a> {
     }
 
     /// Looks now, and counts the look.
-    fn look(&mut self, during: During) -> SimulationResult<()> {
-        self.open = self.what.look(self.ctx, during);
-        self.what.broken().map_err(SimulationError::InvalidState)?;
+    async fn look(&mut self, during: During) -> SimulationResult<()> {
         let now = self.ctx.time().now();
+        self.open = self.what.look(self.ctx, during).await;
+        self.what.broken().map_err(SimulationError::InvalidState)?;
+        let ended = self.ctx.time().now();
         if !self.open.is_empty() {
             self.series = None;
-            self.budget.looked(now, false);
-            self.missed = Some((now, self.open.clone()));
+            self.budget.looked(ended, false);
+            self.missed = Some((ended, self.open.clone()));
             return Ok(());
         }
         let last = (now, self.what.speaks_of(now));
@@ -514,7 +540,7 @@ impl<'a> End<'a> {
         let seen = series.seen;
         self.most = self.most.max(seen);
         if seen >= LOOKS {
-            self.budget.looked(now, true);
+            self.budget.looked(ended, true);
         }
         Ok(())
     }

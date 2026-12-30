@@ -55,7 +55,7 @@ struct Odd {
 
 #[async_trait]
 impl Settled for Fake {
-    fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
+    async fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
         self.looks += 1;
         self.during.push(during);
         let now = ctx.time().now().saturating_sub(self.start);

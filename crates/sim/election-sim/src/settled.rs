@@ -67,8 +67,8 @@ fn changed(last: Option<Reign>, now: Reign, silent: Duration, timeout: Duration)
 
 #[async_trait]
 impl Settled for Elected<'_> {
-    fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
-        let mut open = self.journal.look(ctx, during);
+    async fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
+        let mut open = self.journal.look(ctx, during).await;
         let (events, records) = (self.registry.events(), self.registry.records());
         let seen = self.registry.seen();
         let run = Run {

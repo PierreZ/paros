@@ -213,9 +213,9 @@ struct Members<'a> {
 
 #[async_trait]
 impl Settled for Members<'_> {
-    fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
+    async fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
         self.red = judges::broken(&self.registry.events());
-        self.journal.look(ctx, during)
+        self.journal.look(ctx, during).await
     }
 
     fn broken(&self) -> Result<(), String> {

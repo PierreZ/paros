@@ -91,6 +91,28 @@ impl Stream {
     /// any note since the last look.
     pub fn look(&mut self, now: u64, during: During) -> Vec<Open> {
         self.note(now, during);
+        self.read();
+        let mut open: Vec<Open> = self
+            .settle
+            .unsettled()
+            .into_iter()
+            .map(|why| Open::new("settle", why))
+            .collect();
+        let since = self.settle.steady_ms().map(|steady| now - steady);
+        let last = std::mem::replace(&mut self.settled, since.map(|_| now));
+        if let (Some(last), Some(since)) = (last, since)
+            && since > last
+        {
+            open.push(Open::new(
+                "changed",
+                format!("the journal is settled in its leadership only since {since} ms"),
+            ));
+        }
+        open
+    }
+
+    /// Reads what is new.
+    fn read(&mut self) {
         let Self {
             registry,
             settle,
@@ -113,23 +135,24 @@ impl Stream {
             }
             *read += events.len();
         });
-        let mut open: Vec<Open> = self
-            .settle
-            .unsettled()
-            .into_iter()
-            .map(|why| Open::new("settle", why))
-            .collect();
-        let since = self.settle.steady_ms().map(|steady| now - steady);
-        let last = std::mem::replace(&mut self.settled, since.map(|_| now));
-        if let (Some(last), Some(since)) = (last, since)
-            && since > last
-        {
-            open.push(Open::new(
-                "changed",
-                format!("the journal is settled in its leadership only since {since} ms"),
-            ));
-        }
-        open
+    }
+
+    /// Tells the judge `event`, after the story up to `now`. Only this reader hears it: a
+    /// test that keeps a machine away judges the journal as if the machine were lost, and it
+    /// comes back later.
+    pub fn tells(&mut self, now: u64, event: Event) {
+        self.read();
+        self.settle.observe(&Stamped {
+            seq: self.read as u64,
+            time_ms: now,
+            event,
+        });
+    }
+
+    /// Does the journal need one write to settle ([`Settle::spares_not_whole`])?
+    #[must_use]
+    pub fn needs_a_write(&self) -> bool {
+        !self.settle.spares_not_whole().is_empty()
     }
 
     /// The first red verdict of its judges, up to the last look.
@@ -139,7 +162,7 @@ impl Stream {
     }
 
     /// Notes at `now` that the run looks: the judges read the journal there.
-    fn note(&self, now: u64, during: During) {
+    pub fn note(&self, now: u64, during: During) {
         let event = match during {
             During::Wait => Event::Poll,
             During::Write | During::Read => Event::Look,
@@ -253,7 +276,7 @@ impl<'a> Journal<'a> {
 
 #[async_trait]
 impl Settled for Journal<'_> {
-    fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
+    async fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
         let mut open = self.stream.look(now_ms(ctx), during);
         let stale = self.system.stale_shards(ctx);
         if !stale.is_empty() {
@@ -334,7 +357,7 @@ impl Settled for Journal<'_> {
         // more slots ([`Settle::spares_not_whole`]): one write, for the
         // time of one silent call. A write that gets no answer fails
         // nothing here: the next look names what is still open.
-        if !self.stream.settle.spares_not_whole().is_empty() {
+        if self.stream.needs_a_write() {
             let call = paros_journal::config::Tunables::DEFAULT.call_timeout;
             self.writer
                 .try_write(end.min(ctx.time().now() + call))
