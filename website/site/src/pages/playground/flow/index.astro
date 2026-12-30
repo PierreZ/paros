@@ -25,6 +25,15 @@ import { url } from "../../../nav";
 
     <div id="app" hidden>
       <div class="controls">
+        <label>Scene <select id="scene"></select></label>
+      </div>
+      <div class="tour" id="scene-box" hidden>
+        <span class="label" id="scene-count"></span>
+        <span id="scene-say"></span>
+        <button class="btn primary" type="button" id="scene-next">Play this step</button>
+        <span class="scene-check" id="scene-check" role="status" tabindex="-1" hidden></span>
+      </div>
+      <div class="controls">
         <form id="write" class="inline"><label for="value">Write</label><input id="value" type="text" maxlength="32" value="hello" autocomplete="off" /><button class="btn" type="submit">✎ Write</button></form>
         <label>Read at <select id="replica"></select></label><button class="btn" type="button" id="read">Read</button><a class="aside" id="read-course">how a read works</a>
         <button class="btn" type="button" id="next" title="The oldest message lands">→ Next message</button>
@@ -64,7 +73,7 @@ import { url } from "../../../nav";
           <li>The network does only what you click: a message lands, or it is lost. The clock moves one tick when you click Tick.</li>
           <li>The disks are in memory. An acceptor, a replica or a matchmaker that crashes keeps its disk. A batcher, a proxy leader or an unbatcher holds nothing on disk.</li>
           <li>The elections of the acceptors have fixed clocks, so the same clicks give the same journal. A cell draws them at random.</li>
-          <li>The address keeps your moves: a reload, or a link that you send, plays them again.</li>
+          <li>The address keeps your moves, or the scene and its step: a reload, or a link that you send, plays them again. A move of yours ends a scene.</li>
         </ul>
       </aside>
       <p class="aside">The paper behind each role: Compartmentalized Paxos and Matchmaker Paxos, in <a href={url("paxos/papers/")}>the papers</a>. A click on the name of a role opens its page.</p>

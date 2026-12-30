@@ -145,7 +145,8 @@ pub struct Flow {
     readers: BTreeMap<NodeId, Reader>,
     wire: VecDeque<Packet>,
     next_id: u64,
-    /// The last request id of the client, also the token of its last read.
+    /// The count of writes and reads so far: the client of the last write,
+    /// and the token of the last read.
     next_request: u64,
     /// The batcher that takes the next write.
     turn: usize,
@@ -764,9 +765,12 @@ impl Flow {
         }
         self.turn = (self.turn + 1) % COUNT;
         self.next_request += 1;
+        // Each write comes from a client of its own. One client with many
+        // writes in flight would see the journal drop an older one that a
+        // newer one passed (a stale request): the visitor delivers in any order.
         let request = Request {
-            client: ClientId(1),
-            id: RequestId(self.next_request),
+            client: ClientId(self.next_request),
+            id: RequestId(1),
             reply_to: ClientAddress::default(),
             op: Op::Write(Entry {
                 // No writer holds the journal: the journal gives each write the
