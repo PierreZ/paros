@@ -81,7 +81,9 @@ function watch(step) {
   const reply = ask({ ask: "run", line: `${line} --json --timeout 10` });
   // With no room for one more command, the picture waits for the next step.
   look.full = reply.reply !== "runs";
-  if (look.full) { look.round = []; return; }
+  // The question waits at the head of its round, so the last ones of a long
+  // round are asked too.
+  if (look.full) { look.round.unshift([what, line]); return; }
   Object.assign(look, { command: reply.command, what, at: step.now_ms, text: "" });
 }
 

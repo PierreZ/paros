@@ -202,10 +202,12 @@ function print(from, text, at, command = null) {
 }
 
 /** Runs a line of `parosctl`, and prints it as a shell does. `done` gets whether
- * it worked, and whether the engine refused to run it. */
-function run(line, done = () => {}) {
+ * it worked, and whether the engine refused to run it. A `quiet` line prints
+ * nothing when the engine refuses it. */
+function run(line, done = () => {}, quiet = false) {
   const prompt = el("div", { className: "line prompt" }, `$ ${shown(line)}`);
   ask({ ask: "run", line }, (reply) => {
+    if (quiet && reply.reply === "refused") return done(false, true);
     add(prompt);
     if (reply.reply === "refused") {
       speaker = null;
@@ -272,7 +274,8 @@ function writeFor(journal, seconds) {
   stop.onclick = () => { stopped = true; };
   $("running").append(stop);
   const one = (n) => {
-    if (mine !== state) return;
+    // A new cell or a cell that failed ends the loop: its Stop went with it.
+    if (mine !== state || state.phase !== "runs") return;
     if (stopped) return finish("stopped");
     if (state.step.now_ms >= end) return finish(`${seconds} s went by`);
     run(`journal write ${word(journal)} ${record(`record ${n}`)}`, (worked, refused) => {
@@ -280,7 +283,7 @@ function writeFor(journal, seconds) {
       if (refused) return setTimeout(() => one(n), 250);
       counts[worked ? "written" : "failed"] += 1;
       one(n + 1);
-    });
+    }, true);
   };
   one(1);
 }
@@ -420,7 +423,7 @@ function drawPicture() {
   const where = (addresses) => addresses.map((address) => `node ${numberOf(address, now) ?? address}`).join(", ");
   redraw($("moves"), [state.moved], () => state.moved.map((one) => el("li", {},
     el("span", { className: "at", textContent: time(one.at) }), " ",
-    `${partOf(one.journal).short || one.journal}: ${one.seat}, `,
+    `${ofParos(one.journal) ? partOf(one.journal).short : one.journal}: ${one.seat}, `,
     one.left.length ? where(one.left) : "new",
     " → ",
     one.took.length ? where(one.took) : "gone")));
