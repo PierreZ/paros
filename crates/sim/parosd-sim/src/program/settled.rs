@@ -222,7 +222,11 @@ impl<'a> Whole<'a> {
         one.declare(of, cell, booking);
         of.tell_learned(booking, &one.registry);
         let open = one.stream.look(now, during).into_iter();
-        open.map(|open| open.detail).collect()
+        // Without one, the judge asks nothing of the members and the replicas of a journal
+        // that was born after the last fault.
+        let none = (!one.stream.owes_a_write())
+            .then(|| "liveness: no write had its answer since the faults stopped".to_owned());
+        open.map(|open| open.detail).chain(none).collect()
     }
 }
 

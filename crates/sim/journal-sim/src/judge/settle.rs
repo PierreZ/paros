@@ -290,8 +290,10 @@ impl Settle {
 
     /// The slot that each learner must hold on its disk now, for the writes
     /// since the faults stopped. It is the highest chosen index at the last
-    /// acknowledged write that is at least [`Self::learned_late_ms`] old.
-    fn learn_to(&self) -> Option<u64> {
+    /// acknowledged write that is at least `learned_late_ms` ([`Event::Gap`]) old. With
+    /// none, rule 9 asks nothing of a member.
+    #[must_use]
+    pub fn learn_to(&self) -> Option<u64> {
         let due = |(at, _): &&(u64, u64)| at.saturating_add(self.learned_late_ms) <= self.now;
         let last = self.acknowledged.iter().take_while(due).last();
         last.map(|(_, slot)| *slot)

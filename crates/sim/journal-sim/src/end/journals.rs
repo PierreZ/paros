@@ -155,6 +155,13 @@ impl Stream {
         !self.settle.spares_not_whole().is_empty()
     }
 
+    /// Must the learners of the journal hold a write that had its answer since the faults
+    /// stopped ([`Settle::learn_to`])?
+    #[must_use]
+    pub fn owes_a_write(&self) -> bool {
+        self.settle.learn_to().is_some()
+    }
+
     /// The first red verdict of its judges, up to the last look.
     #[must_use]
     pub fn red(&self) -> Option<&str> {

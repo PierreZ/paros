@@ -4320,6 +4320,38 @@ fn a_replica_owes_the_last_write_of_the_tail() {
     assert_eq!(h.verdict("settle"), Verdict::Green);
 }
 
+/// A journal that is born after the faults stopped: nothing was chosen when they did.
+/// Its first write that has its answer binds each member and each replica.
+#[test]
+fn a_journal_that_is_born_in_the_tail_owes_its_first_write() {
+    let (mut h, _) = start();
+    h.push(Event::Quiet);
+    h.push(Event::Replicas(vec![TaskId(30), TaskId(31)]));
+    h.push(Event::Pace { window_ms: 1 });
+    Journal::new().report(&mut h);
+    chooses(&mut h, &[1, 2], 0);
+    holds(&mut h, 30, 1);
+    assert_eq!(Settle::of(&h.events).learn_to(), None);
+    assert_eq!(open(&h), Vec::<String>::new());
+    let written = Answer::Written {
+        seq: Seq(4),
+        count: 1,
+    };
+    h.call(WRITER, fifth_write(), written);
+    let red = open(&h);
+    assert!(
+        red.iter().any(|why| why.starts_with("members [(3, None)]")),
+        "{red:?}"
+    );
+    assert!(
+        red.iter().any(|why| why.starts_with("replicas [(31, 0)]")),
+        "{red:?}"
+    );
+    chooses(&mut h, &[3], 0);
+    holds(&mut h, 31, 1);
+    assert_eq!(open(&h), Vec::<String>::new());
+}
+
 /// In a quiet gap a write is acknowledged before the disk of replica 31 and of
 /// member 3 holds it. They may be late by the time that the gap names, and no
 /// longer. The quiet tail gives no time.
