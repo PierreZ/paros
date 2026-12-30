@@ -1,47 +1,53 @@
 ---
-// Simulation (#1444 (Engineering pages)): the walks of consensus-sim, their
-// oracles (read from the code) and the checks of each walk.
+// The five simulations: what each one runs and how many judges it has, read
+// from each crate (Cargo.toml, README.md) and from the oracles of consensus-sim.
 import Doc from "../../layouts/Doc.astro";
-import { REPO } from "../../nav";
-import { oracles } from "../../lib/source.mjs";
-const ORACLES = oracles();
-const SIM = `${REPO}/tree/main/crates/sim/consensus-sim`;
+import { REPO, url } from "../../nav";
+import { simulations } from "../../lib/source.mjs";
+const SIMS = simulations();
+const TREE = `${REPO}/tree/main`;
 ---
-<Doc title="Simulation" kicker="Engineering" section="checks/"
-  description="Seeded random walks run the real state machines with faults on. Oracles that share no code with the core judge the run, and some walks are kept as traces for a model to check.">
+<Doc title="What runs in simulation?" kicker="The checks" section="checks/"
+  description="Five simulations run the code that ships, with faults on, from the pure core to a whole cell. A seed is a run, so a red seed replays.">
+  <p>Each simulation runs the production code under <a href="https://github.com/PierreZ/moonpool">moonpool</a>,
+  with no <code>Sim</code> variant of a type. A seed is one run: the same seed gives the same messages, faults and
+  results, so a red seed replays on a laptop.</p>
 
-  <h2 id="problem">The problem</h2>
-  <p>A model checks the model, not the code. A unit test checks the case that its author thought
-  of. The bugs are in between: a correct rule that the code builds wrong, in an order
-  of events that nobody wrote.</p>
-
-  <h2 id="walks">Walks on the code that ships</h2>
-  <p><a href={SIM}><code>consensus-sim</code></a> runs a seeded random walk over the real roles
-  of <code>paros-consensus</code>. A seed is a run, so a red seed
-  replays. The walk drops, repeats and reorders messages, crashes a party and restarts it from
-  its disk, and loses the writes that no fsync covered.</p>
-  <p>Oracles judge the run. An oracle shares no code with the core: it reads what the driver saw
-  and judges it from the papers or the contract.</p>
   <table>
-    <thead><tr><th>Oracle</th><th>What it says</th></tr></thead>
-    <tbody>{ORACLES.map((o) => <tr><td><a href={`${REPO}/blob/main/${o.file}`}><code>{o.name}</code></a></td><td>{o.says}</td></tr>)}</tbody>
+    <thead><tr><th>Simulation</th><th>What it runs</th><th>Judges</th></tr></thead>
+    <tbody>
+      {SIMS.map((s) => (
+        <tr>
+          <td><a href={`${TREE}/${s.path}`}><code>{s.name}</code></a></td>
+          <td>{s.runs}</td>
+          <td class="tnum"><a href={url(s.name === "consensus-sim" ? "checks/claims/" : `checks/judges/#${s.name}`)}>{s.judges.length}</a></td>
+        </tr>
+      ))}
+    </tbody>
   </table>
 
-  <h2 id="traces">Some walks are traces for a model</h2>
-  <p>The flavors with a trace view write some of their walks as traces, so that a model of a rule
-  can be checked against real runs. The planted bugs that the oracles miss give the traces that a model must refuse.</p>
+  <h2 id="layers">One layer at a time</h2>
+  <p><code>consensus-sim</code> walks the pure state machines with a test driver. The four others run the
+  real tasks on simulated machines, disks and links: a journal, a state machine and an election on it,
+  and a cell of parosd with its machines.</p>
 
-  <h2 id="probes">Every probe reached</h2>
-  <p>A rare branch of the core is a <code>probe!</code> at its line. The walks branch from the runs
-  that reach a new probe or a new edge, and CI fails when one probe is not reached. There is no
-  list of excused probes.</p>
+  <h2 id="rules">The rules of a run</h2>
+  <ul>
+    <li>A red seed is a finding. No list of seeds or failures is excused.</li>
+    <li>Faults stay inside the contract of the code: a disk keeps what an fsync covered.</li>
+    <li>A workload finishes its work, and the end of a run waits for a healthy state.</li>
+    <li>A rare branch is a probe. The runs branch from a run that reaches a new probe or edge, and CI fails when a probe is never reached.</li>
+  </ul>
 
   <aside class="callout" data-tag="What it does not do">
     <ul>
-      <li>These walks run the core only. The layers above run in <code>journal-sim</code>, <code>replicated-state-machine-sim</code>, <code>election-sim</code> and <code>parosd-sim</code>.</li>
-      <li>It measures the branches of the code, not the states of the model.</li>
-      <li>The core is never buggified. A rare path is reached only through what a driver may do.</li>
+      <li>A simulation runs in one process of the host. A real kernel, disk and network are not in it.</li>
+      <li>A run is finite. A model checks every order of events on small sizes (<a href={url("checks/models/")}>models</a>).</li>
     </ul>
   </aside>
 
+  <h2 id="in-the-code">In the code</h2>
+  <ul>
+    <li><a href={`${TREE}/crates/sim`}><code>crates/sim/</code></a>: the five simulations, each with its <code>README.md</code> and <code>AGENTS.md</code>.</li>
+  </ul>
 </Doc>

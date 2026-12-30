@@ -55,7 +55,7 @@ const redirects = {
   "/consensus": "/code/",
   "/consensus/driver": "/code/driver/",
   "/consensus/deployments": "/code/deployments/",
-  "/consensus/proof": "/code/proof/",
+  "/consensus/proof": "/checks/walks/",
   "/parosd": "/service/",
   "/paxos/play": "/paxos/",
   "/paxos/tricky": "/paxos/",

@@ -1,0 +1,35 @@
+---
+// The timers of the product, read from the tables of docs/design/timers.md.
+import Doc from "../../layouts/Doc.astro";
+import { REPO } from "../../nav";
+import { repoFile, tablesIn } from "../../lib/source.mjs";
+const TEXT = repoFile("docs/design/timers.md");
+const PARTS = [...TEXT.matchAll(/^## (.+)$/gm)].map((m) => m[1]).map((h) => ({ h, rows: tablesIn(TEXT, h)[0] }));
+const DOC = `${REPO}/blob/main/docs/design/timers.md`;
+---
+<Doc title="How long does a cell wait?" kicker="The service" section="service/"
+  description="Every timer of the product, with its default and its kind. A request has no clock of its own, and one failure detector says that a peer is dead.">
+  <p>A wait counts only silence: it stands still while the data that it waits for moves, so a slow disk
+  or a slow link that works ends no wait. One failure detector, with the values of FoundationDB, says that a peer is dead.</p>
+
+  {PARTS.map((p) => (
+    <>
+      <h2 id={p.h.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}>{p.h}</h2>
+      <table>
+        <thead><tr>{p.rows[0].map((c) => <th>{c}</th>)}</tr></thead>
+        <tbody>{p.rows.slice(1).map((r) => <tr><td><code>{r[0]}</code></td>{r.slice(1).map((c) => <td>{c}</td>)}</tr>)}</tbody>
+      </table>
+    </>
+  ))}
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>A role without data moves as soon as its machine is dead. A long delay stays only where a repair copies data.</li>
+    </ul>
+  </aside>
+
+  <h2 id="in-the-code">In the code</h2>
+  <ul>
+    <li><a href={DOC}><code>docs/design/timers.md</code></a>: each timer, with the file that holds it.</li>
+  </ul>
+</Doc>

@@ -1,9 +1,9 @@
 ---
 layout: ../../layouts/Doc.astro
-kicker: Engineering
+kicker: The checks
 section: checks/
-title: Mutants and assertions
-description: cargo-mutants changes the core one edit at a time, and a test must fail for each edit. Hard assertions, on in release, stop the process at a broken state. The score below is of a dated run.
+title: Would a test see a bug?
+description: cargo-mutants changes the core one edit at a time, and a test must fail for each edit. Hard assertions, on in release, stop the process at a broken state.
 ---
 
 ## The problem
@@ -21,22 +21,13 @@ Each pull request runs the edits of the lines of the core that it changes.
 A survivor fails the run. There is no allow list
 ([`scripts/mutants.sh`](https://github.com/PierreZ/paros/blob/main/scripts/mutants.sh)).
 
-The first complete run of every shard: Mutants run
-[44867488746](https://github.com/PierreZ/paros/actions/runs/44867488746) on `c2a456a`,
-2026-11-21.
-
-<div class="strip" aria-label="Mutants run 44867488746">
-  <div><span class="k">Viable mutants</span><span class="v">2,466</span></div>
-  <div><span class="k">Caught</span><span class="v">2,160</span></div>
-  <div><span class="k">Score</span><span class="v">87.6 %</span></div>
-  <div><span class="k">Survivors</span><span class="v">306</span></div>
-</div>
-
 ## Planted bugs in the walks
 
 The walks have their own mutants, planted in the driver of a walk, never in the core. A planted bug
 must fail its oracle: `SkipPersist` sends before the disk write, and `PERSIST_BEFORE_SEND` fails.
 `RETAINED_BYTES` has no planted bug: its unit tests and the mutants of the core test it.
+
+[What the core promises](../claims/) lists each oracle with its planted bugs.
 
 ## Hard assertions
 
@@ -48,6 +39,5 @@ state.
 <ul>
 <li>Only the lines that a pull request changes are mutated. Code that no pull request touches is not judged again.</li>
 <li>An assertion never judges what a correct peer or client can send: that gets a result, never a panic.</li>
-<li>The score above is of one dated run of every mutant. No such run is made any more.</li>
 </ul>
 </aside>

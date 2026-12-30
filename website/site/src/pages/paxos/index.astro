@@ -3,8 +3,8 @@
 // journal with each flavor at its place, a reading order with the problem
 // each flavor solves, and the words that every flavor page links to.
 import Doc from "../../layouts/Doc.astro";
-import { REPO, url } from "../../nav";
-import { LESSONS, TLC_RUN, pathOf } from "../../course";
+import { url } from "../../nav";
+import { LESSONS, pathOf } from "../../course";
 import { CHAPTERS, played } from "../../tour";
 import { FLAVORS } from "../../flavors";
 const WORD = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
@@ -106,10 +106,6 @@ const f = (n: number) => FLAVORS[n - 1];
         <span class="lesson-body">
           <a class="lesson-title" href={l.href}>{l.title}</a>
           <span class="lesson-goal">After it, you can <span data-from="website/site/src/course.ts">{l.goal}</span></span>
-          <span class="lesson-tlc">
-            <span class="tnum">{l.tlc.states.toLocaleString("en-US")}</span> states: TLC checked that <span data-from="website/site/src/course.ts">{l.tlc.checks}</span>{" "}
-            (<a href={`${REPO}/blob/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/${l.tlc.model}/${l.tlc.config}.cfg`}><code>{l.tlc.model}/{l.tlc.config}</code></a>{l.tlc.date ? `, run on ${l.tlc.date}` : ""}).
-          </span>
           <span class="lesson-meta label">
             <span>{l.pageName}</span>
             <span class="tnum">{l.runs.length} runs</span>
@@ -122,8 +118,6 @@ const f = (n: number) => FLAVORS[n - 1];
       </li>
     ))}
   </ol>
-  <p class="aside">A figure is the count of distinct states that {TLC_RUN.tool} found, with no
-  error, in one run of the lesson's hand model (<a href={`${REPO}/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla`}><code>specs/tla/</code></a>, commit <code>301b57d</code>) on {TLC_RUN.date} (or on the day that the lesson names).</p>
   <p class="aside">Your progress stays in this browser only.
   <button type="button" class="linkish" data-course-forget hidden>Forget my progress</button></p>
   <p>Then the <a href={url("paxos/concepts/")}>concepts</a>, one entry for each idea, and the{" "}

@@ -1,0 +1,37 @@
+---
+// The departures from the papers: each entry of paper-departures.md.
+import Doc from "../../layouts/Doc.astro";
+import { REPO } from "../../nav";
+import { departures } from "../../lib/source.mjs";
+const ALL = departures();
+const PAPERS = [...new Set(ALL.map((d) => d.paper))];
+const DOC = `${REPO}/blob/main/docs/design/paper-departures.md`;
+---
+<Doc title="Where does paros leave the papers?" kicker="The checks" section="checks/"
+  description="Each rule of the code that Compartmentalized Paxos or Matchmaker Paxos does not give has its entry, with the text of the paper, the reason and its check.">
+  <p>paros builds each protocol as its paper gives it. A rule that replaces a rule of the paper, or that
+  fills a place where the paper is silent, has a numbered entry. The entry gives the text of the paper,
+  the rule of paros, the reason and the check that decides it.</p>
+
+  {PAPERS.map((p) => (
+    <>
+      <h2 id={p.toLowerCase().replace(/\W+/g, "-")}>{p}</h2>
+      <table>
+        <thead><tr><th>Entry</th><th>The rule of paros</th></tr></thead>
+        <tbody>{ALL.filter((d) => d.paper === p).map((d) => <tr><td><a href={DOC}><code>{d.id}</code></a></td><td>{d.title}</td></tr>)}</tbody>
+      </table>
+    </>
+  ))}
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>An older entry names a hand TLA+ model as its check. A newer entry names a simulation judge.</li>
+      <li>The list covers the two papers of the core. The service above it has its design notes.</li>
+    </ul>
+  </aside>
+
+  <h2 id="in-the-code">In the code</h2>
+  <ul>
+    <li><a href={DOC}><code>docs/design/paper-departures.md</code></a>: every entry in full.</li>
+  </ul>
+</Doc>

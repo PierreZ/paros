@@ -167,14 +167,6 @@ Rules of these parts:
   `/paxos/papers/` may report a result of the paper's own evaluation, said as the paper's, with its
   section or figure.
 
-Each lesson names one TLC run of a hand model ([`specs/tla/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/);
-`tlc` in `src/course.ts`), and the map shows its count of distinct states with the day of the
-run (`TLC_RUN`). The figures come from TLC's output, never from an estimate. To run one again,
-check out that commit and run, in the folder of the model: `nix shell nixpkgs#tlaplus --command tlc
--workers auto -deadlock -config <config>.cfg MC.tla`, copy "distinct states found", and change
-`TLC_RUN` the same day. A lesson whose run alone is
-new names its own day (`date` of its `tlc`).
-
 ## The playground
 
 `/playground/` runs the libraries of `parosd` and `parosctl` on a simulated network, disk and
