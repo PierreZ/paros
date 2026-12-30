@@ -282,7 +282,13 @@ impl Workload for Lists {
                     calls.keep_to(MINE).expect("new calls have no cell");
                     let answer = calls.catalog(|at| at.list_tenants(), &request).await;
                     assert_eq!(answer.err(), Some(CallError::NoneOfCell(OTHER)));
-                    let who = calls.who(machines[0]).await;
+                    // The network can cut a connection, and then the caller asks again.
+                    let who = loop {
+                        match calls.who(machines[0]).await {
+                            Who::Silent => {}
+                            who => break who,
+                        }
+                    };
                     assert_eq!(who, Who::OtherCell(OTHER));
                 }
             }
