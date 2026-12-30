@@ -3032,13 +3032,15 @@ impl Runtime {
             });
             here.map(|(one, (role, _))| name(one, role)).collect()
         };
-        let calls = self.calls_for(self.up(), Some(Duration::ZERO));
+        let calls = self.calls(self.up());
         let request = HealthRequest::default();
         let asked = calls.controller(|at| at.health(), &request);
-        let asked = self.answer_by(self.ctx.time().now(), asked).await;
+        // Longer than the patience of the call, which ends with an error that no time heals.
+        let end = self.ctx.time().now() + 2 * PERSON;
+        let asked = self.answer_by(end, asked).await;
         let mut said = match asked.unwrap_or(Err(CallsError::NotReady)) {
             Ok(reply) => reply.machines,
-            Err(CallsError::NotReady | CallsError::NoAnswer) => Vec::new(),
+            Err(CallsError::NotReady) => Vec::new(),
             Err(error) => return Err(failed(format!("health: {error}"))),
         };
         self.looker.change_health(&mut said);
