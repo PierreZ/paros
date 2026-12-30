@@ -5,7 +5,7 @@ GitHub runs at most 40 jobs at a time for the account (GitHub Pro). A job that
 can find nothing must not take a runner, and a job that can find something must
 always run. This script is the one place that decides it:
 
-    scripts/ci-plan.py rust --base <sha>   # rust, consensus = true|false
+    scripts/ci-plan.py rust --base <sha>   # rust, consensus, live_cell = true|false
     scripts/ci-plan.py rust --all          # every job
     scripts/ci-plan.py coverage-inputs     # inputs = the hash of the files
     scripts/ci-plan.py self-test           # the plans of a scratch repository
@@ -29,6 +29,15 @@ then runs only the tests of the journal crates (`JOURNAL` of the workflow's
 `env`). A change of a shared file (`Cargo.toml`, `Cargo.lock`, a script, a
 workflow, the flake) runs everything. A moved file counts at both its paths:
 a file that leaves the core changes the core.
+
+**Live cell only.** `live_cell` is true when every changed file is browser
+side, a document, or a file of the live cell of the site (`LIVE_CELL`: the
+feature `cell` of `paros-wasm`, its test, and the two scripts that build and
+replay its bundle). Only the `wasm` job reads them: no other crate depends on
+`paros-wasm`, the feature `paxos` does not build the feature `cell`, and the
+test of the live cell is the one test of `paros-wasm` in the campaigns. The
+`wasm` job then runs that whole test, and the `test` and `campaigns` jobs do
+not run. `consensus` is false then too.
 
 **Coverage inputs.** The coverage gate of the consensus core walks fixed root
 seeds, so its result is a function of the files that it builds from.
@@ -63,6 +72,12 @@ NOT_RUST = re.compile(r"^(website/|docs/)|\.md$")
 JOURNAL = re.compile(r"^crates/(sim/election-sim|sim/journal-sim|sim/parosd-sim|sim/replicated-state-machine-sim|bin/paros-bench|bin/parosctl|bin/parosd|lib/paros-client|lib/paros-control|lib/paros-journal|lib/paros-journal-moonpool|lib/paros-journal-port|lib/paros-metrics|lib/paros-metrics-prometheus|lib/paros-protocol|lib/paros-replicated-state-machine)/(?!Cargo\.toml$)")
 
 
+# The files of the live cell of the site (#2045): only the `wasm` job reads them.
+# `src/lib.rs` and the manifest of `paros-wasm` are not: they build the feature
+# `paxos` too.
+LIVE_CELL = re.compile(r"^(crates/support/paros-wasm/(src/cell\.rs|src/cell/|tests/cell\.rs)|scripts/(build-wasm\.sh|cell-in-chromium\.mjs)$)")
+
+
 def changed_files(base: str | None, root: Path = ROOT) -> list[str] | None:
     """The files that the change touches, or None when everything must run."""
     if not base or set(base) == {"0"}:
@@ -81,9 +96,16 @@ def needs_rust(changed: list[str] | None) -> bool:
 
 
 def needs_consensus(changed: list[str] | None) -> bool:
+    if only_live_cell(changed):
+        return False
     return changed is None or any(
-        not JOURNAL.search(f) and not f.endswith(".md") for f in changed
+        not JOURNAL.search(f) and not LIVE_CELL.search(f) and not f.endswith(".md") for f in changed
     )
+
+
+def only_live_cell(changed: list[str] | None) -> bool:
+    return (changed is not None and any(LIVE_CELL.search(f) for f in changed)
+            and all(LIVE_CELL.search(f) or NOT_RUST.search(f) for f in changed))
 
 
 def coverage_inputs(root: Path = ROOT) -> str:
@@ -105,15 +127,24 @@ def self_test() -> None:
         del os.environ[name]
     core = "crates/lib/paros-consensus/src/a.rs"
     journal = "crates/lib/paros-journal/src/a.rs"
-    # Each case: the files before, the files after, and the plan.
+    cell = "crates/support/paros-wasm/src/cell/a.rs"
+    # Each case: the files before, the files after, and the plan (rust,
+    # consensus, live_cell).
     cases = [
-        ("a journal file", {journal: "1"}, {journal: "2"}, (True, False)),
-        ("a journal manifest", {}, {"crates/lib/paros-journal/Cargo.toml": "1"}, (True, True)),
-        ("a document", {}, {"docs/a.md": "1"}, (False, False)),
-        ("the workflow", {}, {".github/workflows/rust.yml": "1"}, (True, True)),
-        ("a core file", {core: "1"}, {core: "2"}, (True, True)),
-        ("a core file moved to a journal crate", {core: "same"}, {journal: "same"}, (True, True)),
-        ("a core file moved to docs", {core: "same"}, {"docs/a.rs": "same"}, (True, True)),
+        ("a journal file", {journal: "1"}, {journal: "2"}, (True, False, False)),
+        ("a journal manifest", {}, {"crates/lib/paros-journal/Cargo.toml": "1"}, (True, True, False)),
+        ("a document", {}, {"docs/a.md": "1"}, (False, False, False)),
+        ("the workflow", {}, {".github/workflows/rust.yml": "1"}, (True, True, False)),
+        ("a core file", {core: "1"}, {core: "2"}, (True, True, False)),
+        ("a core file moved to a journal crate", {core: "same"}, {journal: "same"}, (True, True, False)),
+        ("a core file moved to docs", {core: "same"}, {"docs/a.rs": "same"}, (True, True, False)),
+        ("a file of the live cell", {cell: "1"}, {cell: "2"}, (True, False, True)),
+        ("the script of the bundles", {}, {"scripts/build-wasm.sh": "1"}, (True, False, True)),
+        ("the live cell and its page", {}, {cell: "1", "website/site/public/playground/main.js": "1"}, (True, False, True)),
+        ("the live cell and a journal file", {cell: "1", journal: "1"}, {cell: "2", journal: "2"}, (True, False, False)),
+        ("the live cell and its library root", {}, {cell: "1", "crates/support/paros-wasm/src/lib.rs": "1"}, (True, True, False)),
+        ("another script", {}, {"scripts/check.sh": "1"}, (True, True, False)),
+        ("a file of the live cell moved to the core", {cell: "same"}, {core: "same"}, (True, True, False)),
     ]
     for name, before, after, plan in cases:
         with tempfile.TemporaryDirectory() as tmp:
@@ -137,9 +168,9 @@ def self_test() -> None:
             hashed = coverage_inputs(root)
             commit(after)
             changed = changed_files("HEAD^", root)
-            got = (needs_rust(changed), needs_consensus(changed))
+            got = (needs_rust(changed), needs_consensus(changed), only_live_cell(changed))
             if got[0] is False:
-                got = (False, False)
+                got = (False, False, False)
             assert got == plan, f"{name}: planned {got}, not {plan}"
             again = coverage_inputs(root)
             assert (again != hashed) == plan[1], f"{name}: the hash of the inputs is wrong"
@@ -172,6 +203,7 @@ def main() -> None:
     write({
         "rust": str(needs_rust(changed)).lower(),
         "consensus": str(needs_consensus(changed)).lower(),
+        "live_cell": str(only_live_cell(changed)).lower(),
     })
 
 
