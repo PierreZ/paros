@@ -62,8 +62,8 @@ test("a move is a role that leaves a node and goes to another one", () => {
   const before = { journal: "j", roles: [role("a", "acceptor"), role("b", "acceptor", true), role("a", "proxy leader")] };
   const after = { journal: "j", roles: [role("b", "acceptor"), role("a", "acceptor", true), role("c", "proxy leader")] };
   assert.deepEqual(moves(before, after), [
-    { journal: "j", seat: "acceptor", left: ["a"], took: ["b"] },
-    { journal: "j", seat: "spare acceptor", left: ["b"], took: ["a"] },
+    { journal: "j", seat: "acceptor", left: ["a"], took: ["b"], swap: true },
+    { journal: "j", seat: "spare acceptor", left: ["b"], took: ["a"], swap: true },
     { journal: "j", seat: "proxy leader", left: ["a"], took: ["c"] },
   ]);
   assert.deepEqual(moves(after, after), []);
@@ -174,4 +174,13 @@ test("a place that a role left says where it went, from its newest move", () => 
   // "Last moves" keeps the newest two here, and the board each move of the window.
   assert.deepEqual(keep(moved, 10_000, 2, 5_000).map((one) => one.at), [9_000, 8_000, 8_000]);
   assert.equal(stateClass("lost its store"), "lost-its-store");
+});
+
+test("a member and its spare that change nodes are one swap", () => {
+  const before = { journal: "j", roles: [{ role: "matchmaker", node: "n2", spare: false }, { role: "matchmaker", node: "n3", spare: true }] };
+  const after = { journal: "j", roles: [{ role: "matchmaker", node: "n3", spare: false }, { role: "matchmaker", node: "n2", spare: true }] };
+  const moved = moves(before, after);
+  assert.deepEqual(moved.map((one) => [one.seat, one.swap]), [["matchmaker", true], ["spare matchmaker", true]]);
+  const other = { journal: "j", roles: [{ role: "matchmaker", node: "n3", spare: false }, { role: "matchmaker", node: "n4", spare: true }] };
+  assert.ok(moves(before, other).every((one) => !one.swap), "a spare that goes to a third node is no swap");
 });

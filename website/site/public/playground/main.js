@@ -583,12 +583,14 @@ function drawPicture() {
     return el("span", { className: "journal" }, one.journal, " ", says, ...waits.map((why) => el("span", { className: "waits", textContent: why })));
   }));
   const where = (addresses) => addresses.map((address) => `node ${numberOf(address, now) ?? address}`).join(", ");
-  redraw($("moves"), [state.moved.slice(0, MOVES)], () => state.moved.slice(0, MOVES).map((one) => el("li", {},
+  // A swap of a member and its spare is one line: the half on the spare seat is left out.
+  const shown = state.moved.filter((one) => !(one.swap && one.seat.startsWith("spare "))).slice(0, MOVES);
+  redraw($("moves"), [shown], () => shown.map((one) => el("li", {},
     el("span", { className: "at", textContent: time(one.at) }), " ",
-    `${ofParos(one.journal) ? partOf(one.journal).short : one.journal}: ${one.seat}, `,
-    one.left.length ? where(one.left) : "new",
-    " → ",
-    one.took.length ? where(one.took) : "gone")));
+    `${ofParos(one.journal) ? partOf(one.journal).short : one.journal}: `,
+    ...(one.swap
+      ? [`${one.seat} and its spare swap: the ${one.seat} goes from ${where(one.left)} to ${where(one.took)}, and the spare stays on ${where(one.left)}`]
+      : [`${one.seat}, `, one.left.length ? where(one.left) : "new", " → ", one.took.length ? where(one.took) : "gone"]))));
 }
 
 // ---- the blocks ----

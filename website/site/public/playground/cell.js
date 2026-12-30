@@ -77,19 +77,30 @@ const seats = (journal) => (journal?.roles ?? []).map((one) => ({ seat: one.spar
 /**
  * What moved in one journal between two answers: for each role, the nodes that
  * left it and the nodes that took it. A vote that goes from a member to a spare
- * is a move of both seats.
+ * is a move of both seats: when the member seat goes from X to Y and the spare
+ * seat from Y to X, both moves carry `swap: true` (Matchmaker Paxos puts the
+ * spare in the grid, and the old member stays a spare on its node).
  */
 export function moves(before, after) {
   if (!before?.roles || !after?.roles) return [];
   const all = (list, seat) => list.filter((one) => one.seat === seat).map((one) => one.node);
   const [old, now] = [seats(before), seats(after)];
   const names = [...new Set([...old, ...now].map((one) => one.seat))];
-  return names.flatMap((seat) => {
+  const moved = names.flatMap((seat) => {
     const [was, is] = [all(old, seat), all(now, seat)];
     const left = was.filter((node) => !is.includes(node));
     const took = is.filter((node) => !was.includes(node));
     return left.length || took.length ? [{ journal: after.journal, seat, left, took }] : [];
   });
+  const same = (a, b) => a.length === 1 && b.length === 1 && a[0] === b[0];
+  for (const member of moved) {
+    const spare = moved.find((one) => one.seat === `spare ${member.seat}`);
+    if (spare && same(member.left, spare.took) && same(member.took, spare.left)) {
+      member.swap = true;
+      spare.swap = true;
+    }
+  }
+  return moved;
 }
 
 /**
