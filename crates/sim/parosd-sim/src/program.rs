@@ -1915,8 +1915,8 @@ impl Runtime {
     ) -> SimulationResult<Duration> {
         use Part::{Controller, Creation, Journals, State};
         let end = budget.end();
-        let served = self.all_in_service(end);
-        self.step(Controller, "every machine is in service", served)
+        let in_service = self.all_in_service(end);
+        self.step(Controller, "every machine is in service", in_service)
             .await?;
         self.step(Journals, "every task has its seat", self.all_seated(end))
             .await?;
@@ -2040,9 +2040,8 @@ impl Runtime {
         let reads = cell.bookings().map(|booking| async move {
             let what = "whole: every record: liveness: it did not answer the last read";
             left.says(name(booking), what);
-            Part::Records
-                .of(&self.record, self.reads_all_of(cell, booking))
-                .await?;
+            let read = Box::pin(self.reads_all_of(cell, booking));
+            Part::Records.of(&self.record, read).await?;
             left.advances(name(booking));
             left.done(name(booking));
             Ok(())
@@ -2078,14 +2077,21 @@ impl Runtime {
         end: Duration,
     ) -> SimulationResult<bool> {
         let registry = self.record.journal(booking.journal, &self.ctx);
-        let (client, call) = (ClientId(u32::MAX), CallId(self.ctx.random().random()));
+        let (client, id) = (ClientId(u32::MAX), CallId(self.ctx.random().random()));
         // The journal judges the records, and this judge only when they landed.
         let op = Operation::Write {
             leader: operation::LeaderUuid(0),
             seq: operation::Seq(0),
             blocks: Vec::new(),
         };
-        registry.record(self.now_ms(), Event::Call { client, call, op });
+        registry.record(
+            self.now_ms(),
+            Event::Call {
+                client,
+                call: id,
+                op,
+            },
+        );
         let took = if booking.journal == cell.control().journal {
             self.creator().create_tenant(end).await?
         } else if booking.journal == cell.election().journal {
@@ -2112,7 +2118,7 @@ impl Runtime {
             };
             let answer = Event::Answer {
                 client,
-                call,
+                call: id,
                 answer,
             };
             registry.record(self.now_ms(), answer);

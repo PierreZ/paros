@@ -230,15 +230,15 @@ impl<'a> Whole<'a> {
 async fn asks(of: &Runtime, plan: &Plan, cell: &Cell) -> SimulationResult<Vec<Open>> {
     // Before the first question: a call that waits is a number too.
     let numbers = of.untrue_numbers().await?;
-    let states = &states_of(&of.health(cell));
+    let truth = &states_of(&of.health(cell));
     let up = of.up().into_iter();
     let machines = future::try_join_all(up.map(|at| Box::pin(asks_one(of, plan, cell, at))));
-    let waits = async { Ok(of.untrue_waits(states).await) };
+    let waits = async { Ok(of.untrue_waits(truth).await) };
     let health = Box::pin(Part::Health.piece(of.untrue_health()));
-    let status = Box::pin(Part::Health.piece(of.untrue_status(states)));
-    let (machines, health, status, waits) =
-        future::try_join4(machines, health, status, Box::pin(waits)).await?;
-    let said = [numbers, health, status, waits].into_iter().flatten();
+    let said_of_all = Box::pin(Part::Health.piece(of.untrue_status(truth)));
+    let (machines, health, said_of_all, waits) =
+        future::try_join4(machines, health, said_of_all, Box::pin(waits)).await?;
+    let said = [numbers, health, said_of_all, waits].into_iter().flatten();
     let said = said.map(|why| Open::new(Part::Health.line(), why));
     Ok(machines.into_iter().flatten().chain(said).collect())
 }
