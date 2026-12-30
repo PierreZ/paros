@@ -1,0 +1,41 @@
+---
+// How a cell runs itself: the points of "How a cell works" and the crates of
+// a cell, read from docs/design/cell.md.
+import Doc from "../../layouts/Doc.astro";
+import { REPO, url } from "../../nav";
+import { pointsOf, repoFile, tablesIn } from "../../lib/source.mjs";
+const CELL = repoFile("docs/design/cell.md");
+const POINTS = pointsOf(CELL, "How a cell works");
+const [CRATES] = tablesIn(CELL, "The crates");
+const DOC = `${REPO}/blob/main/docs/design/cell.md`;
+---
+<Doc title="How does a cell run itself?" kicker="The service" section="service/"
+  description="The state of the cell is the fold of one journal. One controller at a time writes it, and each machine reads it and starts what it books there.">
+  <p>No operator gives an order to a machine. The controller writes what each machine must run, each machine
+  reads it and does it, and an election picks the next controller when one dies.</p>
+
+  <table>
+    <thead><tr><th>Rule</th><th>What it says</th></tr></thead>
+    <tbody>{POINTS.map((p) => <tr><td>{p.lead}</td><td>{p.says}</td></tr>)}</tbody>
+  </table>
+
+  <h2 id="crates">The crates of a cell</h2>
+  <table>
+    <thead><tr>{CRATES[0].map((h) => <th>{h}</th>)}</tr></thead>
+    <tbody>{CRATES.slice(1).map((r) => <tr><td><code>{r[0]}</code></td><td>{r[1]}</td><td>{r[2]}</td></tr>)}</tbody>
+  </table>
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>A cell has no zones: it places a journal on machines, not on racks.</li>
+      <li>One cell only. A tenant lives in the control journal of its cell.</li>
+    </ul>
+  </aside>
+
+  <h2 id="in-the-code">In the code</h2>
+  <ul>
+    <li><a href={DOC}><code>docs/design/cell.md</code></a>: the design of the cell, the placement, copysets and the election.</li>
+    <li><a href={`${REPO}/blob/main/crates/lib/paros-control/README.md`}><code>paros-control/README.md</code></a>: the order in which to read the code.</li>
+    <li><a href={url("playground/")}>The playground</a>: a cell in this browser.</li>
+  </ul>
+</Doc>

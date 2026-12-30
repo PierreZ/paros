@@ -106,3 +106,61 @@ test("plantedBugs splits the mutants that a walk catches from the others", async
   assert.throws(() => plantedBugs(["nothing"], "Mutant::A"), /no mutant enum/);
   assert.throws(() => plantedBugs(["pub enum Mutant {\n    A,\n}"], ""), /plants no mutant/);
 });
+
+test("judgesOf reads a table, or the bold names of a list, and fails on neither", async () => {
+  const { judgesOf } = await import("./source.mjs");
+  const table = "# x\n\n## The judges\n\n| Judge | Rule |\n|---|---|\n| `chain` | one **hash** chain |\n\n## Next\n";
+  assert.deepEqual(judgesOf(table, "The judges"), [{ name: "chain", rule: "one hash chain" }]);
+  const list = "# x\n\n## Red\n\n- **reign** (wave): one leader.\n  More text. Other.\n- **gone**: no record\n  is lost.\n";
+  assert.deepEqual(judgesOf(list, "Red"), [{ name: "reign", rule: "one leader." }, { name: "gone", rule: "no record is lost." }]);
+  assert.throws(() => judgesOf(list, "Absent"), /no section/);
+  assert.throws(() => judgesOf("# x\n\n## Red\n\ntext\n", "Red"), /no judge/);
+});
+
+test("simulations reads the five simulations, each with its judges", async () => {
+  const { simulations } = await import("./source.mjs");
+  const sims = simulations();
+  assert.deepEqual(sims.map((s) => s.name), ["consensus-sim", "journal-sim", "replicated-state-machine-sim", "election-sim", "parosd-sim"]);
+  for (const s of sims) assert.ok(s.runs && s.judges.length > 0, s.name);
+});
+
+test("faultLevels reads one row for each level of Level::ALL", async () => {
+  const { faultLevels } = await import("./source.mjs");
+  const levels = faultLevels();
+  assert.equal(levels[0].level, "Calm");
+  assert.equal(levels.at(-1).level, "Top");
+  const text = "//! | [`Level::Calm`] | none | works |\npub const ALL: [Self; 2] = [];";
+  assert.throws(() => faultLevels(text), /1 rows in the table, Level::ALL has 2/);
+});
+
+test("quintModels and departures read the real files", async () => {
+  const { departures, quintModels } = await import("./source.mjs");
+  assert.ok(quintModels().some((m) => m.name === "Log" && m.says.endsWith(".")));
+  const d = departures();
+  assert.equal(d[0].id, "D1");
+  assert.equal(new Set(d.map((x) => x.id)).size, d.length);
+  assert.throws(() => departures("# none\n"), /no entry/);
+});
+
+test("ciWorkflows reads each job, and drops an issue number or a dated decision", async () => {
+  const { ciWorkflows } = await import("./source.mjs");
+  const rust = ciWorkflows().find((w) => w.file === "rust.yml");
+  assert.ok(rust.jobs.some((j) => j.job === "checks" && j.says));
+  for (const w of ciWorkflows()) for (const j of w.jobs) assert.doesNotMatch(j.says, /\(#\d+|\d{4}-\d\d-\d\d/, `${w.file} ${j.job}`);
+});
+
+test("oracleControls and walkChecks read the controls, and every name is a constant", async () => {
+  const { oracleControls, walkChecks } = await import("./source.mjs");
+  const c = oracleControls();
+  assert.ok(c.get("PERSIST_BEFORE_SEND").some((x) => x.mutant === "SkipPersist"));
+  assert.ok(walkChecks(c).every((w) => w.says && w.file.endsWith(".rs")));
+  assert.throws(() => walkChecks(new Map([["NOT_A_CONSTANT", []]])), /no constant/);
+});
+
+test("tableAfter reads the table under a line, and fails with no table", async () => {
+  const { tableAfter } = await import("./source.mjs");
+  const text = "Intro\nThese walks:\n\n| A | B |\n|---|---|\n| `x` | y |\n\nafter";
+  assert.deepEqual(tableAfter(text, "These walks"), [["A", "B"], ["x", "y"]]);
+  assert.throws(() => tableAfter(text, "Gone"), /no line/);
+  assert.throws(() => tableAfter("Head\n\ntext", "Head"), /no table/);
+});

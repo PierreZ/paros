@@ -1,6 +1,6 @@
 [package]
 name = "paros-authz-biscuit"
-description = "paros authorization with Biscuit tokens: root keys, offline minting and derivation, and the verifier of each request (#245, #400)"
+description = "paros authorization with Biscuit tokens: root keys, offline minting and derivation, and the verifier of each request"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

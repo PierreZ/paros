@@ -6,28 +6,28 @@ The paros website. One Astro app, one style for every page. Build: `npm ci && np
 
 ## What the site is for
 
-Three jobs, in short pages: teach the Paxos flavors paros builds, show
-how it is built on the real `paros-consensus` running in the browser (in the spirit of "The
-Secret Lives of Data"), and let a reader play with a cell of `parosd` with no install, with a pointer
-to the tag `v0.2.0-alpha.1` for the version before the rewrite. The site describes only what is
-in the repository; the old service is named only as "at the tag". No long book pages and no
-"blabla": a page fits its job or goes.
+The site shows what paros is today, in short pages: the Paxos flavors that it builds, a cell of
+`parosd` to play with in the browser, the service, the code, and how each rule is checked. It
+describes only what is in the repository on `main`: no plan, no old version, no date. No long
+book pages and no "blabla": a page fits its job or goes.
 
 | Path | Source | Job |
 |---|---|---|
-| `/` | `src/pages/index.astro` | what paros is now: the flavors to learn, the core, the journal and its service |
-| `/paxos/` | `src/pages/paxos/*.md`, `index.astro` | the course map (`src/course.ts`), the map of the flavors and the words; one page per flavor: the problem, a story and a step-through diagram, the rule, where in paros |
+| `/` | `src/pages/index.astro` | what paros is: the five sections with their pages, and where to see each part (`src/where.ts`, `src/components/WhereToSee.astro`) |
+| `/paxos/` | `src/pages/paxos/*.md`, `index.astro` | Learn: the course map (`src/course.ts`), the map of the flavors and the words; one page per flavor: the problem, a story and a step-through diagram, the rule, where in paros |
 | `/paxos/concepts/` | `src/pages/paxos/concepts.astro` | one entry per verified card of `docs/knowledge/concepts/`, built from the card at build time: a new card needs its page in `SHOWN`, or the build fails |
 | `/paxos/papers/` | `src/papers.ts`, `src/papers/`, `src/pages/paxos/papers/` + `public/paper.js` | the papers behind the flavors, as one course of five parts: one page per topic, in paper order, with prose and one or two scripted drawings (see "The paper walkthroughs") |
-| `/consensus/` | `src/pages/consensus/*` | the `paros-consensus` library: what the crate is and each flavor with its type and example (`index.astro`), the driver loop with the `Ready` widget (`driver.md`), the three deployments and the matchmaker (`deployments.md`), how it is checked (`proof.md`). Each Paxos page's "In paros" section links its Consensus page, and back |
-| `/engineering/` | `src/pages/engineering/*` + `public/engineering.js` | how paros is made safe: the safety case (`index.astro`: one row per safety claim of `paros-consensus` and of the layered parosd (each model adds its row in the pull request that merges it), with its model and invariant, trace spec, walk and oracle, the controls and mutants that must die, and its state: checked, model only or open, with the issue; the open rows stay), one page each for simulation (`simulation.md`) and mutants and assertions (`mutants.md`), and grid quorums with its live widget. A figure on these pages comes from a dated run, with its date |
-| `/parosd/` | `src/pages/parosd/index.astro` | the service that paros is for: what it is, how to run a cell (the command is read from `docs/demo.md`), the goals of paros (read at build time from the table of `docs/design/goals.md`, "The goals"), the limits, and how to run the version before the rewrite at the tag. One page: the design is in [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture), and the page links it and copies no rule. A design page comes back when its code is built |
-| `/playground/` | `src/pages/playground/index.astro` + `public/playground/` | a live cell of five nodes in the browser (see "The playground") |
+| `/playground/` | `src/pages/playground/` + `public/playground/` | Play: a live cell of five nodes in the browser (see "The playground") |
+| `/service/` | `src/pages/service/*` | The service: what a cell is, what a journal promises, how a cell runs itself, the failure contract, the timers, and the walk-through, each read from `docs/design/` and `docs/demo.md` |
+| `/code/` | `src/pages/code/*` + `public/widgets.js` | The code: the crates by layer (`index.astro`), the consensus core and its flavors, the driver loop with the `Ready` widget, the deployments, the journal library, the examples |
+| `/checks/` | `src/pages/checks/*` | The checks: the simulations, the fault levels, the oracles with their planted bugs, the judges, the walks of each flavor, the Quint models, the mutants, CI, and the paper departures, each read from the code |
 
-The top bar (`src/nav.ts`) is `Paxos · Consensus · parosd · Playground · Engineering`.
+The top bar (`src/nav.ts`) is `Learn · Play · The service · The code · The checks`. The pages of
+each section and their order are in `src/sections.ts`: the section map of each index and the pager
+of each page read it, so a new page is added there once.
 
 Old URLs (the Zola book, the mdbook `.html` pages, `/play/`, `/sandbox/`,
-`/docs/`, the old `/parosd/*` pages, the removed Engineering pages) redirect in
+`/docs/`, `/consensus/*`, `/engineering/*` and `/parosd/*`) redirect in
 `astro.config.mjs`. Add a redirect when a page moves. The page of a tool that the project
 removed gets no redirect.
 
@@ -65,17 +65,26 @@ build fails:
 - `excerpt(text, from, to, after)`: the lines between two markers of a file. In a Markdown page,
   a code block with `source="<path>" from="…" to="…"` (and `after="n"`) and no body is filled
   from the file (`src/lib/code-source.mjs`, a plugin of the Markdown processor):
-  the driver loop of `consensus/driver.md` is the loop of the README of `paros-consensus`.
-- `examples()`: the examples of the library crates (`crates/lib/*/examples/*.rs`). The count on
-  the home page and on `/consensus/` is counted, and each example that a row of `/consensus/`
-  names must exist.
+  the driver loop of `code/driver.md` is the loop of the README of `paros-consensus`.
+- `examples()`: the examples of the library crates (`crates/lib/*/examples/*.rs`), each with the
+  first sentence of its doc comment: the table of `/code/examples/`, and each example that a row
+  of `/code/consensus/` names must exist.
 - `journalRoles()`: the roles of a journal in `docs/demo.md`, the list of `/playground/`.
-- `goals()`: the table of goals of `docs/design/goals.md`, "The goals", the list of `/parosd/`.
+- `goals()`: the table of goals of `docs/design/goals.md`, "The goals", the list of `/service/`.
 - `crates()`: the crates of the table of layers of `scripts/layers.sh`, with the `description`
-  of each `Cargo.toml`: the table "The crates" of the home page.
+  of each `Cargo.toml`: the table of `/code/`.
 - `coreLayers()`: the modules of `paros-consensus` in each layer of
-  `scripts/check-core-layers.sh`: the drawing of the layers on `/consensus/`.
+  `scripts/check-core-layers.sh`: the drawing of the layers on `/code/consensus/`.
 - `simFlavors()`: the flavors of the walks of `consensus-sim` (`for_each_flavor!`).
+- `oracles()`, `oracleControls()`, `walkChecks()`, `plantedBugs()`: the oracles of
+  `consensus-sim`, the planted bugs that `tests/mutants.rs` expects each check to catch, and the
+  checks of the walks that are not oracles (`/checks/claims/`).
+- `simulations()`, `judgesOf()`, `faultLevels()`, `quintModels()`, `ciWorkflows()`,
+  `departures()`: the five simulations and their judges, the fault levels of `journal-sim`, the
+  Quint models, the CI workflows and their jobs, the paper departures (the pages of `/checks/`).
+- `sectionOf()`, `tablesIn()`, `pointsOf()`, `tableAfter()`, `readingOrder()`, `journalCalls()`,
+  `demoSteps()`: a section, its tables, its bold points or its numbered list of a Markdown file
+  of the repository (the pages of `/service/` and `/code/journal/`).
 - `lineWith(text, needle)`, `repoFile(path)`, `spelled(n)` (a count in words).
 
 ### Each item of a list of the code has its entry
@@ -86,9 +95,9 @@ an item has no entry or when an entry names an item that is gone (`same` in
 
 | List of the code | Its entries | Checked by |
 |---|---|---|
-| crates of `scripts/layers.sh` | `PAGE_OF` of `src/pages/index.astro` | the page, at build |
-| role and deployment modules of `paros-consensus` | `modules` of each row of `FLAVORS` in `src/pages/consensus/index.astro` | the page, at build |
-| flavors of `for_each_flavor!` of `consensus-sim` | the column "Walks" of `src/pages/consensus/proof.md` (each name of "Trace view" is a `Spec::name` of `crates/sim/consensus-sim/src/cluster/trace.rs`, or `decree` or `batcher`) | `scripts/check-lists.mjs`, after the build |
+| crates of `scripts/layers.sh` | `PAGE_OF` of `src/pages/code/index.astro` | the page, at build |
+| role and deployment modules of `paros-consensus` | `modules` of each row of `FLAVORS` in `src/pages/code/consensus.astro` | the page, at build |
+| flavors of `for_each_flavor!` of `consensus-sim` | the column "Walks" of `src/pages/checks/walks.md` (each name of "Trace view" is a `Spec::name` of `crates/sim/consensus-sim/src/cluster/trace.rs`, or `decree` or `batcher`) | `scripts/check-lists.mjs`, after the build |
 
 The check proves that each item has an entry, not that the entry is right: the row of a walk and
 its trace spec are for the review. `.github/workflows/pages.yml` builds the site on a pull request
@@ -145,7 +154,7 @@ head comment of each script says what it draws, its keys and its addresses.
 | the course: lessons, each a group of runs with one goal | `public/course.js` | `src/course.ts` |
 | the tour: one run per chapter, played in watch mode | `public/tour.js` | `src/tour.ts`, `src/tour/` |
 | "Your turn": the exercises on the live core (`lab: true` in the front matter, `<div data-lab="id id">`) | `public/lab.js` | `labs` in `src/course.ts` |
-| the widgets (`widget: true`, `<div data-widget="NAME">`) | `public/engineering.js` | |
+| the widgets (`widget: true`, `<div data-widget="NAME">`) | `public/widgets.js` | |
 
 Rules of these parts:
 
@@ -166,14 +175,6 @@ Rules of these parts:
 - **No bench figures and no performance numbers on the site.** One exception: a page under
   `/paxos/papers/` may report a result of the paper's own evaluation, said as the paper's, with its
   section or figure.
-
-Each lesson names one TLC run of a hand model ([`specs/tla/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/);
-`tlc` in `src/course.ts`), and the map shows its count of distinct states with the day of the
-run (`TLC_RUN`). The figures come from TLC's output, never from an estimate. To run one again,
-check out that commit and run, in the folder of the model: `nix shell nixpkgs#tlaplus --command tlc
--workers auto -deadlock -config <config>.cfg MC.tla`, copy "distinct states found", and change
-`TLC_RUN` the same day. A lesson whose run alone is
-new names its own day (`date` of its `tlc`).
 
 ## The playground
 

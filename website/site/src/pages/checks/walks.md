@@ -1,9 +1,9 @@
 ---
 layout: ../../layouts/Doc.astro
-kicker: Consensus
-section: code/
-title: How it is checked
-description: Each flavor of paros-consensus, with the walks that run the code with faults on, and the trace view that a model can read.
+kicker: The checks
+section: checks/
+title: Which walks run each flavor?
+description: Each flavor of paros-consensus has its walks, which run the code with faults on, and a trace view that a model can read.
 ---
 
 ## The problem
@@ -13,10 +13,10 @@ order, but it checks the model, not the code.
 
 ## The technique
 
-Seeded walks run the code with faults on, and oracles judge each step. A flavor with a
-trace view also writes some walks as traces. The [Engineering](../../checks/) pages show each technique.
+Seeded walks run the code with faults on, and the [oracles](../claims/) judge each step. A flavor with a
+trace view also writes some walks as traces.
 
-A [Quint](https://quint-lang.org) model follows each walk with no faulty record, and must allow each
+A [Quint model](../models/) follows each walk with no faulty record, and must allow each
 step of the code. In the table, "oracles only" means that the walk writes no trace.
 
 ## Each flavor and its judges
@@ -50,11 +50,10 @@ Each flavor of `for_each_flavor!` has its row, or the build fails.
 </ul>
 </aside>
 
-## In paros
+## In the code
 
 - [`docs/walk-traces.md`](https://github.com/PierreZ/paros/blob/main/docs/walk-traces.md): what
-  the models and the trace harness give. The hand TLA+ models
-  are at [commit `301b57d`](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla).
+  the models and the trace harness give.
 - [`crates/sim/consensus-sim/`](https://github.com/PierreZ/paros/tree/main/crates/sim/consensus-sim):
   the walks (`tests/flavors.rs`), the trace harness (`src/harness.rs`, `tests/harness.rs`),
   the coverage gate (`tests/coverage.rs`) and the planted bugs (`tests/mutants.rs`). Its

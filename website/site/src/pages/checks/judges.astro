@@ -1,0 +1,36 @@
+---
+// The judges of the four simulations above the core, read from the README of
+// each one. The oracles of consensus-sim have their own page (claims).
+import Doc from "../../layouts/Doc.astro";
+import { REPO, url } from "../../nav";
+import { simulations } from "../../lib/source.mjs";
+const SIMS = simulations().filter((s) => s.name !== "consensus-sim");
+const BLOB = `${REPO}/blob/main`;
+---
+<Doc title="Who judges a run?" kicker="The checks" section="checks/"
+  description="A judge reads what the run did and turns the seed red when a rule breaks. Each simulation above the core has its own judges.">
+  <p>A judge shares no code with what it judges. It reads one stream of events, or the state at the end
+  of the run, and states one rule of the contract. A judge never accepts the loss of a record that a client got an answer for.</p>
+
+  {SIMS.map((s) => (
+    <>
+      <h2 id={s.name}><code>{s.name}</code></h2>
+      <table>
+        <thead><tr><th>Judge</th><th>Rule</th></tr></thead>
+        <tbody>{s.judges.map((j) => <tr><td>{j.name}</td><td>{j.rule}</td></tr>)}</tbody>
+      </table>
+      <p class="aside"><a href={`${BLOB}/${s.path}/README.md`}><code>{s.path}/README.md</code></a></p>
+    </>
+  ))}
+
+  <h2 id="end">The end of a run</h2>
+  <p>When the faults stop, one budget covers the whole end of the run. The run waits for a healthy
+  state, seen several times in a row, and the red message names each condition that is not true.</p>
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>A judge sees what the simulation records. A rule with no event has no judge.</li>
+      <li>The core has its own <a href={url("checks/claims/")}>oracles</a>, which these judges do not repeat.</li>
+    </ul>
+  </aside>
+</Doc>

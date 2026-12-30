@@ -1,0 +1,36 @@
+---
+// The fault levels of journal-sim, read from the table of its level.rs.
+import Doc from "../../layouts/Doc.astro";
+import { REPO, url } from "../../nav";
+import { faultLevels } from "../../lib/source.mjs";
+const LEVELS = faultLevels();
+const BLOB = `${REPO}/blob/main`;
+---
+<Doc title="Which faults does a run survive?" kicker="The checks" section="checks/"
+  description="journal-sim turns faults on in levels, from a calm run to every family at once. Each level adds faults and says what green means there.">
+  <p>A level turns on its families of faults and the ones below it. A fault bends the system near the
+  limit of what it can heal, never past it: a disk keeps what an fsync covered.
+  <code>parosd-sim</code> takes the same levels.</p>
+
+  <table>
+    <thead><tr><th>Level</th><th>Faults</th><th>Green means</th></tr></thead>
+    <tbody>{LEVELS.map((l) => <tr><td><code>{l.level}</code></td><td>{l.faults}</td><td>{l.green}</td></tr>)}</tbody>
+  </table>
+
+  <h2 id="hints">Fault points in the code</h2>
+  <p>The code above the core marks its fault points with moonpool's <code>hint!</code> and inline
+  <code>buggify!</code>. The same code runs in production and in simulation.</p>
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>The core is never buggified. A rare path of the core is reached only through what a driver may do.</li>
+      <li>A fault past the contract, such as a disk that loses what an fsync covered, is not drawn.</li>
+    </ul>
+  </aside>
+
+  <h2 id="in-the-code">In the code</h2>
+  <ul>
+    <li><a href={`${BLOB}/crates/sim/journal-sim/src/level.rs`}><code>journal-sim/src/level.rs</code></a>: the levels.</li>
+    <li><a href={url("checks/judges/")}>Who judges a run</a>: what turns a seed red at each level.</li>
+  </ul>
+</Doc>
