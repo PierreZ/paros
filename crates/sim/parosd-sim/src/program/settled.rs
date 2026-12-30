@@ -225,7 +225,7 @@ impl<'a> Whole<'a> {
         // Without one, the judge asks nothing of the members and the replicas of a journal
         // that was born after the last fault.
         let none = (!one.stream.owes_a_write())
-            .then(|| "liveness: no write had its answer since the faults stopped".to_owned());
+            .then(|| "liveness: no store holds a chosen write that had its answer".to_owned());
         open.map(|open| open.detail).chain(none).collect()
     }
 }

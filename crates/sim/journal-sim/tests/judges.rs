@@ -4352,6 +4352,29 @@ fn a_journal_that_is_born_in_the_tail_owes_its_first_write() {
     assert_eq!(open(&h), Vec::<String>::new());
 }
 
+/// The answer of the first write of a new journal comes before a store holds a chosen
+/// index. The write owes the first one that a store holds.
+#[test]
+fn a_first_write_owes_the_index_that_is_stored_after_its_answer() {
+    let (mut h, _) = start();
+    h.push(Event::Quiet);
+    h.push(Event::Pace { window_ms: 1 });
+    Journal::new().report(&mut h);
+    let written = Answer::Written {
+        seq: Seq(4),
+        count: 1,
+    };
+    h.call(WRITER, fifth_write(), written);
+    assert_eq!(Settle::of(&h.events).learn_to(), None);
+    chooses(&mut h, &[1, 2], 0);
+    assert_eq!(Settle::of(&h.events).learn_to(), Some(0));
+    let red = open(&h);
+    let behind = "members [(3, None)]";
+    assert!(red.iter().any(|why| why.starts_with(behind)), "{red:?}");
+    chooses(&mut h, &[3], 0);
+    assert_eq!(open(&h), Vec::<String>::new());
+}
+
 /// In a quiet gap a write is acknowledged before the disk of replica 31 and of
 /// member 3 holds it. They may be late by the time that the gap names, and no
 /// longer. The quiet tail gives no time.

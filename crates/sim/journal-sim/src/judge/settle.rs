@@ -91,7 +91,8 @@
 //! 9. Each member of the configuration in force that is not wiped learned
 //!    the log: its store holds a chosen index at or above the highest one
 //!    that a store held when the last write of the quiet tail was
-//!    acknowledged ([`NodeWrite::ChosenIndex`]). A chosen index covers every
+//!    acknowledged ([`NodeWrite::ChosenIndex`]), or the first one that a store held after
+//!    it in a new journal, where none held one before. A chosen index covers every
 //!    slot up to it, so such a member learned each of them or the state that
 //!    its trimmed part folded to. The rule reads the index only: a learned
 //!    record that is damaged later is the matter of the judge of the stores
@@ -232,6 +233,9 @@ pub struct Settle {
     /// acknowledged and [`Self::highest`] then, from the one of
     /// [`Self::learn_to`] on.
     acknowledged: VecDeque<(u64, u64)>,
+    /// The time when the first such write was acknowledged, while no store held a chosen
+    /// index: the journal is new. The write owes the first index that a store holds then.
+    owed_since: Option<u64>,
 }
 
 /// A settled leadership: the leader, its ballot, and the configuration
@@ -266,12 +270,25 @@ impl Settle {
     /// A write first sent after the faults stopped is acknowledged now.
     fn acknowledges(&mut self) {
         let due = self.learn_to();
+        if self.highest.is_none() {
+            self.owed_since.get_or_insert(self.now);
+        }
         let known = self.acknowledged.back().map(|(_, slot)| *slot);
         if let Some(slot) = self.highest.filter(|_| self.highest > known) {
             self.acknowledged.push_back((self.now, slot));
         }
         while due.is_some_and(|due| self.acknowledged.front().is_some_and(|(_, at)| *at < due)) {
             self.acknowledged.pop_front();
+        }
+    }
+
+    /// The store of a node holds the chosen index `chosen`.
+    fn stores(&mut self, chosen: Option<u64>) {
+        self.highest = self.highest.max(chosen);
+        if let Some(slot) = self.highest
+            && let Some(at) = self.owed_since.take()
+        {
+            self.acknowledged.push_front((at, slot));
         }
     }
 
@@ -285,6 +302,7 @@ impl Settle {
         self.written = false;
         self.learned_late_ms = 0;
         self.acknowledged.clear();
+        self.owed_since = None;
         self.chosen_at_quiet = None;
     }
 
@@ -900,12 +918,12 @@ impl Judge for Settle {
                 if let Some(chosen) = self.choosing.remove(acceptor) {
                     let held = self.chosen.entry(*acceptor).or_default();
                     *held = chosen.max(*held);
-                    self.highest = self.highest.max(Some(chosen));
+                    self.stores(Some(chosen));
                 }
             }
             Event::StoreRead { acceptor, image } => {
                 self.choosing.remove(acceptor);
-                self.highest = self.highest.max(image.chosen);
+                self.stores(image.chosen);
                 match image.chosen {
                     Some(chosen) => self.chosen.insert(*acceptor, chosen),
                     None => self.chosen.remove(acceptor),
