@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { repoFile } from "./source.mjs";
-import { FAULTS, TOUR, board, cameFrom, free, ghosts, keep, mark, stateClass, heard, moves, numberOf, partOf, partsOn, record, rolesOn, shown, time, word } from "../../public/playground/cell.js";
+import { FAULTS, TOUR, board, cameFrom, cameText, listed, moveText, free, ghosts, keep, mark, stateClass, heard, moves, numberOf, partOf, partsOn, record, rolesOn, shown, time, word } from "../../public/playground/cell.js";
 
 test("a word is quoted when parosctl would cut it", () => {
   assert.equal(word("acme/default/orders"), "acme/default/orders");
@@ -183,4 +183,21 @@ test("a member and its spare that change nodes are one swap", () => {
   assert.deepEqual(moved.map((one) => [one.seat, one.swap]), [["matchmaker", true], ["spare matchmaker", true]]);
   const other = { journal: "j", roles: [{ role: "matchmaker", node: "n3", spare: false }, { role: "matchmaker", node: "n4", spare: true }] };
   assert.ok(moves(before, other).every((one) => !one.swap), "a spare that goes to a third node is no swap");
+});
+
+test("a swap is one line of Last moves, with true words, and the panel says it", () => {
+  const where = (nodes) => nodes.map((n) => `node ${n}`).join(", ");
+  const member = { at: 1, journal: "j", seat: "matchmaker", left: ["2"], took: ["3"], swap: true };
+  const spare = { at: 1, journal: "j", seat: "spare matchmaker", left: ["3"], took: ["2"], swap: true };
+  const plain = { at: 0, journal: "j", seat: "proxy leader", left: ["2"], took: ["4"] };
+  assert.deepEqual(listed([member, spare, plain], 6), [member, plain]);
+  assert.equal(moveText(member, where), "matchmaker and its spare swap seats: the matchmaker goes from node 2 to node 3, and node 2 keeps a spare matchmaker");
+  assert.equal(moveText(plain, where), "proxy leader, node 2 → node 4");
+  assert.equal(cameText(spare, where, "4.0 s"), "spare since its swap with node 3, at 4.0 s");
+  assert.equal(cameText(member, where, "4.0 s"), "came from node 2, at 4.0 s");
+  assert.equal(cameText(undefined, where, ""), "");
+  // Two members of one kind that swap in one answer are one swap too.
+  const before = { journal: "j", roles: [["a", false], ["b", false], ["c", true], ["d", true]].map(([node, s]) => ({ role: "acceptor", node, spare: s })) };
+  const after = { journal: "j", roles: [["c", false], ["d", false], ["a", true], ["b", true]].map(([node, s]) => ({ role: "acceptor", node, spare: s })) };
+  assert.ok(moves(before, after).every((one) => one.swap));
 });

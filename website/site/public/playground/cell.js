@@ -92,7 +92,7 @@ export function moves(before, after) {
     const took = is.filter((node) => !was.includes(node));
     return left.length || took.length ? [{ journal: after.journal, seat, left, took }] : [];
   });
-  const same = (a, b) => a.length === 1 && b.length === 1 && a[0] === b[0];
+  const same = (a, b) => a.length > 0 && a.length === b.length && a.every((node) => b.includes(node));
   for (const member of moved) {
     const spare = moved.find((one) => one.seat === `spare ${member.seat}`);
     if (spare && same(member.left, spare.took) && same(member.took, spare.left)) {
@@ -180,6 +180,29 @@ export function ghosts(moved, at, window, nodes) {
 
 /** The newest move that brought `seat` of `journal` to `address`, or undefined. */
 export const cameFrom = (moved, journal, seat, address) => moved.find((one) => one.journal === journal && one.seat === seat && one.took.includes(address));
+
+/** What the panel of a node says of where its seat came from, or "". */
+export function cameText(one, where, at) {
+  if (!one) return "";
+  if (one.swap && one.seat.startsWith("spare ")) return `spare since its swap with ${where(one.left)}, at ${at}`;
+  return `came from ${one.left.length ? where(one.left) : "nowhere: it is new"}, at ${at}`;
+}
+
+/**
+ * The lines of "Last moves", newest first, `count` at most: a swap of a member
+ * and its spare is one line, so its half on the spare seat is left out.
+ */
+export function listed(moved, count) {
+  return moved.filter((one) => !(one.swap && one.seat.startsWith("spare "))).slice(0, count);
+}
+
+/** The words of one line of "Last moves", after its time and its journal. */
+export function moveText(one, where) {
+  if (one.swap) {
+    return `${one.seat} and its spare swap seats: the ${one.seat} goes from ${where(one.left)} to ${where(one.took)}, and ${where(one.left)} keeps a spare ${one.seat}`;
+  }
+  return `${one.seat}, ${one.left.length ? where(one.left) : "new"} → ${one.took.length ? where(one.took) : "gone"}`;
+}
 
 /** A state of `parosctl` as a class name: "lost its store" is "lost-its-store". */
 export const stateClass = (state) => String(state).replaceAll(/\s+/g, "-");
