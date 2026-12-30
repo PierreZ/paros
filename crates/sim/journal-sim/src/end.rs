@@ -222,6 +222,12 @@ impl Budget {
         }))
     }
 
+    /// The test changes the system: from now on it is not settled, until [`LOOKS`] looks in a
+    /// row find nothing open again.
+    pub fn unsettle(&self, ctx: &SimContext) {
+        self.looked(ctx.time().now(), false);
+    }
+
     /// When it is spent if nothing advances from now on, in simulated time.
     #[must_use]
     pub fn end(&self) -> Duration {

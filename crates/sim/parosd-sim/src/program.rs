@@ -1986,8 +1986,10 @@ impl Runtime {
     /// 3. Each settled journal takes one more write. With `too_few`, too few machines
     ///    answer for a new journal, and the cell creates none.
     /// 4. Each journal gives every record that a client got an answer for.
+    /// 5. The cell is settled again, and the controller is the one from before step 3. Else
+    ///    steps 3 to 5 come again.
     ///
-    /// It gives the time of the end of the third look.
+    /// It gives the time at which the cell was settled first.
     async fn holds(
         &self,
         budget: &Budget,
@@ -2013,39 +2015,49 @@ impl Runtime {
         let left = &Left::new(&self.ctx, budget);
         let cell = &self.cell();
         let name = |booking: &Booking| format!("journal {:x}", booking.journal.0);
-        let writes = cell.bookings().map(|booking| async move {
-            let part = self.writer_of(booking).line();
-            let what = format!("{part}: liveness: a settled journal did not take a write");
-            left.says(name(booking), what);
-            while !self.writes_to(cell, booking, NEVER).await? {}
-            left.advances(name(booking));
-            left.done(name(booking));
-            Ok(())
-        });
-        let writes = future::try_join_all(writes.map(Box::pin));
-        let too_few = async {
-            if too_few {
-                left.says("a client", "it asks for a journal on too few machines");
-                self.cannot_place(budget).await?;
-                left.done("a client");
+        let reigns = self.record.reigns();
+        loop {
+            let wins = reigns.wins();
+            let writes = cell.bookings().map(|booking| async move {
+                let part = self.writer_of(booking).line();
+                let what = format!("{part}: liveness: a settled journal did not take a write");
+                left.says(name(booking), what);
+                while !self.writes_to(cell, booking, NEVER).await? {}
+                left.advances(name(booking));
+                left.done(name(booking));
+                Ok(())
+            });
+            let writes = future::try_join_all(writes.map(Box::pin));
+            let too_few = async {
+                if too_few {
+                    left.says("a client", "it asks for a journal on too few machines");
+                    self.cannot_place(budget).await?;
+                    left.done("a client");
+                }
+                Ok(())
+            };
+            let writes = future::try_join(writes, Box::pin(too_few));
+            looks
+                .writes(left, async { writes.await.map(|_| ()) })
+                .await?;
+            let reads = cell.bookings().map(|booking| async move {
+                let what = "whole: every record: liveness: it did not answer the last read";
+                left.says(name(booking), what);
+                let read = Box::pin(self.reads_all_of(cell, booking));
+                Part::Records.of(&self.record, read).await?;
+                left.advances(name(booking));
+                left.done(name(booking));
+                Ok(())
+            });
+            let reads = future::try_join_all(reads.map(Box::pin));
+            looks.reads(left, async { reads.await.map(|_| ()) }).await?;
+            looks.settle().await?;
+            // A controller that lost its turn to the last work did not stay. The time of a new
+            // round is spent for good, so it can not lose it for ever.
+            if reigns.wins() == wins {
+                break;
             }
-            Ok(())
-        };
-        let writes = future::try_join(writes, Box::pin(too_few));
-        looks
-            .writes(left, async { writes.await.map(|_| ()) })
-            .await?;
-        let reads = cell.bookings().map(|booking| async move {
-            let what = "whole: every record: liveness: it did not answer the last read";
-            left.says(name(booking), what);
-            let read = Box::pin(self.reads_all_of(cell, booking));
-            Part::Records.of(&self.record, read).await?;
-            left.advances(name(booking));
-            left.done(name(booking));
-            Ok(())
-        });
-        let reads = future::try_join_all(reads.map(Box::pin));
-        looks.reads(left, async { reads.await.map(|_| ()) }).await?;
+        }
         for _ in &short {
             self.record.count("journal went on short of a node");
         }
@@ -2939,6 +2951,8 @@ impl Runtime {
         back: &BTreeSet<MachineId>,
         too_few: bool,
     ) -> SimulationResult<()> {
+        // The judge now asks for more, and the cell has to heal again.
+        budget.unsettle(&self.ctx);
         for on in back {
             let at = cell.machines()[on].socket;
             self.record.give_back(&at.ip().to_string());

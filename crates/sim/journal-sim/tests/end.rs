@@ -49,6 +49,9 @@ struct Odd {
     needs_help: usize,
     /// The time that passes between the first settled state and the last work.
     pause: Duration,
+    /// The time that a repair takes after the first settled state, with an answer at its end,
+    /// and whether the test says that it changed the system before it.
+    repair: Option<(Duration, bool)>,
     /// How many readers read beside the last work.
     readers: u32,
     /// The first reader gets no answer.
@@ -169,6 +172,16 @@ impl Workload for Ends {
                 return Ok(());
             };
             let _ = ctx.time().sleep(self.odd.pause).await;
+            if let Some((takes, says)) = self.odd.repair {
+                if says {
+                    budget.unsettle(ctx);
+                }
+                left.says("the repair", "it runs");
+                let _ = ctx.time().sleep(takes).await;
+                left.advances("the repair");
+                left.done("the repair");
+                end.settle().await?;
+            }
             for pass in 1.. {
                 let started = ctx.time().now();
                 let works = async {
@@ -303,6 +316,26 @@ fn a_look_that_ends_after_the_budget_is_red() {
     };
     let went = odd_ends(|_, _| Vec::new(), None, None, odd);
     assert!(went.red().contains("did not settle"), "{}", went.red());
+}
+
+/// A test that changes a settled system spends the time until it is settled again for good.
+/// An answer gives back only the silence of a system that is settled.
+#[test]
+fn a_change_of_the_test_ends_the_settled_state() {
+    let repaired = |says| {
+        let odd = Odd {
+            repair: Some((secs(100), says)),
+            ..Odd::default()
+        };
+        odd_ends(|_, _| Vec::new(), None, Some(SLOW), odd)
+    };
+    assert_eq!(repaired(false).red, None);
+    let went = repaired(true);
+    assert!(
+        went.red().contains("it was not settled for 1"),
+        "{}",
+        went.red()
+    );
 }
 
 #[test]
