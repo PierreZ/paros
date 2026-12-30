@@ -198,14 +198,15 @@ the failures that the grid tolerates.
 
 ## The end of a run
 
-`src/end.rs` holds one check of the end of a run. journal-sim, `election-sim` and
-`replicated-state-machine-sim` use it. A simulation names its conditions (`Settled`), and the
+`src/end.rs` holds one check of the end of a run. journal-sim, `election-sim`,
+`replicated-state-machine-sim` and `parosd-sim` use it. A simulation names its conditions (`Settled`), and the
 check does the rest.
 
 - **Settled** means that three looks in a row find nothing open. One look that finds something
-  open starts the count again. The looks are one pace apart: the time after which the
+  open starts the count again. The looks are one pace apart, from the start of one to the start of
+  the next, because a look at a cell asks its machines and takes time. The pace is the time after which the
   system acts on a silent member. For a journal that is two windows of beats, so three looks
-  span the four windows of the judge `settle`. For the election it is the timeout of a session.
+  span the four windows of the judge `settle`. For the election and for a cell it is the timeout of a session.
   The failure detector of a machine can take longer (`docs/design/timers.md`): what it changes
   later is open at the next look, and nothing looks for it after the run ended.
 - **The conditions of a journal** (`src/end/journals.rs`) are the rules of the judge `settle`,
@@ -218,7 +219,7 @@ check does the rest.
 - **The steps**: the journals settle, the last writes run, the journals settle, the last reads
   run, the journals settle. A journal that changed since the reads started is read again. The
   looks go on beside the writes and the reads.
-- **One budget** of 120 s covers all of it. "Settled" is asked only of a journal that the last
+- **One budget** of 120 s (180 s for a cell) covers all of it. "Settled" is asked only of a journal that the last
   work does not write to:
   - While the last writes run, the replicas follow them, so an open condition is not charged.
     Only silence is.

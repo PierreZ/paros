@@ -12,11 +12,13 @@ recorders and the judges of journal-sim, and the truth of election-sim.
   a run (`Work`), and `run` tries each operation again until the cell did all of
   it: a wait ends on what the cell holds, never on a time that stands for "healed
   by now". The faults stop at a cap, the attacks of `src/line.rs` some time
-  later, and one far limit covers all from the last fault to a healthy cell: the rest of the
-  work, and the judges of the quiet tail. In the exercises after that, each wait has
-  its own limit. In waves
+  later. One budget covers all from the last fault to a healthy cell: the rest of the
+  work, and the judges of the quiet tail. Each stop that the harness makes after that starts
+  a new one (`Runtime::stops`), and nothing else does: a new step gets no limit of its own. In waves
   (`Campaign::in_waves`) the faults come in two windows with a gap, so that the
   second one strikes a controller that serves.
+- `src/program/settled.rs` → `Whole`, what a settled cell is, for the check of the end of a
+  run (`journal_sim::end`). A new condition of a healthy cell goes there, not in a wait of its own.
 - `src/chain.rs` → `Chain`, the clients of a created journal, which write one
   hash chain through `paros_client::Journal`, and the judge "chain". `src/chain/open.rs` →
   the clients of a journal that everyone writes: they append beside each other, claim

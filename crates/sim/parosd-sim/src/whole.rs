@@ -1,7 +1,8 @@
 //! The judge **whole**: after the faults stop, the cell is whole again on the
 //! machines that run.
 //!
-//! It has six parts, and the quiet tail runs them in turn. The report counts how
+//! It has six parts. The conditions of a settled cell (`program/settled.rs`) and the last
+//! work of a run belong to them. The report counts how
 //! often each part held (`whole: one controller`). A part that does not hold gives
 //! its name to the error, before the cause that the judge under it found.
 //!

@@ -16,17 +16,15 @@
 //! beside it, up to a cap, so the cell can always end its work. A run that does
 //! not end it is red, and names what is left.
 //!
-//! **The quiet tail.** The program waits until each journal settles (the judge of the quiet tail of
-//! journal-sim). Every machine is then in service. It writes to each journal and
-//! reads it whole. A client that has only the name of a created journal reads it
-//! too. The program creates the second journal on the seeds where `run` asks for
-//! one, and then a second client asks for the name of a journal. One
-//! controller must then stay, and the control journal must get shorter. Each
-//! machine must then give the same plan and the same journals. After these judges,
-//! one machine stops and starts again, so it reads a control journal that starts at
-//! a checkpoint, and the cell must come back to the same. The health check of the controller must then say which machines
-//! answer, with one machine down on some seeds. When that machine stops, the
-//! program runs `status` until it shows the stop.
+//! **The quiet tail.** Every machine comes in service, and a controller serves. The program
+//! creates the second journal on the seeds where `run` asks for one, and the control journal
+//! must get shorter. The program writes to each journal, and waits until the whole cell is settled
+//! ([`settled`]), with the check of the end of a run that all the simulations share
+//! ([`journal_sim::end`]). It then writes to each journal once more and reads it whole. A client
+//! that has only the name of a created journal reads it too. After these judges, machines stop: one
+//! starts again, so it reads a control journal that starts at a checkpoint, and others come back
+//! without a store or stay away. After each stop the cell must settle in the same way.
+//! One [`Budget`] covers all from the last fault to the first stop, and one more goes from each stop.
 //!
 //! **In waves.** The faults of a run in [`waves`] come in two windows with a
 //! gap between them. The program goes on with `cell init` in the gap, its

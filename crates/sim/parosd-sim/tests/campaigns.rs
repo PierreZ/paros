@@ -583,7 +583,7 @@ fn a_controller_that_books_no_journal_turns_red() {
 #[test]
 fn a_cell_that_never_heals_after_the_faults_turns_red() {
     let campaign = || Campaign::new(Level::Calm, CONTROL_ROUND).in_waves();
-    let rules = ["whole: one controller: liveness: a settled journal did not take a write"];
+    let rules = ["whole: one controller: liveness: no controller creates a tenant"];
     turn_red(campaign, Break::StopsAfterTheFaults, &rules);
 }
 
