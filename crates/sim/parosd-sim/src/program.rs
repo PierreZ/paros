@@ -1448,13 +1448,7 @@ impl Runtime {
         ips: &[String],
         before: &Budget,
     ) -> SimulationResult<Budget> {
-        self.checks_ended(before);
-        let now = self.ctx.time().now();
-        self.record.stops_healthy(what, now);
-        let budget = Budget::new(QUIET_FOR, now);
-        for ip in ips {
-            self.record.hold(ip);
-        }
+        let budget = self.strikes(what, ips, before);
         while ips.iter().any(|ip| self.record.is_up(ip)) {
             if budget.is_spent(&self.ctx) {
                 return Err(Part::Journals.fails("a machine stopped, and it runs"));
@@ -1462,6 +1456,17 @@ impl Runtime {
             self.ctx.time().sleep(AT_ONCE).await.map_err(failed)?;
         }
         Ok(budget)
+    }
+
+    /// [`Runtime::stops`], and does not wait until the machines are down.
+    fn strikes(&self, what: &'static str, ips: &[String], before: &Budget) -> Budget {
+        self.checks_ended(before);
+        let now = self.ctx.time().now();
+        self.record.stops_healthy(what, now);
+        for ip in ips {
+            self.record.hold(ip);
+        }
+        Budget::new(QUIET_FOR, now)
     }
 
     /// The checks after the last fault or stop ended. `budget` is the one of that fault.
@@ -3358,7 +3363,9 @@ impl Runtime {
             let new = new.map(|on| cell.machines()[on].socket.ip().to_string());
             let new: Vec<String> = new.collect();
             let what = "after a stop: the machines of the new replicas";
-            budget = self.stops(what, &new, &budget).await?;
+            budget = self.strikes(what, &new, &budget);
+            // At once: `can_stop` does not count the first machines, so they must not be down
+            // beside these.
             for ip in &ips {
                 self.record.give_back(ip);
             }
