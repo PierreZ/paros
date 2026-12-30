@@ -16,7 +16,7 @@ use serde_json::{Value as Json, json};
 use super::issue::{self, Issue, IssueName};
 use super::layout::Page;
 use super::{
-    Controller, Duty, Facts, Healing, JournalFact, JournalLine, JournalState, MachineLine,
+    Asked, Controller, Duty, Facts, Healing, JournalFact, JournalLine, JournalState, MachineLine,
     MachineState, NamespaceFact, Report, RoleLine, note, report,
 };
 use super::{load, waits};
@@ -350,7 +350,7 @@ fn universe(report: &Report) -> Answer {
     } else {
         let mut asked = report.asked.iter();
         asked
-            .find(|(_, answered)| **answered)
+            .find(|(_, asked)| !asked.is_silent())
             .map(|(node, _)| *node)
     };
     let address = number(address);
@@ -419,6 +419,15 @@ fn universe(report: &Report) -> Answer {
     }
 }
 
+/// The state of the node of `line`, for a person.
+fn state_of(report: &Report, line: &MachineLine) -> &'static str {
+    match (line.state, report.asked.get(&line.socket)) {
+        (MachineState::Unknown, Some(Asked::Late)) => "no answer yet",
+        (MachineState::Unknown, Some(Asked::Silent)) => "no answer",
+        (state, _) => node_state(state),
+    }
+}
+
 fn node_state(state: MachineState) -> &'static str {
     match state {
         MachineState::Answers => "up",
@@ -461,7 +470,7 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
         let journals = held(report, line).map(|held| held.len());
         let journals = journals.map(|n| count(n, "journal", "journals"));
         let mut facts = vec![
-            node_state(line.state).to_owned(),
+            state_of(report, line).to_owned(),
             journals.unwrap_or_else(|| "journals unknown".to_owned()),
         ];
         if line.controller {
@@ -631,7 +640,7 @@ fn issues(report: &Report) -> Vec<Issue> {
                 IssueName::NodeNew,
                 format!("Node {node} is new. The cell did not take it yet."),
             ),
-            MachineState::Unknown => Some(node_unknown(node)),
+            MachineState::Unknown => Some(node_unknown(report, node)),
             MachineState::Lost => of(
                 IssueName::NodeLostDisk,
                 format!("Node {node} lost its disk."),
@@ -644,12 +653,7 @@ fn issues(report: &Report) -> Vec<Issue> {
             IssueName::NodesNotListed,
             "Nobody could list the nodes of the cell.",
         ));
-        let silent = report.asked.iter();
-        let silent = silent.filter(|(at, answered)| !**answered && !report.others.contains_key(at));
-        issues.extend(silent.map(|(node, _)| {
-            let line = format!("Node {node} did not answer.");
-            Issue::of_node(IssueName::NodeNoAnswer, *node, line)
-        }));
+        issues.extend(no_answers(report));
     }
     if report.count.is_none() {
         issues.push(journals_not_listed());
@@ -728,9 +732,32 @@ fn issues(report: &Report) -> Vec<Issue> {
     issues
 }
 
+/// One issue for each address of this cell that did not answer.
+fn no_answers(report: &Report) -> impl Iterator<Item = Issue> + '_ {
+    let silent = report.asked.iter().filter(|(_, asked)| asked.is_silent());
+    let silent = silent.filter(|(node, _)| !report.others.contains_key(node));
+    silent.map(|(node, _)| {
+        let line = format!("Node {node} did not answer.");
+        Issue::of_node(IssueName::NodeNoAnswer, *node, line)
+    })
+}
+
+/// Why the state of `node` is not known.
+fn not_known(report: &Report, node: SocketAddr) -> String {
+    match report.asked.get(&node) {
+        Some(Asked::Late) => format!("Node {node} gave no answer yet: it can be only slow."),
+        Some(Asked::Silent) => {
+            format!(
+                "Node {node} does not answer here, but the controller does not say that it is down."
+            )
+        }
+        _ => format!("Nobody could say if node {node} is up."),
+    }
+}
+
 /// The issue of a node, when nobody could say its state.
-fn node_unknown(node: SocketAddr) -> Issue {
-    let line = format!("Nobody could say if node {node} is up.");
+fn node_unknown(report: &Report, node: SocketAddr) -> Issue {
+    let line = not_known(report, node);
     Issue::of_node(IssueName::NodeUnknown, node, line)
 }
 
@@ -865,7 +892,7 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
         MachineState::Silent => down(report, node),
         MachineState::New => format!("The node {node} is new: the cell did not take it yet."),
         MachineState::Lost => format!("The node {node} lost its disk."),
-        MachineState::Unknown => format!("Nobody could say if the node {node} is up."),
+        MachineState::Unknown => not_known(report, node),
     };
     let mut issues: Vec<Issue> = unheard(line).into_iter().collect();
     if !unknown.is_empty() {
@@ -908,7 +935,7 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
         "Node",
         [
             ("Address", node.to_string()),
-            ("State", node_state(line.state).to_owned()),
+            ("State", state_of(report, line).to_owned()),
             ("Controls the cell", controller.to_owned()),
             ("Journals", journals),
         ],
@@ -1044,7 +1071,7 @@ fn down_node(node: SocketAddr) -> Issue {
 
 /// What is wrong with the nodes of `roles`: one issue for each node and state,
 /// with the tasks in it.
-fn away(roles: &[RoleLine]) -> Vec<Issue> {
+fn away(report: &Report, roles: &[RoleLine]) -> Vec<Issue> {
     let mut nodes: BTreeMap<(SocketAddr, &str), Vec<&RoleLine>> = BTreeMap::new();
     for role in roles {
         if role.lost || role.state != MachineState::Answers {
@@ -1057,7 +1084,7 @@ fn away(roles: &[RoleLine]) -> Vec<Issue> {
         let tasks = tasks.join(", ");
         match roles[0].state {
             MachineState::Silent => down_node(*node),
-            MachineState::Unknown => node_unknown(*node),
+            MachineState::Unknown => node_unknown(report, *node),
             MachineState::Lost | MachineState::New => Issue::of_node(
                 IssueName::NodeLostDisk,
                 *node,
@@ -1115,7 +1142,10 @@ fn journal(
         None => "unknown",
     };
     let controllers = waits::lines(fact, report);
-    let mut issues = line.roles.as_deref().map_or_default(away);
+    let mut issues = line
+        .roles
+        .as_deref()
+        .map_or_default(|roles| away(report, roles));
     if line.roles.is_none() {
         // The nodes that the cell booked for it can still say what is wrong.
         let booked = fact.description.as_ref().map(Description::machines);

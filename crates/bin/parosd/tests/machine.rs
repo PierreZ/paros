@@ -1606,7 +1606,13 @@ async fn waits_for(
     let (providers, patience) = (calls.providers().clone(), calls.patience());
     let named = Calls::new(providers, rpc.clone(), vec![socket(1)], patience);
     named.keep_to(plan.cell()).expect("new calls have no cell");
-    let who = named.who(socket(1), Duration::from_secs(5)).await;
+    // The network can cut a connection, and then the caller asks again.
+    let who = loop {
+        match named.who(socket(1)).await {
+            Who::Silent => {}
+            who => break who,
+        }
+    };
     assert!(matches!(who, Who::Machine(_)), "{who:?}");
     assert!(calls.found_the_cell() && !named.found_the_cell());
     machines.start(ctx, socket(3), new).await?;

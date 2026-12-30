@@ -45,7 +45,7 @@ use paros_journal::task::Kind;
 use paros_protocol::{Health, MachineHealth};
 use parosctl::Level;
 use parosctl::status::{
-    Asked, Controller, ControllerFact, Duty, FACTS, Facts, Healing, JournalFact, JournalLine,
+    Asked, Controller, ControllerFact, Duty, Facts, Healing, JournalFact, JournalLine,
     JournalState, LONGEST, MachineLine, MachineState, Report, RoleLine, cell, gather, gather_level,
     report, view,
 };
@@ -242,7 +242,9 @@ impl Looker {
         let level = Level::Journal {
             journal: name.parse().expect("the name of a journal"),
         };
-        let mut facts = self.timed(name, gather_level(client, &level, FACTS)).await;
+        let mut facts = self
+            .timed(name, gather_level(client, &level, LONGEST))
+            .await;
         if self.planted == Some(Break::StatusMistakesTheWait) {
             self.mistake_the_wait(&mut facts);
         }
@@ -336,7 +338,9 @@ impl Looker {
             },
             _ => level,
         };
-        let facts = self.timed(&name, gather_level(client, shown, FACTS)).await;
+        let facts = self
+            .timed(&name, gather_level(client, shown, LONGEST))
+            .await;
         let mut answer = match view(shown, &facts) {
             Ok((answer, _)) => answer,
             Err(error) => return Some(format!("{name}: {error}")),
@@ -379,7 +383,7 @@ impl Looker {
         let was_over = self.record.is_over();
         let facts_for = match self.planted {
             Some(Break::StatusHasNoLimit) => Duration::from_secs(3_600),
-            _ => FACTS,
+            _ => LONGEST,
         };
         let mut facts = self.timed("it", gather(client, facts_for)).await;
         self.change(&mut facts);
@@ -453,7 +457,7 @@ impl Looker {
             self.record
                 .count("status showed a machine that did not register");
         }
-        if !said.asked.values().any(|answered| *answered) {
+        if !said.asked.values().any(|asked| !asked.is_silent()) {
             self.record.count("status with no answer");
         }
         let machines = said.machines.as_deref().unwrap_or_default();
@@ -527,7 +531,7 @@ impl Looker {
             let was_in = before
                 .get(&at)
                 .is_some_and(|then| now.get(&at) == Some(then));
-            if was_in && said.asked.get(&at) == Some(&true) {
+            if was_in && said.asked.get(&at).is_some_and(|asked| !asked.is_silent()) {
                 red(format!("it says that {at} of the other cell is its own"));
             }
             if !was_in || others.contains_key(&at) {
@@ -572,7 +576,7 @@ impl Looker {
             Some(Break::StatusTrustsSilence) => {
                 for (socket, asked) in &mut facts.asked {
                     if let Some(id) = ids.get(socket)
-                        && *asked == Asked::Silent
+                        && matches!(asked, Asked::Silent | Asked::Late)
                     {
                         *asked = Asked::Is(*id);
                     }
@@ -1105,7 +1109,7 @@ pub(crate) fn truth(
         others: BTreeMap::new(),
         // A new machine answers too, at the address of the one that it replaces.
         asked: (states.iter())
-            .map(|(id, state)| (cell.machines()[id].socket, *state != MachineState::Silent))
+            .map(|(id, state)| (cell.machines()[id].socket, coarse(*state != SILENT)))
             .collect(),
         late: false,
         machines: Some(machines),
@@ -1119,12 +1123,29 @@ pub(crate) fn truth(
     }
 }
 
+const SILENT: MachineState = MachineState::Silent;
+
+/// What answers at an address, for the comparison with the truth: the lines of the
+/// machines say who it is, and why nobody answers is no part of the truth.
+fn coarse(answers: bool) -> Asked {
+    if answers {
+        Asked::Answers
+    } else {
+        Asked::Silent
+    }
+}
+
 /// What `said` says wrong of a cell that is as `truth`. `None` when it is the
 /// whole truth, and the cell has a controller.
 pub(crate) fn untrue(said: &Report, truth: &Report) -> Option<String> {
     let answer = cell(said, None);
     let available =
         answer.text.starts_with("The cell is available") && answer.json["available"] == true;
+    let mut said = said.clone();
+    for asked in said.asked.values_mut() {
+        *asked = coarse(!asked.is_silent());
+    }
+    let said = &said;
     let is_true = said == truth && matches!(said.controller, Controller::At(_)) && available;
     (!is_true).then(|| format!("the truth is\n{}\nin:\n{}", text(truth), text(said)))
 }

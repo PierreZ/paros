@@ -55,19 +55,21 @@ use paros_protocol::Health;
 
 use crate::JournalPath;
 
-pub(crate) use gather::{About, Limits, gather_about};
-pub use gather::{FACTS, LONGEST, gather, gather_level};
+pub(crate) use gather::{About, MAP_PART, gather_about, time_for};
+pub use gather::{LONGEST, gather, gather_level};
 pub use issue::{IssueName, Subject};
 pub(crate) use views::in_other_cell;
 pub use views::{cell, view};
 
 /// What the calls answered.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Facts {
     /// The cell that answered.
     pub cell: Option<CellId>,
     /// The universe of the cell.
     pub universe: Option<UniverseId>,
+    /// The tool had less than its usual time ([`LONGEST`]).
+    pub is_short: bool,
     /// Each address that the tool asked, and what answered there.
     pub asked: BTreeMap<SocketAddr, Asked>,
     /// Every machine of the cell, or `None` when no machine gave them.
@@ -119,11 +121,11 @@ pub(crate) fn note(is_own: bool, pinned: bool) -> String {
 /// What answered the tool at an address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asked {
-    /// Nothing.
+    /// Nobody: the machine is dead.
     Silent,
-    /// Nothing, in a time too short to say that no machine is there.
+    /// Nothing yet.
     Late,
-    /// A machine that did not say its id.
+    /// A machine that has no cell yet.
     Answers,
     /// This machine.
     Is(MachineId),
@@ -133,7 +135,8 @@ pub enum Asked {
 
 impl Asked {
     /// Whether no machine of this cell answered.
-    fn is_silent(self) -> bool {
+    #[must_use]
+    pub fn is_silent(self) -> bool {
         matches!(self, Self::Silent | Self::Late | Self::OtherCell(_))
     }
 }
@@ -177,11 +180,10 @@ pub struct JournalFact {
     /// Whether one program claimed it, or `None` when no node said so.
     pub claimed: Option<bool>,
     /// What each of its controllers decided last, by the machine. One that did not
-    /// say it is not there. Only `status` of one journal asks for it.
+    /// say it is not there.
     pub decided: BTreeMap<MachineId, Decided>,
     /// The first slot that each replica does not hold on its disk, by the index of the
-    /// replica. One that did not say it is not there. Only `status` of one journal asks
-    /// for it.
+    /// replica. One that did not say it is not there.
     pub copied: BTreeMap<u32, u64>,
 }
 
@@ -339,15 +341,16 @@ pub struct RoleLine {
 }
 
 /// Who controls the cell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Controller {
     /// The machine at this address.
     At(SocketAddr),
-    /// The machine at this address, as another one says. It gave no answer.
+    /// The machine at this address, as another one says. It is dead.
     Silent(SocketAddr),
     /// Machines answered, and none of them names a controller.
     None,
     /// No machine said.
+    #[default]
     Unknown,
 }
 
@@ -359,9 +362,8 @@ pub struct Report {
     pub cell: Option<CellId>,
     /// The universe of the cell.
     pub universe: Option<UniverseId>,
-    /// Each address that the tool asked, and whether a machine of the cell
-    /// answered.
-    pub asked: BTreeMap<SocketAddr, bool>,
+    /// Each address that the tool asked, and what answered there.
+    pub asked: BTreeMap<SocketAddr, Asked>,
     /// The addresses where a machine of another cell answered.
     pub others: BTreeMap<SocketAddr, CellId>,
     /// Whether an address had a time too short to say that no machine is there.
@@ -396,7 +398,7 @@ impl Report {
 
     /// Whether a machine answered.
     fn answers(&self) -> bool {
-        self.asked.values().any(|answered| *answered)
+        self.asked.values().any(|asked| !asked.is_silent())
     }
 }
 
@@ -454,11 +456,9 @@ pub fn report(facts: &Facts) -> Report {
     Report {
         cell: facts.cell,
         universe: facts.universe,
-        asked: (facts.asked.iter())
-            .map(|(socket, asked)| (*socket, !asked.is_silent()))
-            .collect(),
+        asked: facts.asked.clone(),
         others: facts.asked.iter().filter_map(other).collect(),
-        late: facts.asked.values().any(|asked| *asked == Asked::Late),
+        late: facts.is_short && facts.asked.values().any(|asked| *asked == Asked::Late),
         machines: facts.machine_lines(known.as_deref()),
         controller,
         tenants: facts.tenants.as_ref().map(BTreeMap::len),

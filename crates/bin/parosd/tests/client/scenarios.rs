@@ -28,7 +28,7 @@ use paros_protocol::{
     Beat, BeatRequest, CatalogPlan, CatalogRef, OpenRequest, PlanRequest, REGISTER, Status,
     WHERE_IS, WhereIs, WhereRequest,
 };
-use parosctl::status::{Duty, FACTS, JournalFact, JournalLine, RoleLine, gather, report};
+use parosctl::status::{Duty, JournalFact, JournalLine, LONGEST, RoleLine, gather, report};
 use parosd::metrics::{CONTROLLER, MACHINES as MACHINES_SEEN};
 
 use crate::cell::{
@@ -1444,7 +1444,7 @@ async fn whole(
 ) -> SimulationResult<()> {
     let end = ctx.time().now() + HEALS;
     loop {
-        let facts = gather(client, FACTS).await;
+        let facts = gather(client, LONGEST).await;
         let moves = |fact: &JournalFact| fact.members.as_ref().is_none_or(|now| now.moving);
         let is_member = |role: &RoleLine| !role.spare && role.duty != Duty::Controller;
         let down = machines.lock().down.clone();
