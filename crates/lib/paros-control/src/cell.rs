@@ -54,7 +54,7 @@ pub mod tenant;
 #[cfg(test)]
 mod tests;
 
-pub use command::{Command, Created, Done, Refusal};
+pub use command::{Command, Created, Done, Move, Refusal};
 pub use description::Description;
 pub use health::{Decided, Health, Report, View};
 pub use id::{

@@ -13,7 +13,7 @@ use paros_consensus::membership::MatchmakerId;
 use paros_replicated_state_machine::StateMachine;
 
 use super::bytes::{Reader, Writer};
-use super::command::{Command, Created, Done, Refusal};
+use super::command::{Command, Created, Done, Move, Refusal};
 use super::description::Description;
 use super::id::{
     CellId, JournalName, MachineId, NamespaceName, NamespacePath, RequestId, TenantId, TenantName,
@@ -674,17 +674,32 @@ impl Cell {
         Ok(Done::Seated)
     }
 
+    /// Takes each move of `moves` in turn, or none of them.
+    fn take_all_places(&mut self, moves: &[Move]) -> Result<Done, Refusal> {
+        if moves.is_empty() {
+            return Err(Refusal::BadBooking(Fault::WrongCount));
+        }
+        let mut after = self.clone();
+        for one in moves {
+            after.take_places(one)?;
+        }
+        *self = after;
+        Ok(Done::Moved)
+    }
+
     /// Gives the tasks with an index `places`, the `node`, the `matchmaker` and the
-    /// `controller` of `gone` in `journal` of `tenant` to other machines.
-    fn take_places(
-        &mut self,
-        (tenant, journal): (TenantId, JournalId),
-        gone: MachineId,
-        places: &BTreeMap<IndexSeat, MachineId>,
-        node: Option<(NodeId, MachineId)>,
-        matchmaker: Option<(MatchmakerId, MachineId)>,
-        controller: Option<(NodeId, MachineId)>,
-    ) -> Result<Done, Refusal> {
+    /// `controller` of `gone` in `journal` of `tenant` to other machines: one move of
+    /// [`Command::Replace`].
+    pub(super) fn take_places(&mut self, one: &Move) -> Result<(), Refusal> {
+        let Move {
+            tenant,
+            journal,
+            gone,
+            ref places,
+            node,
+            matchmaker,
+            controller,
+        } = *one;
         let booking = self.booking(tenant, journal);
         let booking = booking.ok_or(Refusal::UnknownJournal)?;
         // The machine that replaced it takes its seats.
@@ -735,7 +750,7 @@ impl Cell {
         self.next_id = free_after(ids, self.next_id).map_err(Refusal::BadBooking)?;
         let booking = self.booking_mut(tenant, journal);
         *booking.ok_or(Refusal::UnknownJournal)? = moved;
-        Ok(Done::Moved)
+        Ok(())
     }
 
     /// Whether the addresses of `booking` keep the rules of the placement: one
@@ -896,18 +911,7 @@ impl StateMachine for Cell {
                 controller,
                 places,
             } => self.take_seats((tenant, journal), on, node, matchmaker, controller, &places),
-            Command::Replace {
-                tenant,
-                journal,
-                gone,
-                places,
-                node,
-                matchmaker,
-                controller,
-            } => {
-                let journal = (tenant, journal);
-                self.take_places(journal, gone, &places, node, matchmaker, controller)
-            }
+            Command::Replace { moves } => self.take_all_places(&moves),
         }?;
         self.last = Some(at);
         Ok(done)

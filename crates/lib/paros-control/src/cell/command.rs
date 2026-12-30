@@ -20,6 +20,10 @@ use super::shape::IndexSeat;
 
 /// A command of the cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a command lives for one write or one fold, never in a collection"
+)]
 pub enum Command {
     /// A machine joins the cell at `socket`. Safe to repeat. The controller
     /// builds it with [`Cell::join`](super::Cell::join).
@@ -93,29 +97,45 @@ pub enum Command {
         /// The tasks with an index that it takes.
         places: BTreeSet<IndexSeat>,
     },
-    /// Other machines take the seats of the machine `gone`, in one journal. `gone`
-    /// does not answer, and can come back: it then reads this record and stops the
-    /// tasks with no vote. The controller builds it with
-    /// [`Cell::replace`](super::Cell::replace).
+    /// Other machines take the seats of silent machines: one [`Move`] for each
+    /// journal and each silent machine. The fold takes all of them or none. The
+    /// controller builds it with [`Cell::replace`](super::Cell::replace).
     Replace {
-        /// The tenant of the journal.
-        tenant: TenantId,
-        /// The journal.
-        journal: JournalId,
-        /// The machine that has the tasks. The fold refuses the record when
-        /// another one has them by then.
-        gone: MachineId,
-        /// The new machine of each task with an index that moves.
-        places: BTreeMap<IndexSeat, MachineId>,
-        /// The spare node that takes the seat of the node of `gone`, with a new id,
-        /// and its machine.
-        node: Option<(NodeId, MachineId)>,
-        /// The same for a matchmaker.
-        matchmaker: Option<(MatchmakerId, MachineId)>,
-        /// The controller that takes the place of the one of `gone`, with a new
-        /// id, and its machine.
-        controller: Option<(NodeId, MachineId)>,
+        /// The moves, in the order of the fold. A move sees the cell after the ones
+        /// before it.
+        moves: Vec<Move>,
     },
+}
+
+/// Other machines take the seats of the machine `gone`, in one journal. `gone` does not
+/// answer, and can come back: it then reads the record and stops the tasks with no
+/// vote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Move {
+    /// The tenant of the journal.
+    pub tenant: TenantId,
+    /// The journal.
+    pub journal: JournalId,
+    /// The machine that has the tasks. The fold refuses the record when another one
+    /// has them by then.
+    pub gone: MachineId,
+    /// The new machine of each task with an index that moves.
+    pub places: BTreeMap<IndexSeat, MachineId>,
+    /// The spare node that takes the seat of the node of `gone`, with a new id, and
+    /// its machine.
+    pub node: Option<(NodeId, MachineId)>,
+    /// The same for a matchmaker.
+    pub matchmaker: Option<(MatchmakerId, MachineId)>,
+    /// The controller that takes the place of the one of `gone`, with a new id, and
+    /// its machine.
+    pub controller: Option<(NodeId, MachineId)>,
+}
+
+impl From<Move> for Command {
+    /// The record of one move alone.
+    fn from(one: Move) -> Self {
+        Self::Replace { moves: vec![one] }
+    }
 }
 
 /// Something that a record created.
@@ -282,23 +302,18 @@ impl Command {
                 out.optional(controller.map(|id| id.0));
                 out.index_seats(places);
             }
-            Self::Replace {
-                tenant,
-                journal,
-                gone,
-                places,
-                node,
-                matchmaker,
-                controller,
-            } => {
+            Self::Replace { moves } => {
                 out.u8(REPLACE);
-                out.u64(tenant.0);
-                out.u64(journal.0);
-                out.u64(gone.0);
-                out.new_places(places);
-                out.seat(*node);
-                out.seat(*matchmaker);
-                out.seat(*controller);
+                out.count(moves.len());
+                for one in moves {
+                    out.u64(one.tenant.0);
+                    out.u64(one.journal.0);
+                    out.u64(one.gone.0);
+                    out.new_places(&one.places);
+                    out.seat(one.node);
+                    out.seat(one.matchmaker);
+                    out.seat(one.controller);
+                }
             }
         }
         out.finish()
@@ -340,13 +355,17 @@ impl Command {
                 places: input.index_seats()?,
             },
             REPLACE => Self::Replace {
-                tenant: TenantId(input.u64()?),
-                journal: JournalId(input.u64()?),
-                gone: MachineId(input.u64()?),
-                places: input.new_places()?,
-                node: input.seat()?,
-                matchmaker: input.seat()?,
-                controller: input.seat()?,
+                moves: input.list(|input| {
+                    Some(Move {
+                        tenant: TenantId(input.u64()?),
+                        journal: JournalId(input.u64()?),
+                        gone: MachineId(input.u64()?),
+                        places: input.new_places()?,
+                        node: input.seat()?,
+                        matchmaker: input.seat()?,
+                        controller: input.seat()?,
+                    })
+                })?,
             },
             _ => return None,
         };

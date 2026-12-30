@@ -565,20 +565,18 @@ fn without_spares(record: &Value) -> Option<Option<Value>> {
         return None;
     };
     let mut command = Cell::decode(&command)?;
-    let Command::Replace {
-        places,
-        node,
-        matchmaker,
-        controller,
-        ..
-    } = &mut command
-    else {
+    let Command::Replace { moves } = &mut command else {
         return None;
     };
-    if node.take().is_none() & matchmaker.take().is_none() {
+    let mut gave = false;
+    for one in moves.iter_mut() {
+        gave |= one.node.take().is_some() | one.matchmaker.take().is_some();
+    }
+    if !gave {
         return None;
     }
-    let is_left = !places.is_empty() || controller.is_some();
+    moves.retain(|one| !one.places.is_empty() || one.controller.is_some());
+    let is_left = !moves.is_empty();
     Some(is_left.then(|| Record::Command(Cell::encode(&command)).encode()))
 }
 
