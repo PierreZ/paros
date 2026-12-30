@@ -1491,8 +1491,8 @@ for (const width of [1280, 390]) {
     await expect(page.locator("#health")).toHaveText("healthy", waits);
     await expect(page.locator(".node", { hasText: "disk 2" })).toContainText("Node 4");
     // The first journal has every row of its grid on nodes that run.
-    const orders = page.locator(".node.up .roles li", { has: page.locator(".name", { hasText: /^default\/orders$/ }) });
-    await expect(orders.locator(".role.up", { hasText: "acceptor, row" })).toHaveCount(4, waits);
+    const orders = page.locator('.board tr[data-journal="acme/default/orders"][data-role="acceptor"]');
+    await expect(orders.locator("td.place.up:not(.spare)", { hasText: /^r[12]$/ })).toHaveCount(4, waits);
     const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(wide, "no sideways scroll").toBeLessThanOrEqual(0);
     w.check();
@@ -1602,7 +1602,7 @@ test("/playground/: a cell of seven nodes moves the tasks of a dead node", async
   const w = watch(page);
   await page.goto("playground/");
   await page.selectOption("#count", "7");
-  await expect(page.locator(".node")).toHaveCount(7);
+  await expect(page.locator(".board th.node")).toHaveCount(7);
   await page.selectOption("#speed", "10");
   await page.click("#start");
   const next = page.locator("#tour-next");
@@ -1613,11 +1613,16 @@ test("/playground/: a cell of seven nodes moves the tasks of a dead node", async
   }
   const health = page.locator("#health");
   await expect(health).toHaveText("healthy", waits);
-  const nodes = page.locator(".node:not(.add)");
+  const nodes = page.locator(".board th.node");
   await expect(nodes).toHaveCount(7);
-  // Each node shows the journals of the cell, and the tenant of its journal.
-  await expect(nodes.nth(0).locator(".part h4").first()).toHaveText("Cell", waits);
-  await expect(page.locator(".part h4", { hasText: "Tenant acme" }).first()).toBeVisible(waits);
+  // The board has a block for each journal, by part: the cell first, then the tenant.
+  await expect(page.locator(".board tr.jhead .part").first()).toHaveText("Cell", waits);
+  await expect(page.locator(".board tr.jhead", { hasText: "Tenant acme" })).toBeVisible(waits);
+  // A click on a node opens all that it holds, in words.
+  await nodes.nth(0).locator(".pick").click();
+  await expect(page.locator("#node-panel h3")).toContainText("Node 1");
+  await expect(page.locator("#node-panel")).toContainText(/It holds \d+ roles? in \d+ journals?/);
+  await expect(page.locator("#node-panel .part h4").first()).toHaveText(/^(Cell|Tenant acme)$/, waits);
   // A node that is not the controller, and has a task that a move can take.
   const leads = await nodes.evaluateAll((all) => all.findIndex((one) => one.querySelector(".leads")));
   const dead = leads === 2 ? 3 : 2;
@@ -1630,7 +1635,7 @@ test("/playground/: a cell of seven nodes moves the tasks of a dead node", async
   // The cell heals with the node down, and the page says what moved where.
   const moved = page.locator("#moves li", { hasText: `node ${dead + 1} →` });
   await expect(moved.first()).toBeVisible(waits);
-  await expect(page.locator(".roles .role.lit").first()).toBeAttached(waits);
+  await expect(page.locator(".board td.place.lit").first()).toBeAttached(waits);
   await expect(page.locator(".journal", { hasText: "acme/default/orders" })).toContainText("healthy", waits);
   const log = page.locator("#log");
   await expect(log).toContainText("20 s went by", waits);
@@ -1654,13 +1659,13 @@ test("/playground/: an added node joins the cell, and the cell runs to the next 
   }
   const health = page.locator("#health");
   await expect(health).toHaveText("healthy", waits);
-  const cards = page.locator(".node:not(.add)");
+  const cards = page.locator(".board th.node");
   await expect(cards).toHaveCount(5);
   // Add a node: a sixth card comes, up, and the tile offers the seventh.
-  await page.click("text=+ Add node 6");
+  await page.click("#add-node");
   await expect(cards).toHaveCount(6);
   await expect(cards.nth(5)).toHaveClass(/\bup\b/, waits);
-  await expect(page.locator(".node.add")).toHaveText("+ Add node 7");
+  await expect(page.locator("#add-node")).toHaveText("+ Add node 7");
   await expect(health).toHaveText("healthy", waits);
   // Kill a node that is not the controller, and go to the next change.
   const leads = await cards.evaluateAll((all) => all.findIndex((one) => one.querySelector(".leads")));
@@ -1687,17 +1692,17 @@ test("/playground/: an added node joins the cell, and the cell runs to the next 
 // for each write that did not end, and a controller that stays writes that a node is
 // gone. So while the controller is one of the two, another node has to lead.
 async function threeToStop(page) {
-  const nodes = page.locator(".node");
-  const look = () => nodes.evaluateAll((all) => {
-    // The roles of the control journal of the cell, and no spare.
-    const has = (one, role) => [...one.querySelectorAll(".roles li")]
-      .filter((li) => li.querySelector(".name")?.textContent === "control")
-      .some((li) => [...li.querySelectorAll(".role:not(.spare)")].some((it) => role.test(it.textContent)));
-    const at = (test) => all.flatMap((one, n) => (test(one) ? [n] : []));
-    const rows = [/acceptor, row 1/, /acceptor, row 2/].map((row) => at((one) => has(one, row)));
-    const stay = rows.find((row) => row.length === 2 && row.every((n) => has(all[n], /matchmaker/)));
-    const [leads] = at((one) => one.querySelector(".leads"));
-    return { rows, stay, leads };
+  const nodes = page.locator(".board th.node");
+  const look = () => page.evaluate(() => {
+    // The roles of the control journal of the cell, and no spare, by the index of the node.
+    const on = (role, mark) => [...document.querySelectorAll(`.board tr[data-role="${role}"][data-journal$="/control"] td.place:not(.spare)`)]
+      .filter((td) => mark.test(td.textContent)).map((td) => Number(td.dataset.node) - 1);
+    const rows = [/^r1$/, /^r2$/].map((row) => on("acceptor", row));
+    const matchmakers = on("matchmaker", /●/);
+    const stay = rows.find((row) => row.length === 2 && row.every((n) => matchmakers.includes(n)));
+    const heads = [...document.querySelectorAll(".board th.node")];
+    const leads = heads.findIndex((one) => one.querySelector(".leads"));
+    return { rows, stay, leads: leads < 0 ? undefined : leads };
   });
   const end = Date.now() + NEVER;
   while (Date.now() < end) {
@@ -1769,7 +1774,7 @@ test("/playground/: three dead nodes, the keyboard, Skip, and too many commands"
   await expect(page.locator(".journal", { hasText: "acme/default/orders" })).toContainText("no answer", waits);
   for (const at of dead) await nodes.nth(at).locator('[data-fault="start"]').click();
   await expect(health).toHaveText("healthy", waits);
-  await expect(page.locator(".roles .role.up").first()).toBeVisible(waits);
+  await expect(page.locator(".board td.place.up").first()).toBeVisible(waits);
 
   // The commands of the visitor can take the last place. The page says it.
   const follow = page.locator('.block[data-act="follow"] .go');
@@ -1796,6 +1801,8 @@ test("/playground/: a cell that stops leaves nothing of itself, and says why", a
   await startCell(page);
   await page.click("#tour-next");
   await expect(page.locator(".journal", { hasText: "/control" })).toBeVisible(waits);
+  // The cell can list its journals before `cell init` ends: wait for its end.
+  await expect(page.locator("#running .stop")).toHaveCount(0, waits);
   // A command that runs has a Stop, which goes with the cell.
   await page.click("#pause");
   await page.fill("#line", "tenant list");

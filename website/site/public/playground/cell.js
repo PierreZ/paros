@@ -108,6 +108,43 @@ export function rolesOn(node, journal) {
   }));
 }
 
+// The kinds of role of a journal, in the order of the path of a write.
+export const KINDS = ["batcher", "proxy leader", "acceptor", "matchmaker", "replica", "unbatcher", "controller"];
+
+/** The short mark of one role in one place of the board. */
+export function mark({ role, spare, grid_row, log_percent }) {
+  if (spare) return "○";
+  if (role === "acceptor" && grid_row !== null && grid_row !== undefined) return `r${grid_row}`;
+  if (role === "replica" && log_percent !== null && log_percent !== undefined) return `${log_percent}%`;
+  return "●";
+}
+
+/**
+ * The board: one block for each journal that answered, in the order of `partsOn`,
+ * with one row for each kind of role that it has, and one place for each node.
+ * A place is null, or { mark, spare, state, seat }. `seat` is the name that
+ * `moves` gives, so the page can light it.
+ */
+export function board(nodes, answers) {
+  const names = [...answers.keys()].sort((a, b) => partOf(a).rank - partOf(b).rank || a.localeCompare(b));
+  return names.flatMap((journal) => {
+    const answer = answers.get(journal);
+    if (!answer?.roles) return [];
+    const { title, short } = partOf(journal);
+    const kinds = KINDS.filter((kind) => answer.roles.some((one) => one.role === kind));
+    const rows = kinds.map((kind) => ({
+      kind,
+      places: nodes.map((node) => {
+        const here = answer.roles.filter((one) => one.role === kind && one.node === node.address);
+        if (!here.length) return null;
+        const roles = rolesOn(node, { roles: here });
+        return { mark: here.map(mark).join(" "), spare: here.every((one) => one.spare), state: roles[0].state, seats: roles.map((one) => one.seat) };
+      }),
+    }));
+    return [{ journal, part: title, short, state: answer.state, rows }];
+  });
+}
+
 /** The first name of `names` that is not taken, or the last one with a number. */
 export function free(names, taken) {
   const name = names.find((one) => !taken.includes(one));

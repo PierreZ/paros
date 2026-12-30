@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { repoFile } from "./source.mjs";
-import { FAULTS, TOUR, free, heard, moves, numberOf, partOf, partsOn, record, rolesOn, shown, time, word } from "../../public/playground/cell.js";
+import { FAULTS, TOUR, board, free, mark, heard, moves, numberOf, partOf, partsOn, record, rolesOn, shown, time, word } from "../../public/playground/cell.js";
 
 test("a word is quoted when parosctl would cut it", () => {
   assert.equal(word("acme/default/orders"), "acme/default/orders");
@@ -127,4 +127,25 @@ test("a fault of the tour waits for a healthy cell and for the engine", () => {
   const start = TOUR.find((step) => step.act?.(view).fault === "start");
   assert.match(start.why({ ...view, nodes: [{ node: 2, state: "up" }] }), /Skip/);
   assert.equal(start.why({ ...view, acts: [{ fault: "start", node: 2 }], nodes: [{ node: 2, state: "down" }] }), null);
+});
+
+test("the board has a row for each kind of role of a journal, and a place for each node", () => {
+  const nodes = [{ node: 1, address: "a", state: "up" }, { node: 2, address: "b", state: "down" }];
+  const roles = [
+    { role: "acceptor", node: "a", spare: false, state: "up", grid_row: 1, log_percent: null },
+    { role: "acceptor", node: "b", spare: true, state: "up", grid_row: null, log_percent: null },
+    { role: "replica", node: "b", spare: false, state: "up", grid_row: null, log_percent: 100 },
+  ];
+  const answers = new Map([["acme/default/orders", { journal: "acme/default/orders", state: "healthy", roles }], ["paros/cell-1/control", { roles: null }]]);
+  const [block, ...rest] = board(nodes, answers);
+  assert.deepEqual(rest, []);
+  assert.equal(block.part, "Tenant acme");
+  assert.equal(block.short, "default/orders");
+  // The kinds come in the order of the path of a write.
+  assert.deepEqual(block.rows.map((row) => row.kind), ["acceptor", "replica"]);
+  const [acceptor, replica] = block.rows;
+  assert.deepEqual(acceptor.places.map((place) => place && `${place.mark} ${place.state}`), ["r1 up", "○ down"]);
+  assert.deepEqual(replica.places.map((place) => place && place.mark), [null, "100%"]);
+  assert.deepEqual(acceptor.places[1].seats, ["spare acceptor"]);
+  assert.equal(mark({ role: "batcher", spare: false }), "●");
 });
