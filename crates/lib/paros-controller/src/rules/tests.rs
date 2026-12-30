@@ -3174,6 +3174,19 @@ fn rule_1b_skips_a_candidate_with_no_live_quorum() {
     assert_eq!(decide(&view), Decision::Hold(HoldReason::NoLeader));
 }
 
+/// A registration that names a silent member: nodes 2, 3 and 4 hold the row
+/// `{2, 3}`, a Phase-1 quorum, but not the column `{3, 5}`. A campaign on it
+/// can win, as rule 4 asks of a leader, and the leader then replaces node 5.
+#[test]
+fn rule_1b_adopts_a_registration_whose_silent_member_leaves_a_column() {
+    let one_down = AcceptorConfig::new(ids(&[2, 3, 4, 5]), QuorumSystem::grid(2, 2));
+    let fresh = ids(&[2, 3, 4]).into_iter().collect();
+    assert!(one_down.has_phase1_quorum(&fresh) && !is_live(&one_down, &fresh));
+    let kept = Some((ballot(3, 2), one_down.clone()));
+    let view = blocked_view(&[kept.clone(), kept, None]);
+    assert_eq!(decide(&view), adopt(2, ballot(3, 2), one_down));
+}
+
 /// A blocked node that cannot address the members of the registration does
 /// not stop the search: the next blocked node gets the adoption, and its
 /// leadership then heals the first one.
