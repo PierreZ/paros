@@ -2004,15 +2004,23 @@ impl Runtime {
         let short = kept.short.clone();
         let cell = self.cell();
         let end = budget.end();
-        let writes = cell.bookings().map(|booking| async {
-            if self.writes_to(&cell, booking, end).await? {
-                return Ok(());
-            }
-            let id = booking.journal.0;
-            let why = format!("liveness: journal {id:x} did not take a write");
-            Err(self.writer_of(booking).fails(&why))
+        // Each one gets its time, so that the error names every journal that takes no write.
+        let on = &cell;
+        let writes = cell.bookings().map(|booking| async move {
+            let took = self.writes_to(on, booking, end).await?;
+            Ok::<_, SimulationError>((!took).then_some(booking))
         });
-        future::try_join_all(writes.map(Box::pin)).await?;
+        let wrote = future::join_all(writes.map(Box::pin)).await;
+        let wrote: Vec<_> = wrote.into_iter().collect::<Result<_, _>>()?;
+        let silent: Vec<&Booking> = wrote.into_iter().flatten().collect();
+        if let Some(first) = silent.first() {
+            let why = silent.iter().map(|booking| {
+                let id = booking.journal.0;
+                format!("journal {id:x} did not take a write")
+            });
+            let why = why.collect::<Vec<_>>().join("; ");
+            return Err(self.writer_of(first).fails(&format!("liveness: {why}")));
+        }
         let mut whole = Whole::new(self, budget, kept);
         let mut looks = End::new(&self.ctx, &mut whole, budget);
         looks.settle().await?;
