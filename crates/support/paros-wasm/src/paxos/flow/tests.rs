@@ -559,3 +559,29 @@ fn the_same_moves_give_the_same_journal() {
     let two = serde_json::to_string(&run(7, 200).view()).expect("a view");
     assert_eq!(one, two);
 }
+
+#[test]
+fn every_write_is_answered_when_a_later_write_is_chosen_first() {
+    let mut flow = Flow::new();
+    // Four writes, one to each batcher in turn: the fourth fills batcher 0,
+    // so a and d are chosen before b and c.
+    for value in ["a", "b", "c", "d"] {
+        act(
+            &mut flow,
+            &Move::Write {
+                value: value.to_string(),
+            },
+        );
+        act(&mut flow, &Move::Next);
+    }
+    act(&mut flow, &Move::Settle);
+    act(&mut flow, &Move::Tick);
+    act(&mut flow, &Move::Settle);
+    let answers = flow
+        .view()
+        .heard
+        .iter()
+        .filter(|line| line.starts_with("The client hears: written"))
+        .count();
+    assert_eq!(answers, 4, "{:?}", flow.view().heard);
+}

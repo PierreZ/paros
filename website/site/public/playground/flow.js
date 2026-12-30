@@ -1,6 +1,10 @@
 // The flow playground: one journal of paros-consensus in wasm (the `paxos`
 // bundle, class Flow), moved one message at a time by the visitor. The view
 // comes from the engine; this file only draws it and sends moves.
+//
+// Addresses: `#moves=<words>` plays the moves of a visitor again
+// (flow-view.js `encode`), and `#scene=<id>&step=<n>` plays the first n steps
+// of a scene (flow-scenes.js).
 import { COURSE, columns, encode, grouped, laneName, logLines, movesOf } from "./flow-view.js";
 import { SCENES, sceneOf } from "./flow-scenes.js";
 
@@ -97,14 +101,23 @@ function reset(list) {
   refused = "";
 }
 
-// One step of the scene: its moves, made on the view of this time.
+// One step of the scene: its moves, made on the view of this time. The page
+// shows what every move of the step said, not only the last one.
 function runStep(one) {
+  const said = [];
+  const make = (move) => {
+    if (act(move)) said.push(...view.said);
+  };
   const loop = one.moves;
   if (loop.repeat) {
-    for (let i = 0; i < loop.max && !loop.done(view); i++) for (const move of loop.repeat) act(move);
+    for (let i = 0; i < loop.max && !loop.done(view); i++) {
+      make({ do: "tick" });
+      if (view.wire.length) make({ do: "settle" });
+    }
   } else {
-    for (const move of one.moves(view)) act(move);
+    for (const move of one.moves(view)) make(move);
   }
+  view.said = said;
 }
 
 function startScene(id, steps) {
@@ -126,9 +139,12 @@ function drawScene() {
   const check = $("scene-check");
   check.hidden = !done;
   if (done) {
-    const holds = scene.check(view) && view.safe;
+    const happened = scene.check(view);
+    const holds = happened && view.safe;
     check.className = `scene-check ${holds ? "holds" : "broken"}`;
-    check.textContent = holds ? "✓ It happened, and each slot has one value." : "✗ It did not happen: the engine and the scene disagree.";
+    check.textContent = !view.safe
+      ? "✗ One slot has two values."
+      : happened ? "✓ It happened, and each slot has one value." : "✗ It did not happen: the engine and the scene disagree.";
   }
 }
 
@@ -325,7 +341,6 @@ function wire() {
     else { scene = null; reset([]); }
     remember();
     draw();
-    if (scene) $("scene-next").focus();
   };
   $("scene-next").onclick = () => {
     runStep(scene.steps[step++]);
