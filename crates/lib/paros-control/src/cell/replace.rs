@@ -25,10 +25,12 @@
 //!   [`Tunables::replica_silence`], the tasks move.
 //! - **The controller of the cell alone for a controller of a journal.** No other
 //!   task judges it. It keeps nothing, so it moves as soon as its machine is silent.
-//! - **One record for every task that can move now.** It has one move for each
+//! - **One record for every task that can move now**, because each write of the
+//!   control journal waits for the disks of its nodes. It has one move for each
 //!   journal and each silent machine, the control journal first, then the journal of
-//!   the election: the others need both. Each write of the control journal waits for
-//!   disks, so a record for each journal makes a large cell slow to heal.
+//!   the election. A machine reads all the moves at one position, and no move needs
+//!   the tasks of another one to be written: the record goes through the tasks of the
+//!   control journal that answer.
 //! - The new machine answers, and has no task of the same role in the journal. A
 //!   machine that carries the journal goes first, then the one with the fewest
 //!   tasks. When there is no such machine, the task waits.
@@ -64,10 +66,6 @@ impl Cell {
     /// machine is free for one.
     ///
     /// The controller writes one, then looks again.
-    ///
-    /// # Panics
-    ///
-    /// When the fold refuses a move that these rules built: a programmer error.
     #[must_use]
     pub fn replace(&self, view: &View) -> Option<Command> {
         let first = self.move_one(view)?;
@@ -76,8 +74,10 @@ impl Cell {
         // Each move sees the cell after the ones before it, as the fold does. It takes
         // a task off a silent machine and puts it on one that answers, so the loop ends.
         while let Some(one) = next {
-            let taken = after.take_places(&one);
-            taken.expect("the fold takes each move of the rules");
+            // The view can be older than the cell: the fold of the record says so.
+            if after.take_places(&one).is_err() && !moves.is_empty() {
+                break;
+            }
             moves.push(one);
             next = after.move_one(view);
         }

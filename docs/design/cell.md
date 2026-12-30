@@ -170,8 +170,7 @@ gives its tasks to other machines
 - **One record** (`Command::Replace`) for every task that can move at that time. It has one
   move for each journal and each silent machine, the control journal first, and names in
   each move the machine that loses the tasks. Each write of the control journal waits for
-  the disks of its nodes, so a record for each journal made a cell of many journals slow
-  to heal. The state takes every move of the record or none, and refuses it when
+  the disks of its nodes, so one record holds every move. The state takes every move of the record or none, and refuses it when
   another record moved one of the tasks before. The write needs a write quorum of the control
   journal, as each record of the cell, and no answer of the old or of the new machine.
 - **A place keeps its index, a controller gets a new id.** The generation of a place

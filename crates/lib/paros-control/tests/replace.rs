@@ -283,6 +283,48 @@ fn a_witness_counts_only_now_and_for_the_place_of_now() {
 }
 
 #[test]
+fn one_record_moves_the_tasks_of_two_silent_machines() {
+    let mut cell = cell(8);
+    let mut sees = Sees::new(&cell, &[1, 2]);
+    sees.asks(&cell);
+    let command = sees.next(&cell).expect("a record");
+    let Command::Replace { moves } = &command else {
+        panic!("another command: {command:?}");
+    };
+    let pairs: Vec<(JournalId, MachineId)> =
+        moves.iter().map(|one| (one.journal, one.gone)).collect();
+    let journals: Vec<JournalId> = pairs.iter().map(|(journal, _)| *journal).collect();
+    assert_eq!(journals.first(), Some(&CONTROL), "{pairs:?}");
+    assert!(
+        journals.is_sorted_by_key(|journal| *journal != CONTROL),
+        "{pairs:?}"
+    );
+    for gone in [MachineId(1), MachineId(2)] {
+        assert!(pairs.contains(&(CONTROL, gone)), "{pairs:?}");
+    }
+    // Each new task has its own id and goes to a machine that answers.
+    let ids: Vec<u64> = moves
+        .iter()
+        .flat_map(|one| {
+            let node = one.node.map(|(id, _)| id.0);
+            let matchmaker = one.matchmaker.map(|(id, _)| id.0);
+            [node, matchmaker, one.controller.map(|(id, _)| id.0)]
+        })
+        .flatten()
+        .collect();
+    assert_eq!(
+        ids.iter().collect::<BTreeSet<_>>().len(),
+        ids.len(),
+        "{ids:?}"
+    );
+    let to = moves.iter().flat_map(|one| one.places.values().copied());
+    assert!(to.clone().all(|on| on.0 > 2), "{moves:?}");
+    assert_eq!(cell.apply(Seq(0), command), Ok(Done::Moved));
+    sees.asks(&cell);
+    assert_eq!(sees.next(&cell), None);
+}
+
+#[test]
 fn no_free_machine_moves_nothing() {
     // Three machines of five are left, and each one has a task of each role.
     let mut cell = cell(5);
