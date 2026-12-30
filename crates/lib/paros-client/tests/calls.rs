@@ -158,14 +158,14 @@ impl Process for Member {
         let catalog = CatalogServer::register(&rpc, AccessClass::Public);
         let mut catalog = catalog.map_err(failed)?;
         let here = catalog.interface_ref();
-        // A machine answers each question beside the others: a late answer holds up
-        // no other question.
         let late = if matches!(self.plays, Plays::IsSlow) {
             LATE
         } else {
             Duration::ZERO
         };
         let answers = async {
+            // A machine answers each question beside the others: a late answer holds up
+            // no other question.
             let mut owed = FuturesUnordered::new();
             loop {
                 let question = pin!(asked.recv());
@@ -229,7 +229,7 @@ impl Process for Member {
     }
 }
 
-/// Sends an answer after `after`. A caller that left does not read its answer.
+/// Waits for `after`, then calls `send`, which sends the answer.
 fn answer<'a>(
     ctx: &'a SimContext,
     after: Duration,
