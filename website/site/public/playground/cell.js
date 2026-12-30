@@ -108,6 +108,71 @@ export function rolesOn(node, journal) {
   }));
 }
 
+// The kinds of role of a journal, in the order of the path of a write.
+export const KINDS = ["batcher", "proxy leader", "acceptor", "matchmaker", "replica", "unbatcher", "controller"];
+
+/** The short mark of one role in one place of the board. */
+export function mark({ role, spare, grid_row, log_percent }) {
+  if (spare) return "○";
+  if (role === "acceptor" && grid_row !== null && grid_row !== undefined) return `r${grid_row}`;
+  if (role === "replica" && log_percent !== null && log_percent !== undefined) return `${log_percent}%`;
+  return "●";
+}
+
+/**
+ * The board: one block for each journal that answered, in the order of `partsOn`,
+ * with one row for each kind of role that it has, and one place for each node.
+ * A place is null, or { mark, spare, state, seat }. `seat` is the name that
+ * `moves` gives, so the page can light it.
+ */
+export function board(nodes, answers) {
+  const names = [...answers.keys()].sort((a, b) => partOf(a).rank - partOf(b).rank || a.localeCompare(b));
+  return names.flatMap((journal) => {
+    const answer = answers.get(journal);
+    if (!answer?.roles) return [];
+    const { title, short } = partOf(journal);
+    const kinds = KINDS.filter((kind) => answer.roles.some((one) => one.role === kind));
+    const rows = kinds.map((kind) => ({
+      kind,
+      places: nodes.map((node) => {
+        const here = answer.roles.filter((one) => one.role === kind && one.node === node.address);
+        if (!here.length) return null;
+        const roles = rolesOn(node, { roles: here });
+        return { mark: here.map(mark).join(" "), spare: here.every((one) => one.spare), state: roles[0].state, seats: roles.map((one) => one.seat) };
+      }),
+    }));
+    return [{ journal, part: title, short, state: answer.state, rows }];
+  });
+}
+
+/** The moves to keep at `at`: the newest `count`, and each one of the last `window` ms. */
+export const keep = (moved, at, count, window) => moved.filter((one, n) => n < count || at - one.at < window);
+
+/**
+ * Where each role went, for the places that it left in the last `window` ms:
+ * "journal|kind|address" to "→3", "→3,4", or "→ gone". `moved` has the newest move
+ * first, and the newest move of a place wins.
+ */
+export function ghosts(moved, at, window, nodes) {
+  const gone = new Map();
+  for (const one of moved) {
+    if (at - one.at >= window) continue;
+    const kind = one.seat.replace(/^spare /, "");
+    const to = one.took.map((address) => numberOf(address, nodes)).filter((n) => n !== null);
+    for (const address of one.left) {
+      const key = `${one.journal}|${kind}|${address}`;
+      if (!gone.has(key)) gone.set(key, to.length ? `→${to.join(",")}` : "→ gone");
+    }
+  }
+  return gone;
+}
+
+/** The newest move that brought `seat` of `journal` to `address`, or undefined. */
+export const cameFrom = (moved, journal, seat, address) => moved.find((one) => one.journal === journal && one.seat === seat && one.took.includes(address));
+
+/** A state of `parosctl` as a class name: "lost its store" is "lost-its-store". */
+export const stateClass = (state) => String(state).replaceAll(/\s+/g, "-");
+
 /** The first name of `names` that is not taken, or the last one with a number. */
 export function free(names, taken) {
   const name = names.find((one) => !taken.includes(one));

@@ -56,10 +56,13 @@ const SPEEDS = [1, 2, 5, 10];
 
       <Panel num="01" title="The cell">
         <div class="health" id="health"></div>
-        <div class="nodes" id="nodes">
-          {Array.from({ length: NODES }, (_, i) => <div class="node off"><div class="node-head"><b>Node {i + 1}</b></div></div>)}
-        </div>
-        <div class="journals" id="journals" aria-label="The health of each journal"></div>
+        <div class="board-box" id="nodes"></div>
+        <dl class="board-key">
+          <dt>●</dt><dd>runs</dd><dt>r1 r2</dt><dd>acceptor, its row of the grid</dd><dt>100%</dt><dd>replica, its part of the log</dd><dt>○</dt><dd>spare</dd><dt>r1 ○</dt><dd>a member and a spare on one node</dd><dt>✕</dt><dd>its node is down</dd><dt>?</dt><dd>not known, or its store is lost</dd><dt class="key-lit">lit</dt><dd>came a short time ago</dd><dt>→3</dt><dd>left for node 3</dd><dt>★</dt><dd>controller of the cell</dd>
+        </dl>
+        <button class="btn add-node" type="button" id="add-node" title="It joins the cell with an empty disk, as a new machine" hidden></button>
+        <div class="node-panel" id="node-panel"></div>
+        <div class="journals" id="journals" role="group" aria-label="The health of each journal"></div>
         <h3 class="label">Last moves</h3>
         <ul class="moves" id="moves" aria-live="polite"></ul>
       </Panel>
