@@ -36,8 +36,8 @@ feature `cell` of `paros-wasm`, its test, and the two scripts that build and
 replay its bundle). Only the `wasm` job reads them: no other crate depends on
 `paros-wasm`, the feature `paxos` does not build the feature `cell`, and the
 test of the live cell is the one test of `paros-wasm` in the campaigns. The
-`wasm` job then runs that whole test, and the `test` and `campaigns` jobs do
-not run. `consensus` is false then too.
+`wasm` job then runs that whole test and the unit tests of the feature `cell`
+(`--lib`), and the `test` and `campaigns` jobs do not run. `consensus` is false then too.
 
 **Coverage inputs.** The coverage gate of the consensus core walks fixed root
 seeds, so its result is a function of the files that it builds from.

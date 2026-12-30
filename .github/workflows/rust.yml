@@ -501,15 +501,15 @@ jobs:
           git diff --exit-code -- website/site/src/traces
       - name: Build the wasm tools
         run: nix develop --command scripts/build-wasm.sh
-      # When only the live cell changed, the `campaigns` job does not run, so its
-      # whole test runs here.
+      # When only the live cell changed, the `campaigns` and `test` jobs do not
+      # run, so the whole test of the live cell and its unit tests run here.
       - name: Play the tour of the live cell in Chromium, and compare it with the native build
         if: ${{ needs.scope.outputs.rust == 'true' }}
         env:
           LIVE_CELL: ${{ needs.scope.outputs.live-cell }}
         run: |
           if [ "$LIVE_CELL" = true ]; then
-            nix develop --command cargo test --profile campaigns -p paros-wasm --no-default-features --features cell --test cell
+            nix develop --command cargo test --profile campaigns -p paros-wasm --no-default-features --features cell --lib --test cell
           else
             nix develop --command cargo test --profile campaigns -p paros-wasm --no-default-features --features cell --test cell -- --exact the_same_seed_and_the_same_clicks_give_the_same_text
           fi
