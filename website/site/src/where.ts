@@ -8,15 +8,15 @@ export interface Part { part: string; learn?: string; play?: string; service?: s
 export const PARTS: Part[] = [
   { part: "Single-decree Paxos", learn: "paxos/single-decree/", code: "code/consensus/", checks: "checks/walks/" },
   { part: "Multi-Paxos and the log", learn: "paxos/multi-paxos/", code: "code/driver/", checks: "checks/claims/" },
-  { part: "Matchmaker Paxos", learn: "paxos/matchmaker/", code: "code/deployments/", checks: "checks/models/" },
-  { part: "Compartmentalized Paxos", learn: "paxos/compartmentalized/", code: "code/deployments/", checks: "checks/walks/" },
+  { part: "Matchmaker Paxos", learn: "paxos/matchmaker/", play: "playground/flow/", code: "code/deployments/", checks: "checks/models/" },
+  { part: "Compartmentalized Paxos", learn: "paxos/compartmentalized/", play: "playground/flow/", code: "code/deployments/", checks: "checks/walks/" },
   { part: "A journal", learn: "paxos/multi-paxos/", play: "playground/", service: "service/journal/", code: "code/journal/", checks: "checks/judges/" },
   { part: "A cell that heals itself", play: "playground/", service: "service/cell/", code: "code/", checks: "checks/faults/" },
   { part: "A machine that dies", play: "playground/", service: "service/failures/", checks: "checks/simulation/" },
 ];
 
-/** The pages that a part may name: every page of a section, and the playground. */
-const KNOWN = new Set([...Object.values(SECTIONS).flat().map((p) => p.path), "playground/"]);
+/** The pages that a part may name: every page of a section, and the two playgrounds. */
+const KNOWN = new Set([...Object.values(SECTIONS).flat().map((p) => p.path), "playground/", "playground/flow/"]);
 for (const p of PARTS) {
   for (const path of [p.learn, p.play, p.service, p.code, p.checks]) {
     if (path && !KNOWN.has(path)) throw new Error(`where.ts: ${p.part} names ${path}, which is no page of a section`);

@@ -36,6 +36,10 @@ pub struct FlowView {
 
 /// One lane: one party, and its state in a few lines.
 #[derive(Clone, Debug, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a JSON view for the page: each flag is one fact that the page draws"
+)]
 pub struct LaneView {
     pub id: String,
     /// `client`, `batcher`, `matchmaker`, `acceptor`, `proxy`, `replica` or
@@ -46,6 +50,9 @@ pub struct LaneView {
     pub leads: bool,
     /// An acceptor of the pool outside the grid in force.
     pub spare: bool,
+    /// An acceptor that runs, does not lead and waits for no matchmaker:
+    /// the campaign move takes it.
+    pub can_campaign: bool,
     /// The row and the column of an acceptor in the grid in force.
     pub grid: Option<(usize, usize)>,
     pub lines: Vec<String>,
@@ -135,6 +142,7 @@ pub(super) fn of(flow: &Flow) -> FlowView {
 fn lane(flow: &Flow, who: Who, members: &[NodeId]) -> LaneView {
     let up = flow.runs(who);
     let mut leads = false;
+    let mut can_campaign = false;
     let mut spare = false;
     let mut grid = None;
     let mut lines = Vec::new();
@@ -164,6 +172,7 @@ fn lane(flow: &Flow, who: Who, members: &[NodeId]) -> LaneView {
             grid = at.map(|n| (n / GRID_COLS, n % GRID_COLS));
             if let Some(node) = flow.nodes.get(&NodeId(id)) {
                 leads = node.is_leader();
+                can_campaign = !leads && !node.matchmaking_pending();
                 let role = if leads {
                     "leads"
                 } else if node.matchmaking_pending()
@@ -210,6 +219,7 @@ fn lane(flow: &Flow, who: Who, members: &[NodeId]) -> LaneView {
         up,
         leads,
         spare,
+        can_campaign,
         grid,
         lines,
     }

@@ -138,3 +138,54 @@
 .board-key dt { display: inline; color: var(--fg); }
 .board-key dd { display: inline; margin: 0 1.2ch 0 0.5ch; }
 .board-key dt.key-lit { background: var(--accent); color: var(--bg); padding: 0 3px; }
+
+/* ---- the two playgrounds ---- */
+
+.play-tabs { display: flex; flex-wrap: wrap; gap: 0; margin: 0 0 16px; border-bottom: 1px solid var(--rule-strong); }
+.play-tabs a { display: flex; flex-direction: column; padding: 8px 14px; border: 1px solid transparent; border-bottom: 0; color: var(--fg); text-decoration: none; }
+.play-tabs a .desc { color: var(--muted); font-size: 12px; }
+.play-tabs a[aria-current="page"] { border-color: var(--rule-strong); background: var(--panel); box-shadow: inset 0 3px 0 var(--accent); }
+
+/* ---- the flow of one journal ---- */
+
+.flow form.inline { display: flex; align-items: center; gap: 6px; }
+.flow #value { width: 14ch; }
+.flow .btn.small { min-height: 28px; padding: 0 8px; font-size: 12px; }
+.safe { margin: 0 0 16px; padding: 8px 12px; border: 1px solid var(--rule); font: 13px var(--font-mono); }
+.safe.holds { border-color: var(--pass); color: var(--pass); }
+.safe.broken { border-color: var(--fail); color: var(--fail); font-weight: 700; }
+.said { margin: 0; padding-left: 18px; font-size: 14px; min-height: 1.5em; }
+.refused { margin: 6px 0 0; color: var(--fail); font-size: 13px; min-height: 1em; }
+
+.wire { overflow-x: auto; }
+.wire-picture { display: block; width: 100%; min-width: 640px; max-height: 70vh; }
+.wire-picture .lane-rule { stroke: var(--rule); stroke-width: 1; }
+.wire-picture .lane-label { fill: var(--muted); font: 10px var(--font-mono); }
+.wire-picture .mark { cursor: pointer; }
+.wire-picture .flight { stroke: var(--msg); stroke-width: 1.5; }
+.wire-picture .head, .wire-picture .dot { fill: var(--msg); }
+.wire-picture .mark:hover .flight { stroke: var(--accent); stroke-width: 3; }
+.wire-picture .mark:hover .head, .wire-picture .mark:hover .dot { fill: var(--accent); }
+.wire-list { margin: 8px 0 0; padding-left: 22px; font-size: 13px; }
+.wire-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 3px 0; border-bottom: 1px solid var(--rule); }
+.wire-list .kind { font: 700 12px var(--font-mono); }
+.wire-list .path { font: 12px var(--font-mono); }
+.wire-list .summary { flex: 1 1 260px; }
+
+.groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.group h3 { margin: 0 0 6px; }
+.group .lanes { display: flex; flex-direction: column; gap: 6px; }
+.group .lanes.grid { display: grid; grid-template-columns: 1fr 1fr; }
+.lane { padding: 6px 8px; border: 1px solid var(--rule); font-size: 13px; }
+.lane.leads { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.lane.spare { border-style: dashed; }
+.lane.down { border-color: var(--fail); color: var(--muted); }
+.lane-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-weight: 700; }
+.lane-line, .lane .heard { font: 12px var(--font-mono); }
+.lane .heard { color: var(--pass); }
+.lane-hands { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+
+.log-table { width: 100%; border-collapse: collapse; font: 13px var(--font-mono); }
+.log-table th, .log-table td { padding: 3px 6px; border: 1px solid var(--rule); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.log-table { table-layout: fixed; }
+.log-table tr.two td { color: var(--fail); font-weight: 700; }
