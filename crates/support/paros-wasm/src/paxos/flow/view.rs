@@ -36,6 +36,10 @@ pub struct FlowView {
 
 /// One lane: one party, and its state in a few lines.
 #[derive(Clone, Debug, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a JSON view for the page: each flag is one fact that the page draws"
+)]
 pub struct LaneView {
     pub id: String,
     /// `client`, `batcher`, `matchmaker`, `acceptor`, `proxy`, `replica` or
