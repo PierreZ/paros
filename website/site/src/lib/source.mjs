@@ -51,8 +51,9 @@ export function lineWith(text, needle) {
 /**
  * The runnable examples of the library crates: each `examples/<name>.rs` of a
  * crate of `crates/lib/`, as `cargo run -p <crate> --example <name>` runs it.
- * `examples/common/` is code that the examples share, not an example.
- * @returns {{ crate: string, name: string, path: string }[]}
+ * `examples/common/` is code that the examples share, not an example. `says`
+ * is the first sentence of the doc comment of the file.
+ * @returns {{ crate: string, name: string, path: string, says: string }[]}
  */
 export function examples() {
   const out = [];
@@ -60,7 +61,12 @@ export function examples() {
     const dir = `crates/lib/${crate}/examples`;
     if (!existsSync(ROOT + dir)) continue;
     for (const file of readdirSync(ROOT + dir).sort()) {
-      if (file.endsWith(".rs")) out.push({ crate, name: file.slice(0, -3), path: `${dir}/${file}` });
+      if (!file.endsWith(".rs")) continue;
+      const path = `${dir}/${file}`;
+      const doc = repoFile(path).split("\n").filter((l) => l.startsWith("//!")).map((l) => l.slice(3).trim());
+      const says = bare(doc.join(" ")).split(/(?<=[.:]) (?=[A-Z])/)[0].replace(/: cargo run -p \S+ --example \S+\.$/, ".").replace(/:$/, ".");
+      if (!says) throw new Error(`${path} has no doc comment`);
+      out.push({ crate, name: file.slice(0, -3), path, says });
     }
   }
   if (!out.length) throw new Error("no example in crates/lib/*/examples");
@@ -277,6 +283,19 @@ export function journalCalls(text = repoFile("docs/design/journal-calls.md")) {
     if (m) out.push({ section, name: m[1], args: m[2], says: bare(`${m[1]} ${m[3]}`).split(/(?<=\.) (?=[A-Z`])/)[0].slice(m[1].length + 1) });
   }
   if (!out.length) throw new Error("journal-calls.md: no call");
+  return out;
+}
+
+/**
+ * The numbered list of the section `## heading`: each item that opens with a
+ * file (`1. \`examples/journal.rs\`: a program ...`), with the files named
+ * before the colon and the first sentence after it.
+ * @returns {{ files: string[], says: string }[]}
+ */
+export function readingOrder(text, heading) {
+  const out = sectionOf(text, heading).split(/\n(?=\d+\. )/).map((item) => /^\d+\. ([^:]+): ([\s\S]*)/.exec(item.split(/\n\s*\n/)[0]))
+    .filter(Boolean).map((m) => ({ files: [...m[1].matchAll(/`([^`]+)`/g)].map((f) => f[1]), says: bare(m[2]).split(/(?<=\.) (?=[A-Z])/)[0] }));
+  if (!out.length || out.some((o) => !o.files.length)) throw new Error(`no list of files in "${heading}"`);
   return out;
 }
 

@@ -1,9 +1,9 @@
 ---
 layout: ../../layouts/Doc.astro
-kicker: Consensus
+kicker: The code
 section: code/
 widget: true
-title: The driver loop
+title: How does a driver run the core?
 description: paros-consensus does no I/O. The driver gives it an input and gets one Ready back, then persists, sends and learns, in that order.
 ---
 
@@ -58,9 +58,9 @@ Three `ColocatedNode`s run in your browser: give one an input, and see the real 
 </ul>
 </aside>
 
-## In paros
+## In the code
 
 - [`node.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node.rs) and [`node/ready.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/ready.rs): `ColocatedNode`, `Ready` and the order of its buckets.
-- [`contract/`](https://github.com/PierreZ/paros/tree/main/crates/lib/paros-consensus/src/contract): what a driver honors (`Message`, `WriteOp`, `Storage`, `HardState`).
-- [`examples/common/cluster.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/examples/common/cluster.rs): the reference driver loop, with crashes and restarts.
+- [`contract/`](https://github.com/PierreZ/paros/tree/main/crates/lib/paros-consensus/src/contract): what a driver honors.
+- [`examples/common/cluster.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/examples/common/cluster.rs): the reference driver loop.
 - The knowledge card [Persist before send](https://github.com/PierreZ/paros/blob/main/docs/knowledge/concepts/persist-before-send.md).

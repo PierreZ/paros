@@ -1,0 +1,39 @@
+---
+// The runnable examples of the library crates, each with the first sentence
+// of its doc comment. CI runs them all (scripts/check-examples.sh).
+import Doc from "../../layouts/Doc.astro";
+import { REPO } from "../../nav";
+import { examples } from "../../lib/source.mjs";
+const ALL = examples();
+const CRATES = [...new Set(ALL.map((e) => e.crate))];
+const BLOB = `${REPO}/blob/main`;
+---
+<Doc title="What can you run?" kicker="The code" section="code/"
+  description="Each composing crate has small programs that a user would write. Each one asserts what it shows, and CI runs every one.">
+  <p>An example is the story of a crate: it builds what a real program builds, makes the calls, and asserts
+  each answer. Run one with <code>cargo run -p &lt;crate&gt; --example &lt;name&gt;</code>.</p>
+
+  <table>
+    <thead><tr><th>Crate</th><th>Example</th><th>What it shows</th></tr></thead>
+    <tbody>
+      {CRATES.map((c) => ALL.filter((e) => e.crate === c).map((e, i) => (
+        <tr>
+          <td>{i === 0 && <code>{c}</code>}</td>
+          <td><a href={`${BLOB}/${e.path}`}><code>{e.name}</code></a></td>
+          <td>{e.says}</td>
+        </tr>
+      )))}
+    </tbody>
+  </table>
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>An example runs in one process, most of them with the storage and the network in memory.</li>
+    </ul>
+  </aside>
+
+  <h2 id="in-the-code">In the code</h2>
+  <ul>
+    <li><a href={`${BLOB}/scripts/check-examples.sh`}><code>scripts/check-examples.sh</code></a>: the check that every composing crate has its examples.</li>
+  </ul>
+</Doc>

@@ -23,9 +23,12 @@ export const SECTIONS: Record<string, Page[]> = {
     { title: "How do you run a cell?", path: "service/run/", desc: "Five machines on one host, then break them." },
   ],
   "code/": [
-    { title: "The code", path: "code/", desc: "The crates of paros, from the pure core to the programs." },
-    { title: "The driver loop", path: "code/driver/", desc: "Input in, one Ready out: persist, then send, then learn." },
-    { title: "The deployments", path: "code/deployments/", desc: "The three deployments and the matchmaker: what each runs." },
+    { title: "How is the code built?", path: "code/", desc: "The crates of paros, from the pure core to the programs." },
+    { title: "What is in the consensus core?", path: "code/consensus/", desc: "Each flavor, where it lives in paros-consensus, and its example." },
+    { title: "How does a driver run the core?", path: "code/driver/", desc: "Input in, one Ready out: persist, then send, then learn." },
+    { title: "Which roles run in one process?", path: "code/deployments/", desc: "The three deployments and the matchmaker: what each runs." },
+    { title: "How is a journal built on the core?", path: "code/journal/", desc: "A few tasks, a handle of four calls, and a controller that heals." },
+    { title: "What can you run?", path: "code/examples/", desc: "The examples of each crate, which CI runs." },
   ],
   "checks/": [
     { title: "How does paros show that it is right?", path: "checks/", desc: "The checks, in figures read from the code." },

@@ -5,16 +5,19 @@ description: Keep the paros website (Astro under website/site/, one style for ev
 
 # Update the site
 
-The site (`website/site/`) does three jobs in short pages: it teaches the Paxos flavors
-paros builds, it shows how paros is built on the real `paros-consensus` in the browser, and it
-lets a visitor use the journal service, a cell of parosd, in the browser. Read
+The site (`website/site/`) shows what paros is today, in five sections: Learn (the Paxos
+flavors), Play (a cell of parosd in the browser), The service, The code and The checks. Read
 `website/site/AGENTS.md` first: it has the page map and the style rules.
 
 | Changed | Page (`website/site/src/pages/`) |
 |---|---|
-| what paros is now | `index.astro` |
-| parosd, the eleven goals (`docs/design/goals.md`, "The goals"), the version at the tag `v0.2.0-alpha.1` | `parosd/index.astro` |
-| the design of parosd: no page until its code is built; `parosd/index.astro` links [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) | `parosd/index.astro` |
+| what paros is, the five sections, where to see each part | `index.astro`, `src/where.ts` |
+| parosd, the goals (`docs/design/goals.md`, "The goals") | `service/index.astro` |
+| a call of the journal (`docs/design/journal-calls.md`) | `service/journal.astro` |
+| how a cell works, its crates (`docs/design/cell.md`) | `service/cell.astro` |
+| the failure contract (`docs/design/failure-contract.md`) | `service/failures.astro` |
+| a timer (`docs/design/timers.md`) | `service/timers.astro` |
+| a step of `docs/demo.md` | `service/run.astro` |
 | single decree | `paxos/single-decree.md` |
 | slots, the leader, persist-before-send, reads | `paxos/multi-paxos.md` |
 | matchmakers, reconfiguration, GC | `paxos/matchmaker.md` |
@@ -22,14 +25,19 @@ lets a visitor use the journal service, a cell of parosd, in the browser. Read
 | quorum systems, grids | `paxos/quorums.md` |
 | the Paxos section's landing page, the order of the flavors | `paxos/index.astro` |
 | a knowledge card in `docs/knowledge/concepts/` | `paxos/concepts.astro`: a new card needs its entry in `SHOWN`, or the build fails |
-| the top bar | `src/nav.ts` |
-| the sans-IO core, `Ready`, `advance()`, the driver contract | `consensus/driver.md` |
-| a deployment (`ColocatedNode`, `ProxyLeader`, `ReplicaNode`, `Matchmaker`), a role, a flavor type or an example | `consensus/index.astro` (the flavor table), `consensus/deployments.md` |
-| a trace view, a walk flavor of consensus-sim, the mutants | `consensus/proof.md` |
-| a safety claim, its model or invariant, a trace spec, a walk or oracle of consensus-sim, a planted mutant, an open issue that a claim waits on | `engineering/index.astro` (the safety case: its row and its state) |
-| the absolute rule of simulation, the walks, the trace harness, the coverage gate | `engineering/simulation.md` |
-| cargo-mutants, the assertions | `engineering/mutants.md` (the score of a run, with its date) |
-| the grid quorum system, the column of a slot | `engineering/grid-quorums.md` |
+| the top bar, the pages of a section | `src/nav.ts`, `src/sections.ts` |
+| a crate or its layer (`scripts/layers.sh`) | `code/index.astro` (`PAGE_OF`) |
+| the sans-IO core, `Ready`, `advance()`, the driver contract | `code/driver.md` |
+| a deployment (`ColocatedNode`, `ProxyLeader`, `ReplicaNode`, `Matchmaker`), a role, a flavor type | `code/consensus.astro` (the flavor table), `code/deployments.md` |
+| the journal library, its reading order (`crates/lib/paros-journal/README.md`) | `code/journal.astro` |
+| an example of a library crate | `code/examples.astro` (read from the file) |
+| a trace view or a walk flavor of consensus-sim | `checks/walks.md` |
+| an oracle, a planted bug, a check of a walk | `checks/claims.astro` (read from the code) |
+| a simulation, its judges (its `README.md`), a fault level (`journal-sim/src/level.rs`) | `checks/simulation.astro`, `checks/judges.astro`, `checks/faults.astro` |
+| a Quint model, a walk that a model follows (`docs/walk-traces.md`) | `checks/models.astro` |
+| cargo-mutants, the assertions | `checks/mutants.md` |
+| a CI workflow or job, its comment | `checks/ci.astro` |
+| a paper departure | `checks/departures.astro` |
 | `crates/support/paros-wasm` (the `paxos` feature) or a `paros-consensus` type its views read | the step-through traces: run `cargo test -p paros-wasm --test paxos_traces` and commit `website/site/src/traces` |
 | `crates/support/paros-wasm` (the `cell` feature), the JSON of `parosctl status`, or a command of `docs/demo.md` | `website/site/public/playground/` (`website/site/AGENTS.md`, "The playground") |
 

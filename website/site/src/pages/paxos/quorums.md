@@ -55,4 +55,4 @@ acceptor, and two values are chosen.
 ## In paros
 
 - [`QuorumSystem`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/quorum_system.rs). A configuration carries its quorum system, so a reconfiguration can change the shape.
-- [paros-consensus](../../code/#layers) sends every quorum question through `membership`.
+- [paros-consensus](../../code/consensus/#layers) sends every quorum question through `membership`.

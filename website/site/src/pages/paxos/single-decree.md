@@ -45,4 +45,4 @@ the rule", an acceptor loses its disk and a second value is chosen.
 ## In paros
 
 - [`Decree`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/decree.rs): a sans-IO single decree. The matchmaker handover chooses the next set with it.
-- [paros-consensus](../../code/#flavors): the type of each flavor and the example that runs it.
+- [paros-consensus](../../code/consensus/#flavors): the type of each flavor and the example that runs it.
