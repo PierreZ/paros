@@ -26,8 +26,8 @@ use moonpool_sim::{
     Workload,
 };
 use paros_client::{
-    ClientError, Journal, JournalError, JournalName, LeaderUuid, NamespacePath, Patience, Seq,
-    TenantName, Value, WriteLimits,
+    ClientError, Journal, JournalError, JournalName, JournalView, LeaderUuid, NamespacePath,
+    Patience, Seq, TenantName, Value, WriteLimits,
 };
 use paros_control::cell::health::TaskHealth;
 use paros_journal::handle::CallError;
@@ -1439,7 +1439,7 @@ async fn unsettled_append(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
             &orders(),
             async |journal| {
                 assert!(matches!(journal.settle().await, Ok(None)));
-                let at = journal.append(vec![value("one")]).await.map_err(failed)?;
+                let at = appended(ctx, journal, "one").await.map_err(failed)?;
                 assert_eq!(at, Seq(0));
 
                 // The program drops an append that left.
@@ -1447,24 +1447,24 @@ async fn unsettled_append(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
                 assert!(dropped.is_none(), "{dropped:?}");
                 let next = journal.append(vec![value("no")]).await;
                 assert!(matches!(next, Err(JournalError::Unsettled)), "{next:?}");
-                assert_eq!(journal.settle().await.map_err(failed)?, Some(Seq(1)));
+                assert_eq!(settled(ctx, journal).await.map_err(failed)?, Some(Seq(1)));
                 assert!(matches!(journal.settle().await, Ok(None)));
 
                 // An append with no answer, and the journal is open.
                 unanswered(ctx, run, journal, "three").await?;
-                assert_eq!(journal.settle().await.map_err(failed)?, Some(Seq(2)));
+                assert_eq!(settled(ctx, journal).await.map_err(failed)?, Some(Seq(2)));
 
                 // The same, on a journal that another program claimed.
                 let claimed = parosctl(ctx, &["journal", "claim", ORDERS]).await?;
                 claimed.map_err(failed)?;
                 unanswered(ctx, run, journal, "four").await?;
-                let settled = journal.settle().await;
-                assert!(matches!(settled, Err(JournalError::Claimed)), "{settled:?}");
+                let refused = settled(ctx, journal).await;
+                assert!(matches!(refused, Err(JournalError::Claimed)), "{refused:?}");
                 assert!(matches!(journal.settle().await, Ok(None)));
 
                 // The one round of the release ends before the cut does. The
                 // journal opens again, and the release goes again.
-                let writer = journal.view().await.map_err(failed)?.leader;
+                let writer = viewed(ctx, journal).await.map_err(failed)?.leader;
                 let writer = writer.expect("it is claimed");
                 let old = journal.handle().map_err(failed)?.clone();
                 let far = ctx.time().now() + HEALS;
@@ -1481,7 +1481,7 @@ async fn unsettled_append(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
                 assert_eq!(released.leader, None);
                 let answer = old.read(Seq(0), 1).await;
                 assert_eq!(answer, Err(CallError::Unknown), "it did not open again");
-                let at = journal.append(vec![value("five")]).await.map_err(failed)?;
+                let at = appended(ctx, journal, "five").await.map_err(failed)?;
                 assert_eq!(at, Seq(3));
                 Ok(())
             },
@@ -1492,6 +1492,55 @@ async fn unsettled_append(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     let read = read_all(ctx).await?;
     assert_eq!(read, ["one", "two", "three", "five"]);
     Ok(())
+}
+
+/// Settles the append of `journal`, again after each wait with no answer:
+/// the network of the run loses packets, so one wait can end while the cell
+/// still works on the append.
+async fn settled(
+    ctx: &SimContext,
+    journal: &mut Journal<'_, SimProviders>,
+) -> Result<Option<Seq>, JournalError> {
+    let far = ctx.time().now() + HEALS;
+    loop {
+        match journal.settle().await {
+            Err(JournalError::NoAnswer) => assert!(ctx.time().now() < far, "it never settles"),
+            settled => return settled,
+        }
+    }
+}
+
+/// Appends `record`, and settles it when its answer does not come
+/// ([`settled`]).
+async fn appended(
+    ctx: &SimContext,
+    journal: &mut Journal<'_, SimProviders>,
+    record: &str,
+) -> Result<Seq, JournalError> {
+    match journal.append(vec![value(record)]).await {
+        Err(JournalError::NoAnswer) => {
+            let at = settled(ctx, journal).await?;
+            Ok(at.expect("its outcome was not known"))
+        }
+        appended => appended,
+    }
+}
+
+/// The view of the journal, asked again after each call with no answer, as
+/// [`settled`] does.
+async fn viewed(
+    ctx: &SimContext,
+    journal: &mut Journal<'_, SimProviders>,
+) -> Result<JournalView, JournalError> {
+    let far = ctx.time().now() + HEALS;
+    loop {
+        match journal.view().await {
+            Err(error) if is_unanswered(&error) => {
+                assert!(ctx.time().now() < far, "it never answers: {error}");
+            }
+            view => return view,
+        }
+    }
 }
 
 /// Appends `record` while the network cuts this client.
