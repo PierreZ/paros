@@ -43,6 +43,8 @@ struct Fake {
 struct Odd {
     /// It shows its state for the last time then, after the start.
     silent_from: Option<Duration>,
+    /// The time that a look at it takes.
+    takes: Duration,
     /// It is not settled before it got this much help.
     needs_help: usize,
     /// The time that passes between the first settled state and the last work.
@@ -63,6 +65,7 @@ impl Settled for Fake {
         if self.helped.len() < self.odd.needs_help {
             open.push(Open::new("spare", "the spare waits for help"));
         }
+        let _ = ctx.time().sleep(self.odd.takes).await;
         open
     }
 
@@ -269,6 +272,37 @@ fn three_looks_in_a_row_one_pace_apart_are_green() {
         (PACE * 2..PACE * 2 + AGAIN).contains(&went.took),
         "{went:?}"
     );
+}
+
+/// The pace counts from the start of a look to the start of the next one.
+#[test]
+fn slow_looks_are_one_pace_apart_from_start_to_start() {
+    let slow = |takes| {
+        let odd = Odd {
+            takes,
+            ..Odd::default()
+        };
+        odd_ends(|_, _| Vec::new(), None, None, odd)
+    };
+    let went = slow(PACE / 2);
+    assert_eq!((went.red, went.looks), (None, LOOKS));
+    assert!(went.took >= PACE * 2 + PACE / 2, "{:?}", went.took);
+    assert!(went.took < PACE * 3, "{:?}", went.took);
+    // A look that is longer than the pace: no two of them run at one time.
+    let went = slow(PACE * 2);
+    assert_eq!((went.red, went.looks), (None, LOOKS));
+    assert!(went.took >= PACE * 6, "{:?}", went.took);
+}
+
+/// What a look finds counts only when the look ends within the budget.
+#[test]
+fn a_look_that_ends_after_the_budget_is_red() {
+    let odd = Odd {
+        takes: QUIET_FOR / 2,
+        ..Odd::default()
+    };
+    let went = odd_ends(|_, _| Vec::new(), None, None, odd);
+    assert!(went.red().contains("did not settle"), "{}", went.red());
 }
 
 #[test]
