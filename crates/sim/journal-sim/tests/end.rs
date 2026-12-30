@@ -21,7 +21,21 @@ struct Fake {
     looks: u32,
     /// The look at which a judge turns red.
     red_at: Option<u32>,
+    odd: Odd,
     during: Vec<During>,
+    /// What was going on at the last look before each help.
+    helped: Vec<During>,
+}
+
+/// What a made-up system does that most of them do not.
+#[derive(Clone, Copy, Default)]
+struct Odd {
+    /// It shows its state for the last time then, after the start.
+    silent_from: Option<Duration>,
+    /// It is not settled before it got this much help.
+    needs_help: usize,
+    /// The time that passes between the first settled state and the last work.
+    pause: Duration,
 }
 
 #[async_trait]
@@ -30,7 +44,20 @@ impl Settled for Fake {
         self.looks += 1;
         self.during.push(during);
         let now = ctx.time().now().saturating_sub(self.start);
-        (self.look)(now, self.looks)
+        let mut open = (self.look)(now, self.looks);
+        if self.helped.len() < self.odd.needs_help {
+            open.push(Open::new("spare", "the spare waits for help"));
+        }
+        open
+    }
+
+    fn speaks_of(&self, now: Duration) -> Duration {
+        let silent = self.odd.silent_from.map(|from| self.start + from);
+        silent.map_or(now, |silent| silent.min(now))
+    }
+
+    async fn help(&mut self, _ctx: &SimContext, _end: Duration) {
+        self.helped.extend(self.during.last());
     }
 
     fn broken(&self) -> Result<(), String> {
@@ -53,6 +80,7 @@ struct Went {
     took: Duration,
     looks: u32,
     during: Vec<During>,
+    helped: Vec<During>,
     silence: Duration,
 }
 
@@ -76,6 +104,7 @@ struct Ends {
     look: Look,
     red_at: Option<u32>,
     work: Option<Work>,
+    odd: Odd,
     went: Arc<Mutex<Option<Went>>>,
 }
 
@@ -93,7 +122,9 @@ impl Workload for Ends {
             look: self.look,
             looks: 0,
             red_at: self.red_at,
+            odd: self.odd,
             during: Vec::new(),
+            helped: Vec::new(),
         };
         let mut end = End::new(ctx, &mut fake, &budget);
         let left = Left::new(&budget);
@@ -113,6 +144,7 @@ impl Workload for Ends {
             let Some(work) = self.work else {
                 return Ok(());
             };
+            let _ = ctx.time().sleep(self.odd.pause).await;
             let works = async {
                 for step in 0..work.steps {
                     left.says("the writer", format!("{step} of {} writes", work.steps));
@@ -134,6 +166,7 @@ impl Workload for Ends {
             took: ctx.time().now().saturating_sub(start),
             looks: fake.looks,
             during: fake.during,
+            helped: fake.helped,
             silence: budget.longest_silence(ctx),
         });
         Ok(())
@@ -142,6 +175,11 @@ impl Workload for Ends {
 
 /// Runs the end of a run where a look finds `look`.
 fn ends(look: Look, red_at: Option<u32>, work: Option<Work>) -> Went {
+    odd_ends(look, red_at, work, Odd::default())
+}
+
+/// [`ends`], on a system that is `odd`.
+fn odd_ends(look: Look, red_at: Option<u32>, work: Option<Work>, odd: Odd) -> Went {
     let went = Arc::new(Mutex::new(None));
     let of_run = Arc::clone(&went);
     let report = SimulationBuilder::new()
@@ -150,6 +188,7 @@ fn ends(look: Look, red_at: Option<u32>, work: Option<Work>) -> Went {
                 look,
                 red_at,
                 work,
+                odd,
                 went: Arc::clone(&of_run),
             })
         })
@@ -362,4 +401,58 @@ fn work_that_stops_is_red_after_the_silence_that_is_left() {
     };
     let red = ends(late, None, Some(work));
     assert!(red.red().contains("0 of 1 writes"), "{red:?}");
+}
+
+#[test]
+fn a_system_that_shows_its_state_no_more_is_not_settled() {
+    let odd = Odd {
+        silent_from: Some(secs(3)),
+        ..Odd::default()
+    };
+    let went = odd_ends(|_, _| Vec::new(), None, None, odd);
+    // The looks at 0 and 2 seconds count, and none after them speaks of a later time.
+    assert!(went.red().contains("seen settled 2 of 3 times"), "{went:?}");
+}
+
+#[test]
+fn work_that_ends_after_the_budget_is_red() {
+    let work = Work {
+        steps: 0,
+        pause: Duration::ZERO,
+        ends: true,
+    };
+    let odd = Odd {
+        pause: QUIET_FOR,
+        ..Odd::default()
+    };
+    let went = odd_ends(|_, _| Vec::new(), None, Some(work), odd);
+    assert!(
+        went.red()
+            .contains("the last work of the run did not end after it was settled once"),
+        "{went:?}"
+    );
+}
+
+#[test]
+fn the_check_helps_only_while_it_waits_and_something_is_open() {
+    let odd = Odd {
+        needs_help: 2,
+        ..Odd::default()
+    };
+    // A condition opens beside the last work, and nobody helps then.
+    let look: Look = |now, _| {
+        if now >= secs(20) && now < secs(23) {
+            vec![open("leader")]
+        } else {
+            Vec::new()
+        }
+    };
+    let work = Work {
+        steps: 40,
+        pause: secs(1),
+        ends: true,
+    };
+    let went = odd_ends(look, None, Some(work), odd);
+    assert_eq!(went.red, None, "{went:?}");
+    assert_eq!(went.helped, [During::Wait; 2], "{went:?}");
 }

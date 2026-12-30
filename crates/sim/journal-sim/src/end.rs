@@ -353,7 +353,9 @@ impl<'a> End<'a> {
                 let _ = ctx.time().sleep(left).await;
             }
         };
+        // An answer that comes at the very end of the budget is in time.
         let ended = moonpool_sim::select! {
+            biased;
             ended = work => Some(ended),
             red = looks => Some(Err(red)),
             () = spent => None,
