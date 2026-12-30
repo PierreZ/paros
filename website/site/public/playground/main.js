@@ -158,13 +158,13 @@ function ask(request, answered) {
 
 function saw(heard) {
   const before = healthOf();
-  const seen = state.moved.length;
-  look(heard);
+  const moved = look(heard);
   if (state.rush === null) return;
-  if (state.moved.length !== seen) settle(`A role moved at ${time(heard.at)}: see Last moves.`);
-  else if (healthOf() !== before) settle(`The health changed at ${time(heard.at)}.`);
+  if (moved) settle(`A role moved at ${time(heard.at)}: see Last moves.`);
+  else if (changed(before, healthOf())) settle(`The health changed at ${time(heard.at)}.`);
 }
 
+/** Keeps what the picture asked, and gives how many roles moved. */
 function look({ what, at, json }) {
   if (what === "tenants" && json.tenants) {
     state.tenants = json.tenants.filter((one) => !one.used_by_paros).map((one) => one.tenant);
@@ -183,7 +183,9 @@ function look({ what, at, json }) {
     for (const one of moved) for (const node of one.took) state.lit.set(`${one.journal}|${node}|${one.seat}`, at);
     state.moved = [...moved.map((one) => ({ at, ...one })).reverse(), ...state.moved].slice(0, MOVES);
     state.answers.set(json.journal, json);
+    return moved.length;
   }
+  return 0;
 }
 
 /** Ends "Go to the next change", and says why in the terminal. */
@@ -203,7 +205,10 @@ function rush() {
   draw();
 }
 
-const healthOf = () => [state.cell?.state, ...[...state.answers.values()].map((one) => `${one.journal}:${one.state}`)].join(" ");
+/** The health of the cell and of each journal that answered, by name. */
+const healthOf = () => new Map([["", state.cell?.state], ...[...state.answers.values()].map((one) => [one.journal, one.state])]);
+/** Whether a health that both `before` and `after` know differs. A journal that comes or goes is no change of health. */
+const changed = (before, after) => [...before].some(([name, health]) => after.has(name) && after.get(name) !== health);
 
 function went({ step, rate, full }) {
   Object.assign(state, { step, rate, full });
@@ -448,7 +453,9 @@ function drawPicture() {
   for (const [at, card] of cards().entries()) drawNode(card, now[at], at + 1);
   // The next node that is off and that Start can add.
   const { acts } = view();
-  const next = world().find((node) => node.state === "off" && acts.some((one) => one.fault === "start" && one.node === node.node));
+  // While the Start of one waits, the tile waits too, so that a second click adds no other node.
+  const first = world().find((node) => node.state === "off");
+  const next = first && acts.some((one) => one.fault === "start" && one.node === first.node) ? first : null;
   let tile = box.querySelector(".add");
   if (!next) tile?.remove();
   else {
@@ -629,7 +636,7 @@ function mount() {
   $("pause").onclick = () => { paused = !paused; clock(); draw(); };
   $("rush").onclick = rush;
   $("count").onchange = () => draw();
-  $("speed").onchange = () => { state.worker?.postMessage({ type: "speed", value: Number($("speed").value) }); draw(); };
+  $("speed").onchange = () => { settle("You changed the speed."); state.worker?.postMessage({ type: "speed", value: Number($("speed").value) }); draw(); };
   $("tour-next").onclick = next;
   $("tour-skip").onclick = () => { state.tour += 1; state.touring = false; draw(); };
   document.addEventListener("visibilitychange", clock);

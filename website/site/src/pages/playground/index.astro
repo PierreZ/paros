@@ -38,7 +38,7 @@ const SPEEDS = [1, 2, 5, 10];
         <button class="btn" type="button" id="start">▶ Start the cell</button>
         {megabytes && <span class="aside" id="size">{megabytes} MB, compressed</span>}
         <button class="btn" type="button" id="pause">❚❚ Pause</button>
-        <button class="btn" type="button" id="rush" title="Runs the cell as fast as it can until a role moves or a health changes">⏭ Go to the next change</button>
+        <button class="btn" type="button" id="rush" title="Runs the cell as fast as it can until a role moves or a health changes, or 120 s of the cell go by">⏭ Go to the next change</button>
         <label>Speed <select id="speed">{SPEEDS.map((n) => <option value={n} selected={n === 2}>{n}×</option>)}</select></label>
         <label title="More nodes leave more room to heal, and make the clock slower">Nodes <select id="count">{COUNTS.map((n) => <option value={n} selected={n === NODES}>{n}</option>)}</select></label>
         <span class="aside" id="count-note"></span>
@@ -84,7 +84,7 @@ const SPEEDS = [1, 2, 5, 10];
           <li>The network, the disks and the clock are simulated. Nothing here measures paros.</li>
           <li>No fault comes by itself: a node fails only when you click.</li>
           <li>A node that comes back gets spares. Nothing moves back to it: the cell does not balance its load.</li>
-          <li>A node that you add joins with an empty disk, as a new machine. It gets spares, and the next journals.</li>
+          <li>A node that you add joins with an empty disk, as a new machine. The cell can give it spares and the tasks of new journals.</li>
           <li>The votes and the helpers of a dead node move in seconds. Its replicas move only after 60 s of silence, because a replica holds data and a copy is expensive. "Go to the next change" skips the wait.</li>
           <li>A reload deletes the cell. A hidden tab stops its clock.</li>
         </ul>

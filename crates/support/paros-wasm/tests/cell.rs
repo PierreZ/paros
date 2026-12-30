@@ -488,7 +488,7 @@ fn a_node_that_is_off_joins_the_cell_when_it_is_added() {
         let added = NODES + 1;
         page.act(Fault::Start, added);
         page.until("status cell", &format!("10.0.1.{added}:4500          (up;"));
-        // A dead node now leaves room: its tasks move to the new one.
+        // The added node is a machine of the cell: a new journal can use it.
         page.until(
             "journal create acme/default/orders",
             "acme/default/orders created",

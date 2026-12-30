@@ -1687,16 +1687,13 @@ test("/playground/: an added node joins the cell, and the cell runs to the next 
   await rush.click();
   await expect(rush).toHaveText("■ Stop");
   const log = page.locator("#log");
-  await expect(log.locator(".line.note", { hasText: /^(A role moved|The health changed|Nothing changed)/ }).first()).toBeVisible(waits);
-  await expect(rush).toHaveText("⏭ Go to the next change");
-  // It runs again to the next change until the cell is healthy with the node down.
-  // The chip of the health comes first, then what the cell says of its issues.
-  for (let tries = 0; tries < 20 && !(await health.textContent()).startsWith("healthy"); tries++) {
-    await rush.click();
-    await expect(rush).toHaveText("■ Stop");
-    await expect(rush).toHaveText("⏭ Go to the next change", waits);
-  }
-  await expect(health).toHaveText(/^healthy/);
+  // A kill is a change: the run stops at a move or at a change of health, not at its far limit.
+  await expect(rush).toHaveText("⏭ Go to the next change", waits);
+  await expect(log.locator(".line.note").last()).toHaveText(/^(A role moved|The health changed) at /);
+  // The speed comes back: the bar says no more "to the next change".
+  await expect(page.locator("#rate")).not.toHaveText("to the next change");
+  // The cell heals with the node down. The chip of the health comes first, then the issues.
+  await expect(health).toHaveText(/^healthy/, waits);
   await expect(cards.nth(dead)).toContainText("✕ down");
   w.check();
 });
