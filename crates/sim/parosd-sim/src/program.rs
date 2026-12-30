@@ -2049,6 +2049,9 @@ impl Runtime {
         for _ in &short {
             self.record.count("journal went on short of a node");
         }
+        if (self.cell().bookings()).any(|one| !one.nodes.left.is_empty()) {
+            self.record.count(seats::NEW_SPARE);
+        }
         Ok(settled)
     }
 
