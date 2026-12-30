@@ -64,6 +64,10 @@ jobs:
   # traces of `wasm` do not run, and `test` runs only the journal tests. Those jobs
   # build only crates that depend on no journal crate (the layers forbid it), and
   # the traces only the feature `paxos` of paros-wasm.
+  # `live_cell` is true when every changed path is browser side, a document, or a
+  # file of the live cell of the site (`LIVE_CELL` of `scripts/ci-plan.py`): then
+  # `test` and `campaigns` do not run, and `wasm` runs the whole test of the live
+  # cell. `consensus` is false then too.
   # `coverage` is false too when the coverage gate already passed on the same
   # inputs.
   scope:
@@ -71,6 +75,7 @@ jobs:
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
       consensus: ${{ steps.scope.outputs.consensus }}
+      live-cell: ${{ steps.scope.outputs.live_cell }}
       coverage: ${{ steps.scope.outputs.rust == 'true' && steps.scope.outputs.consensus == 'true' && steps.passed.outputs.cache-hit != 'true' }}
       coverage-inputs: ${{ steps.inputs.outputs.inputs }}
       mutants: ${{ steps.mutants.outputs.any }}
@@ -243,7 +248,7 @@ jobs:
   # The test sets are the filters of the workflow's `env`.
   test:
     needs: scope
-    if: ${{ needs.scope.outputs.rust == 'true' }}
+    if: ${{ needs.scope.outputs.rust == 'true' && needs.scope.outputs.live-cell != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -335,7 +340,7 @@ jobs:
   # its step (`campaigns.yml`).
   campaigns:
     needs: scope
-    if: ${{ needs.scope.outputs.rust == 'true' }}
+    if: ${{ needs.scope.outputs.rust == 'true' && needs.scope.outputs.live-cell != 'true' }}
     concurrency:
       group: campaigns-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
       cancel-in-progress: false
@@ -496,10 +501,18 @@ jobs:
           git diff --exit-code -- website/site/src/traces
       - name: Build the wasm tools
         run: nix develop --command scripts/build-wasm.sh
+      # When only the live cell changed, the `campaigns` and `test` jobs do not
+      # run, so the whole test of the live cell and its unit tests run here.
       - name: Play the tour of the live cell in Chromium, and compare it with the native build
         if: ${{ needs.scope.outputs.rust == 'true' }}
+        env:
+          LIVE_CELL: ${{ needs.scope.outputs.live-cell }}
         run: |
-          nix develop --command cargo test --profile campaigns -p paros-wasm --no-default-features --features cell --test cell -- --exact the_same_seed_and_the_same_clicks_give_the_same_text
+          if [ "$LIVE_CELL" = true ]; then
+            nix develop --command cargo test --profile campaigns -p paros-wasm --no-default-features --features cell --lib --test cell
+          else
+            nix develop --command cargo test --profile campaigns -p paros-wasm --no-default-features --features cell --test cell -- --exact the_same_seed_and_the_same_clicks_give_the_same_text
+          fi
           nix develop --command bash -c 'cd website/site && npm ci --no-audit --no-fund'
           nix develop .#site --command node scripts/cell-in-chromium.mjs
       - name: Use the playground of the site in Chromium
