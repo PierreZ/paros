@@ -3718,9 +3718,15 @@ fn a_move_outside_the_drawn_pool_is_judged_on_the_drawn_pool() {
 
 /// The result of request `request` of `client`, with `outcome`.
 fn reply(client: u64, request: u64, outcome: &str) -> Event {
+    reply_in(0, client, request, outcome)
+}
+
+/// [`reply`], of a request that was chosen in `slot`.
+fn reply_in(slot: u64, client: u64, request: u64, outcome: &str) -> Event {
     Event::Reply {
         client,
         request,
+        slot,
         outcome: outcome.to_owned(),
     }
 }
@@ -4352,26 +4358,32 @@ fn a_journal_that_is_born_in_the_tail_owes_its_first_write() {
     assert_eq!(open(&h), Vec::<String>::new());
 }
 
-/// The answer of the first write of a new journal comes before a store holds a chosen
-/// index. The write owes the first one that a store holds.
+/// The answer of a write comes before a store holds its slot. The write binds each learner
+/// to that slot, not to the one before it, also in a new journal.
 #[test]
-fn a_first_write_owes_the_index_that_is_stored_after_its_answer() {
+fn a_write_owes_its_own_slot_when_it_is_stored_after_the_answer() {
     let (mut h, _) = start();
     h.push(Event::Quiet);
+    h.push(Event::Replicas(vec![TaskId(30), TaskId(31)]));
     h.push(Event::Pace { window_ms: 1 });
     Journal::new().report(&mut h);
     let written = Answer::Written {
         seq: Seq(4),
         count: 1,
     };
+    h.push(reply_in(1, 7, 1, "Accepted"));
     h.call(WRITER, fifth_write(), written);
-    assert_eq!(Settle::of(&h.events).learn_to(), None);
-    chooses(&mut h, &[1, 2], 0);
-    assert_eq!(Settle::of(&h.events).learn_to(), Some(0));
+    assert_eq!(Settle::of(&h.events).learn_to(), Some(1));
+    chooses(&mut h, &[1, 2, 3], 0);
+    chooses(&mut h, &[1, 2], 1);
+    holds(&mut h, 30, 2);
+    holds(&mut h, 31, 1);
     let red = open(&h);
-    let behind = "members [(3, None)]";
-    assert!(red.iter().any(|why| why.starts_with(behind)), "{red:?}");
-    chooses(&mut h, &[3], 0);
+    for behind in ["members [(3, Some(0))]", "replicas [(31, 1)]"] {
+        assert!(red.iter().any(|why| why.starts_with(behind)), "{red:?}");
+    }
+    chooses(&mut h, &[3], 1);
+    holds(&mut h, 31, 2);
     assert_eq!(open(&h), Vec::<String>::new());
 }
 

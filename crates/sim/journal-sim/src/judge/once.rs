@@ -40,6 +40,7 @@ impl Judge for Once {
             client,
             request,
             outcome,
+            ..
         } = &event.event
         {
             let (first, at) = self
