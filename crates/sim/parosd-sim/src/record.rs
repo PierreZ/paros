@@ -1735,7 +1735,8 @@ mod tests {
     use paros_consensus::membership::MatchmakerId;
     use paros_consensus::{Ballot, NodeId};
     use paros_control::cell::{
-        CellId, CellIds, Command, IndexRole, IndexSeat, MachineId, Plan, UniverseId, WriteLimits,
+        CellId, CellIds, Command, IndexRole, IndexSeat, MachineId, Move, Plan, UniverseId,
+        WriteLimits,
     };
 
     use super::*;
@@ -1779,13 +1780,15 @@ mod tests {
             index: 1,
         };
         let moves = Command::Replace {
-            tenant: IDS.tenant,
-            journal,
-            gone: MachineId(gone),
-            places: BTreeMap::from([(seat, MachineId(to))]),
-            node: None,
-            matchmaker: None,
-            controller: None,
+            moves: vec![Move {
+                tenant: IDS.tenant,
+                journal,
+                gone: MachineId(gone),
+                places: BTreeMap::from([(seat, MachineId(to))]),
+                node: None,
+                matchmaker: None,
+                controller: None,
+            }],
         };
         let moves = [Value::from(encoded(&moves))];
         assert_eq!(record.reigns().control(Seq(seq), &moves), Ok(()));

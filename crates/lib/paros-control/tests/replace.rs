@@ -12,7 +12,7 @@ use paros_control::cell::health::{Heard, TaskHealth};
 use paros_control::cell::placement::Fault;
 use paros_control::cell::{
     Booking, Cell, CellId, CellIds, Command, Decided, Done, Entry, IndexRole, IndexSeat, Load,
-    MachineId, Manifest, Plan, Refusal, Report, Start, Task, TenantId, UniverseId, View,
+    MachineId, Manifest, Move, Plan, Refusal, Report, Start, Task, TenantId, UniverseId, View,
     WriteLimits, lost, stops, work,
 };
 use paros_journal::config::{Role, Tunables};
@@ -139,11 +139,19 @@ impl Sees {
         while let Some(command) = self.next(cell) {
             let bytes = Command::from_bytes(&command.to_bytes());
             assert_eq!(bytes, Some(command.clone()));
+            let Command::Replace { moves } = &command else {
+                panic!("another command: {command:?}");
+            };
+            let journals: BTreeSet<JournalId> = moves.iter().map(|one| one.journal).collect();
             let versions: Vec<u64> = cell.bookings().map(Booking::version).collect();
             assert_eq!(cell.apply(Seq(0), command), Ok(Done::Moved));
             let after: Vec<u64> = cell.bookings().map(Booking::version).collect();
             let grew = versions.iter().zip(&after).filter(|(old, new)| old < new);
-            assert_eq!(grew.count(), 1, "one journal has a newer version");
+            assert_eq!(
+                grew.count(),
+                journals.len(),
+                "each journal of a move is newer"
+            );
             written += 1;
             assert!(written < 1000, "a task that moved still moves");
             self.asks(cell);
@@ -187,14 +195,10 @@ fn a_task_with_an_index_needs_two_witnesses_and_a_controller_one() {
     let cell = cell(6);
     let gone = *cell.control().controllers.values().next().expect("one");
     let kinds = |command: Option<Command>| match command {
-        Some(Command::Replace {
-            gone: from,
-            places,
-            controller,
-            ..
-        }) => {
-            assert_eq!(from, gone);
-            (!places.is_empty(), controller.is_some())
+        Some(Command::Replace { moves }) => {
+            assert!(moves.iter().all(|one| one.gone == gone), "{moves:?}");
+            let places = moves.iter().any(|one| !one.places.is_empty());
+            (places, moves.iter().any(|one| one.controller.is_some()))
         }
         other => {
             assert_eq!(other, None);
@@ -234,8 +238,9 @@ fn a_witness_counts_only_now_and_for_the_place_of_now() {
     let mut sees = Sees::new(&cell, &[gone.0]);
     sees.asks(&cell);
     let names = |command: Option<Command>| {
-        matches!(command, Some(Command::Replace { journal: CONTROL, places, .. })
-            if places.contains_key(&seat))
+        matches!(command, Some(Command::Replace { moves }) if moves.iter().any(|one| {
+            one.journal == CONTROL && one.places.contains_key(&seat)
+        }))
     };
     assert!(names(sees.next(&cell)));
     // The reports of the controllers of the journal are old: the next ask of
@@ -275,6 +280,48 @@ fn a_witness_counts_only_now_and_for_the_place_of_now() {
     sees.witness = true;
     sees.asks(&cell);
     assert!(names(sees.next(&cell)));
+}
+
+#[test]
+fn one_record_moves_the_tasks_of_two_silent_machines() {
+    let mut cell = cell(8);
+    let mut sees = Sees::new(&cell, &[1, 2]);
+    sees.asks(&cell);
+    let command = sees.next(&cell).expect("a record");
+    let Command::Replace { moves } = &command else {
+        panic!("another command: {command:?}");
+    };
+    let pairs: Vec<(JournalId, MachineId)> =
+        moves.iter().map(|one| (one.journal, one.gone)).collect();
+    let journals: Vec<JournalId> = pairs.iter().map(|(journal, _)| *journal).collect();
+    assert_eq!(journals.first(), Some(&CONTROL), "{pairs:?}");
+    assert!(
+        journals.is_sorted_by_key(|journal| *journal != CONTROL),
+        "{pairs:?}"
+    );
+    for gone in [MachineId(1), MachineId(2)] {
+        assert!(pairs.contains(&(CONTROL, gone)), "{pairs:?}");
+    }
+    // Each new task has its own id and goes to a machine that answers.
+    let ids: Vec<u64> = moves
+        .iter()
+        .flat_map(|one| {
+            let node = one.node.map(|(id, _)| id.0);
+            let matchmaker = one.matchmaker.map(|(id, _)| id.0);
+            [node, matchmaker, one.controller.map(|(id, _)| id.0)]
+        })
+        .flatten()
+        .collect();
+    assert_eq!(
+        ids.iter().collect::<BTreeSet<_>>().len(),
+        ids.len(),
+        "{ids:?}"
+    );
+    let to = moves.iter().flat_map(|one| one.places.values().copied());
+    assert!(to.clone().all(|on| on.0 > 2), "{moves:?}");
+    assert_eq!(cell.apply(Seq(0), command), Ok(Done::Moved));
+    sees.asks(&cell);
+    assert_eq!(sees.next(&cell), None);
 }
 
 #[test]
@@ -319,21 +366,29 @@ fn the_fold_judges_each_record() {
     let mut sees = Sees::new(&cell, &[gone.0]);
     sees.asks(&cell);
     let good = sees.next(&cell).expect("a record");
-    let Command::Replace {
-        places, controller, ..
-    } = good.clone()
-    else {
+    let Command::Replace { moves } = good.clone() else {
         panic!("another command: {good:?}");
     };
-    let (id, on) = controller.expect("a controller");
-    let with = |places: &BTreeMap<IndexSeat, MachineId>, controller, gone| Command::Replace {
-        tenant: CELL,
+    let Move {
         journal: CONTROL,
-        gone,
-        places: places.clone(),
-        node: None,
-        matchmaker: None,
+        places,
         controller,
+        ..
+    } = moves[0].clone()
+    else {
+        panic!("the control journal moves first: {moves:?}");
+    };
+    let (id, on) = controller.expect("a controller");
+    let with = |places: &BTreeMap<IndexSeat, MachineId>, controller, gone| {
+        Command::from(Move {
+            tenant: CELL,
+            journal: CONTROL,
+            gone,
+            places: places.clone(),
+            node: None,
+            matchmaker: None,
+            controller,
+        })
     };
     let count = Refusal::BadBooking(Fault::WrongCount);
     refused(&cell, with(&BTreeMap::new(), None, gone), count);
@@ -376,7 +431,7 @@ fn the_fold_judges_each_record() {
         with(&BTreeMap::new(), Some((NodeId(1), on)), gone),
         used,
     );
-    let nowhere = Command::Replace {
+    let nowhere = Move {
         tenant: CELL,
         journal: JournalId(9),
         gone,
@@ -385,7 +440,17 @@ fn the_fold_judges_each_record() {
         matchmaker: None,
         controller: None,
     };
-    refused(&cell, nowhere, Refusal::UnknownJournal);
+    refused(&cell, nowhere.clone().into(), Refusal::UnknownJournal);
+    // The fold takes every move of a record, or none.
+    refused(&cell, Command::Replace { moves: Vec::new() }, count);
+    let mut and_nowhere = moves.clone();
+    and_nowhere.push(nowhere);
+    let and_nowhere = Command::Replace { moves: and_nowhere };
+    refused(&cell, and_nowhere, Refusal::UnknownJournal);
+    let twice = Command::Replace {
+        moves: [moves.clone(), moves.clone()].concat(),
+    };
+    refused(&cell, twice, Refusal::Stale);
 
     // The good one, and then again.
     assert_eq!(cell.apply(Seq(1), good.clone()), Ok(Done::Moved));
@@ -428,7 +493,8 @@ fn a_machine_that_comes_back_does_not_run_what_moved() {
     let had = of_control(&cell, &manifest);
     let mut sees = Sees::new(&cell, &[gone.0]);
     sees.asks(&cell);
-    assert_eq!(sees.replace_all(&mut cell), 2);
+    // One record moves the tasks of both journals.
+    assert_eq!(sees.replace_all(&mut cell), 1);
 
     let has = of_control(&cell, &manifest);
     let votes = |(role, _): &(&&str, &Start)| ["node", "matchmaker"].contains(*role);
@@ -503,7 +569,7 @@ fn a_former_store_stays_until_the_machine_deletes_it() {
         let (seat, holder, _) = (former.journal.booking().holders())
             .find(|(seat, ..)| seat.task() == task.role)
             .expect("the machine that has it");
-        let command = Command::Replace {
+        let command = Command::from(Move {
             tenant: task.tenant,
             journal: task.journal,
             gone: holder,
@@ -511,7 +577,7 @@ fn a_former_store_stays_until_the_machine_deletes_it() {
             node: None,
             matchmaker: None,
             controller: None,
-        };
+        });
         assert_eq!(back.apply(Seq(5), command), Ok(Done::Moved));
         assert_eq!(now(&manifest, &back)[&task].start, Start::Again);
 
@@ -539,14 +605,16 @@ fn a_former_machine_that_lost_its_disk_stops_no_machine() {
     let mut others = (1..=8).map(MachineId).filter(|on| !nodes.contains(on));
     let (seat, first) = replica(&cell);
     let outside = others.next().expect("a machine with no node");
-    let moves = |gone, to| Command::Replace {
-        tenant: CELL,
-        journal: CONTROL,
-        gone,
-        places: BTreeMap::from([(seat, to)]),
-        node: None,
-        matchmaker: None,
-        controller: None,
+    let moves = |gone, to| {
+        Command::from(Move {
+            tenant: CELL,
+            journal: CONTROL,
+            gone,
+            places: BTreeMap::from([(seat, to)]),
+            node: None,
+            matchmaker: None,
+            controller: None,
+        })
     };
     assert_eq!(cell.apply(Seq(0), moves(first, outside)), Ok(Done::Moved));
     let join = cell.join(MachineId(60), socket(outside.0));
@@ -737,14 +805,16 @@ fn an_empty_machine_takes_the_next_free_seat() {
 #[test]
 fn the_fold_judges_a_new_node() {
     let mut cell = cell(8);
-    let with = |gone, id, on| Command::Replace {
-        tenant: CELL,
-        journal: CONTROL,
-        gone: MachineId(gone),
-        places: BTreeMap::new(),
-        node: Some((NodeId(id), MachineId(on))),
-        matchmaker: None,
-        controller: None,
+    let with = |gone, id, on| {
+        Command::from(Move {
+            tenant: CELL,
+            journal: CONTROL,
+            gone: MachineId(gone),
+            places: BTreeMap::new(),
+            node: Some((NodeId(id), MachineId(on))),
+            matchmaker: None,
+            controller: None,
+        })
     };
     // Machines 7 and 8 have no node of the journal.
     let shared = Refusal::BadBooking(Fault::SharedMachine);

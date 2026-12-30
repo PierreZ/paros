@@ -165,11 +165,13 @@ gives its tasks to other machines
   or a matchmaker, and the machine that runs this controller says so in a report that came after the machine was silent. The cell controller must find the machine silent too. So a cut
   between two machines moves none of them, and a slow machine is not silent. Nobody asks a controller of a journal
   from its journal, so the cell controller alone judges it. A machine that is cut
-  from the cell controller alone loses its controllers of journals. That costs one record
-  for each journal, and two controllers of a journal at once are safe.
-- **One record** (`Command::Replace`) for a journal and a silent machine, the control
-  journal first. It names the machine that loses the tasks. The state refuses it when
-  another record moved one of them before. The write needs a write quorum of the control
+  from the cell controller alone loses its controllers of journals. That costs one record,
+  and two controllers of a journal at once are safe.
+- **One record** (`Command::Replace`) for every task that can move at that time. It has one
+  move for each journal and each silent machine, the control journal first, and names in
+  each move the machine that loses the tasks. Each write of the control journal waits for
+  the disks of its nodes, so one record holds every move. The state takes every move of the record or none, and refuses it when
+  another record moved one of the tasks before. The write needs a write quorum of the control
   journal, as each record of the cell, and no answer of the old or of the new machine.
 - **A place keeps its index, a controller gets a new id.** The generation of a place
   counts the machines that had it, and the highest one wins (D21 of

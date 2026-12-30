@@ -28,7 +28,7 @@ use election_sim::line::act;
 use election_sim::truth::Truth;
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
-use paros_control::cell::{Cell, Command, Description, MachineId, Plan, RequestId, Step};
+use paros_control::cell::{Cell, Command, Description, MachineId, Move, Plan, RequestId, Step};
 use paros_replicated_state_machine::StateMachine;
 use paros_replicated_state_machine::record::Record;
 
@@ -939,29 +939,35 @@ pub fn without_spares(record: &[u8]) -> Option<Vec<u8>> {
     Some(encoded(&command))
 }
 
-/// Whether `record` gives another machine a node or a matchmaker of a silent one, and no
+/// Whether `record` gives other machines nodes or matchmakers of silent ones, and no
 /// other task.
 #[must_use]
 pub fn gives_a_spare_alone(record: &[u8]) -> bool {
     matches!(
         command(record),
-        Some(Command::Replace { places, controller: None, .. }) if places.is_empty()
+        Some(Command::Replace { moves }) if moves.iter().all(|one| !has_a_helper(one))
     )
 }
 
-/// `record` with no node and no matchmaker, when it gives the tasks of a silent machine
-/// to others.
+/// Whether `one` gives another machine a task with no vote.
+fn has_a_helper(one: &Move) -> bool {
+    !one.places.is_empty() || one.controller.is_some()
+}
+
+/// `record` with no node and no matchmaker, when it gives the tasks of silent machines
+/// to others. A move that gives nothing else leaves the record, and `None` when no move
+/// is left.
 #[must_use]
 pub fn without_new_spares(record: &[u8]) -> Option<Vec<u8>> {
     let mut command = command(record)?;
-    let Command::Replace {
-        node, matchmaker, ..
-    } = &mut command
-    else {
+    let Command::Replace { moves } = &mut command else {
         return None;
     };
-    (*node, *matchmaker) = (None, None);
-    Some(encoded(&command))
+    for one in moves.iter_mut() {
+        (one.node, one.matchmaker) = (None, None);
+    }
+    moves.retain(has_a_helper);
+    (!moves.is_empty()).then(|| encoded(&command))
 }
 
 /// `record` with its first member on `lost`, when it creates a journal.

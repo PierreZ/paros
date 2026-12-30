@@ -25,8 +25,12 @@
 //!   [`Tunables::replica_silence`], the tasks move.
 //! - **The controller of the cell alone for a controller of a journal.** No other
 //!   task judges it. It keeps nothing, so it moves as soon as its machine is silent.
-//! - **One record for a journal and a lost machine**, the control journal first,
-//!   then the journal of the election: the others need both.
+//! - **One record for every task that can move now**, because each write of the
+//!   control journal waits for the disks of its nodes. It has one move for each
+//!   journal and each silent machine, the control journal first, then the journal of
+//!   the election. A machine reads all the moves at one position, and no move needs
+//!   the tasks of another one to be written: the record goes through the tasks of the
+//!   control journal that answer.
 //! - The new machine answers, and has no task of the same role in the journal. A
 //!   machine that carries the journal goes first, then the one with the fewest
 //!   tasks. When there is no such machine, the task waits.
@@ -47,7 +51,7 @@ use paros_consensus::NodeId;
 use paros_consensus::membership::MatchmakerId;
 use paros_journal::config::{Role, Tunables};
 
-use super::command::Command;
+use super::command::{Command, Move};
 use super::health::{Seen, View};
 use super::id::MachineId;
 use super::machine::Task;
@@ -57,13 +61,31 @@ use super::state::Cell;
 use super::team::{Loads, Now};
 
 impl Cell {
-    /// The record that gives the tasks of a silent machine to others, as `view`
+    /// The record that gives the tasks of the silent machines to others, as `view`
     /// shows the machines: see the module. `None` when no task must move, or when no
     /// machine is free for one.
     ///
     /// The controller writes one, then looks again.
     #[must_use]
     pub fn replace(&self, view: &View) -> Option<Command> {
+        let first = self.move_one(view)?;
+        let (mut after, mut moves) = (self.clone(), Vec::new());
+        let mut next = Some(first);
+        // Each move sees the cell after the ones before it, as the fold does. It takes
+        // a task off a silent machine and puts it on one that answers, so the loop ends.
+        while let Some(one) = next {
+            // The view can be older than the cell: the fold of the record says so.
+            if after.take_places(&one).is_err() && !moves.is_empty() {
+                break;
+            }
+            moves.push(one);
+            next = after.move_one(view);
+        }
+        Some(Command::Replace { moves })
+    }
+
+    /// The move of one journal and one silent machine.
+    fn move_one(&self, view: &View) -> Option<Move> {
         let machines = view.machines().iter();
         let silent: Vec<(MachineId, Duration)> = machines
             .filter_map(|(id, seen)| Some((*id, seen.found_silent()?)))
@@ -79,7 +101,7 @@ impl Cell {
                 Loads::new(answer, self.bookings(), &current)
             })
         };
-        let of = |booking| {
+        let of = |booking: &Booking| {
             let mut silent = silent.iter();
             silent.find_map(|(gone, since)| {
                 let tasks = self.tasks_to_move(booking, *gone, *since, view);
@@ -107,7 +129,7 @@ impl Cell {
                         _ => places.extend(IndexSeat::of(role).map(|seat| (seat, on))),
                     }
                 }
-                any.then_some(Command::Replace {
+                any.then_some(Move {
                     tenant: booking.tenant,
                     journal: booking.journal,
                     gone: *gone,

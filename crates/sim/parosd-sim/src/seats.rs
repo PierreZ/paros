@@ -198,7 +198,9 @@ mod tests {
     use paros_consensus::NodeId;
     use paros_consensus::journal::{JournalId, Seq};
     use paros_consensus::membership::MatchmakerId;
-    use paros_control::cell::{CellId, CellIds, Command, Plan, TenantId, UniverseId, WriteLimits};
+    use paros_control::cell::{
+        CellId, CellIds, Command, Move, Plan, TenantId, UniverseId, WriteLimits,
+    };
     use paros_replicated_state_machine::StateMachine;
 
     use super::*;
@@ -277,13 +279,15 @@ mod tests {
                 continue;
             }
             let command = Command::Replace {
-                tenant: booking.tenant,
-                journal: booking.journal,
-                gone,
-                places: BTreeMap::new(),
-                node: node.then(|| (NodeId(id), free(nodes))),
-                matchmaker: matchmaker.then(|| (MatchmakerId(id + 1), free(matchmakers))),
-                controller: None,
+                moves: vec![Move {
+                    tenant: booking.tenant,
+                    journal: booking.journal,
+                    gone,
+                    places: BTreeMap::new(),
+                    node: node.then(|| (NodeId(id), free(nodes))),
+                    matchmaker: matchmaker.then(|| (MatchmakerId(id + 1), free(matchmakers))),
+                    controller: None,
+                }],
             };
             cell.apply(Seq(at), command).expect("moved");
         }
