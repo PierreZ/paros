@@ -2,7 +2,7 @@
 // picture, the blocks that write `parosctl` lines, and a terminal. Each click
 // prints the line that it runs. The cell itself is the libraries of parosd and
 // parosctl (crates/support/paros-wasm, "The live cell").
-import { FAULTS, TOUR, board, cameFrom, free, ghosts, heard, keep, moves, stateClass, numberOf, ofParos, partOf, partsOn, record, shown, time, word } from "./cell.js";
+import { FAULTS, TOUR, board, cameFrom, free, ghosts, heard, keep, moves, stateClass, numberOf, ofParos, partOf, partsOn, record, shown, time, word, listed, moveText, cameText } from "./cell.js";
 
 const $ = (id) => document.getElementById(id);
 // The most lines of the terminal: an old line goes when a new one comes.
@@ -184,7 +184,8 @@ function look({ what, at, json }) {
     const moved = moves(state.answers.get(json.journal), json);
     for (const one of moved) for (const node of one.took) state.lit.set(`${one.journal}|${node}|${one.seat}`, at);
     // "Last moves" shows the newest few; the board needs each move that is still lit.
-    state.moved = keep([...moved.map((one) => ({ at, ...one })).reverse(), ...state.moved], at, MOVES, LIT);
+    // A swap is two entries and one line, so twice MOVES entries give MOVES lines.
+    state.moved = keep([...moved.map((one) => ({ at, ...one })).reverse(), ...state.moved], at, 2 * MOVES, LIT);
     state.answers.set(json.journal, json);
     return moved.length;
   }
@@ -543,7 +544,7 @@ function drawPanel() {
           const moved = came(one.journal, role.seat);
           return el("tr", {}, el("th", { scope: "row", textContent: role.text.replace(/^(spare )?controller$/, "$1journal controller") }),
             el("td", { className: role.state, textContent: `${GLYPH[role.state] ?? "?"} ${role.state}` }),
-            el("td", { className: "aside", textContent: moved ? `came from ${moved.left.length ? where(moved.left) : "nowhere: it is new"}, at ${time(moved.at)}` : "" }));
+            el("td", { className: "aside", textContent: cameText(moved, where, moved && time(moved.at)) }));
         }))))));
     return [title, sum, el("div", { className: "faults panel-faults" }, ...faultsOf(node, acts, "act")), ...tables];
   });
@@ -583,12 +584,10 @@ function drawPicture() {
     return el("span", { className: "journal" }, one.journal, " ", says, ...waits.map((why) => el("span", { className: "waits", textContent: why })));
   }));
   const where = (addresses) => addresses.map((address) => `node ${numberOf(address, now) ?? address}`).join(", ");
-  redraw($("moves"), [state.moved.slice(0, MOVES)], () => state.moved.slice(0, MOVES).map((one) => el("li", {},
+  const shown = listed(state.moved, MOVES);
+  redraw($("moves"), [shown], () => shown.map((one) => el("li", {},
     el("span", { className: "at", textContent: time(one.at) }), " ",
-    `${ofParos(one.journal) ? partOf(one.journal).short : one.journal}: ${one.seat}, `,
-    one.left.length ? where(one.left) : "new",
-    " → ",
-    one.took.length ? where(one.took) : "gone")));
+    `${ofParos(one.journal) ? partOf(one.journal).short : one.journal}: ${moveText(one, where)}`)));
 }
 
 // ---- the blocks ----
