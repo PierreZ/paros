@@ -96,7 +96,7 @@ rule.
   answers a client only for a slot that it applied, so a tier that still copies
   its state answers nobody, although the leader chooses each write. The journal must stay
   settled, with one leader, ballot and configuration, for four windows of
-  beats as the polls of the quiet tail see it: a journal that keeps
+  beats as the notes of the quiet tail see it, two each second: a journal that keeps
   electing leaders is not a stable state, and neither is one whose
   matchmaker set in force changes. A wiped node that is still a member at
   the end is red: a wiped node answers that it is lost, so the controller
@@ -136,19 +136,18 @@ last, the workload waits until the journal settles, by the rules of the
 settle judge, within the shortest gap; the next window then starts on the
 journal that settled. The clients still write in a gap, so the judge lets a disk
 be late there by the time that the code keeps a learned record in memory
-(`System::learned_late`: one report period, 1.05 s at most). The other rules of the quiet tail (the last write,
-the many writers, the last reads) run only in the tail of the last
-window. It also looks at the journal beside the last reads, which take minutes
-on a slow disk, and once more after them. The quiet tail of the last window is the one of
-every run. The walk `the_journal_settles_between_waves_of_faults` runs the
+(`System::learned_late`: one report period, 1.05 s at most). The last write,
+the many writers and the last reads run only in the tail of the last
+window, which is the one of every run ("The end of a run"). The walk `the_journal_settles_between_waves_of_faults` runs the
 top level in waves, and its red control is a move that never ends
 (`a_move_that_never_ends_turns_red_in_a_quiet_gap`).
 
 The report of a campaign prints how long the end of its runs took, in simulated time: the
-longest time from the last fault to a settled journal, to the end of the run, and in waves from
+longest time from the last fault to a settled journal, to the end of the run, the longest silence of one actor
+after the journal settled, and in waves the longest time from
 the end of each window but the last to a settled journal, each with its seed (`src/longest.rs`). Nothing
-judges these times. The night runs no campaign in waves: `nightly replay-waves <level> <seed>`
-prints the times of the gaps of one seed.
+judges these times. The night runs no campaign in waves: `nightly waves <level> <seeds>` runs one,
+and `nightly replay-waves <level> <seed>` prints the times of one seed.
 
 A journal on hard disks (`ParosJournal::on_hard_disks`) gives every machine a disk
 of 100 operations each second and keeps no old record in memory. In its quiet
@@ -197,6 +196,51 @@ every move of the operator names `rows * cols` nodes, and the fault engine
 keeps all but one node of each configuration (`paros_journal::shard::keep_of`),
 the failures that the grid tolerates.
 
+## The end of a run
+
+`src/end.rs` holds one check of the end of a run. journal-sim, `election-sim` and
+`replicated-state-machine-sim` use it. A simulation names its conditions (`Settled`), and the
+check does the rest.
+
+- **Settled** means that three looks in a row find nothing open. One look that finds something
+  open starts the count again. The looks are one pace apart: the time after which the
+  system acts on a silent member. For a journal that is two windows of beats, so three looks
+  span the four windows of the judge `settle`. For the election it is the timeout of a session.
+  The failure detector of a machine can take longer (`docs/design/timers.md`): what it changes
+  later is open at the next look, and nothing looks for it after the run ended.
+- **The conditions of a journal** (`src/end/journals.rs`) are the rules of the judge `settle`,
+  no view beyond the configuration in force, the clean copies of each shard, no process down,
+  no failed disk, and each node that left proven as a member again. A change between two looks
+  is a condition too. In a run of several journals each one has its own
+  end and budget, from the same last fault, so a red journal leaves the others to end. The run
+  ends at one instant at which all of them are settled (`src/workload/gate.rs`). A journal that
+  only waits for another one is not silent.
+- **The steps**: the journals settle, the last writes run, the journals settle, the last reads
+  run, the journals settle. A journal that changed since the reads started is read again. The
+  looks go on beside the writes and the reads.
+- **One budget** of 120 s covers all of it. "Settled" is asked only of a journal that the last
+  work does not write to:
+  - While the last writes run, the replicas follow them, so an open condition is not charged.
+    Only silence is.
+  - When nobody writes (each wait, the last reads), the time in which the journal is not settled
+    is spent for good: from the last fault until three looks in a row find nothing open, and
+    again after each later look that finds something open. While the journal is settled, only
+    silence is charged.
+  - Silence is counted for each writer and each reader that still has work: the time since its
+    own last answer, for a read one that goes further in its pass. The longest one counts, so
+    a reader that gets no answer is red also while the others get theirs, and the red message
+    names it.
+
+  So a hard disk may take minutes, a journal that stops answering is red, and a journal that
+  changes for ever is red too.
+- **A red judge** ends the check at the next look. The last reads of the journal, or of the new
+  member in `replicated-state-machine-sim`, still go on for the judges that need them. The run
+  stays red.
+- **The red message** names how the budget was spent, each open condition, how many looks in a
+  row were settled, and the work that is left.
+
+`tests/end.rs` shows the check on a made-up system, with one planted break for each rule.
+
 ## The nightly run
 
 A judge says that nothing wrong happened. It cannot say that the hard paths
@@ -236,6 +280,7 @@ cargo build --profile campaigns -p journal-sim --bin nightly
 target/campaigns/nightly run calm 100 calm.hits
 target/campaigns/nightly canary calm 20
 target/campaigns/nightly two calm 50
+target/campaigns/nightly waves top 20
 target/campaigns/nightly judge --sum journal.sum *.hits
 target/campaigns/nightly history nights.jsonl today journal=journal.sum
 ```

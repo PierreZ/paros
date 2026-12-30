@@ -31,7 +31,7 @@ red seed is a finding.
 - `src/workload.rs`: the phases. The run ends 15 s after the faults, or later when
   work that the seed drew (`Work`) is left then
   (`journal_sim::workload::work::until_done`). The
-  quiet tail uses `journal_sim::workload::settle`.
+  quiet tail uses `journal_sim::end`.
 - `src/system.rs`: the journal and the group of the members as one `System`
   of `journal-sim`; `campaign` makes the campaign of a level.
 - `src/lib.rs`: `must_reach`, the moves that a campaign of each writer mode must

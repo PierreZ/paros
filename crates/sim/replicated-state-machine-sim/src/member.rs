@@ -101,7 +101,7 @@ const SMALLEST_CHUNK: usize = 48;
 const SHORT_WORK: u64 = 12;
 
 /// How long the turns of all the members may take in such a seed with one
-/// writer, by the estimate of [`turns`]: near the limit of the quiet tail
+/// writer, by the estimate of [`turns`]: near the budget of the end of a run
 /// (105 s when no work was left). It is an estimate and no bound.
 const TURNS: Duration = Duration::from_secs(80);
 

@@ -976,7 +976,7 @@ fn a_replica_tier_that_never_has_its_copies_turns_red() {
         short,
     );
     let named = |red: &RedSeed| {
-        red.cause.contains(short) && red.cause.contains("liveness: the journal did not settle")
+        red.cause.contains(short) && red.cause.contains("liveness: the run did not settle")
     };
     assert!(
         red.iter().any(named),

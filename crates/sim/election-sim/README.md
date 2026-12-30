@@ -38,17 +38,20 @@ memory, and moonpool-rpc carries the beats.
    end ...: 0 of 1 truncates`).
 3. **Quiet tail.** A candidate now only leads when it has the turn. The journal
    settles, and a new candidate starts from the checkpoint at the floor. The
-   run ends when one leader stayed, the journal got shorter twice, and no
+   run ends when the election and the journal are settled for three looks in a row, one
+   timeout of a session apart (`src/settled.rs`, and "The end of a run" in
+   `crates/sim/journal-sim/README.md`). The election is settled when one leader leads and did
+   not change since the last look, each register that is there is in force, the journal got
+   shorter twice, and no
    record is missing below one that a read showed. A member reads several pages
-   at once, so the last record can show before the one below it. A gap that
-   stays keeps the run open to its last second, and `truth` turns red. The
-   journal must settle within 120 s after the faults stopped, and the judges look
-   10 s later at most. The work that was left takes a part of that time.
+   at once, so the last record can show before the one below it. All of it must end 120 s
+   after the last fault, and the work that was left takes a part of that time. The error names
+   each thing that is open.
 
 The report prints two times, each with the seed that has the longest one: `from the last fault
 to a settled journal` and `from the last fault to the end of the run`. The first one includes the
-15 s of attacks after the faults and the work that was left. A tail that its limit cuts records the limit as
-the end of the run. Nothing judges these times.
+15 s of attacks after the faults and the work that was left. A run whose end is red records no
+end. Nothing judges these times.
 
 ## The judges
 

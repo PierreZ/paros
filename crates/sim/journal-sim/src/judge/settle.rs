@@ -15,7 +15,7 @@
 //! [`Event::Quiet`], and [`Event::Resume`] clears what it learned in the
 //! gap (the polls, the steady windows, the writes), so
 //! nothing of a gap counts in the last tail. The workload judges each gap
-//! with [`crate::workload::settle`]. A node is **live** when its disk was
+//! with [`crate::end::End::settle`]. A node is **live** when its disk was
 //! not wiped, its store did not refuse on damage, and it did not retire: a
 //! wiped or damaged node never runs again under its id, and a retired node
 //! stops for good.
@@ -152,7 +152,7 @@ pub const SILENT_WINDOWS: u64 = 2;
 /// settled, with the same leader, ballot and configuration, before the
 /// quiet tail ends: twice the windows after which a controller acts on a
 /// silent member, so that a controller that would act sees the journal
-/// settled at least twice.
+/// settled at least twice. The looks of [`crate::end`] that count span as much.
 pub const STEADY_WINDOWS: u64 = 2 * SILENT_WINDOWS;
 
 use crate::event::{
