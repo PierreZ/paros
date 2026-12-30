@@ -36,6 +36,7 @@ use std::net::SocketAddr;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use futures::future;
 use moonpool_sim::{LocalTimeProvider, RandomProvider, SimContext, SimProviders};
 use paros_client::{CellId, Client, MachineId, NamespacePath};
 use paros_consensus::journal::JournalId;
@@ -159,14 +160,16 @@ impl Looker {
                 (Level::Tenant { tenant }, *owner, None, "status of a tenant")
             }),
         ];
-        for (level, owner, pinned, seen) in looks.into_iter().flatten() {
+        // Side by side: with a machine down, each one waits for it.
+        let looks = looks.into_iter().flatten();
+        let looks = looks.map(|(level, owner, pinned, seen)| async move {
             let why = self.part(client, &level, owner, pinned, truth).await;
-            if why.is_some() {
-                return why;
+            if why.is_none() {
+                self.record.count(seen);
             }
-            self.record.count(seen);
-        }
-        None
+            why
+        });
+        future::join_all(looks).await.into_iter().flatten().next()
     }
 
     /// `journal status` in the quiet tail: why it does not say what the controllers of
@@ -182,20 +185,23 @@ impl Looker {
         states: &BTreeMap<MachineId, MachineState>,
     ) -> Option<String> {
         let waiting = journals.iter().filter(|one| one.wait(states).is_some());
-        if let Some(any) = self.one_of(journals.iter()) {
-            if let Err(why) = self.waits_of(client, cell, any, states).await {
-                return Some(why);
+        let (any, stuck) = (self.one_of(journals.iter()), self.one_of(waiting));
+        let any = async {
+            if let Some(any) = any {
+                self.waits_of(client, cell, any, states).await?;
+                self.record.count("status of a journal");
             }
-            self.record.count("status of a journal");
-        }
-        if let Some(stuck) = self.one_of(waiting) {
-            let why = self.wait_goes_on(client, cell, stuck, states).await;
-            if why.is_err() {
-                return why.err();
+            Ok(())
+        };
+        let stuck = async {
+            if let Some(stuck) = stuck {
+                self.wait_goes_on(client, cell, stuck, states).await?;
+                self.record.count(OF_A_STUCK_JOURNAL);
             }
-            self.record.count(OF_A_STUCK_JOURNAL);
-        }
-        None
+            Ok(())
+        };
+        let (any, stuck) = future::join(any, stuck).await;
+        any.and(stuck).err()
     }
 
     /// Two `status` of `journal`, which waits: its time grows as the clock does.

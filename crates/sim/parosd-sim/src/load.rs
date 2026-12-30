@@ -39,11 +39,9 @@ pub(crate) const OF_THE_CPU: &str = "load: the truth of a CPU";
 /// A machine told how much space its disk has.
 pub(crate) const OF_THE_SPACE: &str = "load: the truth of the space of a disk";
 
-/// The whole cell did nothing for [`IDLE_FOR`], and the control journal did not grow.
+/// Nobody used the whole cell between the looks that prove it settled, and the control
+/// journal did not grow.
 pub(crate) const IDLE: &str = "load: an idle cell wrote nothing";
-
-/// Many asks of the health check.
-pub(crate) const IDLE_FOR: Duration = Duration::from_secs(10);
 
 /// A machine started a short time before, and has no window.
 pub(crate) const NO_WINDOW: &str = "load: no share before two readings";
