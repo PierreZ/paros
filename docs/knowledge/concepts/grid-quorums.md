@@ -131,9 +131,6 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 - Each acceptor processes `1 / cols` of the commands ([SRSM §3.2]).
 - An election and a quorum read need a whole row: `cols` answers. [SRSM §3.2]
   calls it an acceptable trade, "since Phase 1 only runs on leader failure".
-- The `paros-bench` load generator's `--topology 3x1,3x2,3x3` compared a majority with grids on
-  one seed (added as a `parosctl bench` flag in commit `eb75cbf`; both tools are at the tag
-  `v0.2.0-alpha.1`).
 
 ## 9. In paros
 
@@ -145,7 +142,6 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 | Moving a stuck slot | `paros-consensus/src/node/recover.rs`: a new round on a stalled log; `membership/acceptor_config.rs`: `column_of(slot, round)` |
 | The column choice | `ColocatedNode::propose_in`: a driver may name the column (D1 of [`paper-departures.md`](../../design/paper-departures.md)); only consensus-sim and paros-wasm use it |
 | The journal | `paros-journal/src/config.rs`: `JournalConfig::quorum` (fixed for the life of a journal), `JournalConfig::configuration` (every configuration of the journal); `paros-journal/src/shard.rs`: `keep_of`, all but `tolerated_failures` stores of a grid configuration |
-| The sim's draw | `paros-sim/src/shape/quorum.rs`: `QuorumPolicy::Grid`, `grid_layouts` (at the tag `v0.2.0-alpha.1`) |
 | The TLA+ models | [`specs/tla/grid/Grid.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid/Grid.tla): the quorums as sets, shared by `reads/`, `multi-paxos/` and the other models of the core; `grid/GridCheck.tla`: `CrossIntersect` and `tolerated_failures` on every layout up to nine members (#1102 (rework 1.13)); `grid-recover/`: every slot meets a live column by new rounds |
 
 **Judges today:**
@@ -180,8 +176,7 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 - The column of a round follows the slot and the round, not a random draw: D1 of [`paper-departures.md`](../../design/paper-departures.md). A replica below the
   leader's chosen watermark learns from a peer: D2.
 - [WPaxos §3.1] builds its grid on zones. paros's grid is positional over sorted ids and cannot
-  express zone survival. The core has no zones now (removed on 2026-12-02,
-  [`docs/architecture/05-failure-model-and-zones.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/05-failure-model-and-zones.md) §5).
+  express zone survival, and the core has no zones.
 
 ## 10. Pitfalls
 

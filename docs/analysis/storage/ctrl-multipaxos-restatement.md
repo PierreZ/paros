@@ -3,8 +3,8 @@
 Stage 8 (issue #21) design note. CTRL (*Protocol-Aware Recovery for Consensus-Based
 Storage*, FAST '18) is written against Raft/ZAB. Three of its rules are **wrong for
 Multi-Paxos as written**; this note is the load-bearing restatement, reviewed before any
-code. It builds on the Stage-7 contract in `clstore-record-contract.md` (detection +
-classification, the `CorruptionVerdict` surface) and the #70/#71 decisions.
+code. It builds on the Stage-7 detection and classification of a damaged record and the #70/#71
+decisions.
 
 The guarantee being bought (CTRL §3.2):
 

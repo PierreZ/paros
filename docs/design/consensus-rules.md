@@ -169,8 +169,9 @@ these rules updates this page.
 
 Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure.rs`,
 `node/gc.rs` (`may_retire`), `matchmaker.rs`, `matchmaker/reconfigurer.rs`,
-`models/handover.rs`; `docs/analysis/consensus/matchmaker-gc-and-generations.md` and
-`matchmaker-interaction-verification.md`.
+`models/handover.rs`; the cards [matchmaking](../knowledge/concepts/matchmaking.md),
+[matchmaker generations](../knowledge/concepts/matchmaker-generations.md) and
+[configuration GC](../knowledge/concepts/configuration-gc.md).
 
 ## Protocol invariants
 

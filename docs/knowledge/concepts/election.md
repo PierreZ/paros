@@ -30,7 +30,8 @@ out-of-order decisions + a gap-filling protocol").
   delay is needed for safety.
 - Liveness needs a period where timeouts are long enough for one Phase 1 round trip (§7).
 - Clocks: none in `paros-consensus`. Time is the driver's `tick()`. The driver draws the election
-  timeout in `[T, 2T)` ticks (`draw_election_timeout`, `paros-roles/src/node/report.rs`, at the tag `v0.2.0-alpha.1`).
+  timeout in `[T, 2T)` ticks (`Tunables::election_ticks`; the node task of `paros-journal`
+  draws it, `task/node.rs`).
 
 ## 3. Roles and state
 
@@ -140,9 +141,9 @@ quorum drawn mostly from `C1` can miss every Phase-2 quorum of `C2`.
 ## 7. Liveness
 
 - Two candidates can preempt each other for ever ([PMMC §3]: FLP; the "ping-pong").
-  paros breaks the tie with randomized election timeouts in `[T, 2T)`. The floor of `T`
-  is one Phase-1 round trip with its `fsync`s (`election_timeout_base`, 10 ticks,
-  `paros-tunables/src/floors.rs`).
+  paros breaks the tie with randomized election timeouts in `[T, 2T)`. `T` must cover
+  one Phase-1 round trip with its `fsync`s; the default range is 10 to 20 ticks
+  (`Tunables::election_ticks`), and each campaign that brings no leader doubles it.
 - A node outside its campaign configuration waits two timeouts, so that a member campaigns
   first. On a matchmaker deployment a `Prepare` of its campaign (a keep-alive too) does not
   restart a member's clock (`prepare_restarts_clock`, `node/acceptor.rs`): otherwise several such nodes

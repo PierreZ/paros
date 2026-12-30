@@ -20,8 +20,7 @@ A Multi-Paxos leader linearizes reads too, so reads load the leader and every re
 ([SRSM §3.4]: "the remaining bottlenecks after 1–3"). The usual ways out cost something:
 
 - a read through the log costs a full Phase 2;
-- a lease read on the leader trusts clocks (paros enforces no lease, [`docs/architecture/02-data-plane.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)
-  §2.3);
+- a lease read on the leader trusts clocks (paros enforces no lease);
 - a plain read from any replica can be stale, and so can a plain read from a majority: a follower
   knows what it accepted, not what was chosen [PQR §1].
 
@@ -143,18 +142,6 @@ nothing of its own gates its read, and any won basis is safe, old or new: the fe
 answers stop a round that a later leadership passed ([`specs/tla/read-replica/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/read-replica/), `client_stale`;
 the control `client_no_fence` reads stale with no fence).
 
-**Across a reshape of the segmented journal** (design A of #1213, the segment table in the
-matchmakers), the reader holds the record of a segment in place of a read basis, and the start
-of that segment bounds the read below. On a majority two Phase-1 quorums meet, so the
-promise fence alone ends a read on the old configuration; on a grid the row that it asks need not
-meet the Phase-1 quorum of the new grid's first leader, and the fence needs the seal of each row
-(decision 31, #1209). An acceptor of a retired segment that loses its state answers with promise
-0, so the promise alone no longer fences; in design A the belief half of the fence and the
-refusal of an acceptor that did not hear closed that case ([`specs/tla/experiments/segments/reads/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/experiments/segments/reads), #1254
-(leaderless reads across a reshape): `part_fence`, `fence_rows` and `wipe_belief` pass;
-`part_bare`, `fence_only`, `seal_only` and `part_wipe_fence` fail). The journal keeps this fence
-and does not read the segment table at a matchmaker quorum on each read (decided on 2026-11-20).
-
 ## 7. Liveness
 
 - A watermark raised by an accept that never decided makes the replica wait for the next leader's
@@ -196,7 +183,7 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 | On a replica | `paros-consensus/src/replica_node.rs`: `ReplicaNode` on a `Message::Read` |
 | The reader's name | `paros-consensus/src/membership/ids.rs`: `ReaderId`; `contract/message.rs`: `Party::Reader`, `Audience::Reader` |
 | In the journal | `paros-journal/src/handle.rs`: `Handle::read` runs the `Reader`; `task/node.rs`: `take_read`, the answers of `drain`, and `answer_from_disk` for a page that is not in memory |
-| The decision | [`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2.5 |
+| The calls | `docs/design/journal-calls.md` |
 
 **Judges today:**
 

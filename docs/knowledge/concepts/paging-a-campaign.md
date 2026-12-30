@@ -212,10 +212,8 @@ lowest registration).
 
 - **The paging livelock (#428).** Before the keep-alive, the peers that answered at once heard
   nothing while the candidate paged a long suffix; their clocks fired first, a rival campaigned
-  one round higher, and the next candidate met the same suffix. The sweep of the removed
-  `paros-sim` (at the tag `v0.2.0-alpha.1`) went red on
-  "cluster converged after chaos" (a Phase 1 that needed all five nodes, one node alone holding
-  an 18-slot suffix, a one-entry promise page) and was green with the rule
+  one round higher, and the next candidate met the same suffix: a Phase 1 that needed all five
+  nodes, one node alone holding an 18-slot suffix, a one-entry promise page
   (`keep_paging_promisers` doc).
 - **A keep-alive from the first slot.** The first keep-alive asked from the campaign's first
   slot, so each answered peer sent its whole suffix again on every tick. On a slow link that

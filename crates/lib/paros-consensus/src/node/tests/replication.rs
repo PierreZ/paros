@@ -101,10 +101,8 @@ fn demotion_tick_with_late_accepted(late: Option<u64>) -> u64 {
 fn a_late_accepted_refills_the_check_quorum_window_like_a_beat_ack() {
     // An `Accepted` at the leader's ballot credits the `CheckQuorum` window
     // exactly like a `HeartbeatAck` (`node/phase2.rs`), however late it
-    // arrives. The deposed-leader oracle in paros-sim measures its clock
-    // from the last such ack: it must count `Accepted` too, or a late one
-    // keeps a deposed leader one window past the oracle's budget (seed
-    // 3803511711107086380 on #842 (remove role slots)).
+    // arrives: a leader that hears only late `Accepted`s keeps its window,
+    // as it does with acks.
     let without = demotion_tick_with_late_accepted(None);
     let late = without.saturating_sub(1);
     let with = demotion_tick_with_late_accepted(Some(late));

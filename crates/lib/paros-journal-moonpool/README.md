@@ -68,7 +68,7 @@ journal limits each write (`Tunables::write_records`, `write_bytes`:
 1,024 records and 10 MB by default) and refuses a larger one with
 `TooLarge`. `rpc_config` sizes the frame and the queues of the runtime
 from those limits, and `JournalRpc::network` refuses a journal whose
-largest packet does not fit the frame (§2.7 of [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture)).
+largest packet does not fit the frame.
 The control packets are bounded too: the registry pages of a campaign and
 of a handover of the matchmakers, and the leader feedback, each hold at
 most `Limits::registry_page` configurations. The retired nodes of a

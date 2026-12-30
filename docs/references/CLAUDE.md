@@ -60,9 +60,8 @@ The knowledge base in [`../knowledge/`](../knowledge/) organizes these sources b
   base's leaderless reads card (#745).
 
 ### Zones & placement
-- [`papers/wpaxos/`](papers/wpaxos/): Ailijiang, Charapko, Demirbas, Tasci. Per-zone flexible
-  quorums (`fz`, `fn`) and object stealing for wide-area deployments; the source of
-  [`docs/architecture/05-failure-model-and-zones.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/05-failure-model-and-zones.md) §5's zone rules.
+- [`papers/wpaxos/`](papers/wpaxos/): Ailijiang, Charapko, Demirbas, Kosar. Per-zone flexible
+  quorums (`fz`, `fn`) and object stealing for wide-area deployments.
 - [`papers/dpaxos/`](papers/dpaxos/): Nawab, Agrawal, El Abbadi. Zones, delegate quorums and
   leader zones that keep data close to users.
 
@@ -79,8 +78,7 @@ The knowledge base in [`../knowledge/`](../knowledge/) organizes these sources b
   timestamps, and the testing/correctness chapter (deterministic simulation, formal methods).
 - [`papers/aws-cell-based-architecture/`](papers/aws-cell-based-architecture/): AWS
   Well-Architected whitepaper. Cells as blast-radius boundaries, cell sizing, the thin router,
-  partition mapping, cell migration and static stability; the source of [`docs/architecture/03-7-universe.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/03-7-universe.md)
-  §3.7's cell rules.
+  partition mapping, cell migration and static stability.
 
 ### Production systems (geo-distributed SQL)
 - [`papers/cockroachdb/`](papers/cockroachdb/): Taft et al. (Cockroach Labs, SIGMOD 2020). Raft
@@ -88,15 +86,14 @@ The knowledge base in [`../knowledge/`](../knowledge/) organizes these sources b
   joint consensus for replica moves, and why "follow the workload" was rarely used; read for
   #232 (tenant moves), #687 (rebalance), #714 (residency) and #581 (leader follows its writer).
 
-### Shared logs and segments (prior art for the journal design)
-Read for the paros journal design and #1213 (segments experiment). Each digest ends with a
-"Segments, sealing, offload and ordering" table and a "What this means for the paros journal"
-section.
+### Shared logs and segments
+Prior art for the journal. Each digest ends with a "Segments, sealing, offload and ordering"
+table.
 - [`papers/delos-virtual-consensus/`](papers/delos-virtual-consensus/): Balakrishnan et al.
   (Facebook, OSDI 2020). A VirtualLog chains Loglets (segments) through a MetaStore register;
   reconfiguration is seal, `checkTail`, conditional write of the new chain. A Loglet needs only a
   fault-tolerant seal, not consensus. Changes to sealed segments (rebuild, move to cold storage,
-  truncate) need no seal. The closest prior art for design A of #1213.
+  truncate) need no seal.
 - [`papers/delos-log-structured-protocols/`](papers/delos-log-structured-protocols/):
   Balakrishnan et al. (Facebook, SOSP 2021). Stackable replicated state machines above the
   shared log; trim as the minimum of each engine's floor; backup of log segments coordinated by

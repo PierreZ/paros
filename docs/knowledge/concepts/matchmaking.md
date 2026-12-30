@@ -116,8 +116,7 @@ Two facts paros asserts make this hold:
 | The phase's tally | `paros-consensus/src/matchmaking.rs`: `Matchmaking`, `quorum_held`, `prior`, `fold` |
 | The wiring | `paros-consensus/src/node/matchmaking.rs`; `ColocatedNode::step_matchmaker`; `paros-consensus/src/node/election.rs`: `start_phase1` |
 | The registry | `paros-consensus/src/matchmaker.rs`, `matchmaker/state.rs`: `Matchmaker`, `MatchmakerHardState` |
-| The driver | `paros-roles/src/matchmaker.rs`: `run_matchmaker` |
-| The analysis | `docs/analysis/consensus/matchmaker-interaction-verification.md` |
+| The driver | `paros-journal/src/task/matchmaker.rs`: `run_matchmaker` |
 | The TLA+ model | [`specs/tla/matchmaker/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/matchmaker/) (#1200): the phase, `H_b` above the maximum watermark, Phase 1 over every configuration, each rule with a control |
 
 **Judges today:**

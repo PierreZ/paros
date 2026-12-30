@@ -27,16 +27,13 @@ rule at the heart of Paxos safety.
 
 The repository holds the consensus core (Matchmaker Paxos and Compartmentalized Paxos, built
 as their papers give them), the journal controller, a journal built on the core (on moonpool
-for its network and storage), the [`paros`](crates/lib/paros) facade, the simulations of the core and of the journal, and
-the Paxos pages of the site.
+for its network and storage), the [`paros`](crates/lib/paros) facade, and `parosd`: one cell of
+machines that serves journals to many tenants and heals itself when a machine or a disk is
+lost. Each layer has its deterministic simulation, and the site has the Paxos course and a
+live cell in the browser.
 
-The journal service that came before (`parosd`, `parosctl`, `paros-bench` and the `paros-sim`
-simulation) is at the git tag
-[`v0.2.0-alpha.1`](https://github.com/PierreZ/paros/tree/v0.2.0-alpha.1). A new, small `parosd`
-is being built on the journal:
-[the parosd MVP](https://github.com/PierreZ/paros/milestone/1). `nix run .#compose` runs a cell
-of five containers on your host, and `nix run .#cell` one of five processes
-([docs/demo.md](docs/demo.md)).
+`nix run .#compose` runs a cell of five containers on your host, and `nix run .#cell` one of
+five processes ([docs/demo.md](docs/demo.md)).
 
 👉 **[Read the site](https://pierrez.github.io/paros/)**
 
@@ -55,7 +52,7 @@ of five containers on your host, and `nix run .#cell` one of five processes
 | [`crates/lib/paros-journal`](crates/lib/paros-journal) | the journal as a library: the tasks of one journal, the handle with its four calls, the traits a program implements |
 | [`crates/lib/paros-journal-moonpool`](crates/lib/paros-journal-moonpool) | the journal's network, clock and storage on moonpool |
 | [`crates/lib/paros-journal-port`](crates/lib/paros-journal-port) | the four calls of a journal as one trait, and a journal in memory |
-| [`crates/lib/paros-replicated-state-machine`](crates/lib/paros-replicated-state-machine) | a state kept on a journal: the parosd cell will use it |
+| [`crates/lib/paros-replicated-state-machine`](crates/lib/paros-replicated-state-machine) | a state kept on a journal: the cell keeps its own state with it |
 | [`crates/lib/paros-metrics`](crates/lib/paros-metrics) | the numbers of a program behind a small interface: counters, levels and gauges, with the contract that each output keeps |
 | [`crates/lib/paros-metrics-prometheus`](crates/lib/paros-metrics-prometheus) | those numbers for a Prometheus server: the text and the endpoint, on the network of moonpool |
 | [`crates/lib/paros`](crates/lib/paros) | the facade a program depends on |

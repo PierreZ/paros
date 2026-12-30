@@ -549,7 +549,7 @@ the stored configuration)).
   its old configuration above the floor, every later `H_b` must then cover it, and a wipe of
   its members (which nothing keeps once the floor passed it) leaves no leader for good
   ([`specs/tla/owner-config/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/owner-config/), `stale` passes and the control `stale_none` breaks
-  `Electable`; witness: journal-sim top 1770631419742841741 on 7c5f3ab).
+  `Electable`).
 - The matchmakers report no configuration in force: a node campaigns with the configuration it
   stores, and a matchmaker feedback reports to the controller the newest reconfiguration
   registration it keeps (`MatchmakerFeedback::reconfigured`, rule 3).

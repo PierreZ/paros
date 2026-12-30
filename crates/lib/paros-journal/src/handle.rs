@@ -2154,7 +2154,7 @@ fn refusal(outcome: Outcome) -> CallError {
 }
 
 /// The handle is a journal for the libraries above one
-/// (`paros_journal_port::Journal`): paros-replicated-state-machine, and later paros-election. A
+/// (`paros_journal_port::Journal`): paros-replicated-state-machine, and the election of paros-client. A
 /// refusal keeps its view; an answer that does not fit the call, and the
 /// refusals of the calls of an operator, which the four calls never get, are
 /// `Unexpected`.

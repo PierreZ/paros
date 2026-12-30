@@ -7,11 +7,6 @@ Computer Science and Engineering, University at Buffalo, SUNY)
 arXiv:1703.08905v4 [cs.DC], revised 3 Apr 2019. 12 pages.
 **Source:** <https://arxiv.org/abs/1703.08905>
 
-Note on authorship: [`docs/architecture/10-sources.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/10-sources.md)'s bibliography (near line 1086) gives the fourth
-author as "Tasci". The paper's own byline and its listed e-mails
-(`ailidani, acharapk, demirbas, tkosar @buffalo.edu`) both say **Kosar**. This transcript follows
-the PDF; see "Unresolved issues" below.
-
 ---
 
 ## Abstract (in full)
@@ -396,41 +391,8 @@ transactions atop WPaxos.
 
 ---
 
-## Why this matters for `paros`
-
-- **The printed WPaxos TLA+-style `Q1`/`Q2` definitions do not intersect on their own terms.**
-  Confirmed above by direct construction: the set-builder only caps a quorum's per-zone
-  contribution, so a quorum can legally spread thinner than the cap across extra zones and miss
-  the shared zone's node intersection the Lemma's proof assumes. This is consistent with (though
-  not the stated reason for) paros binding every quorum question to code in `QuorumSystem` rather
-  than a hand-derived formula: a quorum predicate is checked against the *exact* membership a
-  ballot committed to, not trusted from a paper's prose form. The reason [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture)
-  itself gives for binding zone labels to `AcceptorConfig` at the ballot is the one in the next
-  bullet: two nodes that disagree on a member's zone must not evaluate different quorums.
-- **[`docs/architecture/05-failure-model-and-zones.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/05-failure-model-and-zones.md) §5 already rejects WPaxos's per-zone quorum system for paros**:
-  surviving one zone loss needs `fz = 1`, at which point every Phase 2 spans two zones (no better
-  than a zone-balanced majority) while tolerating *fewer* node failures than a majority; WPaxos's
-  latency win only exists at `fz = 0`, which gives up zone survival outright. paros's grid
-  (`QuorumSystem::Grid`, §3.4) cannot express zone survival either (rows/columns are positional
-  over sorted ids: column-as-zone kills every row on a zone loss, row-as-zone kills every column),
-  so the grid stays an opt-in throughput mode, not the zone-surviving default.
-- **What paros does adopt from WPaxos**: zone labels live inside `AcceptorConfig`, bound to the
-  ballot with the configuration (so two nodes can never evaluate different quorums from disagreed
-  zone data); the coordinator's placement rule is judged through `QuorumSystem` so that removing
-  any one zone still leaves a Phase-1 and a Phase-2 quorum, with every Phase-2 quorum spanning at
-  least two zones; a journal's leader is placed toward the zone that writes to it via
-  `relinquish_to`, which is WPaxos's "steal without a Phase 1" (§3.3) reused as a cooperative
-  handoff rather than a competitive one; and matchmaker sets stay zone-spread because their
-  quorums are plain majorities.
-- **Object stealing itself (§3.2–3.3, multi-leader-per-object ownership) is not adopted.** paros
-  is single-leader per journal (`JournalIdentifier`-scoped `ColocatedNode`), not multi-leader
-  per-object; WPaxos's dueling-leader safeguards (zone/node tie-break, random backoff) have no
-  counterpart because paros's election already serializes through one ballot per journal.
-
 ## Unresolved issues
 
-- **Author name.** [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) (near line 1086) lists the fourth author as "Tasci";
-  the paper's own byline and author e-mails say **Kosar**. Left for the maintainer to reconcile.
 - **TLA+ specification scope.** The quorum-intersection check above is against the *printed*,
   in-paper set-builder definitions and Lemma 1's proof only. The companion machine-checked
   specification (footnote 2, `github.com/ailidani/paxi/tree/master/tla`) was not fetched or
