@@ -441,6 +441,8 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         loop {
             match self.step() {
                 Step::Wait => {
+                    // It can wait for as long as another machine reigns.
+                    self.give_up();
                     let wait = self
                         .on
                         .providers
@@ -546,10 +548,13 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         Ok(())
     }
 
-    /// This controller stops for now: the request that waits goes to the next
+    /// This controller stops for now: the requests that wait go to the next
     /// one.
     fn give_up(&mut self) {
         if let Some(asked) = self.asked.take() {
+            asked.not_ready();
+        }
+        while let Ok(asked) = self.visited.try_recv() {
             asked.not_ready();
         }
     }
@@ -627,8 +632,14 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     /// Carries `asked` out, or first asks who is at the address of a registration.
     async fn takes(&mut self, asked: Asked<CallerOf<'a, P, W>>) -> Result<(), MachineError> {
         if let What::Machine { .. } = asked.what {
-            // The other end lives as long as the term.
-            let _ = self.visit.unbounded_send(asked);
+            // The wait for the request can outlast the turn, and then nobody asks the
+            // address.
+            if self.holding.turn().held {
+                // The other end lives as long as the term.
+                let _ = self.visit.unbounded_send(asked);
+            } else {
+                asked.not_ready();
+            }
             return Ok(());
         }
         self.carry_out(asked).await
