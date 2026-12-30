@@ -145,12 +145,14 @@ impl Config {
     /// of it.
     ///
     /// A leader leads for one lease from the start of the last read that showed its
-    /// turn, and from the last beat that counted. The two go beside each other,
-    /// and each makes one call after the other:
+    /// turn, and from the last beat that counted. The reads need the longer lease,
+    /// because a candidate makes one after the other:
     ///
     /// 1. The call from which the lease runs.
     /// 2. A pause of at most two times `poll`, and the call whose answer is lost.
     /// 3. A pause, and the call that renews the lease.
+    ///
+    /// The beats need less: none waits for the answer to the one before.
     ///
     /// A call timeout is a time of silence: a call whose data moves, or that shares
     /// its link with other large data, can take longer (D22 of

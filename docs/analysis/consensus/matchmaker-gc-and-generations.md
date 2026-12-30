@@ -293,7 +293,9 @@ leader, because every campaign is *matchmaking first*. Three rules, all found by
   the only liveness it can vouch for — so a member that died since (a lost registry, a machine
   gone) never blocks the bootstrap, which waits for *every* proposed member. The decree still
   adopts whatever an earlier reconfigurer got voted, and an operator can grow the set back.
-- **A phase that makes no progress is abandoned by the driver** after
+- **A phase that makes no progress is abandoned by the driver.** The journal controller of
+  `paros-journal` keeps no clock for it: it abandons a phase that only dead members can end. The
+  drivers of the models, of `consensus-sim` and of `paros-wasm` abandon it after
   `DriverTunables::reconfigure_timeout_elections` election timeouts. The core keeps the stall
   clock (`MatchmakerReconfigurer::tick` / `stalled_for`) and exposes `abandon`; how long is
   long enough is driver policy, paced in the driver's own units and carried as a tunable the

@@ -19,6 +19,7 @@ use moonpool_sim::{SimContext, TimeProvider};
 use paros_client::election::Registers;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage, ToMatchmaker};
 use paros_consensus::{Slot, WriteOp};
+use paros_control::cell::health::{Health, Heard};
 use paros_control::cell::{Description, MachineId, Step, Task, View};
 use paros_journal::config::{Address, Role};
 use paros_journal::ports::{
@@ -27,7 +28,7 @@ use paros_journal::ports::{
 use paros_journal::wire::{ClientCall, Packet};
 use paros_journal_moonpool::storage::{self, NodeImage};
 use paros_replicated_state_machine::journal::Journal;
-use parosd::{CellJournal, Found, Watch};
+use parosd::{CellHandle, Found, Watch};
 
 use crate::beats::Beats;
 use crate::calls::Calls;
@@ -250,7 +251,7 @@ impl Watch for Watched {
 
     fn journal<J: Journal>(
         &self,
-        journal: CellJournal,
+        who: CellHandle,
         description: &Description,
         handle: J,
     ) -> Line<J> {
@@ -260,7 +261,7 @@ impl Watch for Watched {
             record: self.record.clone(),
             ledger: self.record.ledger(description.booking().journal),
             life: self.life,
-            is_control: journal == CellJournal::Control,
+            who,
             has_reboots: self.level >= Level::Reboot,
             planted: self.planted,
         }
@@ -290,18 +291,12 @@ impl Watch for Watched {
             let lost = self.record.all_gone(&self.ctx);
             self.record.reigns().looks(self.life, lost);
         }
-        // This break never gives its turn up: another judge sees it.
-        if self.planted != Some(Break::StopsOnRefusal) {
-            let takeover = self.record.pace(&self.ctx).reign.takeover;
-            let now = self.ctx.time().now();
-            let step = match step {
-                Step::Settle if self.planted == Some(Break::NeverSettles) => Step::Serve,
-                step => step,
-            };
-            let tried = self.record.reigns().tries(self.life, step, now, takeover);
-            if let Err(why) = tried {
-                self.record.red(why);
-            }
+        let step = match step {
+            Step::Settle if self.planted == Some(Break::NeverSettles) => Step::Serve,
+            step => step,
+        };
+        if let Err(why) = self.record.reigns().tries(self.life, step) {
+            self.record.red(why);
         }
     }
 
@@ -316,15 +311,23 @@ impl Watch for Watched {
         self.record.leaves_store(task, &self.ctx);
     }
 
-    fn round(&self, view: &View) {
+    fn hears(&self, machine: MachineId, heard: &Heard, view: &View) {
+        let seen = view.machines().get(&machine);
         let trusts = self.planted == Some(Break::HealthTrustsAddress);
-        self.record.round(self.ctx.my_ip(), view, trusts);
-        load::judge(&self.ctx, &self.record, view, self.planted);
+        let is_silent = seen.map(|seen| seen.health() == Health::Silent && !trusts);
+        if let Some(is_silent) = is_silent {
+            self.record
+                .hears(self.ctx.my_ip(), machine, heard, is_silent);
+        }
+        if let Heard::Report(report) = heard {
+            load::judge(&self.ctx, &self.record, report, self.planted);
+        }
     }
 
     fn network<N: Network>(&self, task: Task, network: N) -> Seen<Counted<N>> {
         let store = lock(&self.stores).get(&task).copied();
-        let is_lost = matches!(task.role, Role::Node(_)) && store != Some(true);
+        let votes = matches!(task.role, Role::Node(_) | Role::Matchmaker(_));
+        let is_lost = votes && store != Some(true);
         let numbers = Arc::clone(&self.numbers);
         let network = Counted::new(network, task.role, !is_lost, numbers);
         let inherits = self.record.inherits(task, &self.ctx);
@@ -361,12 +364,12 @@ impl Watch for Watched {
                 self.record
                     .lose_with_disk(task, self.ctx.my_ip(), &self.ctx);
             }
-            self.record
-                .count(if self.record.created(task.journal).is_some() {
-                    "lost node of a created journal answers"
-                } else {
-                    "lost node answers"
-                });
+            let is_created = self.record.created(task.journal).is_some();
+            self.record.count(match (task.role, is_created) {
+                (Role::Matchmaker(_), _) => "lost matchmaker answers",
+                (_, true) => "lost node of a created journal answers",
+                (_, false) => "lost node answers",
+            });
             return Seen::Lost(network, run);
         }
         let recorder = self.record.recorder(task, &self.ctx);
@@ -560,6 +563,13 @@ impl<N: Network> Network for Seen<N> {
         match self {
             Self::Runs(network) => network.inner.moving(address),
             Self::Lost(network, _) | Self::Mute(network, _) => network.moving(address),
+        }
+    }
+
+    fn is_dead(&self, address: &Address) -> bool {
+        match self {
+            Self::Runs(network) => network.inner.is_dead(address),
+            Self::Lost(network, _) | Self::Mute(network, _) => network.is_dead(address),
         }
     }
 }

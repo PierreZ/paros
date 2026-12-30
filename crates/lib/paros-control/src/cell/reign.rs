@@ -4,9 +4,9 @@
 //! does with it, one call of its copy of the control journal at a time:
 //!
 //! ```text
-//! let mut reign = Reign::new(rules, now);
+//! let mut reign = Reign::new(rules);
 //! loop {
-//!     match reign.next(now, turn, drawn) {
+//!     match reign.next(turn, drawn) {
 //!         Step::Lead(uuid) => {
 //!             let answer = Answer::of(&member.lead(uuid).await);
 //!             reign.ended(answer?, now);
@@ -38,9 +38,12 @@
 //!   journal. The controller settles it and reads to the end before it looks
 //!   at the state again. A [`Step::Lead`] with no answer goes again with the
 //!   same uuid.
-//! - **R4. A holder that cannot work resigns.** When the controller does not
-//!   come back to [`Step::Serve`] within [`Rules::takeover`], another machine
-//!   gets its turn: maybe it reaches the control journal.
+//! - **R4. A holder that cannot work resigns.** When
+//!   [`Rules::silent_calls`] calls in a row had no answer, another machine gets
+//!   its turn: maybe it reaches the control journal. A call counts silence
+//!   itself, so a read that is slow, and whose data moves, takes no turn. A step that
+//!   ends without its last call, because the lease ran out before it, counts too:
+//!   the controller could not work either.
 //!
 //! Two more rules are not here. A new controller knows nothing: that is
 //! [`View`](super::View). And the controller serves one request at a time:
@@ -59,12 +62,9 @@ use paros_replicated_state_machine::journal::CallError;
 /// The times of a reign.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rules {
-    /// How long the controller tries to come to [`Step::Serve`], from the
-    /// start of its term, or from the first call that failed. Then it
-    /// resigns. Floor: above the time to take the control journal, and to read
-    /// and fold it from its last checkpoint. Nothing else runs on the machine
-    /// while it folds the records of one read.
-    pub takeover: Duration,
+    /// After how many calls in a row with no answer the controller resigns.
+    /// Floor: one.
+    pub silent_calls: u32,
     /// How long after a refusal the election must send the calls that end
     /// the wait. Floor: zero, which is enough. A longer pause leaves another
     /// writer more time.
@@ -72,10 +72,9 @@ pub struct Rules {
 }
 
 impl Rules {
-    /// Eight seconds, which is shorter than the default lease of the election,
-    /// and no pause.
+    /// Two calls, so that one lost answer takes no turn, and no pause.
     pub const DEFAULT: Self = Self {
-        takeover: Duration::from_secs(8),
+        silent_calls: 2,
         pause: Duration::ZERO,
     };
 }
@@ -182,29 +181,33 @@ pub struct Reign {
     phase: Phase,
     /// The uuid of the last [`Step::Lead`]. A refused one never goes again.
     last: LeaderUuid,
-    /// Since when the controller tries to come to [`Step::Serve`].
-    since: Option<Duration>,
+    /// The calls in a row that had no answer, up to now.
+    silent: u32,
 }
 
 impl Reign {
-    /// The reign of a term that begins at `now`.
+    /// The reign of a term that begins.
     #[must_use]
-    pub fn new(rules: Rules, now: Duration) -> Self {
+    ///
+    /// # Panics
+    ///
+    /// [`Rules::silent_calls`] is zero: a programmer error.
+    pub fn new(rules: Rules) -> Self {
+        assert!(rules.silent_calls > 0, "a reign makes one call at least");
         Self {
             rules,
             phase: Phase::Take(None),
             last: LeaderUuid::UNSET,
-            since: Some(now),
+            silent: 0,
         }
     }
 
-    /// What to do at `now`. `drawn` is a new random uuid for each call: the
+    /// What to do now. `drawn` is a new random uuid for each call: the
     /// reign keeps it when it needs one, and never takes zero or the last one
     /// again.
     #[must_use]
-    pub fn next(&mut self, now: Duration, turn: Turn, drawn: LeaderUuid) -> Step {
-        let tried = self.since.map(|since| now.saturating_sub(since));
-        if tried.is_some_and(|tried| tried >= self.rules.takeover) {
+    pub fn next(&mut self, turn: Turn, drawn: LeaderUuid) -> Step {
+        if self.silent >= self.rules.silent_calls {
             return Step::Resign;
         }
         if !turn.held {
@@ -230,9 +233,21 @@ impl Reign {
         }
     }
 
+    /// No write waited for [`Step::Settle`], so it made no call. That says
+    /// nothing about the journal.
+    pub fn settled_nothing(&mut self) {
+        if self.phase == Phase::Settle {
+            self.phase = Phase::Read;
+        }
+    }
+
     /// The call of the last step ended with `answer` at `now`. A step that
     /// makes no call, such as [`Step::Unbook`], ends with [`Answer::Done`].
     pub fn ended(&mut self, answer: Answer, now: Duration) {
+        self.silent = match answer {
+            Answer::Unknown => self.silent.saturating_add(1),
+            Answer::Done | Answer::Refused => 0,
+        };
         self.phase = match (answer, self.phase) {
             (Answer::Refused, _) => Phase::Refused(now),
             // Nothing ran: the wait for the election goes on.
@@ -243,10 +258,5 @@ impl Reign {
             (Answer::Done, Phase::Read) => Phase::Unbook,
             (Answer::Done, Phase::Unbook | Phase::Serve) => Phase::Serve,
         };
-        if self.phase == Phase::Serve {
-            self.since = None;
-        } else {
-            self.since.get_or_insert(now);
-        }
     }
 }

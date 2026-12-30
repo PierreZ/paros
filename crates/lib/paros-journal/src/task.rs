@@ -43,6 +43,7 @@ mod batcher;
 mod controller;
 mod counted;
 mod disk_wait;
+mod lost;
 mod matchmaker;
 mod node;
 mod pages;
@@ -56,8 +57,9 @@ pub(crate) mod underway;
 
 pub use batcher::run_batcher;
 pub use controller::{Observer, Silent, run_controller};
+pub use lost::run_lost;
 pub use matchmaker::run_matchmaker;
-pub use node::{run_lost_node, run_node};
+pub use node::run_node;
 pub use paros_controller::{Decision, HoldReason, Kind, Policy};
 pub use proxy_leader::run_proxy_leader;
 pub use replica::run_replica;
@@ -170,20 +172,6 @@ pub(crate) async fn send_results<N: Network>(
             }
         }
     }
-}
-
-/// Tells the controller at `reply_to`, in answer to its ask `ask`, that the
-/// task of `role` runs at its place of `generation`.
-pub(crate) async fn send_alive<N: Network>(
-    network: &N,
-    reply_to: &Address,
-    ask: u64,
-    (role, generation): (Role, u64),
-) {
-    let feedback = Feedback::Alive { role, generation };
-    let _ = network
-        .send(reply_to, Packet::Feedback { ask, feedback })
-        .await;
 }
 
 /// Sends `reply` to the address that its request named. A request whose
@@ -313,13 +301,7 @@ pub(crate) fn next_beat_after(due: Duration, tick: Duration, now: Duration) -> D
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::cell::RefCell;
-    use std::collections::VecDeque;
-    use std::future::Future;
     use std::io;
-    use std::pin::pin;
-    use std::task::{Context, Poll, Waker};
-    use std::time::Duration;
 
     use paros_consensus::contract::{MemStorage, Message};
     use paros_consensus::membership::{
@@ -329,8 +311,8 @@ pub(crate) mod tests {
     use paros_consensus::{Ballot, Slot, Storage as _};
 
     use super::*;
-    use crate::config::{JournalConfig, Place, endpoint_of};
-    use crate::ports::{Clock, Records};
+    use crate::config::{JournalConfig, endpoint_of};
+    use crate::ports::Records;
 
     /// The feedback of matchmaker 0, whose newest registration is the
     /// configuration of node 9 alone, with its address.
@@ -386,85 +368,6 @@ pub(crate) mod tests {
             _ => None,
         };
         sent.iter().filter_map(page).collect()
-    }
-
-    /// A network that brings each packet of its queue, then fails, and keeps what it sent.
-    #[derive(Default)]
-    struct Brings {
-        inbox: RefCell<VecDeque<Packet>>,
-        sent: RefCell<Vec<(Address, Packet)>>,
-    }
-
-    impl Network for &Brings {
-        fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
-            self.sent.borrow_mut().push((to.clone(), packet));
-            std::future::ready(Ok(()))
-        }
-
-        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
-            let packet = self.inbox.borrow_mut().pop_front();
-            std::future::ready(packet.ok_or_else(|| io::Error::other("the test ends")))
-        }
-
-        fn host(&self, address: &Address) -> String {
-            address.0.clone()
-        }
-
-        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
-            None
-        }
-    }
-
-    /// A clock that stands still.
-    struct Still;
-
-    impl Clock for Still {
-        fn now(&self) -> Duration {
-            Duration::ZERO
-        }
-
-        fn sleep(&self, _: Duration) -> impl Future<Output = ()> {
-            std::future::pending()
-        }
-    }
-
-    /// The controller tells a helper that moved from the one before it by the
-    /// generation that it answers with.
-    #[test]
-    fn a_batcher_and_an_unbatcher_answer_a_controller_with_their_place() {
-        let nodes = [(NodeId(1), Address::from("node-1"))];
-        let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
-        let config = JournalConfig::new(JournalId(7), nodes, matchmakers).with_batchers(
-            ["batcher-0", "batcher-1"].map(Address::from),
-            ["unbatcher-0", "unbatcher-1"].map(Address::from),
-        );
-        for role in [Role::Batcher(1), Role::Unbatcher(1)] {
-            let place = Place {
-                generation: 3,
-                address: Address::from("another machine"),
-            };
-            assert!(config.move_task(role, place));
-            let network = Brings::default();
-            network.inbox.borrow_mut().push_back(Packet::AskFeedback {
-                reply_to: Address::from("controller"),
-                ask: 7,
-            });
-            let mut context = Context::from_waker(Waker::noop());
-            let end = if matches!(role, Role::Batcher(_)) {
-                pin!(run_batcher(&config, 1, &network, Still)).poll(&mut context)
-            } else {
-                pin!(run_unbatcher(&config, 1, &network)).poll(&mut context)
-            };
-            assert!(matches!(end, Poll::Ready(Err(TaskError::Network(_)))));
-            let answer = Packet::Feedback {
-                ask: 7,
-                feedback: Feedback::Alive {
-                    role,
-                    generation: 3,
-                },
-            };
-            assert_eq!(network.sent.take(), [(Address::from("controller"), answer)]);
-        }
     }
 
     /// A late campaign registered the old configuration of node 1 above the

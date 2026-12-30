@@ -1,15 +1,16 @@
 //! What the controller knows about the machines: which ones answer.
 //!
-//! The controller asks every machine in service for a [`Report`], again and
-//! again. One time around is a **round**. The [`View`] keeps what the rounds
-//! found. It is for three things: a new journal goes to machines that answer
-//! ([`Cell::create`]), other machines take the seats of a machine
-//! that does not ([`Cell::replace`]), and a person sees the cell. A journal moves its
-//! votes itself.
+//! The controller asks each machine in service for a [`Report`], again and again. An
+//! ask has no clock: it ends with an answer, or because the connection ended. The
+//! [`View`] keeps what each ask heard ([`Heard`]). It is for three things: a new
+//! journal goes to machines that answer ([`Cell::create`]), other machines take the
+//! seats of a machine that does not ([`Cell::replace`]), and a person sees the cell. A
+//! journal moves its votes itself.
 //!
-//! A machine answers when the process at its address gives its id. No answer
-//! in time is a miss, and so is another id: the machine lost its disk, and
-//! the new one did not register yet.
+//! A machine is silent for one of two reasons. The failure detector of the transport
+//! says that nobody answers at its address. Or the process there gives another id: the
+//! machine lost its disk, and the new one did not register yet. A machine that is only
+//! slow is not silent.
 //!
 //! The view is only in memory. A new controller starts with a new one, which
 //! knows nothing: it creates no journal before [`View::ready`].
@@ -27,19 +28,28 @@ use super::load::Load;
 use super::shape::Shape;
 use super::state::Cell;
 
-/// A machine is silent after this many misses, one after the other.
-pub const SILENT_AFTER: u32 = 2;
-
 /// Whether a machine answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Health {
-    /// It never answered this controller, and did not miss enough rounds to
-    /// be silent.
+    /// It never answered this controller, and nothing says that it is gone.
     Unknown,
-    /// It answered, and did not miss enough rounds since then.
+    /// It answered, and nothing says that it is gone since then.
     Answers,
-    /// It missed too many rounds, one after the other.
+    /// It is gone from its address.
     Silent,
+}
+
+/// What one ask of a machine heard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Heard {
+    /// The report of the machine at the address.
+    Report(Box<Report>),
+    /// A machine of another cell answers at the address.
+    OtherCell,
+    /// The connection ended before an answer. It says nothing of the machine.
+    Nothing,
+    /// The failure detector says that nobody answers at the address.
+    Dead,
 }
 
 /// What one task of a machine does.
@@ -89,31 +99,87 @@ pub struct Report {
     pub load: Load,
 }
 
+/// The first ask that found another machine at an address, and the last ask since then. The
+/// address can also be dead in that time: a process that starts again and again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Taken {
+    first: Duration,
+    last: Duration,
+}
+
 /// What the controller knows about one machine.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
-    health: Health,
-    missed: u32,
+    /// The first ask that found it silent, with no answer of it since, on the clock of
+    /// the controller.
+    silent: Option<Duration>,
+    /// For how long another machine has its address, between two asks.
+    taken: Option<Taken>,
+    /// An ask found it silent since the last [`View::resumes`].
+    found: bool,
+    /// An ask of it ended.
+    asked: bool,
+    /// When the last ask brought `last`. `None` when it brought nothing.
+    fresh: Option<Duration>,
     last: Option<Report>,
 }
 
 impl Seen {
-    const NEW: Self = Self {
-        health: Health::Unknown,
-        missed: 0,
-        last: None,
-    };
+    fn hears(&mut self, machine: MachineId, heard: Heard, now: Duration) {
+        self.asked = true;
+        self.fresh = None;
+        match heard {
+            Heard::Nothing => {}
+            Heard::Report(report) if report.machine == machine => {
+                (self.silent, self.taken, self.fresh) = (None, None, Some(now));
+                self.found = false;
+                self.last = Some(*report);
+            }
+            Heard::Report(_) | Heard::OtherCell => {
+                self.silent.get_or_insert(now);
+                self.found = true;
+                let first = self.taken.map_or(now, |taken| taken.first);
+                self.taken = Some(Taken { first, last: now });
+            }
+            Heard::Dead => {
+                self.silent.get_or_insert(now);
+                self.found = true;
+                if let Some(taken) = &mut self.taken {
+                    taken.last = now;
+                }
+            }
+        }
+    }
 
     /// Whether the machine answers.
     #[must_use]
     pub fn health(&self) -> Health {
-        self.health
+        match (self.silent, &self.last) {
+            (Some(_), _) => Health::Silent,
+            (None, Some(_)) => Health::Answers,
+            (None, None) => Health::Unknown,
+        }
     }
 
-    /// The rounds with no answer since the last good one.
+    /// The time of the first ask that found the machine silent, while it is.
     #[must_use]
-    pub fn missed(&self) -> u32 {
-        self.missed
+    pub fn silent_since(&self) -> Option<Duration> {
+        self.silent
+    }
+
+    /// As [`Self::silent_since`], when an ask found it since the last
+    /// [`View::resumes`]. An older word moves nothing.
+    #[must_use]
+    pub fn found_silent(&self) -> Option<Duration> {
+        self.silent.filter(|_| self.found)
+    }
+
+    /// For how long another machine has the address of this one. The machine lost its
+    /// disk, or its place, and never comes back there by itself.
+    #[must_use]
+    pub fn taken_for(&self) -> Option<Duration> {
+        let taken = self.taken?;
+        Some(taken.last.saturating_sub(taken.first))
     }
 
     /// The last report. It stays when the machine is silent.
@@ -121,33 +187,29 @@ impl Seen {
     pub fn last(&self) -> Option<&Report> {
         self.last.as_ref()
     }
+
+    /// The report of the last ask, when it came at `since` or later. `None` when that ask
+    /// brought none.
+    #[must_use]
+    pub fn fresh(&self, since: Duration) -> Option<&Report> {
+        self.last()
+            .filter(|_| self.fresh.is_some_and(|at| at >= since))
+    }
 }
 
 /// What the controller knows about each machine in service.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
-    silent_after: u32,
     machines: BTreeMap<MachineId, Seen>,
-    /// One round asked every machine of the view.
+    /// The controller asked every machine of the view.
     whole: bool,
 }
 
 impl View {
-    /// The view of a new controller of `cell`: it knows nothing. A machine is
-    /// silent after `silent_after` misses, [`SILENT_AFTER`] in a cell. Floor:
-    /// above zero.
-    ///
-    /// # Panics
-    ///
-    /// When `silent_after` is zero: a programmer error.
+    /// The view of a new controller of `cell`: it knows nothing.
     #[must_use]
-    pub fn new(cell: &Cell, silent_after: u32) -> Self {
-        assert!(
-            silent_after > 0,
-            "a machine that never missed is not silent"
-        );
+    pub fn new(cell: &Cell) -> Self {
         let mut view = Self {
-            silent_after,
             machines: BTreeMap::new(),
             whole: false,
         };
@@ -161,46 +223,37 @@ impl View {
         let in_service = |id: &MachineId| cell.machines().get(id).is_some_and(|one| one.in_service);
         self.machines.retain(|id, _| in_service(id));
         for id in cell.machines().keys().filter(|id| in_service(id)) {
-            self.machines.entry(*id).or_insert(Seen::NEW);
+            self.machines.entry(*id).or_default();
         }
     }
 
-    /// Takes a round that ended. `asked` holds each machine that the round
-    /// asked, with the report from its address, or `None` when none came in
-    /// time.
-    ///
-    /// A machine that registered after the round began is not in `asked`:
-    /// the round says nothing about it.
-    pub fn round(&mut self, asked: BTreeMap<MachineId, Option<Report>>) {
-        self.whole |= self.machines.keys().all(|id| asked.contains_key(id));
-        for (id, report) in asked {
-            let Some(seen) = self.machines.get_mut(&id) else {
-                continue;
-            };
-            if let Some(report) = report.filter(|report| report.machine == id) {
-                *seen = Seen {
-                    health: Health::Answers,
-                    missed: 0,
-                    last: Some(report),
-                };
-                continue;
-            }
-            seen.missed = seen.missed.saturating_add(1);
-            if seen.missed >= self.silent_after {
-                seen.health = Health::Silent;
-            }
+    /// Takes what an ask of `machine` heard, at `now` on the clock of the controller.
+    /// The ask of a machine that left the service since then says nothing.
+    pub fn hears(&mut self, machine: MachineId, heard: Heard, now: Duration) {
+        if let Some(seen) = self.machines.get_mut(&machine) {
+            seen.hears(machine, heard, now);
+            self.whole |= self.machines.values().all(|seen| seen.asked);
         }
     }
 
-    /// Whether one round asked every machine of the view. Before that, the view
+    /// The asks go on at `now`, after a time in which nobody asked: each silence counts
+    /// from here again, and moves nothing before an ask finds it again.
+    pub fn resumes(&mut self, now: Duration) {
+        for seen in self.machines.values_mut() {
+            seen.silent = seen.silent.map(|_| now);
+            (seen.taken, seen.found) = (None, false);
+        }
+    }
+
+    /// Whether an ask of every machine of the view ended. Before that, the view
     /// shows nothing to a person. It stays true.
     #[must_use]
     pub fn whole(&self) -> bool {
         self.whole
     }
 
-    /// Whether the controller knows enough to place a journal: one round
-    /// asked every machine, and enough machines answer for the members of a
+    /// Whether the controller knows enough to place a journal: an ask of
+    /// every machine ended, and enough machines answer for the members of a
     /// new journal.
     #[must_use]
     pub fn ready(&self) -> bool {
@@ -212,7 +265,7 @@ impl View {
     #[must_use]
     pub fn answers(&self, machine: MachineId) -> bool {
         let seen = self.machines.get(&machine);
-        seen.is_some_and(|seen| seen.health == Health::Answers)
+        seen.is_some_and(|seen| seen.health() == Health::Answers)
     }
 
     /// Each machine in service.

@@ -160,17 +160,18 @@ A machine can be gone for good, with no new machine at its address. Then the cel
 gives its tasks to other machines
 (`crates/lib/paros-control/src/cell/replace.rs`, #2286 (replace dead roles)).
 
-- **Two witnesses.** A controller of the journal finds a batcher, an unbatcher, a
-  proxy leader, a replica, a node or a matchmaker silent, and the machine that runs this
-  controller says so in its report. The cell controller must find the machine silent too. So a slow machine,
-  or a cut between two machines, moves none of them. Nobody asks a controller of a journal
-  from its journal, so the cell controller alone judges it, after ten rounds with no
-  answer (`CONTROLLER_SILENT_AFTER`). A machine whose disk hangs that long, or that is cut
-  from the cell controller alone, loses its controllers of journals. That costs one record
-  for each journal, and two controllers of a journal at once are safe.
-- **One record** (`Command::Replace`) for a journal and a silent machine, the control
-  journal first. It names the machine that loses the tasks. The state refuses it when
-  another record moved one of them before. The write needs a write quorum of the control
+- **Two witnesses.** The failure detector says that the machine of a task is dead: to a
+  controller of the journal, for a batcher, an unbatcher, a proxy leader, a replica, a node
+  or a matchmaker, and the machine that runs this controller says so in a report that came after the machine was silent. The cell controller must find the machine silent too. So a cut
+  between two machines moves none of them, and a slow machine is not silent. Nobody asks a controller of a journal
+  from its journal, so the cell controller alone judges it. A machine that is cut
+  from the cell controller alone loses its controllers of journals. That costs one record,
+  and two controllers of a journal at once are safe.
+- **One record** (`Command::Replace`) for every task that can move at that time. It has one
+  move for each journal and each silent machine, the control journal first, and names in
+  each move the machine that loses the tasks. Each write of the control journal waits for
+  the disks of its nodes, so one record holds every move. The state takes every move of the record or none, and refuses it when
+  another record moved one of the tasks before. The write needs a write quorum of the control
   journal, as each record of the cell, and no answer of the old or of the new machine.
 - **A place keeps its index, a controller gets a new id.** The generation of a place
   counts the machines that had it, and the highest one wins (D21 of
@@ -191,8 +192,8 @@ gives its tasks to other machines
 ## The replica of a silent machine
 
 A replica holds the log, so it moves with two rules more (D15 of
-`docs/design/paper-departures.md`). It waits for 60 seconds of silence
-(`Tunables::replica_silence`), where a helper waits for 10: the new one copies the
+`docs/design/paper-departures.md`). It waits until its machine is dead for 60 seconds
+(`Tunables::replica_silence`), where a helper moves at once: the new one copies the
 whole log, and a machine that restarts comes back before that.
 
 1. **The former replica stops its answers at once.** When its machine reads that the
@@ -223,6 +224,14 @@ machines, one after the other, while enough of them are left.
   when to use them. A journal then has as many copies that run as at its birth.
 - **The two witnesses, after 60 seconds.** It is the window of a replica: a machine that
   restarts comes back before that.
+- **One witness when another machine has the address.** That machine answers, so no
+  controller of a journal finds a dead address. A machine that registers takes the seats of
+  the old one at once (decision 4). When it did not register for 60 seconds, also
+  when its process starts again and again, the
+  controller of the cell alone moves every task of the old machine. No cut looks
+  like this: a process answered, and gave another id.
+- **A matchmaker or a node that lost its store says so**, as long as its machine
+  runs (`run_lost` of `paros-journal`). Its journal then replaces it at once.
 - **The old seat is left, not withdrawn** (`Seats::left`). The old node can still be a member
   in force, or hold a vote that a later election needs. So a machine that comes back
   goes on with it. It announces itself to the journal and is then a spare more. The
@@ -274,10 +283,14 @@ The judges are "whole again" and "seats" of parosd-sim, red with the control
    read of the control journal that began after the call. A slow read holds the call, and the
    client asks another machine meanwhile. A read that fails gives "not ready".
 9. **A new journal goes to machines that answer.** The controller asks every
-   machine in service for its id, once a second. A machine that misses two
-   rounds, one after the other, is silent, and so is an address that gives
-   another id. A new controller knows nothing: it creates no journal before one
-   whole round. `health` gives what it knows, for a person to see. A journal moves its
+   machine in service for its report, at most once a second. An ask has no clock. A
+   machine is silent when the failure detector of the transport says that nobody
+   answers at its address: 4 s after a crash, and up to 14 s after a cut. An address
+   that gives another id makes the old machine silent at once. A controller that has the
+   turn again after a pause moves nothing before it finds the machine silent again. A machine that is only
+   slow is not silent: it gives its report beside the loop that waits for its disk
+   (`crates/bin/parosd/src/shown.rs`). A new controller knows nothing: it creates no journal before it
+   asked every machine. `health` gives what it knows, for a person to see. A journal moves its
    own votes to its spares with no help of it. The seats of a silent machine go to
    other machines because of it. Only machines that answer are members. A machine that does not answer is a
    spare when no other one is left. With fewer than four that answer, `create`
@@ -430,7 +443,8 @@ library in its own machine, and the journal of the election is the only server.
   Each machine that carries the journal of the election has a register
   in memory, as a coordinator of FoundationDB has. It holds the highest beat number of
   each session, and a random number of its own start. A candidate sends a beat with a new
-  number to all registers. The beat counts when a majority of the registers in
+  number to all registers each 0.5 s to 1 s, and does not wait for the answer to the one
+  before: a slow answer delays no beat. The beat counts when a majority of the registers in
   force answered it. A register says who is alive, and never who leads.
 - **The end of a session.** The candidate resigns, or another candidate writes an
   `Expire`. It does so only after a majority of the registers in force each showed it
@@ -446,12 +460,14 @@ library in its own machine, and the journal of the election is the only server.
   so it stops before the others replace it, while the two
   clocks run at about the same speed.
   By default a lease is 14 s and the timeout is 17 s. The lease outlives one lost
-  answer (3 s) when each other call takes up to three quarters of that
+  answer of a read (3 s) when each other read takes up to three quarters of that
   (`Config::lease_for`). A call on a link that carries large data can take longer than
   that. What the lease does not cover is L39 in `docs/design/known-limits.md`. The price: when the machine of the controller
   dies, the cell usually has a new one after 18 to 20 s.
   Writes to the journals go on in that time. A controller that stops in order
-  resigns, and the next one does not wait.
+  resigns, and the next one does not wait. A controller also resigns when two calls of the
+  control journal in a row had no answer (`Rules::silent_calls`). A call counts only silence,
+  so a slow read of a long control journal takes no turn.
   A candidate that waited can have little of its lease left when its turn
   comes: then it waits for one more beat before it leads.
 - **A lapse is final.** A session with no beat that counted for one lease is over for its own
@@ -466,6 +482,8 @@ library in its own machine, and the journal of the election is the only server.
   answers, the leader puts the ones that answer in force, three at least. A register
   counts as lost only after one timeout, so some of the others can have stopped just now.
   So the leader asks each of them again first, and leaves out the ones that do not answer.
+  A register whose machine lives and that gives no answer counts as lost later, after two
+  timeouts: each call to it ends in silence only after one.
   With fewer than three left it writes nothing and asks again. When a lost one is back and the leader heard
   it for four timeouts of its own term, it takes it in again, when every register of the larger set answers. So a new leader takes back
   at once no machine that only it reaches, and one broken link costs few changes of controller. `Hand` also ends every open session, so

@@ -48,6 +48,9 @@
 //! **The register.** Every machine that has the plan answers the beats of the
 //! candidates from its memory (`src/register.rs`), also beside that loop.
 //!
+//! **The report.** A machine says where its services are and what it does also beside that
+//! loop (`src/shown.rs`): one that waits for its disk is not silent.
+//!
 //! **A replica that has another machine now** runs here from its old store until the new
 //! one holds as much ([`paros_journal::task::run_replica`]). The machine then deletes that
 //! store, and writes it in its manifest.
@@ -72,14 +75,11 @@ use futures::future::{AbortHandle, Fuse, pending};
 use futures::stream::{FuturesUnordered, StreamExt};
 use moonpool_buggify::buggify_named;
 use moonpool_core::{LocalStorageProvider, LocalTimeProvider, RandomProvider};
-use moonpool_rpc::{
-    AccessClass, IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcHandle, RpcProviders,
-};
+use moonpool_rpc::{IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcHandle, RpcProviders};
 use paros_client::election::{self, Leader};
 use paros_client::{CallError, Calls, Patience, forming, rpc_config};
-use paros_control::cell::health::{SILENT_AFTER, TaskHealth};
+use paros_control::cell::health::TaskHealth;
 use paros_control::cell::reign::Rules;
-use paros_control::cell::replace::CONTROLLER_SILENT_AFTER;
 use paros_control::cell::{
     Cell, CellId, Description, IndexSeat, News, Plan, Start, Task, Work, WriteLimits, lost, stops,
     work,
@@ -90,12 +90,10 @@ use paros_journal_moonpool::storage::{self, JournalConfig};
 use paros_journal_moonpool::{Bounded, JournalRpc, SharedDisk};
 use paros_metrics::Metrics;
 use paros_protocol::{
-    CatalogRequest, CatalogServer, CellControllerRef, FormReply, FormRequest, FormationRequest,
-    FormationServer, IdentifyReply, Status, WHERE_IS, WhereIs,
+    CatalogRequest, FormReply, FormRequest, FormationRequest, FormationServer, IdentifyReply,
+    Status,
 };
 use paros_replicated_state_machine::FoldError;
-
-use prost::Message;
 
 use crate::controller::{Machinery, run_cell_controller};
 use crate::copied::Copied;
@@ -109,6 +107,7 @@ use crate::load::Window;
 use crate::metrics::{self, BEATS};
 use crate::parked::Parked;
 use crate::place::Maps;
+use crate::shown::{self, Doors, Shown, Sources, State};
 use crate::tasks::{Job, Runner};
 use crate::watch::Watch;
 use crate::{answer, copies, join, register};
@@ -161,19 +160,12 @@ pub struct Settings {
     /// takes requests for this time before the next try. Floor: above two round
     /// trips to a machine, so a creation ends in it.
     pub truncate_again: Duration,
-    /// The time between two rounds of the health check of the controller, and
-    /// how long a machine has to answer one. Floor: above two round trips to a
-    /// machine.
+    /// The time between two asks of one machine by the health check of the
+    /// controller. An ask that is open has no end.
     pub health: Duration,
-    /// A machine is silent after this many rounds with no answer. Floor:
-    /// above zero.
-    pub silent_after: u32,
-    /// The cell gives the tasks of a silent machine that keep nothing on disk to other
-    /// machines. A machine loses its controllers of journals after this many rounds
-    /// with no answer, and its helpers when a controller of the journal calls them
-    /// silent. Floor: [`Settings::silent_after`]. `None`: the tasks wait for their
-    /// machine.
-    pub replace_after: Option<u32>,
+    /// The cell gives the tasks of a silent machine to other machines
+    /// ([`paros_control::cell::replace`]). `false`: the tasks wait for their machine.
+    pub replaces: bool,
     /// How long a request waits for a newer description of its journal before the
     /// machine answers with the one that it knows (`OpenRequest::known`). The machine
     /// does not hear that a client is gone, and one that is cut from the cell never has
@@ -215,8 +207,7 @@ impl Settings {
             checkpoint_every: 256,
             truncate_again: election::Config::DEFAULT.lease,
             health: Duration::from_secs(1),
-            silent_after: SILENT_AFTER,
-            replace_after: Some(CONTROLLER_SILENT_AFTER),
+            replaces: true,
             news: Duration::from_secs(2),
             maps: Maps::default(),
         }
@@ -314,17 +305,17 @@ async fn life<P: RpcProviders, W: Watch>(
         settings.election.outlives(tunables.call_timeout),
         "the lease of the controller outlives a silent call of its journal"
     );
-    let limit = tunables.storage_timeout;
     let time = providers.time().clone();
-    let storage = Bounded::new(providers.storage().clone(), time.clone(), limit);
+    let storage = Bounded::new(providers.storage().clone(), time, tunables.storage_timeout);
     let opened = |machine, found| watch.opened(machine, found);
     let disk = Disk::open(storage.clone(), settings, providers.random(), opened).await?;
     let config = rpc_config(settings.limits, settings.rpc.clone());
     let at = settings.socket.to_string();
     let (driver, rpc) = RpcDriver::listen(providers.clone(), &at, config.clone()).await?;
     let journals = JournalRpc::register(&rpc, &config)?;
-    let (tell_ended, ended_tasks) = unbounded();
+    let ((jobs, started), (tell_ended, ended_tasks)) = (unbounded(), unbounded());
     let (decisions, copied, helpers) = <(Decisions, Copied, Helpers)>::default();
+    let (window, shown) = <(Window, Shown)>::default();
     let runner = Runner {
         providers: providers.clone(),
         journals: journals.clone(),
@@ -340,12 +331,19 @@ async fn life<P: RpcProviders, W: Watch>(
         helpers: &helpers,
         ended: tell_ended,
     };
-    let (jobs, started) = unbounded();
     let calls = calls(&providers, &rpc, settings);
-    let window = Window::default();
+    let (lead, leaders) = unbounded();
+    let (doors, formation) = Doors::open(&rpc, leaders)?;
+    let sources = Sources {
+        machine: disk.manifest().machine(),
+        shown: &shown,
+        decisions: &decisions,
+        copied: &copied,
+        load: &window,
+    };
     let machine = Machine {
         disk,
-        load: &window,
+        shown: &shown,
         decisions: &decisions,
         copied: &copied,
         settings,
@@ -368,12 +366,14 @@ async fn life<P: RpcProviders, W: Watch>(
         watch,
     };
     let (begin, formed) = oneshot::channel();
-    let (lead, leaders) = unbounded();
+    let (others, catalog) = unbounded();
     let inputs = Inputs {
         ended_tasks,
         begin,
-        leaders,
+        catalog,
+        formation,
     };
+    let answers = pin!(shown::run(&on, &sources, doors, others).fuse());
     let candidate = pin!(candidate(&on, formed, lead).fuse());
     let served = pin!(machine.serve(&on, inputs).fuse());
     let sampled = pin!(
@@ -388,11 +388,12 @@ async fn life<P: RpcProviders, W: Watch>(
     );
     let register = pin!(register::run(&on).fuse());
     let (mut driver, mut tasks, mut candidate) = (driver, tasks, candidate);
-    let (mut register, mut served, mut sampled) = (register, served, sampled);
+    let (mut register, mut served, mut sampled, mut answers) = (register, served, sampled, answers);
     futures::select_biased! {
         error = driver => Err(MachineError::Failed(error)),
         error = tasks => Err(error),
         error = register => Err(error),
+        error = answers => Err(error),
         error = candidate => Err(error),
         ended = served => ended,
         never = sampled => match never {},
@@ -418,13 +419,14 @@ async fn candidate<P: RpcProviders, W: Watch>(
 }
 
 /// How the loop of a machine meets what runs beside it.
-struct Inputs {
+struct Inputs<'a, P: RpcProviders, W: Watch> {
     /// The tasks that ended, and why.
     ended_tasks: UnboundedReceiver<(Task, Ended)>,
     /// Starts the candidate.
     begin: oneshot::Sender<Formed>,
-    /// Each change of the leader that the candidate learns.
-    leaders: UnboundedReceiver<Option<Leader>>,
+    /// The requests of the catalog that wait for the loop.
+    catalog: UnboundedReceiver<Asked<'a, P::Time, W::Metrics>>,
+    formation: FormationServer,
 }
 
 /// New calls to the other machines of `settings`, which know no cell yet.
@@ -444,8 +446,8 @@ struct Running {
 /// The part of a machine that owns its manifest.
 struct Machine<'a, S: LocalStorageProvider> {
     disk: Disk<S>,
-    /// The reader of the counters of the host fills it.
-    load: &'a Window,
+    /// What the calls that do not wait for the loop answer from.
+    shown: &'a Shown,
     /// The controllers of the journals fill it.
     decisions: &'a Decisions,
     /// The replicas fill it.
@@ -475,29 +477,20 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         Ok(rest(self.settings.scrub, took))
     }
 
-    async fn serve<P: RpcProviders, W: Watch>(
+    async fn serve<'c, P: RpcProviders, W: Watch>(
         mut self,
-        on: &Machinery<'_, P, W>,
-        inputs: Inputs,
+        on: &Machinery<'c, P, W>,
+        inputs: Inputs<'c, P, W>,
     ) -> Result<Infallible, MachineError> {
-        let (providers, rpc, numbers) = (on.providers, on.rpc, on.watch.metrics());
+        let (providers, numbers) = (on.providers, on.watch.metrics());
         let Inputs {
             mut ended_tasks,
             begin,
-            mut leaders,
+            mut catalog,
+            mut formation,
         } = inputs;
         metrics::starts(numbers);
         self.start(on.calls).await?;
-        let public = AccessClass::Public;
-        let mut catalog = CatalogServer::register(rpc, public)?;
-        let mut formation = FormationServer::register(rpc, public)?;
-        let mut here = answer::where_is(
-            &catalog.interface_ref(),
-            &formation.interface_ref(),
-            None,
-            self.cell_id(),
-        );
-        let (_, mut asked) = rpc.register_well_known::<WhereIs>(WHERE_IS, public)?;
         let gone = || MachineError::Failed(io::Error::other("the network stopped"));
         let mut learning = FuturesUnordered::new();
         let mut registering = FuturesUnordered::new();
@@ -512,12 +505,12 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         let mut parked = Parked::new();
         loop {
             BEATS.add(numbers, [], 1);
+            self.show();
             let manifest = self.disk.manifest();
             if waits_for_plan.is_some()
                 && let (Some(plan), Some(journals)) = (manifest.plan(), manifest.cell_journals())
                 && let Some((requests, begin)) = waits_for_plan.take()
             {
-                here.cell = Some(plan.cell().0);
                 on.maps.begin(plan);
                 let follow = follow(
                     on,
@@ -537,24 +530,18 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 registering.push(self.register(on));
             }
             futures::select_biased! {
-                request = asked.recv().fuse() => {
-                    let request = request.ok_or_else(gone)?;
-                    on.caller_of(&request).gets(request.reply, &here);
-                }
                 request = formation.next().fuse() => {
                     self.formation(on, request.ok_or_else(gone)?).await?;
                 }
-                request = catalog.next().fuse() => {
-                    let request = request.ok_or_else(gone)?;
-                    let asked = (on.caller_of(&request), request);
+                asked = catalog.select_next_some() => {
                     if answer::waits_for_news(self.cell.as_ref(), &asked.1) {
                         parked.hold(asked, providers.time().sleep(self.settings.news));
                     } else {
-                        self.answer(asked, on.maps, &ask, providers.time().now());
+                        self.answer(asked, on.maps, &ask);
                     }
                 }
                 asked = parked.over().fuse() => {
-                    self.answer(asked, on.maps, &ask, providers.time().now());
+                    self.answer(asked, on.maps, &ask);
                 }
                 (ticket, known) = learning.select_next_some() => match known {
                     Ok(known) => self.join(ticket, known, on.calls).await?,
@@ -566,11 +553,8 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                     metrics::read(numbers, &cell);
                     self.take(cell, on).await?;
                     for asked in parked.ready(self.cell.as_ref()) {
-                        self.answer(asked, on.maps, &ask, providers.time().now());
+                        self.answer(asked, on.maps, &ask);
                     }
-                }
-                leader = leaders.select_next_some() => {
-                    here.controller = leader.as_ref().and_then(controller);
                 }
                 (task, why) = ended_tasks.select_next_some() => self.ended(task, why, on).await?,
                 error = following => return Err(error),
@@ -580,6 +564,16 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 }
             }
         }
+    }
+
+    /// Shows the state of the machine to the calls that do not wait for this loop.
+    fn show(&self) {
+        let tasks = self.running.iter();
+        self.shown.show(State {
+            cell: self.cell_id(),
+            position: self.cell.as_ref().map(Cell::position),
+            tasks: tasks.map(|(task, one)| (*task, one.health)).collect(),
+        });
     }
 
     /// `task` of this machine ended, because of `why`.
@@ -611,13 +605,12 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
     }
 
     /// Answers `request`, or gives it to the reader of the control journal, which
-    /// takes the requests of `ask`. It is `now`.
+    /// takes the requests of `ask`.
     fn answer<'c, T: LocalTimeProvider, M: Metrics>(
         &self,
         (caller, request): Asked<'c, T, M>,
         maps: &Maps,
         ask: &UnboundedSender<Asked<'c, T, M>>,
-        now: Duration,
     ) {
         let newest = maps.newest();
         let served = answer::catalog_of(self.cell_id(), newest.as_deref(), request, caller);
@@ -625,18 +618,6 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             return;
         };
         match (self.cell.as_ref(), request) {
-            (cell, CatalogRequest::Report(IncomingRequest { reply, .. })) => {
-                let machine = self.disk.manifest().machine();
-                let decided = self.decisions.at(now);
-                let copied = self.copied.now();
-                let load = self.load.load();
-                let tasks = self.running.iter();
-                let tasks = tasks.map(|(task, one)| (*task, one.health)).collect();
-                caller.gets(
-                    reply,
-                    &answer::report(machine, cell, &tasks, &decided, &copied, &load),
-                );
-            }
             (_, CatalogRequest::Map(IncomingRequest { reply, .. })) => {
                 caller.gets(reply, &answer::map(newest.as_deref()));
             }
@@ -934,9 +915,15 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             copies::lost(*task, journal, &here);
         }
         let mut started = std::mem::take(&mut self.unnamed);
-        for (task, work) in work(self.disk.manifest(), self.cell.as_ref()) {
+        // A task that needs no new store does not wait for the disk.
+        let work = work(self.disk.manifest(), self.cell.as_ref());
+        let (first, ready): (Vec<_>, Vec<_>) = work
+            .into_iter()
+            .partition(|(_, work)| work.start == Start::First);
+        for (task, work) in ready.into_iter().chain(first) {
             // A helper can run already when the manifest gets it.
             if work.start == Start::First {
+                self.show();
                 assert!(
                     !self.running.contains_key(&task) || !has_store(task.role),
                     "a store is formatted while its task runs"
@@ -956,9 +943,10 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             forming::formatted(journal, manifest.socket());
         }
         let mut answered = Vec::new();
-        let nodes = lost.into_iter();
-        let nodes = nodes.filter(|(task, _)| matches!(task.role, Role::Node(_)));
-        for (task, journal) in nodes {
+        let voters = lost.into_iter();
+        let voters =
+            voters.filter(|(task, _)| matches!(task.role, Role::Node(_) | Role::Matchmaker(_)));
+        for (task, journal) in voters {
             if !self.running.contains_key(&task) {
                 self.run(task, journal, true);
                 answered.push(task);
@@ -1021,11 +1009,6 @@ fn is_taken(done: Result<(), JoinError>) -> Result<bool, MachineError> {
         }
         Err(error) => Err(MachineError::Broken(error.to_string())),
     }
-}
-
-/// Where `leader` of the election serves the calls of the controller.
-fn controller(leader: &Leader) -> Option<CellControllerRef> {
-    CellControllerRef::decode(leader.data.as_slice()).ok()
 }
 
 /// Asks the other machines for what they know of the cell. Answers `ticket`

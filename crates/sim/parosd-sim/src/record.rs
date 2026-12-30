@@ -42,10 +42,8 @@ use paros_consensus::journal::{JournalId, Seq};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
 use paros_consensus::membership::QuorumSystem;
 use paros_consensus::{Ballot, Slot, Value};
-use paros_control::cell::health::{Health, SILENT_AFTER};
-use paros_control::cell::{
-    Booking, Cell, Description, IndexRole, MachineId, Plan, Task, TenantId, View,
-};
+use paros_control::cell::health::Heard;
+use paros_control::cell::{Booking, Cell, Description, IndexRole, MachineId, Plan, Task, TenantId};
 use paros_journal::config::Role;
 use parosd::Found;
 
@@ -62,6 +60,10 @@ use crate::reigns::Reigns;
 use crate::{GROUP, seats, shape, socket};
 
 const KEY: &str = "parosd-sim record";
+
+/// The answers of one machine that can be on their way to a controller: it has one ask
+/// at a time.
+const ON_THEIR_WAY: u32 = 1;
 
 /// The machine was away while another one got its task.
 pub(crate) const MOVED: &str = "machine ran a task that another machine has now";
@@ -320,8 +322,8 @@ struct Machine {
     id: Option<MachineId>,
     /// The ids that it had on the disks that it lost.
     gone: Vec<MachineId>,
-    /// The rounds of the health check that it ended as the controller since
-    /// its last start, and that said that a lost id answers.
+    /// The answers that it heard as the controller since its last start at the address
+    /// of a lost id, and after which it did not say that this id is silent.
     fooled: BTreeMap<MachineId, u32>,
     /// Its manifest is on the disk: a task ran, from a store or for a lost
     /// node, or a start found it.
@@ -1058,58 +1060,41 @@ impl Record {
         self.lock().home_of(id).map(str::to_owned)
     }
 
-    /// The controller on the machine at `ip` ended a round of the health check
-    /// with `view`.
+    /// An ask of the machine `id` by the controller on the machine at `ip` `heard` this,
+    /// and the controller now says whether it `is_silent`.
     ///
-    /// A machine can answer the round that runs when it loses its disk. No
-    /// later round gets an answer from its id, so [`SILENT_AFTER`] rounds
-    /// later the controller must say that it is silent. The rounds are the
-    /// only measure here: the clock of a machine is its own, and a machine can
-    /// stop for a long time between two rounds.
-    ///
-    /// With `trusts` it reads the round of a controller that does not look at
-    /// the id in an answer ([`Break::HealthTrustsAddress`]).
-    ///
-    /// [`Break::HealthTrustsAddress`]: crate::planted::Break::HealthTrustsAddress
-    pub(crate) fn round(&self, ip: &str, view: &View, trusts: bool) {
+    /// A machine that is dead for the failure detector is silent. The answer of a machine
+    /// can be on its way when the machine loses its disk. Every later answer comes from another id, so then the controller must say that this one
+    /// is silent.
+    pub(crate) fn hears(&self, ip: &str, id: MachineId, heard: &Heard, is_silent: bool) {
         let mut inner = self.lock();
-        let lost = |id: &MachineId| {
-            let mut machines = inner.machines.iter();
-            machines.find(|(_, one)| one.gone.contains(id))
-        };
-        let (mut fooled, mut silent) = (Vec::new(), 0);
-        for (id, seen) in view.machines() {
-            let Some((at, machine)) = lost(id) else {
-                continue;
-            };
-            // Another id is at its address now, and did not register.
-            let is_new = machine.id.is_some() && inner.up.contains(at);
-            match seen.health() {
-                _ if trusts && is_new => fooled.push(*id),
-                Health::Answers => fooled.push(*id),
-                Health::Silent if is_new => silent += 1,
-                Health::Silent | Health::Unknown => {}
-            }
+        if *heard == Heard::Dead && !is_silent {
+            let why = format!(
+                "health: {ip} heard that {:x} is dead, and does not say that it is silent",
+                id.0
+            );
+            inner.reds.push(why);
         }
-        if silent > 0 {
-            let count = inner
-                .counts
-                .entry("health of a machine that did not register");
-            *count.or_default() += silent;
+        let is_lost = inner.machines.values().any(|one| one.gone.contains(&id));
+        let is_answer = matches!(heard, Heard::Report(_) | Heard::OtherCell);
+        if !is_lost || !is_answer {
+            return;
+        }
+        if is_silent {
+            let what = "health of a machine that did not register";
+            *inner.counts.entry(what).or_default() += 1;
+            return;
         }
         let controller = inner.machines.entry(ip.to_owned()).or_default();
-        let mut reds = Vec::new();
-        for id in fooled {
-            let rounds = controller.fooled.entry(id).or_default();
-            *rounds += 1;
-            if *rounds == SILENT_AFTER + 1 {
-                reds.push(format!(
-                    "health: {ip} says for {rounds} rounds that {:x} answers, and its disk is lost",
-                    id.0
-                ));
-            }
+        let answers = controller.fooled.entry(id).or_default();
+        *answers += 1;
+        if *answers == ON_THEIR_WAY + 1 {
+            let why = format!(
+                "health: {ip} heard {answers} answers at the address of {:x}, whose disk is lost, and does not say that it is silent",
+                id.0
+            );
+            inner.reds.push(why);
         }
-        inner.reds.extend(reds);
     }
 
     /// The control journal showed `records` from `from`.
@@ -1750,7 +1735,8 @@ mod tests {
     use paros_consensus::membership::MatchmakerId;
     use paros_consensus::{Ballot, NodeId};
     use paros_control::cell::{
-        CellId, CellIds, Command, IndexRole, IndexSeat, MachineId, Plan, UniverseId, WriteLimits,
+        CellId, CellIds, Command, IndexRole, IndexSeat, MachineId, Move, Plan, UniverseId,
+        WriteLimits,
     };
 
     use super::*;
@@ -1794,13 +1780,15 @@ mod tests {
             index: 1,
         };
         let moves = Command::Replace {
-            tenant: IDS.tenant,
-            journal,
-            gone: MachineId(gone),
-            places: BTreeMap::from([(seat, MachineId(to))]),
-            node: None,
-            matchmaker: None,
-            controller: None,
+            moves: vec![Move {
+                tenant: IDS.tenant,
+                journal,
+                gone: MachineId(gone),
+                places: BTreeMap::from([(seat, MachineId(to))]),
+                node: None,
+                matchmaker: None,
+                controller: None,
+            }],
         };
         let moves = [Value::from(encoded(&moves))];
         assert_eq!(record.reigns().control(Seq(seq), &moves), Ok(()));

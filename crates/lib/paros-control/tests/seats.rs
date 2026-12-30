@@ -11,8 +11,8 @@ use paros_control::cell::placement::Fault;
 use paros_control::cell::state::Missing;
 use paros_control::cell::{
     Booking, Cell, CellId, CellIds, Command, Creation, Description, Done, Entry, IndexSeat,
-    JournalName, MachineId, Manifest, NamespacePath, Plan, Refusal, RequestId, Shape, Start, Task,
-    TenantId, TenantName, UniverseId, WriteLimits, lost, stops, work,
+    JournalName, MachineId, Manifest, Move, NamespacePath, Plan, Refusal, RequestId, Shape, Start,
+    Task, TenantId, TenantName, UniverseId, WriteLimits, lost, stops, work,
 };
 use paros_journal::config::Role;
 use paros_replicated_state_machine::StateMachine;
@@ -550,7 +550,7 @@ fn a_replacement_starts_its_new_tasks() {
     assert_eq!(work.len(), mine);
     assert!(work.values().all(|work| work.start == Start::First));
     for (task, work) in work {
-        assert!(work.config().address(task.role).is_some());
+        assert!(work.journal.config_of(task.role).is_some());
     }
 }
 
@@ -583,7 +583,7 @@ fn inherits(manifest: &Manifest, cell: &Cell) -> BTreeSet<Task> {
     let work = work(manifest, Some(cell));
     for (task, work) in &work {
         assert_eq!(work.start, Start::Inherited, "{task:?}");
-        let config = work.config();
+        let config = work.journal.config_of(task.role).expect("its task");
         let at = config.address(task.role).expect("a task of the journal");
         assert!(at.0.starts_with(&manifest.socket().to_string()), "{at:?}");
     }
@@ -653,7 +653,7 @@ fn an_inherited_task_that_moves_stops() {
     let mut others = cell.machines().keys().copied();
     let other = others.find(|on| !has_role.contains(on));
     let places = BTreeMap::from([(seat, other.expect("another machine"))]);
-    let command = Command::Replace {
+    let command = Command::from(Move {
         tenant: booking.tenant,
         journal: booking.journal,
         gone,
@@ -661,7 +661,7 @@ fn an_inherited_task_that_moves_stops() {
         node: None,
         matchmaker: None,
         controller: None,
-    };
+    });
     done(&mut cell, command);
     assert_eq!(
         manifest.news(&cell),
@@ -796,7 +796,7 @@ fn a_machine_keeps_the_newest_description_of_its_journals() {
     );
     for (task, work) in work(&restarted, None) {
         assert_eq!(work.start, Start::Again);
-        let config = work.config();
+        let config = work.journal.config_of(task.role).expect("its task");
         assert!(config.address(task.role).is_some());
         let live = config.nodes.values().filter(|at| at.0.contains("10.0.1."));
         assert!(live.count() >= 5, "it knows the nodes that run");

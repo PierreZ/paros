@@ -684,7 +684,10 @@ fn a_controller_that_trusts_an_address_turns_red() {
     turn_red(
         || Campaign::new(Level::Calm, 2).replaces(),
         Break::HealthTrustsAddress,
-        &["and its disk is lost"],
+        &[
+            "whose disk is lost, and does not say",
+            "is dead, and does not say",
+        ],
     );
 }
 

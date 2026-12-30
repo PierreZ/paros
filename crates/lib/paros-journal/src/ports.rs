@@ -317,6 +317,15 @@ pub trait Network {
     /// The method has no default on purpose: a wrapper around a network
     /// must forward it, or the tasks take a slow link for a dead one.
     fn moving(&self, address: &Address) -> Option<Moving>;
+
+    /// Whether the failure detector of the network says that nobody answers at
+    /// the socket of `address`. This is the one thing that says that a peer is dead: a
+    /// process that is only slow is not. The detector knows nothing of an
+    /// address before the first packet to it.
+    ///
+    /// The method has no default on purpose: a wrapper around a network
+    /// must forward it, or nobody replaces a dead task.
+    fn is_dead(&self, address: &Address) -> bool;
 }
 
 /// The time of a task or a handle.

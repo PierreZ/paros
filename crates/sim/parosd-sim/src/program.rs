@@ -185,8 +185,8 @@ const LOSES_ITS_ANSWER: &str = "parosd: the answer of the cell controller is los
 /// first.
 const HEALTH_FOR: Duration = Duration::from_secs(60);
 
-/// How long the controller must say the same truth about the machines: more
-/// rounds of its health check than a silent machine needs.
+/// How long the controller must say the same truth about the machines: several asks
+/// of each one, so that one good moment is not enough.
 const SAME_FOR: Duration = Duration::from_secs(5);
 
 /// More records than a checkpoint of the cell of a run has.
@@ -2825,7 +2825,7 @@ impl Runtime {
     async fn look_until_silent(&self, at: SocketAddr, end: Duration) -> SimulationResult<()> {
         loop {
             let (said, _) = self.look().await;
-            if said.asked.get(&at) == Some(&false) {
+            if said.asked.get(&at).is_some_and(|asked| asked.is_silent()) {
                 return Ok(());
             }
             if self.over(end) {
@@ -2896,11 +2896,12 @@ impl Runtime {
             };
             let tasks = cell.bookings();
             let tasks = tasks.flat_map(|one| one.tasks().map(move |task| (one, task)));
-            // The nodes of the earlier lives of a machine are at its address, and
+            // The nodes and the matchmakers of the earlier lives of a machine are at its address, and
             // it says that they are lost.
             let at = |id: MachineId| cell.machines()[&id].socket;
             let here = tasks.filter(|(_, (role, on))| {
-                on.0 == id || (matches!(role, Role::Node(_)) && at(*on) == at(MachineId(id)))
+                let votes = matches!(role, Role::Node(_) | Role::Matchmaker(_));
+                on.0 == id || (votes && at(*on) == at(MachineId(id)))
             });
             here.map(|(one, (role, _))| name(one, role)).collect()
         };

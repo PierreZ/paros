@@ -58,12 +58,12 @@ pub struct Observer<M, D> {
     /// What the rules wait for goes to
     /// [`numbers::HOLDING`](crate::numbers::HOLDING).
     pub metrics: M,
-    /// Gets the decision of each beat, and the helpers and the replicas that
-    /// do not answer ([`Tunables::helper_silence`]). The rules do nothing
+    /// Gets the decision of each beat, and the tasks whose machine is dead
+    /// ([`Network::is_dead`], [`Tunables::replica_silence`]). The rules do nothing
     /// for these: the program may start each one on another machine, and say so with
     /// [`JournalConfig::move_task`].
     ///
-    /// [`Tunables::helper_silence`]: crate::config::Tunables::helper_silence
+    /// [`Tunables::replica_silence`]: crate::config::Tunables::replica_silence
     pub decided: D,
 }
 
@@ -109,7 +109,7 @@ impl<M: Metrics> Observer<M, fn(&Decision, &Silent)> {
 /// its spares to the node pool of a simulation ([`shard::node_pool`]), so
 /// that the fault engine keeps a spare for each lost member. A node whose
 /// store is lost never runs under its id again ([`super::run_node`]): it answers that
-/// it is lost ([`super::run_lost_node`]), the controller never offers it,
+/// it is lost ([`super::run_lost`]), the controller never offers it,
 /// and the rules replace it before any member that may only restart.
 ///
 /// `observer` gets what its rules decide, at each beat.
@@ -256,7 +256,7 @@ struct Controller<'a, N> {
     /// The newest ask that each sender answered: the view keeps the
     /// feedback of a sender in the order of the asks ([`Self::in_order`]).
     answered: BTreeMap<Sender, u64>,
-    /// The asks that each helper and each replica answered.
+    /// The tasks whose machine is dead.
     silence: Silence,
     /// The move that the rules order since the last beat: only this move
     /// may leave ([`Self::send_proven`]).
@@ -301,12 +301,9 @@ struct Controller<'a, N> {
     /// of the handover that runs: an earlier owner may have chosen a
     /// successor, so the operator's call is answered `Stale` ([`handover`]).
     saw_vote: bool,
-    /// The beats with no progress after which this controller gives up its
-    /// handover ([`handover::patience_after_give_up`]).
-    patience: u64,
-    /// The latest matchmaker generation of the view when the patience was
-    /// last set: a newer set starts again at the configured stall.
-    patience_generation: Option<MatchmakerGeneration>,
+    /// The latest matchmaker generation of the view when [`Self::lost_rounds`] started
+    /// again.
+    rounds_generation: Option<MatchmakerGeneration>,
     /// The chosen set that this controller last declared to a simulation,
     /// the members it named, and whether it declared the set before it too.
     declared: Option<(MatchmakerGeneration, Vec<MatchmakerId>, bool)>,
@@ -391,8 +388,7 @@ impl<'a, N: Network> Controller<'a, N> {
             told: BTreeSet::new(),
             answering: None,
             saw_vote: false,
-            patience: config.tunables.handover_stall_ticks,
-            patience_generation: None,
+            rounds_generation: None,
             declared: None,
             target_booked: None,
             idle_beats: 0,
@@ -491,32 +487,21 @@ impl<'a, N: Network> Controller<'a, N> {
                 feedback: Feedback::Lost(node),
             } if self.addresses.knows(node) => {
                 if self.in_order(Sender::Node(node), ask) {
-                    self.silence.heard(Role::Node(node), 1, ask);
                     self.whole.remove(&node);
                     self.view.observe_lost(node);
                 }
             }
             Packet::Feedback {
                 ask,
-                feedback:
-                    Feedback::Proxy {
-                        proxy: feedback,
-                        generation,
-                    },
+                feedback: Feedback::Proxy(feedback),
             } => {
                 let index = usize::try_from(feedback.id.0).unwrap_or(usize::MAX);
                 if index < self.config.proxy_leaders.len() && self.sent(ask) {
-                    self.silence
-                        .heard(Role::ProxyLeader(index), generation, ask);
                     // Rule 2 reads it: a proxy leader that works above the
                     // leader keeps the leader.
                     self.view.observe_proxy(feedback);
                 }
             }
-            Packet::Feedback {
-                ask,
-                feedback: Feedback::Alive { role, generation },
-            } if self.sent(ask) => self.silence.heard(role, generation, ask),
             Packet::Feedback {
                 ask,
                 feedback: Feedback::Matchmaker(feedback),
@@ -543,7 +528,6 @@ impl<'a, N: Network> Controller<'a, N> {
         if !self.in_order(Sender::Node(node), ask) {
             return;
         }
-        self.silence.heard(Role::Node(node), 1, ask);
         self.addresses.learn(&feedback.acceptors);
         for prior in feedback.leading.iter().flat_map(|leading| &leading.prior) {
             self.addresses.learn(prior);
@@ -612,7 +596,6 @@ impl<'a, N: Network> Controller<'a, N> {
         if !self.in_order(Sender::Matchmaker(feedback.id), ask) {
             return;
         }
-        self.silence.heard(Role::Matchmaker(feedback.id), 1, ask);
         // The set and its successor name where their members are: a
         // matchmaker that joined under a new id is in no `JournalConfig`
         // (#1869 (pool refills)).
@@ -657,7 +640,7 @@ impl<'a, N: Network> Controller<'a, N> {
 
     /// One beat: age the view, ask every task again, and carry the order
     /// of the rules, if any. Returns what the rules decided, and the tasks
-    /// that do not answer.
+    /// that are silent.
     async fn beat(&mut self, random: &impl Random) -> (Decision, Silent) {
         self.view.tick();
         self.end_passed_bookings();
@@ -674,23 +657,26 @@ impl<'a, N: Network> Controller<'a, N> {
                 _ => false,
             };
         }
-        let others = self.silence.asks(self.config, self.asked);
         let nodes = self.addresses.nodes().iter();
         let nodes = nodes.map(|(id, address)| (Role::Node(*id), address));
         let matchmakers = self.addresses.matchmakers().iter();
         let matchmakers = matchmakers.map(|(id, address)| (Role::Matchmaker(*id), address));
         for (role, address) in nodes.chain(matchmakers) {
-            // The first task known under an id is the one place of it.
-            self.silence.asked(role, 1, self.asked);
             let _ = self.network.send(address, ask.clone()).await;
+            // The first task known under an id is the one place of it.
+            let is_dead = self.network.is_dead(address);
+            self.silence.finds(role, 1, is_dead);
         }
-        for role in others {
+        let others = self.config.tasks().into_iter().map(|(role, _)| role);
+        for role in others.filter(|role| role.moves()) {
             // A task can move while the packets before this one leave.
             if let Some(place) = self.config.place(role) {
                 let _ = self.network.send(&place.address, ask.clone()).await;
+                let is_dead = self.network.is_dead(&place.address);
+                self.silence.finds(role, place.generation, is_dead);
             }
         }
-        let silent = self.silence.silent(&self.config.tunables, self.asked);
+        let silent = self.silence.silent(&self.config.tunables);
         if silent.keys().any(|role| role.moves()) {
             probe!(
                 reachable,
@@ -1561,7 +1547,7 @@ mod tests {
     /// A network that records each packet it sends and delivers nothing.
     /// The host of an address is its part before a `/`.
     #[derive(Default)]
-    struct Recording(RefCell<Vec<(Address, Packet)>>);
+    struct Recording(RefCell<Vec<(Address, Packet)>>, RefCell<BTreeSet<Address>>);
 
     impl Network for Recording {
         fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
@@ -1579,6 +1565,10 @@ mod tests {
 
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
+        }
+
+        fn is_dead(&self, address: &Address) -> bool {
+            self.1.borrow().contains(address)
         }
     }
 
@@ -1731,6 +1721,10 @@ mod tests {
 
         fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
             self.record.moving(address)
+        }
+
+        fn is_dead(&self, address: &Address) -> bool {
+            self.record.is_dead(address)
         }
     }
 
@@ -1921,92 +1915,32 @@ mod tests {
         assert!(controller.network.0.borrow().is_empty());
     }
 
-    /// The controller names the helpers and the replicas that answer none of its
-    /// asks for a whole window. An answer to an ask of an earlier run of the
-    /// controller says nothing of now.
+    /// The controller names the tasks whose machine is dead, those with a store after
+    /// a while, also a node and a matchmaker that never announced themselves. A task that
+    /// does not answer is not dead.
     #[test]
-    fn a_controller_names_the_tasks_that_do_not_answer() {
+    fn a_controller_names_the_tasks_whose_machine_is_dead() {
         let mut config = journal()
             .with_batchers(
-                ["b-0", "b-1", "b-2"].map(Address::from),
-                ["u-0", "u-1"].map(Address::from),
+                ["b-0", "b-1"].map(Address::from),
+                ["u-0"].map(Address::from),
             )
             .with_replicas(["r-0", "r-1"].map(Address::from));
-        let window = config.tunables.controller_tick * 4;
-        config.tunables.helper_silence = window;
-        config.tunables.replica_silence = window;
+        config.tunables.replica_silence = config.tunables.controller_tick * 4;
         let mut controller = controller(&config);
-        let alive = |ask, role| Packet::Feedback {
-            ask,
-            feedback: Feedback::Alive {
-                role,
-                generation: 1,
-            },
-        };
-        let live = [Role::Batcher(0), Role::Unbatcher(0), Role::Replica(0)];
-        let mut silent = Silent::new();
-        for _ in 0..5 {
-            assert!(silent.is_empty(), "too early: {silent:?}");
-            (_, silent) = done(controller.beat(&Counter::default()));
-            let asked = controller.asked;
-            for role in live {
-                take(&mut controller, alive(asked, role));
-            }
-            let earlier = controller.first_ask - 1;
-            take(&mut controller, alive(earlier, Role::Batcher(1)));
-            take(&mut controller, alive(asked + 1, Role::Batcher(2)));
-            // A lost store is an answer: its machine runs.
-            for feedback in [
-                node_packet(feedback(&config, 1)),
-                matchmaker_packet(0, &[]),
-                Packet::Feedback {
-                    ask: 0,
-                    feedback: Feedback::Lost(NodeId(2)),
-                },
-            ] {
-                let Packet::Feedback { feedback, .. } = feedback else {
-                    panic!("a feedback");
-                };
-                let answer = Packet::Feedback {
-                    ask: asked,
-                    feedback,
-                };
-                take(&mut controller, answer);
-            }
-        }
-        let named = [
-            Role::Batcher(1),
-            Role::Batcher(2),
-            Role::Unbatcher(1),
-            Role::Replica(1),
-            Role::Node(NodeId(3)),
-            Role::Node(NodeId(4)),
-            Role::Node(NodeId(5)),
-            Role::Matchmaker(MatchmakerId(1)),
-            Role::Matchmaker(MatchmakerId(2)),
-        ];
-        assert_eq!(silent, named.map(|role| (role, 1)).into());
-    }
-
-    /// The program tells the controller of a node and a matchmaker that never announced
-    /// themselves: the controller asks them, and finds them silent.
-    #[test]
-    fn a_task_that_dies_before_it_announces_itself_is_silent() {
-        let config = journal();
-        let mut controller = controller(&config);
-        let new = [Role::Node(NodeId(9)), Role::Matchmaker(MatchmakerId(9))];
         done(controller.beat(&Counter::default()));
+        let new = [Role::Node(NodeId(9)), Role::Matchmaker(MatchmakerId(9))];
         for role in new {
             config.add_task(role, Address::from("dead"));
         }
-        let beats =
-            config.tunables.replica_silence.as_nanos() / config.tunables.controller_tick.as_nanos();
-        let mut silent = Silent::new();
-        for _ in 0..beats + 2 {
-            (_, silent) = done(controller.beat(&Counter::default()));
-        }
-        for role in new {
-            assert_eq!(silent.get(&role), Some(&1), "{role:?}");
+        controller.network.1 = RefCell::new(["b-1", "r-1", "dead"].map(Address::from).into());
+        for beat in 1..=5 {
+            let (_, silent) = done(controller.beat(&Counter::default()));
+            let mut expected: Silent = [(Role::Batcher(1), 1)].into();
+            if beat >= 4 {
+                expected.extend([Role::Replica(1), new[0], new[1]].map(|role| (role, 1)));
+            }
+            assert_eq!(silent, expected, "beat {beat}");
         }
     }
 

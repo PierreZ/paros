@@ -14,18 +14,19 @@ use futures::stream::FuturesUnordered;
 use futures::{Stream, StreamExt as _};
 use moonpool_core::{LocalTimeProvider, RandomProvider};
 use moonpool_rpc::{
-    AccessClass, BootstrapAddress, Endpoint, ErrorReason, RpcHandle, RpcMethod, RpcProviders,
-    ServiceClient, WellKnownRef,
+    AccessClass, AddressState, BootstrapAddress, Endpoint, ErrorReason, RpcHandle, RpcMethod,
+    RpcProviders, ServiceClient, WellKnownRef,
 };
 use paros_consensus::Slot;
 use paros_consensus::journal::Seq;
-use paros_control::cell::health::TaskHealth;
+use paros_control::cell::health::{self, TaskHealth};
 use paros_control::cell::{CellId, MachineId, Report};
 use paros_control::universe::Map;
 use paros_protocol::{
     CatalogClient, CellControllerClient, CreateReply, FormationClient, HealthReply, HealthRequest,
     IdentifyRequest, ListReply, MachinesReply, MapRequest, OpenReply, PlanReply, RegisterReply,
-    ReportRequest, Status, TaskReport, ToCell, WHERE_IS, WhereIs, WhereReply, WhereRequest,
+    ReportReply, ReportRequest, Status, TaskReport, ToCell, WHERE_IS, WhereIs, WhereReply,
+    WhereRequest,
 };
 
 use crate::{decided, load};
@@ -77,12 +78,14 @@ pub(crate) const OTHER_CELL: &str =
 /// The controller that a machine names ([`Calls::health`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Named {
-    /// The machine did not answer in time.
+    /// No answer yet, of the machine or of the controller that it names.
     Unknown,
+    /// Nobody can say: the machine is dead, or in another cell.
+    Gone,
     /// It names none, or one that is no controller now.
     None,
-    /// The one at this address, which gave no answer in time.
-    Silent(SocketAddr),
+    /// The one at this address, which is dead.
+    Down(SocketAddr),
     /// The one at this address, with its answer.
     At(SocketAddr, HealthReply),
 }
@@ -193,6 +196,34 @@ impl<T> Once<T> {
 /// lost message does not make it silent.
 const LOST: u32 = 2;
 
+/// The report that `reply` carries.
+fn report_of(reply: &ReportReply) -> Report {
+    let health = |task: &TaskReport| {
+        if task.lost {
+            TaskHealth::Lost
+        } else {
+            TaskHealth::Runs
+        }
+    };
+    let tasks = reply.tasks.iter();
+    let decided = tasks.clone().filter_map(|task| {
+        let decided = decided::from_wire(task.decision.as_ref()?)?;
+        Some((task.name.clone(), decided))
+    });
+    let holds = tasks.clone();
+    let holds = holds.filter_map(|task| Some((task.name.clone(), Slot(task.holds?))));
+    Report {
+        machine: MachineId(reply.machine),
+        position: reply.position.map(Seq),
+        tasks: tasks
+            .map(|task| (task.name.clone(), health(task)))
+            .collect(),
+        decided: decided.collect(),
+        holds: holds.collect(),
+        load: load::from_wire(reply.load.as_ref()),
+    }
+}
+
 /// What one machine did in a call.
 #[derive(Clone, Copy, Default)]
 struct Heard {
@@ -300,16 +331,18 @@ enum Next<T> {
 }
 
 /// What answers at an address ([`Calls::who`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Who {
-    /// Nothing.
+    /// No whole answer yet: a connection failed, and the machine can still be there.
     Silent,
-    /// A machine that did not say its id.
+    /// Nobody: the failure detector of the transport says that the machine is dead.
+    Dead,
+    /// A machine that has no cell yet.
     Answers,
     /// A machine of another cell.
     OtherCell(CellId),
-    /// This machine.
-    Machine(MachineId),
+    /// This machine, with its report.
+    Machine(Box<Report>),
 }
 
 /// The calls of one cell, through any of its machines.
@@ -497,115 +530,92 @@ impl<P: RpcProviders> Calls<P> {
     /// What the machine at `socket` says about itself, or `None` when it did
     /// not answer, or is in another cell. It is asked one time, with no time limit.
     pub async fn report(&self, socket: SocketAddr) -> Option<Report> {
+        match self.reports(socket).await {
+            Once::Reply(reply) if reply.status == i32::from(Status::Done) => {
+                Some(report_of(&reply))
+            }
+            _ => None,
+        }
+    }
+
+    /// What one ask of the machine at `socket` for its report hears. It has no time limit:
+    /// it ends with an answer, or when the connection does.
+    pub async fn hears(&self, socket: SocketAddr) -> health::Heard {
+        match self.reports(socket).await {
+            Once::Reply(reply) if reply.status == i32::from(Status::Done) => {
+                health::Heard::Report(Box::new(report_of(&reply)))
+            }
+            Once::Reply(_) | Once::OtherCell(_) => health::Heard::OtherCell,
+            Once::NoService | Once::Silent if self.is_dead(socket) => health::Heard::Dead,
+            Once::NoService | Once::Silent => health::Heard::Nothing,
+        }
+    }
+
+    /// Asks the machine at `socket` one time for its report.
+    async fn reports(&self, socket: SocketAddr) -> Once<ReportReply> {
+        let said = self.locate(socket).await;
+        self.reports_at(said).await
+    }
+
+    /// Asks a machine that `said` where its services are one time for its report.
+    async fn reports_at(&self, said: Result<WhereReply, ErrorReason>) -> Once<ReportReply> {
         let bind = |at: &WhereReply| CatalogClient::bind(at.catalog.as_ref()?, &self.rpc).ok();
         let request = ReportRequest::default();
+        self.at(said, |at| Some(bind(at)?.report()), &request).await
+    }
+
+    /// What the failure detector of the transport makes of a question that the machine at
+    /// `socket` did not answer: whether nobody is there.
+    fn is_dead(&self, socket: SocketAddr) -> bool {
+        let monitor = self.rpc.failure_monitor();
+        let state = monitor.map(|monitor| monitor.address_state(socket));
+        matches!(state, Some(AddressState::Failed))
+    }
+
+    /// Who answers at `socket`, asked one time. It has no time limit: it ends with an
+    /// answer, or when the connection does.
+    pub async fn who(&self, socket: SocketAddr) -> Who {
         let said = self.locate(socket).await;
-        let asked = self.at(said, |at| Some(bind(at)?.report()), &request);
-        let Once::Reply(reply) = asked.await else {
-            return None;
-        };
-        if reply.status != i32::from(Status::Done) {
-            return None;
+        let has_no_cell = said.as_ref().is_ok_and(|at| at.catalog.is_none());
+        match self.reports_at(said).await {
+            Once::Reply(reply) if reply.status == i32::from(Status::Done) => {
+                Who::Machine(Box::new(report_of(&reply)))
+            }
+            Once::OtherCell(cell) => Who::OtherCell(cell),
+            _ if has_no_cell => Who::Answers,
+            _ if self.is_dead(socket) => Who::Dead,
+            _ => Who::Silent,
         }
-        let health = |task: &TaskReport| {
-            if task.lost {
-                TaskHealth::Lost
+    }
+
+    /// The controller that the machine at `socket` names, asked one time for its `health`.
+    /// It has no time limit: it ends with an answer, or when the connection does.
+    pub async fn health(&self, socket: SocketAddr) -> Named {
+        let Some(at) = self.where_is(socket).await else {
+            return if self.is_dead(socket) {
+                Named::Gone
             } else {
-                TaskHealth::Runs
-            }
+                Named::Unknown
+            };
         };
-        let tasks = reply.tasks.iter();
-        let decided = tasks.clone().filter_map(|task| {
-            let decided = decided::from_wire(task.decision.as_ref()?)?;
-            Some((task.name.clone(), decided))
-        });
-        let holds = tasks.clone();
-        let holds = holds.filter_map(|task| Some((task.name.clone(), Slot(task.holds?))));
-        Some(Report {
-            machine: MachineId(reply.machine),
-            position: reply.position.map(Seq),
-            tasks: tasks
-                .map(|task| (task.name.clone(), health(task)))
-                .collect(),
-            decided: decided.collect(),
-            holds: holds.collect(),
-            load: load::from_wire(reply.load.as_ref()),
-        })
-    }
-
-    /// Who answers at `socket`, asked again and again until a machine says its
-    /// id or its other cell, or `within` is over.
-    pub async fn who(&self, socket: SocketAddr, within: Duration) -> Who {
-        let end = Some(self.providers.time().now() + within);
-        let mut who = Who::Silent;
-        let asks = async {
-            loop {
-                if let Some(at) = self.where_is(socket).await {
-                    who = Who::Answers;
-                    let bind =
-                        |at: &WhereReply| CatalogClient::bind(at.catalog.as_ref()?, &self.rpc).ok();
-                    let request = ReportRequest::default();
-                    let asked = self.at(Ok(at), |at| Some(bind(at)?.report()), &request);
-                    match asked.await {
-                        Once::Reply(reply) if reply.status == i32::from(Status::Done) => {
-                            who = Who::Machine(MachineId(reply.machine));
-                            return;
-                        }
-                        Once::OtherCell(cell) => {
-                            who = Who::OtherCell(cell);
-                            return;
-                        }
-                        Once::Reply(_) | Once::NoService | Once::Silent => {}
-                    }
-                }
-                if !self.pause(end).await {
-                    return;
-                }
-            }
+        // A machine of another cell names none that these calls can ask.
+        let Ok(stamp) = self.stamp(&at) else {
+            return Named::Gone;
         };
-        let _ = self.providers.time().timeout(within, asks).await;
-        who
-    }
-
-    /// The controller that the machine at `socket` names, asked for `health`
-    /// again and again until it answers or `within` is over. A machine of another
-    /// cell names none that these calls can ask: it is [`Named::Unknown`].
-    pub async fn health(&self, socket: SocketAddr, within: Duration) -> Named {
-        let end = Some(self.providers.time().now() + within);
-        let mut said = Named::Unknown;
-        let asks = async {
-            loop {
-                if let Some(at) = self.where_is(socket).await {
-                    let Ok(stamp) = self.stamp(&at) else {
-                        return;
-                    };
-                    let request = HealthRequest { cell: stamp };
-                    said = Named::None;
-                    let Some(named) = at.controller else {
-                        return;
-                    };
-                    let at = named.endpoint().address();
-                    let Ok(service) = CellControllerClient::bind(&named, &self.rpc) else {
-                        return;
-                    };
-                    said = Named::Silent(at);
-                    if let Ok(reply) = service.health().try_get_reply(&request).await {
-                        let done = reply.status == i32::from(Status::Done);
-                        said = if done {
-                            Named::At(at, reply)
-                        } else {
-                            Named::None
-                        };
-                        return;
-                    }
-                }
-                if !self.pause(end).await {
-                    return;
-                }
-            }
+        let Some(named) = at.controller else {
+            return Named::None;
         };
-        let _ = self.providers.time().timeout(within, asks).await;
-        said
+        let at = named.endpoint().address();
+        let Ok(service) = CellControllerClient::bind(&named, &self.rpc) else {
+            return Named::None;
+        };
+        let request = HealthRequest { cell: stamp };
+        match service.health().try_get_reply(&request).await {
+            Ok(reply) if reply.status == i32::from(Status::Done) => Named::At(at, reply),
+            Ok(_) => Named::None,
+            Err(_) if self.is_dead(at) => Named::Down(at),
+            Err(_) => Named::Unknown,
+        }
     }
 
     /// The map of the universe, from any machine. When these calls have a cell, only a map

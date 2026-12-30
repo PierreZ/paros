@@ -1,18 +1,28 @@
 //! The calls of `status`: they fill [`Facts`].
 //!
 //! ```text
-//! who answers -> machines, plan, controller, tenants -> journals -> members -> positions
+//! machines, plan, controller, tenants -> journals -> members -> positions
+//!        \\
+//!         who answers at each address
 //! ```
 //!
-//! A status ends in [`LONGEST`], whatever the cell does: the steps share one time
-//! limit (`Limits`). A call with no answer leaves its fact unknown.
+//! A status has one time limit, [`LONGEST`], and prints what it has then. No call has
+//! a limit of its own: it ends with an answer, or when the failure detector of the
+//! transport says that the machine is dead. A machine with neither gave **no answer yet**, and
+//! its facts are unknown.
+//!
+//! The two halves run at the same time. The first one says which machines there are, and the
+//! second one asks each of them. A machine that the controller calls silent is asked one more
+//! time then, because it can be back, or in reach of the tool only. One failed connection is
+//! enough there: the controller and the tool agree.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::pin::{Pin, pin};
 use std::time::Duration;
 
-use futures::future::{Either, join, join_all, join3, join4, select};
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::future::{Either, join, join4, pending, select};
 use futures::stream::{self, FuturesUnordered, StreamExt};
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
@@ -32,88 +42,24 @@ use crate::{JournalPath, Level, journals_of};
 
 use super::{Asked, Controller, ControllerFact, Facts, JournalFact, MachineFact, NamespaceFact};
 
-/// How long a machine is asked who it is, and the controller for the health. The
-/// network can refuse a try with no fault of the machine: such a try is made again
-/// in this time. A try with no answer at all takes the whole time. A machine that
-/// got less time and gave no answer is not known to be down.
-const ANSWER: Duration = Duration::from_secs(2);
+/// The longest time of a `status`. A machine whose address refuses the connection is known
+/// to be dead after about 4 s, and one that gives no sign at all after 7 to 14 s: the
+/// status then prints what it has. Floor: above the first, and two times `SILENT`.
+pub const LONGEST: Duration = Duration::from_secs(10);
 
-/// How long the calls for the facts can take, all together, in `parosctl`.
-/// Floor: above the usual wait for one answer.
-pub const FACTS: Duration = Duration::from_secs(8);
+/// The part of its time that a [`gather()`] leaves free at its end, for a timer that
+/// wakes late and a clock that runs ahead. Floor: above the two together in moonpool, 150 ms
+/// each, for [`LONGEST`].
+const LATE: f64 = 0.03;
 
-/// The longest time of a [`gather()`] with [`FACTS`]: the addresses of the
-/// caller, the facts, and the addresses that only the cell knows.
-pub const LONGEST: Duration = FACTS.saturating_add(ANSWER.saturating_mul(2));
-
-/// The time that a [`gather()`] with [`LONGEST`] leaves free at its end, for a timer that
-/// wakes late and a clock that runs ahead. Floor: above the two together in moonpool,
-/// 150 ms each.
-const LATE: Duration = Duration::from_millis(300);
-
-/// As [`LATE`], and between the calls for the facts and the last step. A timer later than
-/// this takes time from the last step, and a silent machine is then not known to be down.
-const GAP: Duration = Duration::from_millis(100);
-
-/// The time limits of one [`gather()`].
-#[derive(Clone, Copy)]
-pub(crate) struct Limits {
-    /// How long a machine is asked who it is, and the controller for the health.
-    pub(crate) answer: Duration,
-    /// How long the calls for the facts take, all together.
-    facts: Duration,
+/// The time of a gather for a caller with this patience.
+pub(crate) fn time_for(patience: Patience) -> Duration {
+    patience.total.unwrap_or(LONGEST).min(LONGEST)
 }
 
-impl Limits {
-    /// The usual time for each step, and `facts` for the calls for the facts.
-    fn usual(facts: Duration) -> Self {
-        let answer = ANSWER;
-        Self { answer, facts }
-    }
-
-    /// The limits of a gather for a caller with this patience.
-    pub(crate) fn of(patience: Patience) -> Self {
-        Self::within(patience.total.unwrap_or(LONGEST))
-    }
-
-    /// The limits of a gather that ends in `total`. With less time than [`LONGEST`],
-    /// each step gets less, and what is not read is unknown.
-    pub(crate) fn within(total: Duration) -> Self {
-        let part = total.min(LONGEST) / 6;
-        Self {
-            answer: part,
-            facts: part * 4,
-        }
-    }
-
-    /// When the last step ends, at the latest. The first one began at `started`. A
-    /// command with less time leaves less of it free.
-    fn end(self, started: Duration) -> Duration {
-        let end = (started + self.answer * 2).saturating_add(self.facts);
-        end.saturating_sub(LATE.mul_f64(self.part()))
-    }
-
-    /// When the calls for the facts end, at the latest.
-    fn end_of_facts(self, started: Duration) -> Duration {
-        let gap = GAP.mul_f64(self.part());
-        self.end(started).saturating_sub(self.answer + gap)
-    }
-
-    /// How long the last step can take when it begins at `now`: `answer`, or what is left.
-    fn last(self, started: Duration, now: Duration) -> Duration {
-        self.end(started).saturating_sub(now).min(self.answer)
-    }
-
-    /// The part of its usual time that a step has.
-    fn part(self) -> f64 {
-        self.answer.div_duration_f64(ANSWER)
-    }
-
-    /// Whether a step has less than its usual time.
-    pub(crate) fn are_short(self) -> bool {
-        self.answer < ANSWER
-    }
-}
+/// The part of the time of a `status` that the search for the cell of a namespace gets at
+/// the most: one in this many. The status itself says which node is silent.
+pub(crate) const MAP_PART: u32 = 4;
 
 /// The calls for the facts ask again soon. Their time limit is the one of [`Until`].
 const TRY: Patience = Patience {
@@ -121,13 +67,14 @@ const TRY: Patience = Patience {
     ..Patience::DEFAULT
 };
 
-/// How long all nodes of a journal are asked for their leader, before they are asked
-/// again: a call that follows a hint to a node that is gone stays there. Floor: above
-/// the round trips to a node, and from there to the leader that it names.
+/// How often all nodes of a journal are asked for their leader: a call that follows a
+/// hint to a node that is gone stays there. The older calls go on, so a slow answer counts
+/// too.
 const ROUND: Duration = Duration::from_secs(1);
 
 /// How long a journal is asked, at the least, before its silence means that it does not
-/// answer. Floor: above the time to elect a leader, plus one [`ROUND`] to find it.
+/// answer. It ends no call. Floor: above the time to elect a leader, plus one
+/// [`ROUND`] to find it.
 const SILENT: Duration = Duration::from_secs(2);
 
 /// How many calls run at the same time. A small limit costs time: the lists of many
@@ -139,12 +86,27 @@ const AT_ONCE: usize = 128;
 struct Until<P: RpcProviders> {
     client: Client<P>,
     end: Duration,
+    /// Takes each machine that the facts name.
+    found: UnboundedSender<SocketAddr>,
 }
 
 impl<P: RpcProviders> Until<P> {
     /// The answer of `call`, or `None` when the time is over.
     async fn get<T>(&self, call: impl Future<Output = T>) -> Option<T> {
-        self.within(Duration::MAX, call).await
+        let left = self.left();
+        if left.is_zero() {
+            return None;
+        }
+        let time = self.client.calls().providers().time();
+        time.timeout(left, call).await.ok()
+    }
+
+    /// The facts name these machines.
+    fn finds(&self, sockets: impl IntoIterator<Item = SocketAddr>) {
+        for socket in sockets {
+            // Nobody listens once the status is over.
+            let _ = self.found.unbounded_send(socket);
+        }
     }
 
     /// The time that is left.
@@ -152,22 +114,16 @@ impl<P: RpcProviders> Until<P> {
         let time = self.client.calls().providers().time();
         self.end.saturating_sub(time.timer())
     }
-
-    /// As [`Self::get`], and the answer comes in `wait`.
-    async fn within<T>(&self, wait: Duration, call: impl Future<Output = T>) -> Option<T> {
-        let time = self.client.calls().providers().time();
-        let left = self.left().min(wait);
-        if left.is_zero() {
-            return None;
-        }
-        time.timeout(left, call).await.ok()
-    }
 }
 
-/// Asks the cell of `client` for everything that `status` prints. The calls
-/// for the facts take no longer than `facts_for` together.
-pub async fn gather<P: RpcProviders>(client: &Client<P>, facts_for: Duration) -> Facts {
-    gather_about(client, Limits::usual(facts_for), None).await
+/// Asks the cell of `client` for everything that `status` prints, in the time `within`:
+/// [`LONGEST`] for a person.
+pub async fn gather<P: RpcProviders>(client: &Client<P>, within: Duration) -> Facts {
+    let facts = gather_about(client, within, None).await;
+    Facts {
+        is_short: within < LONGEST,
+        ..facts
+    }
 }
 
 /// What one `status` is about, when it is less than the whole cell.
@@ -204,95 +160,52 @@ impl<'a> About<'a> {
 pub async fn gather_level<P: RpcProviders>(
     client: &Client<P>,
     level: &Level,
-    facts_for: Duration,
+    within: Duration,
 ) -> Facts {
-    gather_about(client, Limits::usual(facts_for), About::of(level)).await
+    let facts = gather_about(client, within, About::of(level)).await;
+    Facts {
+        is_short: within < LONGEST,
+        ..facts
+    }
 }
 
 /// As [`gather()`], and with `about` it asks for no other journal. A node that lost its
 /// controller still knows where a journal is, and lists none. The journals of the cell
-/// itself come with their own calls in both cases.
+/// itself come with their own calls in both cases. The caller says if the time was short
+/// ([`Facts::is_short`]).
 pub(crate) async fn gather_about<P: RpcProviders>(
     client: &Client<P>,
-    limits: Limits,
+    within: Duration,
     about: Option<About<'_>>,
 ) -> Facts {
     let time = client.calls().providers().time();
-    let started = time.timer();
-    let asks = client.calls().machines().iter().copied();
-    let mut asked = if limits.are_short() {
-        let ask = |at, within| async move { (at, answers_at(client, at, within).await) };
-        until_one(time, asks, limits, ask).await
-    } else {
-        who(client, asks, limits.answer).await
+    let (found, mut machines) = unbounded();
+    let named = client.calls().machines();
+    let near = Until {
+        end: time.timer().saturating_add(within.mul_f64(1.0 - LATE)),
+        client: client.reaching(named.to_vec(), TRY),
+        found,
     };
-    let up: Vec<SocketAddr> = (asked.iter())
-        .filter(|(_, asked)| !asked.is_silent())
-        .map(|(socket, _)| *socket)
-        .collect();
-    let mut facts = Facts {
-        cell: None,
-        universe: None,
-        asked: BTreeMap::new(),
-        machines: None,
-        controller: None,
-        named: Controller::Unknown,
-        heard: BTreeMap::new(),
-        control: JournalFact::default(),
-        election: JournalFact::default(),
-        tenants: None,
-        namespace: NamespaceFact::Unknown,
+    let mut asks = Asks::new(|at| who(&near.client, at), named.iter().copied());
+    let mut facts = pin!(facts_about(&near, about));
+    let mut facts = loop {
+        let ended = match select(facts.as_mut(), pin!(asks.next(&mut machines))).await {
+            Either::Left((facts, _)) => Some(facts),
+            Either::Right(_) => None,
+        };
+        // With nobody there, nobody gives a fact.
+        let is_over = asks.are_all_gone(named).then(Facts::default);
+        if let Some(facts) = ended.or(is_over) {
+            break facts;
+        }
     };
-    if !up.is_empty() {
-        let slow = asked.iter().filter(|(_, asked)| **asked == Asked::Late);
-        let slow: BTreeSet<SocketAddr> = slow.map(|(socket, _)| *socket).collect();
-        let near = Until {
-            end: (time.timer().saturating_add(limits.facts)).min(limits.end_of_facts(started)),
-            client: client.reaching(up, TRY),
-        };
-        let (machines, (controller, named), (universe, journals), (tenants, namespace)) =
-            Box::pin(join4(
-                machines(&near),
-                controller(&near, limits.answer, !slow.is_empty()),
-                async {
-                    match about {
-                        Some(about) if !about.is_own() => Default::default(),
-                        _ => of_the_cell(&near).await,
-                    }
-                },
-                async {
-                    match about {
-                        Some(About::Namespace(path)) => of_namespace(&near, path).await,
-                        Some(about) if about.is_own() => Default::default(),
-                        Some(About::Journal(path)) => {
-                            (of_one(&near, path).await, NamespaceFact::Unknown)
-                        }
-                        Some(About::Tenant(tenant)) => {
-                            let tenants = vec![tenant.clone()];
-                            (
-                                Some(tenants_of(&near, tenants).await),
-                                NamespaceFact::Unknown,
-                            )
-                        }
-                        None => (tenants(&near).await, NamespaceFact::Unknown),
-                    }
-                },
-            ))
-            .await;
-        (facts.machines, facts.controller, facts.tenants) = (machines, controller, tenants);
-        facts.named = named;
-        facts.namespace = namespace;
-        facts.universe = universe;
-        [facts.control, facts.election] = journals;
-        let of_one = matches!(about, Some(About::Journal(_)));
-        let now = time.timer();
-        let wait = limits.last(started, now);
-        let last = Until {
-            end: now + wait,
-            client: client.reaching(Vec::new(), TRY),
-        };
-        asked.extend(ask_the_rest(&last, wait, &mut facts, &asked, slow, of_one).await);
+    asks.check(facts.silent());
+    let mut has_time = true;
+    while has_time && !asks.waits.is_empty() {
+        has_time = near.get(asks.next(&mut machines)).await.is_some();
     }
+    let Asks { asked, reports, .. } = asks;
+    facts.hear(&reports, matches!(about, Some(About::Journal(_))));
     // The person can name the cell, and a node with no plan answers too, so the id is a
     // fact only when a node said it. With no answer at all, it is the cell that the
     // person asked for.
@@ -303,59 +216,193 @@ pub(crate) async fn gather_about<P: RpcProviders>(
     facts
 }
 
-/// The last step: what answers at the addresses that only the cell knows, and at the
-/// `slow` ones, which have a second chance. In `facts` it fills in the machines that
-/// the controller does not hear, and with `of_one` what the controllers of its
-/// journals decided and what its replicas hold. `asked` is what answered before.
-async fn ask_the_rest<P: RpcProviders>(
-    last: &Until<P>,
-    wait: Duration,
-    facts: &mut Facts,
-    asked: &BTreeMap<SocketAddr, Asked>,
-    slow: BTreeSet<SocketAddr>,
-    of_one: bool,
-) -> BTreeMap<SocketAddr, Asked> {
-    let machines = facts.machines.iter().flatten();
-    let more: BTreeSet<SocketAddr> = machines.map(|(_, machine)| machine.socket).collect();
-    let more = more.into_iter().filter(|at| !asked.contains_key(at));
-    let more = more.chain(slow);
-    // One that is gone gave no answer before, and it costs no second wait.
-    let can_answer = |id: &MachineId, at: &SocketAddr| match asked.get(at) {
-        Some(Asked::Is(other)) => other == id,
-        Some(Asked::Late | Asked::Answers) | None => true,
-        Some(Asked::Silent | Asked::OtherCell(_)) => false,
-    };
-    let silent = facts.controller.iter().flat_map(|one| &one.health);
-    let silent = silent.filter(|(_, health)| **health == Health::Silent);
-    let silent = silent.filter_map(|(id, _)| {
-        let at = facts.machines.as_ref()?.get(id)?.socket;
-        can_answer(id, &at).then_some((*id, at))
-    });
-    // The tasks of a journal say themselves what they decided or hold: the journal that
-    // waits can be one that the controller of the cell needs.
-    let mut deciding = BTreeMap::new();
-    if of_one {
-        let journals = facts.named().into_iter();
-        for (_, fact) in journals {
-            deciding.extend(controllers_of(fact));
-            deciding.extend(replicas_of(fact).map(|(_, id, at)| (id, at)));
+/// What the cell knows of itself, of its journals, and of its controller.
+async fn facts_about<P: RpcProviders>(near: &Until<P>, about: Option<About<'_>>) -> Facts {
+    let (machines, (controller, named), (universe, journals), (tenants, namespace)) =
+        Box::pin(join4(
+            machines(near),
+            controller(near),
+            async {
+                match about {
+                    Some(about) if !about.is_own() => Default::default(),
+                    _ => of_the_cell(near).await,
+                }
+            },
+            async {
+                match about {
+                    Some(About::Namespace(path)) => of_namespace(near, path).await,
+                    Some(about) if about.is_own() => Default::default(),
+                    Some(About::Journal(path)) => {
+                        (of_one(near, path).await, NamespaceFact::Unknown)
+                    }
+                    Some(About::Tenant(tenant)) => {
+                        let tenants = vec![tenant.clone()];
+                        (
+                            Some(tenants_of(near, tenants).await),
+                            NamespaceFact::Unknown,
+                        )
+                    }
+                    None => (tenants(near).await, NamespaceFact::Unknown),
+                }
+            },
+        ))
+        .await;
+    let [control, election] = journals;
+    Facts {
+        universe,
+        machines,
+        controller,
+        named,
+        control,
+        election,
+        tenants,
+        namespace,
+        ..Facts::default()
+    }
+}
+
+impl Facts {
+    /// The addresses of the machines that the controller calls silent.
+    fn silent(&self) -> BTreeSet<SocketAddr> {
+        let health = self.controller.iter().flat_map(|one| &one.health);
+        let silent = health.filter(|(_, health)| **health == Health::Silent);
+        let silent = silent.filter_map(|(id, _)| self.machines.as_ref()?.get(id));
+        silent.map(|machine| machine.socket).collect()
+    }
+
+    /// Takes the `reports` of the machines: the ones that the controller does not hear,
+    /// and with `of_one`, for the status of one journal, what its tasks decided or hold. A
+    /// journal that waits can be one that the controller of the cell needs, so its tasks
+    /// say it themselves.
+    fn hear(&mut self, reports: &BTreeMap<MachineId, Report>, of_one: bool) {
+        let health = self.controller.iter().flat_map(|one| &one.health);
+        let silent = health.filter(|(_, health)| **health == Health::Silent);
+        let heard = silent.filter_map(|(id, _)| {
+            let lost = reports.get(id)?.tasks.iter();
+            let lost = lost.filter(|(_, health)| **health == TaskHealth::Lost);
+            Some((*id, lost.map(|(name, _)| name.clone()).collect()))
+        });
+        self.heard = heard.collect();
+        if !of_one {
+            return;
         }
-        deciding.retain(|id, at| can_answer(id, at));
+        let tenants = self.tenants.iter_mut().flat_map(BTreeMap::values_mut);
+        let journals = tenants.flatten().flat_map(BTreeMap::values_mut);
+        for fact in journals.chain([&mut self.control, &mut self.election]) {
+            fact.decided = decided_in(fact, reports);
+            fact.copied = copied_in(fact, reports);
+        }
     }
-    let (more, heard, reports) = join3(
-        who(&last.client, more, wait),
-        heard(last, silent),
-        reports(last, deciding.into_iter()),
-    )
-    .await;
-    facts.heard = heard;
-    let tenants = facts.tenants.iter_mut().flat_map(BTreeMap::values_mut);
-    let journals = tenants.flatten().flat_map(BTreeMap::values_mut);
-    for fact in journals.chain([&mut facts.control, &mut facts.election]) {
-        fact.decided = decided_in(fact, &reports);
-        fact.copied = copied_in(fact, &reports);
+}
+
+/// What answers at each address, asked at the same time, with one question for each.
+struct Asks<A, F> {
+    ask: A,
+    open: FuturesUnordered<F>,
+    /// The addresses that gave no answer yet.
+    waits: BTreeSet<SocketAddr>,
+    asked: BTreeMap<SocketAddr, Asked>,
+    /// What the machines that answered say about themselves.
+    reports: BTreeMap<MachineId, Report>,
+    /// The addresses of the machines that the controller calls silent. One failed
+    /// connection is an answer there.
+    checked: BTreeSet<SocketAddr>,
+}
+
+impl<A: Fn(SocketAddr) -> F, F: Future<Output = (SocketAddr, Who)>> Asks<A, F> {
+    /// Asks each address of `sockets`.
+    fn new(ask: A, sockets: impl Iterator<Item = SocketAddr>) -> Self {
+        let mut asks = Self {
+            ask,
+            open: FuturesUnordered::new(),
+            waits: BTreeSet::new(),
+            asked: BTreeMap::new(),
+            reports: BTreeMap::new(),
+            checked: BTreeSet::new(),
+        };
+        sockets.for_each(|at| asks.asks(at));
+        asks
     }
-    more
+
+    /// Asks `at`, when it was not asked before.
+    fn asks(&mut self, at: SocketAddr) {
+        if self.asked.contains_key(&at) {
+            return;
+        }
+        self.asked.insert(at, Asked::Late);
+        self.waits.insert(at);
+        self.open.push((self.ask)(at));
+    }
+
+    /// The controller calls the machines at `silent` silent. The ones that answered before
+    /// are asked one more time: such an answer can be older than the crash. It counts until
+    /// the new question ends.
+    fn check(&mut self, silent: BTreeSet<SocketAddr>) {
+        for at in &silent {
+            if let Some(Asked::Is(_)) = self.asked.get(at) {
+                self.waits.insert(*at);
+                self.open.push((self.ask)(*at));
+            }
+            self.asks(*at);
+        }
+        self.checked = silent;
+    }
+
+    /// Takes the next answer, or the next machine of `found`.
+    async fn next(&mut self, found: &mut UnboundedReceiver<SocketAddr>) {
+        let ended = async {
+            match self.open.next().await {
+                Some(ended) => ended,
+                None => pending().await,
+            }
+        };
+        let next = match select(pin!(found.next()), pin!(ended)).await {
+            Either::Left((Some(at), _)) => Err(at),
+            Either::Left((None, ended)) => Ok(ended.await),
+            Either::Right((ended, _)) => Ok(ended),
+        };
+        let (at, who) = match next {
+            Ok(ended) => ended,
+            Err(at) => return self.asks(at),
+        };
+        let asked = match who {
+            // It can get its cell now, so its question goes on. Nobody waits for that.
+            Who::Answers => {
+                self.waits.remove(&at);
+                self.asked.insert(at, Asked::Answers);
+                self.open.push((self.ask)(at));
+                return;
+            }
+            Who::Silent if !self.checked.contains(&at) => {
+                self.open.push((self.ask)(at));
+                return;
+            }
+            Who::Silent | Who::Dead => Asked::Silent,
+            Who::OtherCell(cell) => Asked::OtherCell(cell),
+            Who::Machine(report) => {
+                let id = report.machine;
+                self.reports.insert(id, *report);
+                Asked::Is(id)
+            }
+        };
+        self.waits.remove(&at);
+        if let Some(Asked::Is(id)) = self.asked.insert(at, asked)
+            && asked != Asked::Is(id)
+        {
+            self.reports.remove(&id);
+        }
+    }
+
+    /// Whether no machine of the cell is at any address of `sockets`.
+    fn are_all_gone(&self, sockets: &[SocketAddr]) -> bool {
+        let is_gone = |at| {
+            matches!(
+                self.asked.get(at),
+                Some(Asked::Silent | Asked::OtherCell(_))
+            )
+        };
+        sockets.iter().all(is_gone)
+    }
 }
 
 /// Runs `each`, [`AT_ONCE`] at a time.
@@ -366,74 +413,18 @@ fn every<F: Future>(each: impl Iterator<Item = F>) -> impl Future<Output = Vec<F
     stream::iter(each).buffered(AT_ONCE).collect()
 }
 
-/// What `ask` hears from each address of `sockets` in short `limits`.
-///
-/// Nothing is known without one node. So the calls go on after
-/// `limits.answer`, until the first machine of the cell answers or each one had
-/// [`ANSWER`], when the command has that time.
-async fn until_one<F: Future<Output = (SocketAddr, Asked)>>(
-    time: &impl LocalTimeProvider,
-    sockets: impl Iterator<Item = SocketAddr>,
-    limits: Limits,
-    mut ask: impl FnMut(SocketAddr, Duration) -> F,
-) -> BTreeMap<SocketAddr, Asked> {
-    let whole = ANSWER.min(limits.answer + limits.facts);
-    let mut asked: BTreeMap<_, _> = sockets.map(|socket| (socket, Asked::Late)).collect();
-    let mut asks: FuturesUnordered<_> = asked.keys().map(|at| ask(*at, whole)).collect();
-    let all = async { while hear(&mut asks, &mut asked).await.is_some() {} };
-    let _ = time.timeout(limits.answer, all).await;
-    if asked.values().any(|asked| !asked.is_silent()) {
-        return asked;
+/// What answers at `at`, asked one time. A question with no answer pauses before it ends, so
+/// the next one is not at once.
+async fn who<P: RpcProviders>(client: &Client<P>, at: SocketAddr) -> (SocketAddr, Who) {
+    let calls = client.calls();
+    let who = calls.who(at).await;
+    if matches!(who, Who::Silent | Who::Answers)
+        && calls.providers().time().sleep(TRY.pause).await.is_err()
+    {
+        // The program ends.
+        return pending().await;
     }
-    // A try that the network lost takes the whole time, so a second one runs beside it.
-    let late = asked.iter().filter(|(_, asked)| **asked == Asked::Late);
-    late.for_each(|(at, _)| asks.push(ask(*at, whole.saturating_sub(limits.answer))));
-    while hear(&mut asks, &mut asked)
-        .await
-        .is_some_and(Asked::is_silent)
-    {}
-    asked
-}
-
-/// Writes the next answer of `asks` in `asked`. A try that ends with none does not
-/// replace what another one said.
-async fn hear(
-    asks: &mut FuturesUnordered<impl Future<Output = (SocketAddr, Asked)>>,
-    asked: &mut BTreeMap<SocketAddr, Asked>,
-) -> Option<Asked> {
-    let (socket, said) = asks.next().await?;
-    if !matches!(said, Asked::Silent | Asked::Late) || asked.get(&socket) == Some(&Asked::Late) {
-        asked.insert(socket, said);
-    }
-    Some(said)
-}
-
-/// What answers at `socket` in `within`.
-async fn answers_at<P: RpcProviders>(
-    client: &Client<P>,
-    socket: SocketAddr,
-    within: Duration,
-) -> Asked {
-    match client.calls().who(socket, within).await {
-        Who::Silent if within < ANSWER => Asked::Late,
-        Who::Silent => Asked::Silent,
-        Who::Answers => Asked::Answers,
-        Who::Machine(id) => Asked::Is(id),
-        Who::OtherCell(cell) => Asked::OtherCell(cell),
-    }
-}
-
-/// What answers at each address of `sockets`. It takes no longer than the wait
-/// for one machine that is silent.
-async fn who<P: RpcProviders>(
-    client: &Client<P>,
-    sockets: impl Iterator<Item = SocketAddr>,
-    within: Duration,
-) -> BTreeMap<SocketAddr, Asked> {
-    let one = |socket| async move { (socket, answers_at(client, socket, within).await) };
-    // All at the same time: the limit of one address is the one of them all.
-    let asked: Vec<_> = sockets.map(one).collect();
-    join_all(asked).await.into_iter().collect()
+    (at, who)
 }
 
 async fn machines<P: RpcProviders>(near: &Until<P>) -> Option<BTreeMap<MachineId, MachineFact>> {
@@ -448,20 +439,14 @@ async fn machines<P: RpcProviders>(near: &Until<P>) -> Option<BTreeMap<MachineId
         };
         Some((MachineId(one.machine), fact))
     };
-    reply.ok()?.machines.into_iter().map(fact).collect()
+    let machines = reply.ok()?.machines.into_iter().map(fact);
+    let machines: BTreeMap<MachineId, MachineFact> = machines.collect::<Option<_>>()?;
+    near.finds(machines.values().map(|machine| machine.socket));
+    Some(machines)
 }
 
-/// The controllers of the journal of `fact`: their machines, and where these are.
-fn controllers_of(fact: &JournalFact) -> impl Iterator<Item = (MachineId, SocketAddr)> + '_ {
-    let descriptions = fact.description.iter();
-    descriptions.flat_map(|description| {
-        let on = description.booking().controllers.values();
-        on.map(|on| (*on, description.machines()[on]))
-    })
-}
-
-/// Each replica of the journal of `fact`: its task, its machine, and where that is.
-fn replicas_of(fact: &JournalFact) -> impl Iterator<Item = (Task, MachineId, SocketAddr)> + '_ {
+/// Each replica of the journal of `fact`: its task and its machine.
+fn replicas_of(fact: &JournalFact) -> impl Iterator<Item = (Task, MachineId)> + '_ {
     let descriptions = fact.description.iter();
     descriptions.flat_map(|description| {
         let booking = description.booking();
@@ -473,14 +458,14 @@ fn replicas_of(fact: &JournalFact) -> impl Iterator<Item = (Task, MachineId, Soc
                 journal: booking.journal,
                 role: seat.task(),
             };
-            (task, on, description.machines()[&on])
+            (task, on)
         })
     })
 }
 
 /// What the replicas of the journal of `fact` hold, by the `reports` of their machines.
 fn copied_in(fact: &JournalFact, reports: &BTreeMap<MachineId, Report>) -> BTreeMap<u32, u64> {
-    let holds = |(index, (task, on, _)): (u32, (Task, MachineId, SocketAddr))| {
+    let holds = |(index, (task, on)): (u32, (Task, MachineId))| {
         let slot = reports.get(&on)?.holds.get(&task.name())?;
         Some((index, slot.0))
     };
@@ -509,61 +494,35 @@ fn decided_in(
     decided.collect()
 }
 
-/// The machines of `silent` that still answer, each with its tasks whose store is gone.
-/// The controller called them silent, so only an answer that comes after that counts.
-async fn heard<P: RpcProviders>(
-    until: &Until<P>,
-    silent: impl Iterator<Item = (MachineId, SocketAddr)>,
-) -> BTreeMap<MachineId, BTreeSet<String>> {
-    let said = reports(until, silent).await.into_iter();
-    said.map(|(id, report)| {
-        let lost = report.tasks.into_iter();
-        let lost = lost.filter(|(_, health)| *health == TaskHealth::Lost);
-        (id, lost.map(|(name, _)| name).collect())
-    })
-    .collect()
-}
-
-/// What each of `machines` says about itself. One that gives no answer until the end of
-/// `until`, or whose address another machine has, is not there.
-async fn reports<P: RpcProviders>(
-    until: &Until<P>,
-    machines: impl Iterator<Item = (MachineId, SocketAddr)>,
-) -> BTreeMap<MachineId, Report> {
-    let calls = until.client.calls();
+/// The controller that a machine names, when it answers as the controller.
+/// Else what the machines say of it. The first answer of a controller ends the questions.
+async fn controller<P: RpcProviders>(near: &Until<P>) -> (Option<ControllerFact>, Controller) {
+    let calls = near.client.calls();
     let time = calls.providers().time();
-    let ask = |(id, at)| {
-        until.get(async move {
-            // The network can refuse a try with no fault of the machine.
+    let ask = |at| {
+        near.get(async move {
             loop {
-                if let Some(report) = calls.report(at).await {
-                    return (id, report);
+                let said = calls.health(at).await;
+                if said != Named::Unknown || time.sleep(TRY.pause).await.is_err() {
+                    return said;
                 }
-                let _ = time.sleep(TRY.pause).await;
             }
         })
     };
-    let said = join_all(machines.map(ask)).await.into_iter().flatten();
-    said.filter(|(id, report)| report.machine == *id).collect()
+    let mut asks: FuturesUnordered<_> = calls.machines().iter().map(|at| ask(*at)).collect();
+    let mut said = Vec::new();
+    while let Some(one) = asks.next().await {
+        let one = one.unwrap_or(Named::Unknown);
+        if let Named::At(socket, reply) = one {
+            return (Some(controller_fact(socket, reply)), Controller::At(socket));
+        }
+        said.push(one);
+    }
+    (None, named(&said))
 }
 
-/// The controller that a machine names, when it answers as the controller.
-/// Else what the machines say of it. `late` says that a machine had a short time and
-/// gave no answer: it is not asked, and it can know the controller.
-async fn controller<P: RpcProviders>(
-    near: &Until<P>,
-    within: Duration,
-    late: bool,
-) -> (Option<ControllerFact>, Controller) {
-    let calls = near.client.calls();
-    let asks = calls.machines().iter();
-    let within = within.min(near.left());
-    let mut said = join_all(asks.map(|machine| calls.health(*machine, within))).await;
-    said.extend(late.then_some(Named::Unknown));
-    let (named, reply) = named(said, within < ANSWER);
-    let (Controller::At(socket), Some(reply)) = (named, reply) else {
-        return (None, named);
-    };
+/// What the controller at `socket` says in `reply`.
+fn controller_fact(socket: SocketAddr, reply: HealthReply) -> ControllerFact {
     let tasks = reply.machines.iter().flat_map(|one| &one.tasks);
     let lost = tasks.filter(|task| task.lost);
     let lost = lost.map(|task| task.name.clone()).collect();
@@ -577,35 +536,26 @@ async fn controller<P: RpcProviders>(
         let health = Health::try_from(one.health).unwrap_or(Health::Unknown);
         (MachineId(one.machine), health)
     });
-    let controller = ControllerFact {
+    ControllerFact {
         socket,
         health: health.collect(),
         lost,
         load,
-    };
-    (Some(controller), named)
+    }
 }
 
-/// The controller that the machines name in `said`, and its answer. After a `short`
-/// time, a machine or a controller that gave no answer can be only slow. Then no
-/// controller is known, whatever the other machines say.
-fn named(said: Vec<Named>, short: bool) -> (Controller, Option<HealthReply>) {
-    let mut named = Controller::Unknown;
-    let mut late = false;
-    let mut answer = None;
-    for said in said {
-        match said {
-            Named::Silent(_) | Named::Unknown if short => late = true,
-            Named::Silent(at) => named = Controller::Silent(at),
-            Named::None if named == Controller::Unknown => named = Controller::None,
-            Named::None | Named::Unknown => {}
-            Named::At(at, reply) => answer = Some((at, reply)),
-        }
-    }
-    match answer {
-        Some((at, reply)) => (Controller::At(at), Some(reply)),
-        None if late => (Controller::Unknown, None),
-        None => (named, None),
+/// What the machines say in `said` of a controller that did not answer. A machine that gave
+/// no answer yet can know one, so nobody says then that there is none.
+fn named(said: &[Named]) -> Controller {
+    let down = said.iter().find_map(|said| match said {
+        Named::Down(at) => Some(Controller::Silent(*at)),
+        _ => None,
+    });
+    let has = |one: &Named| said.contains(one);
+    match down {
+        Some(down) => down,
+        None if has(&Named::None) && !has(&Named::Unknown) => Controller::None,
+        None => Controller::Unknown,
     }
 }
 
@@ -742,24 +692,41 @@ async fn journal<P: RpcProviders>(near: &Until<P>, description: Description) -> 
 }
 
 /// The first answer of `ask` in half of the time that is `left`: the other half stays
-/// for the reads. `ask` runs again every [`ROUND`], so it finds a leader elected since.
-/// Without an answer, it says whether that was long enough to mean something
-/// ([`SILENT`]).
+/// for the reads. A new `ask` begins every [`ROUND`], so it finds a leader elected since, and
+/// the ones before go on. Without an answer, it says whether that was long enough to mean
+/// something ([`SILENT`]).
 async fn in_rounds<T, E, F: Future<Output = Result<T, E>>>(
     time: &impl LocalTimeProvider,
     left: Duration,
     ask: impl Fn() -> F,
 ) -> (Option<T>, bool) {
     let whole = left / 2;
-    let mut left = whole;
-    while !left.is_zero() {
-        let wait = ROUND.min(left);
-        if let Ok(Ok(answer)) = time.timeout(wait, ask()).await {
-            return (Some(answer), false);
+    let asks = async {
+        let mut open = FuturesUnordered::new();
+        loop {
+            open.push(ask());
+            let mut round = pin!(time.sleep(ROUND));
+            loop {
+                let ended = async {
+                    match open.next().await {
+                        Some(ended) => ended,
+                        None => pending().await,
+                    }
+                };
+                match select(pin!(ended), round.as_mut()).await {
+                    Either::Left((Ok(answer), _)) => return answer,
+                    Either::Left((Err(_), _)) => {}
+                    Either::Right((Ok(()), _)) => break,
+                    // The program ends.
+                    Either::Right((Err(_), _)) => return pending().await,
+                }
+            }
         }
-        left -= wait;
+    };
+    match time.timeout(whole, asks).await {
+        Ok(answer) => (Some(answer), false),
+        Err(_) => (None, whole >= SILENT),
     }
-    (None, whole >= SILENT)
 }
 
 /// The journal of `description`, with the members that it answers, and the
@@ -769,9 +736,10 @@ async fn members<P: RpcProviders>(
     description: Description,
 ) -> (JournalFact, Option<Open<P, impl Future>>) {
     let mut fact = JournalFact::default();
+    near.finds(description.machines().values().copied());
     let mut config = description.config();
     // The limit is the one of `near`.
-    config.tunables.call_timeout = FACTS;
+    config.tunables.call_timeout = LONGEST;
     let mut open = None;
     if let Ok((handle, receiver)) = near.client.handle(config) {
         let mut runtime = Box::pin(receiver.run());

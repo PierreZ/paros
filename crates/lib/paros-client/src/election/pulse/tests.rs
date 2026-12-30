@@ -49,6 +49,18 @@ fn a_beat_counts_from_the_time_that_a_majority_answered() {
 }
 
 #[test]
+fn a_late_miss_says_less_than_a_later_answer() {
+    let mut pulse = joined(3);
+    pulse.misses(0, ms(300));
+    pulse.misses(0, ms(100));
+    let missed = pulse.seen[0].missed.expect("no answer yet");
+    assert_eq!((missed.first, missed.last), (ms(100), ms(300)));
+    pulse.answers(ms(600), 0, &shown(500, 1, &[]));
+    pulse.misses(0, ms(400));
+    assert!(pulse.seen[0].missed.is_none());
+}
+
+#[test]
 fn an_answer_after_the_lapse_brings_no_session_back() {
     let mut pulse = joined(3);
     for register in 0..3 {

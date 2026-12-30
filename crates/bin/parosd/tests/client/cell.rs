@@ -26,6 +26,7 @@ use paros_client::{
 };
 use paros_consensus::journal::JournalView;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
+use paros_control::cell::health::Heard;
 use paros_control::cell::{Cell, Command, Description, MachineId, Step, Task, View};
 use paros_journal::ports::{LearnedStorage, Network, Storage};
 use paros_journal_moonpool::storage::NodeImage;
@@ -35,7 +36,7 @@ use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written}
 use paros_replicated_state_machine::{StateMachine, record::Record};
 use parosctl::terminal::Terminal;
 use parosctl::{Cli, CommandError, program};
-use parosd::{CellJournal, Found, Settings, Watch};
+use parosd::{CellHandle, Found, Settings, Watch};
 
 use crate::slow_disk::SlowDisk;
 
@@ -345,14 +346,9 @@ impl<'a> Watch for Watched<'a> {
         network
     }
 
-    fn journal<J: Journal>(
-        &self,
-        journal: CellJournal,
-        _: &Description,
-        inner: J,
-    ) -> Watching<'a, J> {
+    fn journal<J: Journal>(&self, who: CellHandle, _: &Description, inner: J) -> Watching<'a, J> {
         Watching {
-            control: journal == CellJournal::Control,
+            control: who != CellHandle::Candidate,
             inner,
             time: self.time.clone(),
             machines: self.machines,
@@ -378,7 +374,7 @@ impl<'a> Watch for Watched<'a> {
 
     fn late(&self, _: MachineId) {}
 
-    fn round(&self, _: &View) {}
+    fn hears(&self, _: MachineId, _: &Heard, _: &View) {}
 }
 
 /// A journal of the cell, as one machine calls it.
@@ -564,20 +560,18 @@ fn without_spares(record: &Value) -> Option<Option<Value>> {
         return None;
     };
     let mut command = Cell::decode(&command)?;
-    let Command::Replace {
-        places,
-        node,
-        matchmaker,
-        controller,
-        ..
-    } = &mut command
-    else {
+    let Command::Replace { moves } = &mut command else {
         return None;
     };
-    if node.take().is_none() & matchmaker.take().is_none() {
+    let mut gave = false;
+    for one in moves.iter_mut() {
+        gave |= one.node.take().is_some() | one.matchmaker.take().is_some();
+    }
+    if !gave {
         return None;
     }
-    let is_left = !places.is_empty() || controller.is_some();
+    moves.retain(|one| !one.places.is_empty() || one.controller.is_some());
+    let is_left = !moves.is_empty();
     Some(is_left.then(|| Record::Command(Cell::encode(&command)).encode()))
 }
 

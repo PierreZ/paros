@@ -34,9 +34,10 @@ pub mod metrics;
 mod parked;
 pub mod place;
 mod register;
+mod shown;
 mod tasks;
 pub mod watch;
 
 pub use controller::{Machinery, run_cell_controller};
 pub use machine::{MachineError, Settings, run};
-pub use watch::{CellJournal, Found, Reports, Watch};
+pub use watch::{CellHandle, Found, Reports, Watch};

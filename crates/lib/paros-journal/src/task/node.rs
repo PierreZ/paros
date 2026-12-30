@@ -52,7 +52,6 @@ macro_rules! in_disk_wait {
     ($node:ident, $held:expr, $work:expr) => {{
         let held = $held;
         let around = Around {
-            alive: || None,
             book: &mut $node.book,
             network: &$node.network,
             clock: &$node.clock,
@@ -295,7 +294,7 @@ enum Flow {
 /// that was never formatted) loads as `None`, and the node does not run:
 /// [`TaskError::Blank`]. A node that lost its disk forgot its promises and
 /// its votes, so its old id would break the safety of the journal. The
-/// program then runs [`run_lost_node`] under the old id, so that a journal
+/// program then runs [`run_lost`](super::run_lost) under the old id, so that a journal
 /// controller learns at once that the node is lost and replaces it first
 /// ([`crate::task::run_controller`]), and it may give the machine a new
 /// id, as a spare. A store that refuses on evidence of damage lost the
@@ -427,43 +426,6 @@ where
     let matchmakers: Vec<_> = config.matchmakers.keys().copied().collect();
     node.core.extend_matchmaker_pool(&matchmakers);
     node.run(random).await
-}
-
-/// Runs the answer of node `id` of the journal of `config` whose store is
-/// lost ([`TaskError::Blank`], or a store that refused on damage), until
-/// its network fails: it answers each ask of a journal controller with
-/// [`Feedback::Lost`], and drops every other packet. It holds no promise
-/// and no vote, so it takes no part in the journal. Without it the node is
-/// only silent, and a controller cannot tell it from a node that restarts:
-/// it would replace whichever silent member comes first, and a spare that
-/// healed a restart is no longer there for the lost node. A program that runs
-/// a new node on the same machine first says that this one is lost
-/// ([`crate::shard::lose_node`]).
-///
-/// # Errors
-///
-/// The network failed ([`TaskError::Network`]), or the journal has no node
-/// `id`.
-pub async fn run_lost_node<N: Network>(
-    config: &JournalConfig,
-    id: NodeId,
-    network: N,
-) -> Result<(), TaskError> {
-    if !config.nodes.contains_key(&id) {
-        return Err(TaskError::NotInJournal(Role::Node(id)));
-    }
-    loop {
-        if let Packet::AskFeedback { reply_to, ask } =
-            network.receive().await.map_err(TaskError::Network)?
-        {
-            probe!(reachable, "paros-journal: a lost node answers it is lost");
-            let lost = Packet::Feedback {
-                ask,
-                feedback: Feedback::Lost(id),
-            };
-            let _ = network.send(&reply_to, lost).await;
-        }
-    }
 }
 
 impl<S, N, C, M> Node<'_, S, N, C, M>
@@ -2326,6 +2288,10 @@ mod tests {
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
         }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
+        }
     }
 
     impl Clock for Unused {
@@ -2458,6 +2424,10 @@ mod tests {
 
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
+        }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
         }
     }
 
@@ -2660,6 +2630,10 @@ mod tests {
 
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
+        }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
         }
     }
 
@@ -3084,6 +3058,10 @@ mod tests {
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
         }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
+        }
     }
 
     /// The matchmakers of [`journal`] hold two configurations below each
@@ -3173,6 +3151,10 @@ mod tests {
 
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
+        }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
         }
     }
 
@@ -3268,6 +3250,10 @@ mod tests {
 
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
+        }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
         }
     }
 
@@ -3523,6 +3509,10 @@ mod tests {
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
         }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
+        }
     }
 
     /// A node reports its store whole only once a scrub ended a pass over all
@@ -3607,6 +3597,10 @@ mod tests {
 
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
+        }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
         }
     }
 
@@ -4435,6 +4429,10 @@ mod tests {
 
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
+        }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
         }
     }
 

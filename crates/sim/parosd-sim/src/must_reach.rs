@@ -124,8 +124,8 @@ const WANTED: [Wanted; 13] = [
         machines: 8,
         counts: &[NEW_SPARE],
     },
-    // A disk has a size only while the faults run, and a controller seldom ends a round
-    // of its health check then at the other levels.
+    // A disk has a size only while the faults run, and a controller seldom hears every
+    // machine then at the other levels.
     Wanted {
         level: Level::Calm,
         machines: MACHINES,
@@ -139,6 +139,7 @@ const WANTED: [Wanted; 13] = [
             "init on a formed cell",
             "reign goes on in the same term",
             "takeover that outlives its lease",
+            "read of a controller with no answer",
             "read that outlives the lease",
             "late register refused while faults ran",
             "machine fails to read a new journal that a client opens",
@@ -176,6 +177,7 @@ const WANTED: [Wanted; 13] = [
         counts: &[
             "init stopped in the middle",
             "takeover that outlives its lease",
+            "read of a controller with no answer",
             "machine fails to read a new journal that a client opens",
         ],
     },
@@ -199,6 +201,7 @@ const WANTED: [Wanted; 13] = [
             "empty machine ran a task of the machine before it",
             "lost node answers",
             "lost node of a created journal answers",
+            "lost matchmaker answers",
             "journals went on without one machine",
             "journals went on without two machines",
             "health of a machine that did not register",

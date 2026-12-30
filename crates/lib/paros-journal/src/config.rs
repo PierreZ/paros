@@ -288,32 +288,18 @@ pub struct Tunables {
     /// and is not taken, so a client that sends many call ids cannot grow
     /// the memory of a node without a limit. Floor: above zero.
     pub held_calls: usize,
-    /// How many beats of its controller a handover of the matchmaker set
-    /// may first run with no progress before the controller gives it up.
-    /// Each give-up doubles that patience, up to 64 times this value, so a
-    /// short stall cannot give up every attempt in a loop; it starts again
-    /// here once the matchmakers in the controller's view report a newer
-    /// set. A controller that meets the stopped set finishes it later (item
-    /// M1 of `paros_controller::rules`), and the operator can ask again.
-    /// After lost rounds of the decree a controller waits up to 63 beats
-    /// before it opens the next one, so a value below 64 can give a handover
-    /// up during that wait. Floor: above zero.
-    pub handover_stall_ticks: u64,
     /// The time between two beats of a journal controller: at each one it
     /// asks every task for its feedback and evaluates its rules once.
     /// Floor: above zero.
     pub controller_tick: Duration,
-    /// How long a batcher, an unbatcher or a proxy leader leaves the asks of
-    /// a journal controller with no answer before the controller calls it
-    /// silent ([`Observer::decided`](crate::task::Observer::decided)): the
-    /// program may then start it on another machine. It keeps no data, so a
-    /// shorter time only starts it again more often. Floor: two beats of a
-    /// controller.
-    pub helper_silence: Duration,
-    /// As [`Tunables::helper_silence`], for a replica, a node or a matchmaker. A new
-    /// replica copies the whole log, and a new node stays in the journal for ever, so
-    /// a machine that only restarts keeps them.
-    /// Floor: [`Tunables::helper_silence`].
+    /// How long the machine of a replica, a node or a matchmaker is dead for a journal
+    /// controller ([`Network::is_dead`](crate::ports::Network::is_dead)) before the
+    /// controller calls the task silent
+    /// ([`Observer::decided`](crate::task::Observer::decided)): the program may then
+    /// start it on another machine. A new replica copies the whole log, and a new node
+    /// stays in the journal for ever, so a machine that only restarts keeps them. A
+    /// batcher, an unbatcher or a proxy leader keeps no data, and is silent at once.
+    /// Floor: zero.
     pub replica_silence: Duration,
     /// The most records one write carries. A node drops a batch whose
     /// writes carry more ([`Tunables::fits_batch`]), and a read page carries at most this many records. Floor: above
@@ -419,8 +405,7 @@ impl Tunables {
     /// The default tunables: a beat every 50 ms, an election timeout of
     /// 10 to 20 beats, at most 32 times longer after lost campaigns, a leader
     /// that repeats its beat at most 60 times (3 s) while it waits for its
-    /// disk, a call timeout of 3 s, a handover that may stall for 100 beats of its controller (25 s), at most 64 beats (3.2 s) between two re-sends
-    /// of the open rounds, a controller that beats every 250 ms, a write
+    /// disk, a call timeout of 3 s, a controller that beats every 250 ms, a write
     /// of at most 1,024 records and 10 MB (10,000,000 bytes, the size limit
     /// of a `FoundationDB` transaction), batches of at most 16 requests
     /// that wait 1 ms for more, a re-send of a request after 500 ms with no
@@ -436,9 +421,7 @@ impl Tunables {
         call_timeout: Duration::from_secs(3),
         pending_ticks: 200,
         held_calls: 4096,
-        handover_stall_ticks: 100,
         controller_tick: Duration::from_millis(250),
-        helper_silence: Duration::from_secs(10),
         replica_silence: Duration::from_mins(1),
         write_records: 1024,
         write_bytes: 10_000_000,
@@ -530,20 +513,8 @@ impl Tunables {
         assert!(self.pending_ticks > 0, "a node keeps a call for a tick");
         assert!(self.held_calls > 0, "a node holds a call");
         assert!(
-            self.handover_stall_ticks > 0,
-            "a handover runs for a tick before its node gives it up"
-        );
-        assert!(
             !self.controller_tick.is_zero(),
             "a controller beat is above zero"
-        );
-        assert!(
-            self.helper_silence >= 2 * self.controller_tick,
-            "a helper has two beats of a controller to answer"
-        );
-        assert!(
-            self.replica_silence >= self.helper_silence,
-            "a replica has the time of a helper to answer"
         );
         assert!(self.write_records > 0, "a write carries a record");
         assert!(self.write_bytes > 0, "a write carries a byte");
@@ -1335,16 +1306,6 @@ mod tests {
     fn a_storage_timeout_is_above_zero() {
         Tunables {
             storage_timeout: Duration::ZERO,
-            ..Tunables::DEFAULT
-        }
-        .assert_valid();
-    }
-
-    #[test]
-    #[should_panic(expected = "a handover runs for a tick")]
-    fn a_handover_stall_is_above_zero() {
-        Tunables {
-            handover_stall_ticks: 0,
             ..Tunables::DEFAULT
         }
         .assert_valid();

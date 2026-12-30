@@ -90,7 +90,8 @@ parosctl journal read acme/default/orders
 
 The write and the read work: the four acceptors of the journal are a grid of two
 rows and two columns, and it goes on without any one of them. `status`
-needs two to four seconds when one node is silent, and up to ten with more. Then the
+needs a few seconds when a node is down, and 10 at most. Just after the stop, the node can
+show `no answer yet`. Then the
 journal can be `SHORT`: a replica, a proxy leader, a batcher or an unbatcher was on
 that node. After about 15 seconds the cell gives the last three to other nodes. A replica
 waits for its node. While a replica is down, about every
@@ -107,8 +108,8 @@ lost ([#2090](https://github.com/PierreZ/paros/issues/2090)).
 | a frozen node | `docker compose pause parosd2` | `docker compose unpause parosd2` |
 | a cut of the network | `docker compose exec parosd2 ip link set eth0 down` | the same with `up` |
 
-`status cell` can say of a frozen node that its state is `unknown`: it asked the
-node, and the time was over first.
+`status cell` can say of a frozen node, or of one with its network cut, that it gave `no answer
+yet`. It is known to be dead after 7 to 14 seconds, and `status` takes 10 at most.
 
 Break one node at a time to see the cell heal. With two broken at once, a
 journal can stop until one is back, and it loses no record.

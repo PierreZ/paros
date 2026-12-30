@@ -43,15 +43,16 @@ control journal gets no answer, comes late, and lands just before the call of
 the next controller. So a machine that has the turn is refused. A controller
 stops just after a write that it owes an answer for, or just before it writes a
 new journal, which the fault engine already protects. It gets no answer for a
-creation that landed. And a controller hears
-nothing from the two journals until just after its lease ran out.
+creation that landed. And a read of a controller is so slow that its answer comes just after
+the lease ran out, while the machine hears nothing from the journal of the election. Or
+its reads get no answer in that time, and it gives its turn up.
 On some seeds, the control journal answers no truncate while faults run, and in
 the quiet tail until a creation landed. On the others, one truncate in two gets
 no answer while faults run. And a machine fails to read the control journal while
 a client asks it for a new journal.
 Each seed draws which of these it has (moonpool's swarm of operations), and a
-silence at the takeover and one while the controller serves are two draws. One seed
-in eight has them all. A late call and a silence can strike each new controller, and
+slow read at the takeover and one while the controller serves are two draws. One seed
+in eight has them all. A late call and a slow read can strike each new controller, and
 then none works. So the seed draws how many may strike in a row, one to three,
 before a controller answers for a creation. On one seed in eight the row has no end
 while moonpool's faults run.
@@ -134,8 +135,8 @@ that a file grows past 1 MiB, which no small store writes.
   the control journal judges a call that lands late.
 - **Tries** (`src/terms.rs`): a controller that the control journal refused takes it
   again with no answer of the journal of the election to a call sent after that, serves while a write of a creation or
-  a registration has no answer and is not settled, or tries for longer than its limit and
-  keeps its turn. Only a refused write or takeover counts as a refusal here: not a
+  a registration has no answer and is not settled, or keeps its turn after two steps in a
+  row whose calls to the control journal had no answer. Only a refused write or takeover counts as a refusal here: not a
   refused truncate, and not another writer that the controller finds in a read. The
   call is the last one that this journal answered.
 - **Create**: one request gets two answers, a request that was served finds its
@@ -246,9 +247,9 @@ that a file grows past 1 MiB, which no small store writes.
   after the faults stop, or
   no controller stays, a machine does not come in service, or the control
   journal does not get shorter.
-- **Health**: a controller still says that a machine answers whose disk is lost,
-  two rounds of the check after the one that ran at the loss. It holds from the
-  first round of a run to the last one. After the faults stop, the controller
+- **Health**: a controller heard an answer at the address of a machine whose disk is
+  lost, and does not say that this machine is silent. One such answer can be on its way at
+  the loss. It holds from the first ask of a run to the last one. After the faults stop, the controller
   says of a machine that it answers when it does not, or the reverse. Or it names
   other tasks of a machine than the cell books on it, or a lost task as one that
   runs. The
@@ -374,14 +375,15 @@ after its lease ran out, in a step that it began before. `LeadsWithNoBeat` goes 
 when no register took a beat of it, and only its reads get an answer. `StopsOnRefusal` is a
 controller that keeps its turn after a refusal and does nothing more.
 `NewIdOnRepeat` writes another request id than the one of the client, and
-`TwoRecords` writes the id of an older request. `NeverResigns` keeps its turn and
-cannot serve. In six breaks the harness does the wrong step itself, so
+`TwoRecords` writes the id of an older request. `NeverResigns` keeps its turn
+while the control journal does not answer. In six breaks the harness does the wrong step itself, so
 they show only that the judge sees it: `TakesAgainAtOnce` (after a refusal),
 `NeverSettles` (serves while a write has no answer), `SharesNames` (a second client gets the
 journal of the first one), `PlacesTooEarly` (a new journal while too few machines
 answer), `BooksLost` (a new journal has a member on a machine that lost its
 disk) and `LeavesDeclared` (a journal that nobody created is declared).
-`NeverSilent` is a controller that never says that a machine is silent.
+`NeverSilent` is a controller whose failure detector never says that a machine is dead, so it
+never says that one is silent.
 `HealthHidesTask` is one that says nothing of one task of each machine.
 `HealthTrustsAddress` is one that takes the answer of a new machine for the one of
 the machine that had its address before, and the new machine is never registered, so

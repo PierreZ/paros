@@ -1,19 +1,22 @@
 //! The health check: which machines answer the controller.
 //!
-//! While a controller reigns, it asks every machine in service for its report,
-//! in rounds. The rounds run beside the reign, and only change the [`View`] in
-//! memory. A new reign starts with a new view, which knows nothing.
+//! While a controller reigns, it asks every machine in service for its report, again and
+//! again. Each machine has its own asks, so a slow one holds up nobody. An ask has no
+//! clock: the failure detector of the transport says that a machine is dead. The asks run
+//! beside the reign, and only change the [`View`] in memory. A new reign starts with a new
+//! view, which knows nothing.
 //!
 //! The view is for three things: a new journal goes to machines that answer, the
 //! helpers and the controllers of a journal leave a machine that does not
 //! (`controller/replace.rs`), and a person sees the cell.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
-use futures::future;
+use futures::future::{self, Either};
+use futures::stream::{FuturesUnordered, StreamExt};
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
 use paros_control::cell::{Cell, MachineId, Report, View};
@@ -30,11 +33,9 @@ pub(super) struct Checks {
     seen: Mutex<Option<Seen>>,
 }
 
-/// What the rounds found, and whom the next one asks.
+/// What the asks heard, and whom the next ones ask.
 struct Seen {
     view: View,
-    /// How many rounds ended.
-    rounds: u64,
     in_service: BTreeMap<MachineId, SocketAddr>,
 }
 
@@ -43,9 +44,8 @@ impl Checks {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The machines of `cell` are the ones to ask from now on. A machine is
-    /// silent after `silent_after` misses.
-    pub(super) fn follow(&self, cell: &Cell, silent_after: u32) {
+    /// The machines of `cell` are the ones to ask from now on.
+    pub(super) fn follow(&self, cell: &Cell) {
         let machines = cell.machines().iter();
         let in_service = machines
             .filter(|(_, machine)| machine.in_service)
@@ -59,8 +59,7 @@ impl Checks {
             }
             None => {
                 *seen = Some(Seen {
-                    view: View::new(cell, silent_after),
-                    rounds: 0,
+                    view: View::new(cell),
                     in_service,
                 });
             }
@@ -78,62 +77,64 @@ impl Checks {
         self.lock().as_ref().map(|seen| at(&seen.view))
     }
 
-    /// How many rounds ended. The view changes with a round, or with the cell.
-    pub(super) fn rounds(&self) -> u64 {
-        self.lock().as_ref().map_or(0, |seen| seen.rounds)
-    }
-
     /// The answer to `health`.
     pub(super) fn reply(&self) -> HealthReply {
         let seen = self.lock();
         answer::health(seen.as_ref().map(|seen| (&seen.view, &seen.in_service)))
     }
 
-    /// Asks the machines, round after round, until the clock stops.
+    /// Asks the machines, again and again, until the clock stops. A machine has one
+    /// ask at a time, and at most one new one for each [`Settings::health`].
+    ///
+    /// [`Settings::health`]: crate::machine::Settings::health
     pub(super) async fn run<P: RpcProviders, W: Watch>(
         &self,
         on: &Machinery<'_, P, W>,
     ) -> MachineError {
         let time = on.providers.time();
         let counts = metrics::Seen(on.watch.metrics());
+        // Nobody asked since the last run.
+        if let Some(seen) = &mut *self.lock() {
+            seen.view.resumes(time.now());
+        }
+        let (mut asks, mut open) = (FuturesUnordered::new(), BTreeSet::new());
         loop {
-            let began = time.timer();
-            let in_service = self.lock().as_ref().map(|seen| seen.in_service.clone());
             // Before the reign read the cell, there is nobody to ask.
-            let pace = match in_service {
+            let machines = self.lock().as_ref().map(|seen| seen.in_service.clone());
+            let pace = match machines {
                 Some(machines) => {
-                    let round = ask(on, machines).await;
-                    if let Some(seen) = &mut *self.lock() {
-                        seen.view.round(round);
-                        seen.rounds += 1;
-                        on.watch.round(&seen.view);
-                        counts.round(&seen.view);
-                    }
+                    let new = machines.into_iter().filter(|machine| open.insert(*machine));
+                    asks.extend(new.map(async |(id, socket)| {
+                        let heard = on.calls.hears(socket).await;
+                        ((id, socket), heard)
+                    }));
                     on.settings.health
                 }
                 None => on.settings.election.poll,
             };
-            let left = pace.saturating_sub(time.timer().saturating_sub(began));
-            // A round that took the whole time still gives way to the others.
-            if time
-                .sleep(left.max(Duration::from_millis(1)))
-                .await
-                .is_err()
-            {
-                return gone();
+            let mut pause = pin!(time.sleep(pace));
+            // An ask gives its answer to the view as soon as it ends.
+            loop {
+                let ended = future::select(asks.next(), pause.as_mut()).await;
+                let (machine, heard) = match ended {
+                    Either::Left((Some(ended), _)) => ended,
+                    // No ask is open.
+                    Either::Left((None, _)) => match pause.as_mut().await {
+                        Ok(()) => break,
+                        Err(_) => return gone(),
+                    },
+                    Either::Right((Ok(()), _)) => break,
+                    Either::Right((Err(_), _)) => return gone(),
+                };
+                open.remove(&machine);
+                if let Some(seen) = &mut *self.lock() {
+                    seen.view.hears(machine.0, heard.clone(), time.now());
+                    on.watch.hears(machine.0, &heard, &seen.view);
+                    counts.sees(&seen.view);
+                }
             }
         }
     }
-}
-
-/// Asks the machine at `socket` for its report, one time.
-pub(super) async fn report<P: RpcProviders, W>(
-    on: &Machinery<'_, P, W>,
-    socket: SocketAddr,
-) -> Option<Report> {
-    let asked = on.calls.report(socket);
-    let answer = on.providers.time().timeout(on.settings.health, asked).await;
-    answer.ok().flatten()
 }
 
 /// Asks each of `machines` for its report, all at the same time, one time.
@@ -143,6 +144,6 @@ pub(super) async fn ask<P: RpcProviders, W>(
 ) -> BTreeMap<MachineId, Option<Report>> {
     let asked = machines
         .into_iter()
-        .map(async |(id, socket)| (id, report(on, socket).await));
+        .map(async |(id, socket)| (id, on.calls.report(socket).await));
     future::join_all(asked).await.into_iter().collect()
 }

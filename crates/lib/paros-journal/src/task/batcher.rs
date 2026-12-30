@@ -51,7 +51,7 @@ use crate::ports::{Clock, Network};
 use crate::race::{First, first};
 use crate::silence::Silence;
 use crate::task::underway::{self, Underway, Wanted};
-use crate::task::{TaskError, after, ask_matchmakers, learn_members, next_beat_after, send_alive};
+use crate::task::{TaskError, after, ask_matchmakers, learn_members, next_beat_after};
 use crate::wire::Packet;
 
 /// Runs batcher `index` of the journal ([`JournalConfig::batchers`]) until
@@ -78,11 +78,7 @@ where
     C: Clock,
 {
     let role = Role::Batcher(index);
-    let Some(Home {
-        generation,
-        address: me,
-    }) = config.place(role)
-    else {
+    let Some(Home { address: me, .. }) = config.place(role) else {
         return Err(TaskError::NotInJournal(role));
     };
     config.tunables.assert_valid();
@@ -106,12 +102,8 @@ where
         if let First::Left(packet) =
             first(network.receive(), clock.sleep(wake.saturating_sub(now))).await
         {
-            match packet.map_err(TaskError::Network)? {
-                Packet::AskFeedback { reply_to, ask } => {
-                    send_alive(&network, &reply_to, ask, (role, generation)).await;
-                }
-                packet => lane.take(&network, packet, clock.now()).await,
-            }
+            let packet = packet.map_err(TaskError::Network)?;
+            lane.take(&network, packet, clock.now()).await;
         }
     }
 }
@@ -538,6 +530,10 @@ mod tests {
                 most: 1 << 20,
             })
         }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
+        }
     }
 
     /// Runs `step` to its end: the steps of a lane never wait.
@@ -731,6 +727,10 @@ mod tests {
 
         fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
             None
+        }
+
+        fn is_dead(&self, _address: &Address) -> bool {
+            false
         }
     }
 

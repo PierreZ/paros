@@ -39,6 +39,10 @@ impl<N: Network> Network for Borrowed<'_, N> {
     fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
         self.0.moving(address)
     }
+
+    fn is_dead(&self, address: &Address) -> bool {
+        self.0.is_dead(address)
+    }
 }
 
 /// The store of a replica. When it is a new store in place of a lost one

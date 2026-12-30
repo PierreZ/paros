@@ -569,9 +569,11 @@ async fn lost_disks(
 
     machines.start(ctx, one, new_disk).await?;
     let (new, _) = machines.found(ctx, one).await?;
-    // Before its seats: the nodes are lost, and it runs what keeps nothing on
-    // disk and has an index.
-    let lost = tasks(plan, old, |role| matches!(role, Role::Node(_)));
+    // Before its seats: the nodes and the matchmakers are lost, and it runs what
+    // keeps nothing on disk and has an index.
+    let lost = tasks(plan, old, |role| {
+        matches!(role, Role::Node(_) | Role::Matchmaker(_))
+    });
     let lost = lost.map(|task| (task, TaskHealth::Lost));
     let index = tasks(plan, old, |role| {
         matches!(
@@ -1604,7 +1606,13 @@ async fn waits_for(
     let (providers, patience) = (calls.providers().clone(), calls.patience());
     let named = Calls::new(providers, rpc.clone(), vec![socket(1)], patience);
     named.keep_to(plan.cell()).expect("new calls have no cell");
-    let who = named.who(socket(1), Duration::from_secs(5)).await;
+    // The network can cut a connection, and then the caller asks again.
+    let who = loop {
+        match named.who(socket(1)).await {
+            Who::Silent => {}
+            who => break who,
+        }
+    };
     assert!(matches!(who, Who::Machine(_)), "{who:?}");
     assert!(calls.found_the_cell() && !named.found_the_cell());
     machines.start(ctx, socket(3), new).await?;

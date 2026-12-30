@@ -259,6 +259,10 @@ impl<N: Network, M: Metrics> Network for MeasuredNetwork<N, M> {
     fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
         self.network.moving(address)
     }
+
+    fn is_dead(&self, address: &Address) -> bool {
+        self.network.is_dead(address)
+    }
 }
 
 #[cfg(test)]

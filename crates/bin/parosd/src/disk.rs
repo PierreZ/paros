@@ -135,7 +135,10 @@ impl<S: LocalStorageProvider> Disk<S> {
         match task.role {
             Role::Node(id) => {
                 let of = journal_id(task.journal, StoreKind::Node, id.0);
-                let node = journal.config().node_config(id);
+                // Another machine can have the seat already, when this one was silent
+                // since it got it.
+                let config = journal.config_of(task.role);
+                let node = config.expect("a task of its journal").node_config(id);
                 NodeStore::format(storage, &dir, of, store, node).await?;
             }
             Role::Matchmaker(id) => {

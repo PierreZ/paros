@@ -71,34 +71,13 @@ fn wait_after_lost_rounds(lost: u32) -> (u64, u64) {
     (low, high << lost.min(LOST_ROUND_DOUBLINGS))
 }
 
-/// The most times a controller doubles its patience with a handover after
-/// it gives one up: `handover_stall_ticks` times 2 to this power.
-const PATIENCE_DOUBLINGS: u32 = 6;
-
-/// The patience of a controller with its next handover, in beats with no
-/// progress, after it gave one up at `patience`: twice as much, up to
-/// `stall` (the `handover_stall_ticks` of the journal) times
-/// 2^[`PATIENCE_DOUBLINGS`]. A controller that gives up a handover finishes
-/// it again (the set stays stopped), so a patience shorter than one step of
-/// the handover (a round trip and the durable writes of the matchmakers)
-/// would give up every try for ever. The doubling makes the patience pass
-/// any step time that the cap allows, so the handover ends once the faults
-/// stop. The patience is `stall` again once the matchmakers report a newer
-/// set: at a beat with no handover, or at the give-up of a handover that
-/// waited only for members that are gone
-/// ([`Controller::waits_only_for_the_gone`]).
-pub(super) fn patience_after_give_up(patience: u64, stall: u64) -> u64 {
-    let cap = stall.saturating_mul(1 << PATIENCE_DOUBLINGS);
-    patience.saturating_mul(2).min(cap).max(stall)
-}
-
 impl<N: Network> Controller<'_, N> {
     /// Starts a handover of `set` toward `target`, when none runs and
     /// `target` names only matchmakers of the pool. Whether it started.
     ///
     /// A target that names a matchmaker outside the pool is never run: the
     /// bootstrap of such a set waits for a member that has no address, so
-    /// one bad call would freeze the matchmakers until the owner gives up.
+    /// one bad call would freeze the matchmakers for ever.
     pub(super) async fn run_handover(
         &mut self,
         set: &MatchmakerSet,
@@ -259,7 +238,8 @@ impl<N: Network> Controller<'_, N> {
 
     /// The highest matchmaker generation that any feedback in the view
     /// reported: a set that a matchmaker serves or froze, or a set that a
-    /// node believes. Each party only moves forward, so it never falls.
+    /// node believes. Each party only moves forward, so it falls
+    /// only when a matchmaker says that it lost its store.
     fn highest_generation(&self) -> MatchmakerGeneration {
         let matchmakers = self
             .view
@@ -473,32 +453,26 @@ impl<N: Network> Controller<'_, N> {
         let _ = self.network.send(address, packet).await;
     }
 
-    /// The beat of the handover: give up one that made no progress for
-    /// too long, else re-send what is not answered.
+    /// The beat of the handover: give up one that waits for a dead member, else re-send
+    /// what is not answered.
     pub(super) async fn beat_handover(&mut self, random: &impl Random) {
+        self.renew_rounds();
         if !self.handover.is_busy() {
             self.republish(random).await;
-            self.renew_patience();
             return;
         }
-        self.handover.tick();
-        if self.handover.stalled_for() >= self.patience {
-            probe!(
-                reachable,
-                "paros-journal: handover: a stalled handover is given up"
-            );
-            // The rules can order the next handover at this same beat, so no
-            // idle beat comes between the two: the patience starts again
-            // here, when no step of this handover was slow.
-            let renewed = self.waits_only_for_the_gone() && self.renew_patience();
+        if self.is_passed() {
             let _ = self.handover.abandon();
             self.answering = None;
-            if !renewed {
-                self.patience = patience_after_give_up(
-                    self.patience,
-                    self.config.tunables.handover_stall_ticks,
-                );
-            }
+            return;
+        }
+        if self.waits_for_the_dead() {
+            probe!(
+                reachable,
+                "paros-journal: handover: a wait for a dead member ends"
+            );
+            let _ = self.handover.abandon();
+            self.answering = None;
             return;
         }
         if std::mem::take(&mut self.lost_round) {
@@ -517,46 +491,85 @@ impl<N: Network> Controller<'_, N> {
         self.flush_handover().await;
     }
 
-    /// Whether the handover that runs chose its set, and each member of the
-    /// set that does not serve it is gone: it sent no fresh feedback, or it
-    /// lost its store. The time that such a handover waits tells nothing of
-    /// the time that a step takes, so it must not make the next handover,
-    /// which replaces the member, wait longer. A member that answers and does
-    /// not serve yet may only be slow: then the next handover needs more
-    /// patience.
-    fn waits_only_for_the_gone(&self) -> bool {
+    /// Whether a matchmaker reports a set after the one that the handover publishes.
+    /// Another controller went on, and nobody waits for this publication.
+    fn is_passed(&self) -> bool {
         let ReconfigurerPhase::Publishing { successor, .. } = self.handover.phase() else {
             return false;
         };
-        let matchmakers = self.view.matchmakers();
-        let serving = serving_members(matchmakers, successor, None);
-        successor
-            .members()
-            .iter()
-            .filter(|member| !serving.contains(member))
-            .all(|member| {
-                matchmakers
-                    .get(member)
-                    .is_none_or(|aged| aged.age > self.policy.max_age || aged.feedback.lost)
-            })
+        let reported = self.view.matchmakers().values();
+        let mut reported = reported.map(|aged| aged.feedback.set.generation);
+        reported.any(|generation| generation > successor.generation)
     }
 
-    /// Starts the patience again once the matchmakers report a newer set:
-    /// the patience that give-ups raised belongs to one set. Whether it did.
-    fn renew_patience(&mut self) -> bool {
-        let latest = self
-            .view
-            .matchmakers()
-            .values()
-            .map(|aged| aged.feedback.set.generation)
-            .max();
-        if latest <= self.patience_generation {
-            return false;
+    /// Whether the step that runs can end only with the answer of a member that is dead:
+    /// its machine is dead ([`Network::is_dead`]), or it lost its store. The next
+    /// owner that meets the stopped set brings a target without that member. A member
+    /// that is only slow is waited for, whatever the time that it takes.
+    ///
+    /// - The stop and the decree need a quorum of the old set. A member that serves the
+    ///   successor does not freeze any more.
+    /// - The bootstrap needs a quorum of the target.
+    /// - The publication needs each member of the successor. While a live member does
+    ///   not serve the set, the run goes on: it alone holds the bootstrap of that one.
+    fn waits_for_the_dead(&self) -> bool {
+        // `set` has a quorum of members that answered (`acks`), or that can answer.
+        let has_quorum = |set: &MatchmakerSet, answers: &dyn Fn(&MatchmakerId) -> bool| {
+            let members = set.members().iter().copied();
+            set.has_quorum(&members.filter(|id| answers(id)).collect())
+        };
+        let lives = |id: &MatchmakerId| !self.is_gone(*id);
+        match self.handover.phase() {
+            ReconfigurerPhase::Idle => false,
+            ReconfigurerPhase::Stopping {
+                old,
+                acks,
+                activated,
+                ..
+            } => !has_quorum(old, &|id| {
+                acks.contains_key(id) || lives(id) && !activated.contains(id)
+            }),
+            ReconfigurerPhase::Bootstrapping {
+                bootstrap, acks, ..
+            } => !has_quorum(&bootstrap.set, &|id| acks.contains(id) || lives(id)),
+            ReconfigurerPhase::Deciding { old, .. } => !has_quorum(old, &lives),
+            ReconfigurerPhase::Publishing {
+                old,
+                successor,
+                old_acks,
+                new_acks,
+                ..
+            } => {
+                let mut missing = successor.members().iter();
+                let mut missing = missing.by_ref().filter(|id| !new_acks.contains(id));
+                match missing.next() {
+                    Some(first) => !lives(first) && !missing.any(lives),
+                    None => !has_quorum(old, &|id| old_acks.contains(id) || lives(id)),
+                }
+            }
         }
-        self.patience_generation = latest;
-        self.patience = self.config.tunables.handover_stall_ticks;
-        self.lost_rounds = 0;
-        true
+    }
+
+    /// Whether matchmaker `id` answers no step of a handover any more: its machine is
+    /// dead, or its last feedback says that it lost its store.
+    ///
+    /// A machine whose address another one has looks alive here. Its seats move after a
+    /// while, and then a controller hands over again ([`Self::is_passed`]).
+    fn is_gone(&self, id: MatchmakerId) -> bool {
+        let address = self.addresses.matchmaker(id);
+        address.is_none_or(|address| self.network.is_dead(address))
+            || (self.view.matchmakers().get(&id)).is_some_and(|aged| aged.feedback.lost)
+    }
+
+    /// Forgets the lost rounds once the matchmakers report a newer set: they belong to
+    /// the decree of one set.
+    fn renew_rounds(&mut self) {
+        let matchmakers = self.view.matchmakers().values();
+        let latest = matchmakers.map(|aged| aged.feedback.set.generation).max();
+        if latest > self.rounds_generation {
+            self.rounds_generation = latest;
+            self.lost_rounds = 0;
+        }
     }
 
     /// Tells again each member of the chosen set that this controller met
@@ -1137,10 +1150,7 @@ fn mark_step(step: &ReconfigurerStep) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        LOST_ROUND_DOUBLINGS, PATIENCE_DOUBLINGS, RESEND_TICKS, patience_after_give_up,
-        wait_after_lost_rounds,
-    };
+    use super::{LOST_ROUND_DOUBLINGS, RESEND_TICKS, wait_after_lost_rounds};
 
     #[test]
     fn each_lost_round_doubles_the_wait_up_to_its_cap() {
@@ -1150,28 +1160,5 @@ mod tests {
         let cap = (low, high << LOST_ROUND_DOUBLINGS);
         assert_eq!(wait_after_lost_rounds(LOST_ROUND_DOUBLINGS), cap);
         assert_eq!(wait_after_lost_rounds(u32::MAX), cap);
-    }
-
-    #[test]
-    fn each_give_up_doubles_the_patience_up_to_its_cap() {
-        let stall = 2;
-        let mut patience = stall;
-        let mut seen = vec![patience];
-        for _ in 0..10 {
-            patience = patience_after_give_up(patience, stall);
-            seen.push(patience);
-        }
-        assert_eq!(seen[..8], [2, 4, 8, 16, 32, 64, 128, 128]);
-        assert_eq!(patience, stall << PATIENCE_DOUBLINGS, "the cap holds");
-    }
-
-    #[test]
-    fn the_patience_never_falls_below_the_stall_and_never_overflows() {
-        assert_eq!(patience_after_give_up(0, 5), 5);
-        assert_eq!(patience_after_give_up(u64::MAX, u64::MAX), u64::MAX);
-        assert_eq!(
-            patience_after_give_up(u64::MAX / 2, u64::MAX / 4),
-            u64::MAX - 1
-        );
     }
 }

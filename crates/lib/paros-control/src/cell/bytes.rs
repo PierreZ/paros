@@ -294,6 +294,14 @@ impl<'a> Reader<'a> {
         Some(map)
     }
 
+    /// The values that a count announces, each read by `one`, in their order.
+    pub(crate) fn list<V>(
+        &mut self,
+        mut one: impl FnMut(&mut Self) -> Option<V>,
+    ) -> Option<Vec<V>> {
+        (0..self.u32()?).map(|_| one(self)).collect()
+    }
+
     pub(crate) fn machines(&mut self) -> Option<BTreeSet<MachineId>> {
         let machines = self.map(|input| Some((MachineId(input.u64()?), ())))?;
         Some(machines.into_keys().collect())

@@ -38,7 +38,7 @@ use std::net::SocketAddr;
 use paros_consensus::NodeId;
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::MatchmakerId;
-use paros_journal::config::{JournalConfig, Role};
+use paros_journal::config::Role;
 
 use super::bytes::{Reader, Writer};
 use super::description::Description;
@@ -473,14 +473,6 @@ pub struct Work {
     pub start: Start,
 }
 
-impl Work {
-    /// The configuration that the task runs with.
-    #[must_use]
-    pub fn config(&self) -> JournalConfig {
-        self.journal.config()
-    }
-}
-
 /// Every task that the machine of `manifest` must run.
 ///
 /// `cell` is the fold of the control journal, or `None` when the machine
@@ -562,7 +554,7 @@ fn task(journal: &Description, role: Role) -> Task {
 /// of the machine of `manifest`: `cell` or the
 /// disk of the machine books them on another id at the address of this
 /// machine. That id lost its disk, so they never run again. The machine
-/// answers that the nodes are lost, and their journals heal at once.
+/// answers that the nodes and the matchmakers are lost, and their journals heal at once.
 /// The others have no such answer: they stay silent.
 ///
 /// The replicas of these earlier lives are there too, when this machine has no store of
