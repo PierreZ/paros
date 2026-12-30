@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { repoFile } from "./source.mjs";
-import { FAULTS, TOUR, board, free, mark, heard, moves, numberOf, partOf, partsOn, record, rolesOn, shown, time, word } from "../../public/playground/cell.js";
+import { FAULTS, TOUR, board, cameFrom, free, ghosts, keep, mark, stateClass, heard, moves, numberOf, partOf, partsOn, record, rolesOn, shown, time, word } from "../../public/playground/cell.js";
 
 test("a word is quoted when parosctl would cut it", () => {
   assert.equal(word("acme/default/orders"), "acme/default/orders");
@@ -148,4 +148,30 @@ test("the board has a row for each kind of role of a journal, and a place for ea
   assert.deepEqual(replica.places.map((place) => place && place.mark), [null, "100%"]);
   assert.deepEqual(acceptor.places[1].seats, ["spare acceptor"]);
   assert.equal(mark({ role: "batcher", spare: false }), "●");
+  // A member and a spare of one kind on one node share a place, with both marks.
+  const both = board([nodes[0]], new Map([["j", { journal: "j", roles: [roles[0], { ...roles[1], node: "a" }] }]]));
+  assert.deepEqual(both[0].rows[0].places.map((place) => [place.mark, place.spare]), [["r1 ○", false]]);
+});
+
+test("a place that a role left says where it went, from its newest move", () => {
+  const nodes = [{ node: 1, address: "a" }, { node: 2, address: "b" }, { node: 3, address: "c" }];
+  // The newest move comes first.
+  const moved = [
+    { at: 9_000, journal: "j", seat: "proxy leader", left: ["a"], took: ["c"] },
+    { at: 8_000, journal: "j", seat: "proxy leader", left: ["a"], took: ["b"] },
+    { at: 8_000, journal: "j", seat: "spare acceptor", left: ["b"], took: [] },
+    { at: 1_000, journal: "j", seat: "replica", left: ["c"], took: ["a"] },
+  ];
+  const gone = ghosts(moved, 10_000, 5_000, nodes);
+  assert.equal(gone.get("j|proxy leader|a"), "→3");
+  // A spare seat is a place of its kind; a role that goes to no node is gone.
+  assert.equal(gone.get("j|acceptor|b"), "→ gone");
+  // A move older than the window leaves no mark.
+  assert.equal(gone.has("j|replica|c"), false);
+  assert.equal(cameFrom(moved, "j", "proxy leader", "c").at, 9_000);
+  assert.equal(cameFrom(moved, "j", "proxy leader", "b").at, 8_000);
+  assert.equal(cameFrom(moved, "j", "replica", "b"), undefined);
+  // "Last moves" keeps the newest two here, and the board each move of the window.
+  assert.deepEqual(keep(moved, 10_000, 2, 5_000).map((one) => one.at), [9_000, 8_000, 8_000]);
+  assert.equal(stateClass("lost its store"), "lost-its-store");
 });

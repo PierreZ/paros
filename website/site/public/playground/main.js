@@ -2,7 +2,7 @@
 // picture, the blocks that write `parosctl` lines, and a terminal. Each click
 // prints the line that it runs. The cell itself is the libraries of parosd and
 // parosctl (crates/support/paros-wasm, "The live cell").
-import { FAULTS, TOUR, board, free, heard, moves, numberOf, ofParos, partOf, partsOn, record, shown, time, word } from "./cell.js";
+import { FAULTS, TOUR, board, cameFrom, free, ghosts, heard, keep, moves, stateClass, numberOf, ofParos, partOf, partsOn, record, shown, time, word } from "./cell.js";
 
 const $ = (id) => document.getElementById(id);
 // The most lines of the terminal: an old line goes when a new one comes.
@@ -183,7 +183,8 @@ function look({ what, at, json }) {
   if (what === "journal" && !json.error && json.journal) {
     const moved = moves(state.answers.get(json.journal), json);
     for (const one of moved) for (const node of one.took) state.lit.set(`${one.journal}|${node}|${one.seat}`, at);
-    state.moved = [...moved.map((one) => ({ at, ...one })).reverse(), ...state.moved].slice(0, MOVES);
+    // "Last moves" shows the newest few; the board needs each move that is still lit.
+    state.moved = keep([...moved.map((one) => ({ at, ...one })).reverse(), ...state.moved], at, MOVES, LIT);
     state.answers.set(json.journal, json);
     return moved.length;
   }
@@ -385,14 +386,19 @@ function redraw(box, seen, build) {
   // down. The first button of the box then takes the focus.
   // A button of a node says its node in its label ("Kill: node 2"): the focus stays
   // on that node.
+  // A button in the head of a node, or in its panel, finds that node again by its
+  // data-node or its label.
   const focused = box.contains(document.activeElement) ? document.activeElement : null;
   const [text, label] = [focused?.textContent, focused?.getAttribute("aria-label") ?? ""];
-  const node = /: node \d+$/.exec(label)?.[0];
+  const ofNode = (one) => one.closest("[data-node]")?.dataset.node ?? /: node (\d+)$/.exec(one.getAttribute("aria-label") ?? "")?.[1];
+  const node = focused ? ofNode(focused) : undefined;
   box.replaceChildren(...build());
   if (!focused) return;
   const buttons = [...box.querySelectorAll("button")];
-  const mine = node ? buttons.filter((one) => (one.getAttribute("aria-label") ?? "").endsWith(node)) : buttons;
-  (mine.find((one) => one.textContent === text) ?? mine[0] ?? buttons[0])?.focus({ preventScroll: true });
+  const mine = node ? buttons.filter((one) => ofNode(one) === node) : buttons;
+  // The same button, or else one of the same kind (a fault, or the name of the node).
+  const kind = focused.className;
+  (mine.find((one) => one.textContent === text) ?? mine.find((one) => one.className === kind) ?? mine[0] ?? buttons[0])?.focus({ preventScroll: true });
 }
 
 const STATE = { up: ["● up", "done"], starting: ["◌ starting", ""], down: ["✕ down", "gap"] };
@@ -421,13 +427,7 @@ function boardNow() {
   const { acts, controllerNode } = view();
   const at = state.step?.now_ms ?? 0;
   const lit = (journal, address, seats) => seats.some((seat) => at - (state.lit.get(`${journal}|${address}|${seat}`) ?? -LIT) < LIT);
-  const gone = new Map();
-  for (const one of state.moved) {
-    if (at - one.at >= LIT) continue;
-    const kind = one.seat.replace(/^spare /, "");
-    const to = one.took.map((address) => numberOf(address, now)).filter((n) => n !== null);
-    for (const address of one.left) gone.set(`${one.journal}|${kind}|${address}`, `→${to.join(",")}`);
-  }
+  const gone = ghosts(state.moved, at, LIT, now);
   const blocks = board(now, state.answers).map((block) => ({
     ...block,
     rows: block.rows.map((row) => ({
@@ -468,38 +468,54 @@ function drawBoard() {
     const { heads, blocks, controllerNode, known } = now;
     const span = heads.length + 1;
     const head = el("tr", {}, el("th", { className: "label", scope: "col", textContent: "" }), ...heads.map((node, n) => headOf(node, n + 1, now)));
-    const body = [];
+    const groups = [];
     if (known) {
-      body.push(el("tr", { className: "actor" }, el("th", { scope: "row", textContent: "★ controller of the cell" }),
-        ...heads.map((node) => el("td", { className: "ctl", textContent: node && node.node === controllerNode ? "★" : "" }))));
+      const ctl = heads.map((node) => {
+        const yes = node && node.node === controllerNode;
+        const td = el("td", { className: "ctl", textContent: yes ? "★" : "" });
+        if (yes) td.setAttribute("aria-label", `node ${node.node} runs the controller of the cell`);
+        return td;
+      });
+      groups.push(el("tbody", {}, el("tr", { className: "actor" }, el("th", { scope: "row", textContent: "★ controller of the cell" }), ...ctl)));
     }
     for (const block of blocks) {
       const title = el("tr", { className: "jhead" }, el("th", { colSpan: span, scope: "rowgroup" },
         el("span", { className: "part", textContent: block.part }), " ", el("span", { className: "name", textContent: block.short, title: block.journal }),
         " ", chip(block.state, HEALTH[block.state])));
       title.dataset.journal = block.journal;
-      body.push(title);
-      for (const row of block.rows) {
-        const tr = el("tr", {}, el("th", { scope: "row", textContent: KIND_NAME[row.kind] ?? row.kind }),
+      const rows = block.rows.map((row) => {
+        const name = KIND_NAME[row.kind] ?? row.kind;
+        const tr = el("tr", {}, el("th", { scope: "row", textContent: name }),
           ...row.places.map((place, n) => {
+            const node = heads[n].node;
             if (!place.mark) {
               const td = el("td", { className: place.gone ? "gone" : "", textContent: place.gone ?? "" });
-              if (place.gone) td.title = `It left node ${heads[n].node} for node ${place.gone.slice(1)}.`;
+              if (place.gone) {
+                const to = place.gone === "→ gone" ? "no node" : `node ${place.gone.slice(1)}`;
+                td.setAttribute("aria-label", `the ${name} left node ${node} for ${to}`);
+                td.title = td.getAttribute("aria-label");
+              }
               return td;
             }
+            // Only a role that runs shows its mark; a down node shows ✕, and any other state ?.
+            const text = place.state === "up" ? place.mark : place.state === "down" ? "✕" : "?";
+            const said = `${place.seats.join(" and ")} on node ${node}: ${place.state}${place.lit ? ", came a short time ago" : ""}`;
             const td = el("td", {
-              className: `place ${place.state}${place.spare ? " spare" : ""}${place.lit ? " lit" : ""}`,
-              textContent: place.state === "down" ? "✕" : place.mark,
-              title: `${place.seats.join(", ")} on node ${heads[n].node}: ${place.state}`,
+              className: `place ${stateClass(place.state)}${place.spare ? " spare" : ""}${place.lit ? " lit" : ""}`,
+              textContent: text,
+              title: said,
             });
-            td.dataset.node = String(heads[n].node);
+            td.setAttribute("aria-label", said);
+            td.dataset.node = String(node);
             return td;
           }));
         Object.assign(tr.dataset, { journal: block.journal, role: row.kind });
-        body.push(tr);
-      }
+        return tr;
+      });
+      groups.push(el("tbody", {}, title, ...rows));
     }
-    return [el("table", { className: "board" }, el("thead", {}, head), el("tbody", {}, ...body))];
+    const caption = el("caption", { className: "visually-hidden", textContent: "Where each role of each journal runs: a column for each node, a row for each kind of role" });
+    return [el("table", { className: "board" }, caption, el("thead", {}, head), ...groups)];
   });
 }
 
@@ -510,7 +526,7 @@ function drawPanel() {
   const parts = node ? partsOn(node, state.answers) : [];
   const { acts, controllerNode } = view();
   const where = (addresses) => addresses.map((address) => `node ${numberOf(address, nodes()) ?? address}`).join(", ");
-  const came = (journal, seat) => state.moved.find((one) => one.journal === journal && one.seat === seat && one.took.includes(node.address));
+  const came = (journal, seat) => cameFrom(state.moved, journal, seat, node.address);
   const seen = node ? [node, parts, controllerNode === node.node, acts.filter((one) => one.node === node.node), state.moved.filter((one) => one.took.includes(node.address))] : null;
   redraw(box, [seen, state.phase], () => {
     if (state.phase !== "runs") return [];
@@ -567,7 +583,7 @@ function drawPicture() {
     return el("span", { className: "journal" }, one.journal, " ", says, ...waits.map((why) => el("span", { className: "waits", textContent: why })));
   }));
   const where = (addresses) => addresses.map((address) => `node ${numberOf(address, now) ?? address}`).join(", ");
-  redraw($("moves"), [state.moved], () => state.moved.map((one) => el("li", {},
+  redraw($("moves"), [state.moved.slice(0, MOVES)], () => state.moved.slice(0, MOVES).map((one) => el("li", {},
     el("span", { className: "at", textContent: time(one.at) }), " ",
     `${ofParos(one.journal) ? partOf(one.journal).short : one.journal}: ${one.seat}, `,
     one.left.length ? where(one.left) : "new",

@@ -145,6 +145,34 @@ export function board(nodes, answers) {
   });
 }
 
+/** The moves to keep at `at`: the newest `count`, and each one of the last `window` ms. */
+export const keep = (moved, at, count, window) => moved.filter((one, n) => n < count || at - one.at < window);
+
+/**
+ * Where each role went, for the places that it left in the last `window` ms:
+ * "journal|kind|address" to "→3", "→3,4", or "→ gone". `moved` has the newest move
+ * first, and the newest move of a place wins.
+ */
+export function ghosts(moved, at, window, nodes) {
+  const gone = new Map();
+  for (const one of moved) {
+    if (at - one.at >= window) continue;
+    const kind = one.seat.replace(/^spare /, "");
+    const to = one.took.map((address) => numberOf(address, nodes)).filter((n) => n !== null);
+    for (const address of one.left) {
+      const key = `${one.journal}|${kind}|${address}`;
+      if (!gone.has(key)) gone.set(key, to.length ? `→${to.join(",")}` : "→ gone");
+    }
+  }
+  return gone;
+}
+
+/** The newest move that brought `seat` of `journal` to `address`, or undefined. */
+export const cameFrom = (moved, journal, seat, address) => moved.find((one) => one.journal === journal && one.seat === seat && one.took.includes(address));
+
+/** A state of `parosctl` as a class name: "lost its store" is "lost-its-store". */
+export const stateClass = (state) => String(state).replaceAll(/\s+/g, "-");
+
 /** The first name of `names` that is not taken, or the last one with a number. */
 export function free(names, taken) {
   const name = names.find((one) => !taken.includes(one));

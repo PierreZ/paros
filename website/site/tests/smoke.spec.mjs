@@ -1623,6 +1623,10 @@ test("/playground/: a cell of seven nodes moves the tasks of a dead node", async
   await expect(page.locator("#node-panel h3")).toContainText("Node 1");
   await expect(page.locator("#node-panel")).toContainText(/It holds \d+ roles? in \d+ journals?/);
   await expect(page.locator("#node-panel .part h4").first()).toHaveText(/^(Cell|Tenant acme)$/, waits);
+  // The board draws again as the cell runs, and the focus stays on the node.
+  const before = await page.textContent("#time");
+  await expect(page.locator("#time")).not.toHaveText(before, waits);
+  await expect(nodes.nth(0).locator(".pick")).toBeFocused();
   // A node that is not the controller, and has a task that a move can take.
   const leads = await nodes.evaluateAll((all) => all.findIndex((one) => one.querySelector(".leads")));
   const dead = leads === 2 ? 3 : 2;
@@ -1635,13 +1639,41 @@ test("/playground/: a cell of seven nodes moves the tasks of a dead node", async
   // The cell heals with the node down, and the page says what moved where.
   const moved = page.locator("#moves li", { hasText: `node ${dead + 1} →` });
   await expect(moved.first()).toBeVisible(waits);
+  // The place that a role took is lit, and the place that it left says where it went.
   await expect(page.locator(".board td.place.lit").first()).toBeAttached(waits);
+  await expect(page.locator(".board td.gone", { hasText: /^→/ }).first()).toBeAttached(waits);
+  // The panel of a node that took a role says where the role came from.
+  await page.click("#pause");
+  const took = await page.locator(".board td.place.lit").first().getAttribute("data-node");
+  await nodes.nth(Number(took) - 1).locator(".pick").click();
+  await expect(page.locator("#node-panel")).toContainText(/came from (node \d+|nowhere: it is new), at \d/);
+  await page.click("#pause");
   await expect(page.locator(".journal", { hasText: "acme/default/orders" })).toContainText("healthy", waits);
   const log = page.locator("#log");
   await expect(log).toContainText("20 s went by", waits);
   await expect(log).toContainText("$ parosctl journal write acme/default/orders 'record 2'");
   await expect(log.locator(".line.note", { hasText: "records written to acme/default/orders" })).toHaveText(/^[1-9]\d* records written/);
   w.check();
+});
+
+// On a phone the heads of the board show only the number of a node, and the fault
+// buttons are in the panel of the node.
+test("/playground/: at 390 px a node is broken from its panel", async ({ browser }) => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const w = watch(page);
+  await page.goto("playground/");
+  await page.selectOption("#speed", "10");
+  await page.click("#start");
+  await page.click("#tour-next");
+  await expect(page.locator("#tour-count")).toHaveText(/^Tour 2\//, waits);
+  const second = page.locator(".board th.node").nth(1);
+  await expect(second.locator('[data-fault="kill"]')).toBeHidden();
+  await second.locator(".pick").click();
+  await page.locator('#node-panel [data-act="kill"]').click();
+  await expect(second).toHaveClass(/\bdown\b/, waits);
+  await expect(page.locator('#node-panel [data-act="start"]')).toBeVisible();
+  w.check();
+  await page.close();
 });
 
 // A node added while the cell runs joins it, and "Go to the next change" runs the

@@ -132,3 +132,9 @@
 }
 .journal .waits { flex-basis: 100%; color: var(--muted); font-size: 12px; }
 .journal:has(.waits) { flex-wrap: wrap; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.board td.place.unknown, .board td.place[class*="lost"] { color: var(--fault); }
+.board-key { margin: 4px 0 8px; font: 12px var(--font-mono); color: var(--muted); }
+.board-key dt { display: inline; color: var(--fg); }
+.board-key dd { display: inline; margin: 0 1.2ch 0 0.5ch; }
+.board-key dt.key-lit { background: var(--accent); color: var(--bg); padding: 0 3px; }
