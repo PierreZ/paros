@@ -114,8 +114,8 @@ pub trait Settled: Send {
 }
 
 /// The one budget of the end of a run, or of a quiet gap between two windows of faults:
-/// a limit from the last fault, with one clock. A stop that a test itself makes after the
-/// run settled is a fault too, and has a budget of its own.
+/// a limit from the last fault, with one clock. A machine that a test itself stops or brings
+/// back after the run settled is a change too, and has a budget of its own.
 ///
 /// "Settled" is asked only of a system that the last work does not write to:
 ///
@@ -220,12 +220,6 @@ impl Budget {
             silent: Duration::ZERO,
             longest: Duration::ZERO,
         }))
-    }
-
-    /// The test changes the system: from now on it is not settled, until [`LOOKS`] looks in a
-    /// row find nothing open again.
-    pub fn unsettle(&self, ctx: &SimContext) {
-        self.looked(ctx.time().now(), false);
     }
 
     /// When it is spent if nothing advances from now on, in simulated time.

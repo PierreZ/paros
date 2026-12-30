@@ -13,8 +13,8 @@ recorders and the judges of journal-sim, and the truth of election-sim.
   it: a wait ends on what the cell holds, never on a time that stands for "healed
   by now". The faults stop at a cap, the attacks of `src/line.rs` some time
   later. One budget covers all from the last fault to a healthy cell: the rest of the
-  work, and the judges of the quiet tail. Each stop that the harness makes after that starts
-  a new one (`Runtime::stops`), and nothing else does: a new step gets no limit of its own. In waves
+  work, and the judges of the quiet tail. Each act of the harness on a machine after that, a stop or
+  a return, starts a new one (`Runtime::acts`), and nothing else does: a new step gets no limit of its own. In waves
   (`Campaign::in_waves`) the faults come in two windows with a gap, so that the
   second one strikes a controller that serves.
 - `src/program/settled.rs` → `Whole`, what a settled cell is, for the check of the end of a

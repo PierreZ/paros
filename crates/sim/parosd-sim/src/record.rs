@@ -165,9 +165,9 @@ struct Inner {
     counts: BTreeMap<&'static str, u64>,
     /// The longest time of each step of the quiet tail.
     longest: Longest,
-    /// The last stop of healthy machines in the quiet tail, while the harness waits
-    /// after it ([`Record::stops_healthy`]).
-    stop: Option<(&'static str, Duration)>,
+    /// The last act of the quiet tail on a machine, a stop or a return, while the harness waits
+    /// after it ([`Record::acts`]).
+    act: Option<(&'static str, Duration)>,
     reds: Vec<String>,
     story: Vec<String>,
     /// The numbers of each machine that runs.
@@ -480,17 +480,18 @@ impl Record {
         self.lock().longest.keep(what, time, current_sim_seed());
     }
 
-    /// The quiet tail stopped healthy machines at `now`. [`Record::waits_ended`] keeps the
-    /// time from now on as `what`. A stop before this one ends here.
-    pub(crate) fn stops_healthy(&self, what: &'static str, now: Duration) {
+    /// The quiet tail stopped machines, or brought them back, at `now`.
+    /// [`Record::waits_ended`] keeps the time from now on as `what`. The act before this one
+    /// ends here.
+    pub(crate) fn acts(&self, what: &'static str, now: Duration) {
         self.waits_ended(now);
-        self.lock().stop = Some((what, now));
+        self.lock().act = Some((what, now));
     }
 
-    /// The waits that follow the last [`Record::stops_healthy`] ended at `now`.
+    /// The waits that follow the last [`Record::acts`] ended at `now`.
     pub(crate) fn waits_ended(&self, now: Duration) {
-        let stop = self.lock().stop.take();
-        if let Some((what, since)) = stop {
+        let act = self.lock().act.take();
+        if let Some((what, since)) = act {
             self.took(what, now.saturating_sub(since));
         }
     }
@@ -2019,13 +2020,13 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_ends_the_time_of_the_stop_before() {
+    fn an_act_ends_the_time_of_the_act_before() {
         let at = Duration::from_secs;
         let record = Record::default();
         record.waits_ended(at(1));
         assert_eq!(record.longest(), Longest::default(), "nothing stopped");
-        record.stops_healthy("first", at(2));
-        record.stops_healthy("second", at(5));
+        record.acts("first", at(2));
+        record.acts("second", at(5));
         record.waits_ended(at(12));
         record.waits_ended(at(30));
         let mut times = Longest::default();

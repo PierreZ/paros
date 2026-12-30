@@ -24,7 +24,8 @@
 //! that has only the name of a created journal reads it too. After these judges, machines stop: one
 //! starts again, so it reads a control journal that starts at a checkpoint, and others come back
 //! without a store or stay away. After each stop the cell must settle in the same way.
-//! One [`Budget`] covers all from the last fault to the first stop, and one more goes from each stop.
+//! One [`Budget`] covers all from the last fault to the first stop, and one more goes from each
+//! act of the test on a machine: a stop, or a return.
 //!
 //! **In waves.** The faults of a run in [`waves`] come in two windows with a
 //! gap between them. The program goes on with `cell init` in the gap, its
@@ -169,8 +170,8 @@ pub mod waves {
 
 /// How long the cell may be not settled or silent, from the last fault
 /// ([`journal_sim::end::Budget`]): it does the rest of its work in it, and becomes healthy.
-/// Each stop of a machine that the quiet tail makes is a fault too, and only a stop starts
-/// the time again.
+/// The time starts again at each act of the test on a machine, a stop or a return
+/// ([`Runtime::acts`]), and at nothing else.
 const QUIET_FOR: Duration = Duration::from_secs(180);
 
 /// No end of its own: the [`Budget`] of the run ends the work.
@@ -1438,10 +1439,21 @@ impl Runtime {
         })
     }
 
-    /// Stops the healthy machines at `ips`, and waits until they are down. That is a fault,
-    /// so the time of `before` ends here, and a new [`Budget`] starts. The report gives the
-    /// longest time from here until the checks after the stop ended
-    /// ([`Runtime::checks_ended`]), or until the next stop.
+    /// The test does `what` to a machine: it stops it, or it brings it back. The time of
+    /// `before` ends here, and a new [`Budget`] starts. A return changes the cell as a stop
+    /// does: the election takes the register of the machine back, and that ends the term. A
+    /// step in which the test does nothing to a machine gets no new budget. The report gives
+    /// the longest time from here until the checks after it ended
+    /// ([`Runtime::checks_ended`]), or until the next act.
+    fn acts(&self, what: &'static str, before: &Budget) -> Budget {
+        self.checks_ended(before);
+        let now = self.ctx.time().now();
+        self.record.acts(what, now);
+        Budget::new(QUIET_FOR, now)
+    }
+
+    /// Stops the healthy machines at `ips`, and waits until they are down
+    /// ([`Runtime::acts`]).
     async fn stops(
         &self,
         what: &'static str,
@@ -1460,16 +1472,23 @@ impl Runtime {
 
     /// [`Runtime::stops`], and does not wait until the machines are down.
     fn strikes(&self, what: &'static str, ips: &[String], before: &Budget) -> Budget {
-        self.checks_ended(before);
-        let now = self.ctx.time().now();
-        self.record.stops_healthy(what, now);
+        let budget = self.acts(what, before);
         for ip in ips {
             self.record.hold(ip);
         }
-        Budget::new(QUIET_FOR, now)
+        budget
     }
 
-    /// The checks after the last fault or stop ended. `budget` is the one of that fault.
+    /// Brings the machines at `ips` back ([`Runtime::acts`]).
+    fn returns(&self, what: &'static str, ips: &[String], before: &Budget) -> Budget {
+        let budget = self.acts(what, before);
+        for ip in ips {
+            self.record.give_back(ip);
+        }
+        budget
+    }
+
+    /// The checks after the last fault or act ended. `budget` is the one of it.
     fn checks_ended(&self, budget: &Budget) {
         let spent = budget.used(&self.ctx);
         self.record
@@ -2346,7 +2365,10 @@ impl Runtime {
         let machines = self.running();
         let at = machines[self.ctx.random().random_range(0..machines.len())];
         let id = self.id_at(at, budget.end()).await?;
-        let what = "after a stop: one machine starts again";
+        let what = [
+            "after a stop: one machine starts again",
+            "after a return: one machine starts again",
+        ];
         let budget = self.stops_and_starts(what, at, id, &budget, || {}).await?;
         self.record.count("machine started again in the quiet tail");
         self.holds(&budget, Kept::default(), false).await?;
@@ -2354,21 +2376,22 @@ impl Runtime {
     }
 
     /// Stops the machine `id` at `at` until `status` shows it, does `then`, and
-    /// starts the machine again. It must keep its id. It gives the budget of the stop, which
-    /// ends the one of `before`.
+    /// starts the machine again. It must keep its id. `what` names the stop and the return, and
+    /// it gives the budget of the return.
     async fn stops_and_starts(
         &self,
-        what: &'static str,
+        [stop, back]: [&'static str; 2],
         at: SocketAddr,
         id: MachineId,
         before: &Budget,
         then: impl FnOnce(),
     ) -> SimulationResult<Budget> {
         let ip = at.ip().to_string();
-        let budget = self.stops(what, slice::from_ref(&ip), before).await?;
+        let ips = slice::from_ref(&ip);
+        let budget = self.stops(stop, ips, before).await?;
         self.look_until_silent(at, budget.end()).await?;
         then();
-        self.record.give_back(&ip);
+        let budget = self.returns(back, ips, &budget);
         if self.id_at(at, budget.end()).await? != id {
             return Err(failed(format!("one id: {ip} came back as a new machine")));
         }
@@ -2940,7 +2963,7 @@ impl Runtime {
             self.holds(&budget, kept, too_few).await?;
             self.counts_who_is_down();
             if !short.is_empty() {
-                self.come_back(&budget, &cell, &back, too_few).await?;
+                budget = self.come_back(&budget, &cell, &back, too_few).await?;
                 break;
             }
             // Each journal healed, so its quorums can lose one more member.
@@ -2959,24 +2982,22 @@ impl Runtime {
     /// there were `too_few` machines for a journal, it creates the journal now.
     async fn come_back(
         &self,
-        budget: &Budget,
+        before: &Budget,
         cell: &Cell,
         back: &BTreeSet<MachineId>,
         too_few: bool,
-    ) -> SimulationResult<()> {
-        // The judge now asks for more, and the cell has to heal again.
-        budget.unsettle(&self.ctx);
-        for on in back {
-            let at = cell.machines()[on].socket;
-            self.record.give_back(&at.ip().to_string());
-        }
+    ) -> SimulationResult<Budget> {
+        let ips = back.iter();
+        let ips = ips.map(|on| cell.machines()[on].socket.ip().to_string());
+        let ips: Vec<String> = ips.collect();
+        let budget = self.returns("after a return: a machine that was away", &ips, before);
         // A machine that is gone for good does not come back.
         if too_few && self.has_enough_machines() {
             self.places_again(budget.end()).await?;
         }
-        self.holds(budget, Kept::default(), false).await?;
+        self.holds(&budget, Kept::default(), false).await?;
         self.record.count("cell settled with its machine back");
-        Ok(())
+        Ok(budget)
     }
 
     /// Do enough machines answer for a new journal?
@@ -3121,7 +3142,10 @@ impl Runtime {
         let at = cell.machines()[&on].socket;
         let ip = at.ip().to_string();
         let doom = || self.record.doom(&ip, task);
-        let what = "after a stop: one machine comes back without a store";
+        let what = [
+            "after a stop: one machine comes back without a store",
+            "after a return: one machine comes back without a store",
+        ];
         let budget = self.stops_and_starts(what, at, on, &budget, doom).await?;
         // Before another machine stops: a replica is a copy again only then.
         self.holds(&budget, Kept::default(), false).await?;
@@ -3306,9 +3330,8 @@ impl Runtime {
         }
         self.record
             .count("journal took a write while two machines with its proxy leaders were away");
-        for ip in &two {
-            self.record.give_back(ip);
-        }
+        let what = "after a return: two machines of proxy leaders";
+        let budget = self.returns(what, &two, &budget);
         self.holds(&budget, Kept::default(), false).await?;
         Ok(budget)
     }
@@ -3364,6 +3387,7 @@ impl Runtime {
             .chain(one)
             .find(|new| self.can_stop(&cell, new));
         let at_once = always || self.ctx.random().random_bool(0.5);
+        let mut is_back = false;
         if !at_once {
             self.whole_again(end).await?;
         } else if let Some(new) = new {
@@ -3372,21 +3396,21 @@ impl Runtime {
             let new: Vec<String> = new.collect();
             let what = "after a stop: the machines of the new replicas";
             budget = self.strikes(what, &new, &budget);
-            // At once: `can_stop` does not count the first machines, so they must not be down
-            // beside these.
+            // One act with the stop: `can_stop` does not count the first machines, so they must
+            // not be down beside these.
             for ip in &ips {
                 self.record.give_back(ip);
             }
             // Shorter or longer than the silence after which the replicas move again.
             let away = Duration::from_secs(self.ctx.random().random_range(5..90));
             self.ctx.time().sleep(away).await.map_err(failed)?;
-            for ip in &new {
-                self.record.give_back(ip);
-            }
+            let what = "after a return: the machines of the new replicas";
+            budget = self.returns(what, &new, &budget);
             self.record.count(NEW_STOPS);
+            is_back = true;
         }
-        for ip in &ips {
-            self.record.give_back(ip);
+        if !is_back {
+            budget = self.returns("after a return: the machines of replicas", &ips, &budget);
         }
         self.record.count(match on.len() {
             1 => ONE_REPLICA,

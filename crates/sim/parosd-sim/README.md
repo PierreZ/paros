@@ -15,7 +15,7 @@ ends on what the cell holds, not on a time. The faults run beside it for at most
 100 seconds, and the attacks of `src/line.rs` for 160. In waves, and when every
 first machine is replaced, both stop together. The run then ends as "The end of a run" below
 says. The report prints the longest time of each step, of the whole end of the
-run, from each stop of a healthy machine (`after a stop: ..`) until its waits ended, and the most of
+run, from each stop and each return of a machine (`after a stop: ..`, `after a return: ..`) until its waits ended, and the most of
 one budget that a cell used (`not settled or silent after one fault`), each with
 its seed. So a cell that gets slower to heal shows before it reaches the limit. The two times
 `from the last fault or attack` count from the later of the last fault and the last attack. They leave out the
@@ -365,10 +365,12 @@ there. A rule that no time heals (another plan, a value that nobody wrote) is re
 
 **One budget** of 180 seconds goes from the last fault. The cell ends its work in it, each journal
 takes a write, the cell settles, and each journal takes one more write and gives every record. The
-README of journal-sim says what is charged. A stop of a healthy machine that the harness makes is
-a fault too: it starts a new budget of the same size, and the same check runs again, for the cell
-without the machines that stay away. Nothing else starts one: the machine that comes back has what
-is left. So the cell can be slow, and the run is red only when it does not settle or is silent.
+README of journal-sim says what is charged. Each act of the harness on a machine after that, a stop
+or a return, starts a new budget of the same size, and the same check runs again, for the cell
+without the machines that stay away. A return changes the cell as a stop does: the election takes
+the register of the machine back, and that ends the term. A step in which the harness does nothing
+to a machine gets no new budget.
+So the cell can be slow, and the run is red only when it does not settle or is silent.
 
 ## The controls
 
