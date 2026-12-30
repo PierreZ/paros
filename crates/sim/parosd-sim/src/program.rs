@@ -3131,7 +3131,16 @@ impl Runtime {
             .stops("after a stop: two members of one journal", &[], &budget)
             .await?;
         let ended = self.holds(&budget, Kept::default(), false).await;
-        ended.map_err(|error| failed(format!("{error}: {cause}")))?;
+        let id = booking.journal.0;
+        let shows = ["settle", "take a write"].map(|what| format!("journal {id:x} did not {what}"));
+        ended.map_err(|error| {
+            let error = error.to_string();
+            if shows.iter().any(|one| error.contains(one)) {
+                failed(format!("{error}: {cause}"))
+            } else {
+                failed(error)
+            }
+        })?;
         Ok(budget)
     }
 
