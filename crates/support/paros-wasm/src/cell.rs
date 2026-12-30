@@ -68,7 +68,8 @@ fn socket(node: u8) -> SocketAddr {
 pub enum Fault {
     /// A crash. The node stays down until [`Fault::Start`].
     Kill,
-    /// Starts a node that is down.
+    /// Starts a node that is down, or adds a node that is off: it starts on an
+    /// empty disk and joins the cell.
     Start,
     /// A crash that loses the disk. The node starts again by itself.
     Wipe,
@@ -174,6 +175,8 @@ pub enum State {
     Starting,
     /// It is down until [`Fault::Start`].
     Down,
+    /// It never ran. [`Fault::Start`] adds it.
+    Off,
 }
 
 /// One node, as the simulated world sees it. What the cell knows of it is in
@@ -236,12 +239,16 @@ impl Shared {
         let node = |node| Node {
             node,
             address: socket(node),
-            state: State::Starting,
+            state: if node <= nodes {
+                State::Starting
+            } else {
+                State::Off
+            },
             cut: false,
             disks: 1,
         };
         Self(Arc::new(Mutex::new(Inner {
-            nodes: (1..=nodes).map(|n| (n, node(n))).collect(),
+            nodes: (1..=MOST_NODES).map(|n| (n, node(n))).collect(),
             acts: VecDeque::new(),
             lines: VecDeque::new(),
             commands: BTreeMap::new(),
@@ -255,6 +262,21 @@ impl Shared {
     /// The number of each node, from 1.
     fn numbers(&self) -> Vec<u8> {
         self.with(|inner| inner.nodes.keys().copied().collect())
+    }
+
+    /// The number of each node that is not off: the nodes that a command names.
+    fn added(&self) -> Vec<u8> {
+        self.with(|inner| {
+            let nodes = inner.nodes.values();
+            nodes
+                .filter(|node| node.state != State::Off)
+                .map(|node| node.node)
+                .collect()
+        })
+    }
+
+    fn state(&self, node: u8) -> Option<State> {
+        self.with(|inner| inner.nodes.get(&node).map(|node| node.state))
     }
 
     fn with<T>(&self, f: impl FnOnce(&mut Inner) -> T) -> T {
@@ -307,6 +329,8 @@ impl Inner {
             return Some(format!("node {node} still waits for the last one"));
         }
         let why = match (fault, it.state) {
+            (Fault::Start, State::Off) => return None,
+            (_, State::Off) => "is not in the cell: Start adds it",
             (Fault::Kill | Fault::Wipe, State::Down) => "is down",
             (Fault::Kill | Fault::Wipe | Fault::Start, State::Starting) => "is starting",
             (Fault::Start, State::Up) => "runs",
@@ -387,7 +411,8 @@ pub struct Live {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl Live {
     /// Starts `nodes` nodes with empty disks, [`FEWEST_NODES`] to [`MOST_NODES`].
-    /// `parosctl cell init` forms the cell.
+    /// `parosctl cell init` forms the cell. The other nodes up to [`MOST_NODES`]
+    /// are off, until [`Fault::Start`] adds them.
     ///
     /// # Panics
     ///
@@ -405,7 +430,7 @@ impl Live {
         let shared = Shared::new(nodes);
         let (processes, faults) = (shared.clone(), shared.clone());
         let simulation = SimulationBuilder::new()
-            .processes(usize::from(nodes), move || {
+            .processes(usize::from(MOST_NODES), move || {
                 Box::new(node::Process(processes.clone()))
             })
             // The visitor may stop every node, and lose every disk.
