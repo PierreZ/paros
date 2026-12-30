@@ -376,8 +376,8 @@ const BLOCKS = [
   { id: "follow", parts: ["journal read", journal, "--follow"] },
   { id: "claim", parts: ["journal claim", journal], why: owned(true) },
   { id: "release", parts: ["journal release", journal], why: owned(false) },
-  { id: "status-cell", parts: ["status cell"] },
-  { id: "status-journal", parts: ["status journal", journal] },
+  { id: "status-cell", parts: ["cell status"] },
+  { id: "status-journal", parts: ["journal status", journal] },
 ];
 
 const mounted = BLOCKS.map((spec) => {

@@ -98,7 +98,7 @@ What the contract promises for the whole journal:
   returns after the move is a spare again, unless a matchmaker holds its node retired (M3 of
   `paper-departures.md`). A lost store comes back under a new id.
 - **A second loss in the same class before the heal** is inside the contract only when the
-  shape tolerates it. Else the journal holds, and `status journal` names the reason, a
+  shape tolerates it. Else the journal holds, and `journal status` names the reason, a
   member that it waits for when the reason has one, and since how long.
 
 ## What a move costs, and what it waits for

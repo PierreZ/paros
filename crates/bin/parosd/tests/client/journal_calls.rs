@@ -588,7 +588,7 @@ async fn two_namespaces(ctx: &SimContext) -> SimulationResult<()> {
     assert!(created.starts_with("Namespace acme/billing created ("));
     let list = "NAMESPACE     NOTE\nacme/billing\nacme/default\n";
     assert_eq!(prints(&["namespace", "list", TENANT]).await?, list);
-    let empty = prints(&["status", "namespace", "acme/billing"]).await?;
+    let empty = prints(&["namespace", "status", "acme/billing"]).await?;
     assert!(empty.contains("  Journals               - 0\n"), "{empty}");
     for journal in ["acme/billing/orders", "acme/billing/bills"] {
         prints(&["journal", "create", journal]).await?;
@@ -603,14 +603,14 @@ async fn two_namespaces(ctx: &SimContext) -> SimulationResult<()> {
     };
     let bills = ["acme/billing/bills", "acme/billing/orders"];
     assert_eq!(
-        journals(&["status", "namespace", "acme/billing"]).await?,
+        journals(&["namespace", "status", "acme/billing"]).await?,
         bills
     );
     assert_eq!(
-        journals(&["status", "namespace", "acme/default"]).await?,
+        journals(&["namespace", "status", "acme/default"]).await?,
         [ORDERS]
     );
-    let tenant = journals(&["status", "tenant", TENANT]).await?;
+    let tenant = journals(&["tenant", "status", TENANT]).await?;
     assert_eq!(tenant, [&bills[..], &[ORDERS]].concat());
 
     let own = prints(&["namespace", "list", "paros"]).await?;
@@ -621,7 +621,7 @@ async fn two_namespaces(ctx: &SimContext) -> SimulationResult<()> {
     let cell = own
         .split_whitespace()
         .find(|word| word.starts_with("paros/"));
-    let own = journals(&["status", "namespace", cell.expect("the namespace")]).await?;
+    let own = journals(&["namespace", "status", cell.expect("the namespace")]).await?;
     assert_eq!(own.len(), 2, "{own:?}");
 
     for (words, says) in [
@@ -639,14 +639,14 @@ async fn two_namespaces(ctx: &SimContext) -> SimulationResult<()> {
         ),
         (["namespace", "list", "bank"], "tenant bank does not exist"),
         (
-            ["status", "namespace", "acme/bills"],
+            ["namespace", "status", "acme/bills"],
             "namespace acme/bills does not exist",
         ),
         (
-            ["status", "namespace", "bank/default"],
+            ["namespace", "status", "bank/default"],
             "tenant bank does not exist",
         ),
-        (["status", "tenant", "bank"], "tenant bank does not exist"),
+        (["tenant", "status", "bank"], "tenant bank does not exist"),
     ] {
         assert_eq!(
             parosctl(ctx, &words).await?,
@@ -1288,7 +1288,7 @@ async fn release_all(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
 async fn claimed_command(ctx: &SimContext) -> SimulationResult<()> {
     let mut typed = Typed::default();
     let writer = async |who: &str| {
-        let shown = parosctl(ctx, &["status", "journal", ORDERS])
+        let shown = parosctl(ctx, &["journal", "status", ORDERS])
             .await?
             .map_err(failed)?;
         let line = format!("  Writer                 - {who}\n");
@@ -1510,7 +1510,7 @@ async fn late_answers(
 async fn short_status(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     let end = ctx.time().now() + HEALS;
     let healthy = loop {
-        match parosctl(ctx, &["status", "cell"]).await? {
+        match parosctl(ctx, &["cell", "status"]).await? {
             Ok(shown) if shown.starts_with("The cell is available.\n") => break shown,
             shown => assert!(
                 ctx.time().now() < end,
@@ -1520,7 +1520,7 @@ async fn short_status(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         ctx.time().sleep(POLL).await.map_err(failed)?;
     };
     let person = Person::default();
-    let ended = types(ctx, &person, &["--timeout", "1", "status", "cell"]).await?;
+    let ended = types(ctx, &person, &["--timeout", "1", "cell", "status"]).await?;
     let shown = person.printed();
     assert!(!shown.contains("no node answered.\n"), "{shown}");
     let little = person.notes().contains("This status had little time.");
@@ -1531,9 +1531,9 @@ async fn short_status(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     // No node answers at first. The command has more time, so it waits for one, and
     // asks the others again.
     let whole = |shown: &str| shown.contains("Configuration:") && !shown.contains("if node");
-    late_answers(ctx, run, &["status", "cell"], whole).await?;
+    late_answers(ctx, run, &["cell", "status"], whole).await?;
     // It also waits for the nodes of another cell.
-    let words = ["status", "cell", "--cell-id", "0000000000000001"];
+    let words = ["cell", "status", "--cell-id", "0000000000000001"];
     late_answers(ctx, run, &words, |shown| shown.contains("another cell")).await?;
 
     // Only the controller gives no answer: it can be slow, so it is not gone.
@@ -1543,7 +1543,7 @@ async fn short_status(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     let long = Duration::from_hours(1);
     run.machines.cut(ctx, [pair], long).await?;
     let person = Person::default();
-    let _ = types(ctx, &person, &["--timeout", "3", "status", "cell"]).await?;
+    let _ = types(ctx, &person, &["--timeout", "3", "cell", "status"]).await?;
     let shown = person.printed();
     for gone in ["The controller is down.", "has no controller now."] {
         assert!(!shown.contains(gone), "{shown}");
@@ -1555,7 +1555,7 @@ async fn short_status(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     unheard_node(ctx, run, true).await
 }
 
-/// The address of the controller that `status cell` shows, with no port.
+/// The address of the controller that `cell status` shows, with no port.
 fn controller_in(shown: &str) -> Option<String> {
     let mut lines = shown.lines().map(str::trim);
     let named = lines.find_map(|line| line.strip_prefix("Controller")?.split_once("- "));
@@ -1571,7 +1571,7 @@ async fn unheard_node(ctx: &SimContext, run: &Run, alone: bool) -> SimulationRes
     loop {
         // The controller calls a node silent after some rounds, and a call can be lost.
         let person = Person::default();
-        let words = ["status", "cell"];
+        let words = ["cell", "status"];
         let _ = match &pair {
             Some((controller, _)) if alone => {
                 types_to(ctx, &person, &format!("{controller}:4500"), &words).await?
@@ -1612,7 +1612,7 @@ async fn silent_status(ctx: &SimContext) -> SimulationResult<()> {
         ("20", "The cell is unavailable: no node answered."),
     ] {
         let person = Person::default();
-        let words = ["--timeout", seconds, "status", "cell"];
+        let words = ["--timeout", seconds, "cell", "status"];
         assert!(types(ctx, &person, &words).await?.is_err());
         let shown = person.printed();
         assert!(shown.starts_with(says), "{seconds} s: {shown}");
@@ -1632,7 +1632,7 @@ async fn one_node_status(ctx: &SimContext) -> SimulationResult<()> {
     ] {
         let person = Person::default();
         let limit = seconds.to_string();
-        let words = ["--timeout", &limit, "status", "journal", ORDERS];
+        let words = ["--timeout", &limit, "journal", "status", ORDERS];
         let began = ctx.time().now();
         let ended = types(ctx, &person, &words).await?;
         let took = ctx.time().now().saturating_sub(began);

@@ -139,17 +139,17 @@ pub enum Break {
     /// `parosctl status` says that a journal which one program claimed is open
     /// to everyone, and the other way round.
     StatusMistakesTheWriter,
-    /// `status journal` says that no controller waits, or that it waits for another
+    /// `journal status` says that no controller waits, or that it waits for another
     /// member.
     StatusMistakesTheWait,
-    /// `status journal` says that each controller decided just now.
+    /// `journal status` says that each controller decided just now.
     StatusForgetsTheTime,
     /// `parosctl status` says a wrong id: of its cell, or of the cell of a machine that
     /// is in another one.
     StatusMistakesTheCell,
     /// `parosctl status` says of one machine of another cell that it is silent.
     StatusForgetsAnotherCell,
-    /// `parosctl status namespace` shows the journals of the whole tenant.
+    /// `parosctl namespace status` shows the journals of the whole tenant.
     StatusMixesNamespaces,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,

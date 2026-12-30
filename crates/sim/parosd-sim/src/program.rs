@@ -1262,7 +1262,7 @@ impl Runtime {
 
     /// The numbers come to the truth of the journals of the cell, whose machines are in
     /// `health`: one node leads each, and its controllers wait for what it misses. Then
-    /// `status journal` says the same of a journal, with the member ([`Looker::waits`]).
+    /// `journal status` says the same of a journal, with the member ([`Looker::waits`]).
     ///
     /// A controller moves its matchmakers before it waits for a node. So after the
     /// harness stops a machine, [`Self::go_on_without`] first waits for that move

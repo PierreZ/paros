@@ -47,8 +47,8 @@ function ask(request) {
 const look = { journal: null, picked: false, round: [], command: null, what: null, at: 0, text: "", next: 0, full: false };
 
 function questions() {
-  const round = [["tenants", "tenant list"], ["cell", "status cell"]];
-  if (look.journal) round.push(["journal", `status journal ${look.journal}`]);
+  const round = [["tenants", "tenant list"], ["cell", "cell status"]];
+  if (look.journal) round.push(["journal", `journal status ${look.journal}`]);
   return round;
 }
 

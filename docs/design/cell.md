@@ -210,7 +210,7 @@ whole log, and a machine that restarts comes back before that.
 So when all three machines of the replicas go away, one after the other, and come back,
 no record is lost with a store that a machine deleted. A machine that comes back without
 the store of a former replica says that it is lost, and has nothing to give.
-`parosctl status journal` shows how much of the log each replica holds.
+`parosctl journal status` shows how much of the log each replica holds.
 
 ## The spares of a silent machine
 
@@ -552,18 +552,18 @@ library in its own machine, and the journal of the election is the only server.
 - With no whole column of the acceptors of the control journal left, a write of the
   controller never ends, and a linearizable read waits for it (Compartmentalized Paxos
   §3.4). So two machines that hold a whole row of five can stop listing the journals:
-  the controller writes that the machines are gone. `parosctl status cell` then says
+  the controller writes that the machines are gone. `parosctl cell status` then says
   "Nobody could list all the journals of the cell". It lists them again when enough
   machines are back.
 - While the machine of one replica is down, a client waits for its own re-send,
   0.5 s or more, on about every second write. No write is lost
-  (#2090 (a silent replica slows writes)). `parosctl status cell` says that some
+  (#2090 (a silent replica slows writes)). `parosctl cell status` says that some
   writes are slow.
 - A new machine runs the proxy leaders, the batchers and the unbatchers of the
   one that it replaces before it has their seats. `parosctl status` counts them as
   down until the seats are there: no call says that they run.
-- `parosctl status cell` counts a replica that starts from an empty store as whole while
-  it catches up. `parosctl status journal` says how much of the log it holds.
+- `parosctl cell status` counts a replica that starts from an empty store as whole while
+  it catches up. `parosctl journal status` says how much of the log it holds.
 - While two of the three replicas of a journal are silent, the journal takes writes, but its
   next move does not end, because `f + 1` replicas must hold the log. It ends when other
   machines have their places and hold the log, after 60 seconds and the time of the

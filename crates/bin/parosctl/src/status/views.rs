@@ -365,7 +365,7 @@ fn universe(report: &Report) -> Answer {
     let issues = if issues(report).is_empty() && state == JournalState::Healthy {
         Vec::new()
     } else {
-        let line = format!("The cell {name} has issues: parosctl status cell");
+        let line = format!("The cell {name} has issues: parosctl cell status");
         vec![Issue::of_cell(IssueName::CellHasIssues, line)]
     };
     let mut details = vec![
@@ -457,7 +457,7 @@ fn shown(report: &Report) -> Vec<&MachineLine> {
     machines.iter().filter(|line| !replaced(line)).collect()
 }
 
-/// What `status cell` prints. `records` are the records of the tenants.
+/// What `cell status` prints. `records` are the records of the tenants.
 #[must_use]
 pub fn cell(report: &Report, records: Option<u64>) -> Answer {
     if !report.answers() {
@@ -1065,7 +1065,7 @@ fn part(part: &Part<'_>, facts: &Facts, report: &Report) -> (Answer, bool) {
 
 /// The issue of a journal on a node of it that does not answer.
 fn down_node(node: SocketAddr) -> Issue {
-    let line = format!("Node {node} is DOWN: parosctl status node {node}");
+    let line = format!("Node {node} is DOWN: parosctl node status {node}");
     Issue::of_node(IssueName::NodeDown, node, line)
 }
 

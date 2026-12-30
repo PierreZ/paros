@@ -115,7 +115,7 @@ impl Page {
     }
 
     fn controller(&mut self) -> u8 {
-        let status = self.until("status cell", "Controller");
+        let status = self.until("cell status", "Controller");
         let after = |text: &str, at: &str| {
             let (_, after) = text.split_once(at)?;
             after.chars().next()?.to_digit(10)
@@ -144,7 +144,7 @@ fn tour(seed: u64) -> Page {
     let (_, note) = page.run("journal write acme/default/orders hello");
     assert!(!note.contains("Error"), "{note}");
     page.until("journal read acme/default/orders", "hello\n");
-    page.until("status cell", "Healthy");
+    page.until("cell status", "Healthy");
     page.until("journal claim acme/default/orders", "claimed");
     let (_, note) = page.run("journal write acme/default/orders no");
     assert!(note.contains("claimed"), "{note}");
@@ -153,13 +153,13 @@ fn tour(seed: u64) -> Page {
     // One node down.
     page.act(Fault::Kill, 2);
     assert_eq!(page.state(2), State::Down);
-    page.until("status cell", "10.0.1.2:4500 is DOWN");
+    page.until("cell status", "10.0.1.2:4500 is DOWN");
     page.until(
         "journal write acme/default/orders 'one node is dead'",
         "1 record",
     );
     page.act(Fault::Start, 2);
-    page.until("status cell", "Healthy");
+    page.until("cell status", "Healthy");
 
     // The controller down: another one creates a journal.
     let dead = page.controller();
@@ -167,14 +167,14 @@ fn tour(seed: u64) -> Page {
     page.until("journal create acme/default/bills", "acme/default/bills");
     assert_ne!(page.controller(), dead, "another controller");
     page.act(Fault::Start, dead);
-    page.until("status cell", "Healthy");
+    page.until("cell status", "Healthy");
 
     // A node cut from the network.
     page.act(Fault::Cut, 3);
-    page.until("status cell", "10.0.1.3:4500 is DOWN");
+    page.until("cell status", "10.0.1.3:4500 is DOWN");
     assert_eq!(page.state(3), State::Up, "only the network is cut");
     page.act(Fault::Heal, 3);
-    page.until("status cell", "Healthy");
+    page.until("cell status", "Healthy");
 
     // A disk lost: the node joins again under a new id.
     let shown = page.text.len();
@@ -184,7 +184,7 @@ fn tour(seed: u64) -> Page {
         "journal create acme/default/refunds",
         "acme/default/refunds",
     );
-    page.until("status cell", "Healthy");
+    page.until("cell status", "Healthy");
     assert_eq!(page.state(4), State::Up);
     // `parosd` says so when it finds no manifest, and it then makes a new id.
     assert!(page.text[shown..].contains("node 4 starts on an empty disk"));
@@ -201,7 +201,7 @@ fn tour(seed: u64) -> Page {
     }
     let records = page.until("journal read acme/default/orders", "one node is dead\n");
     assert!(records.contains("  hello\n"), "{records}");
-    page.until("status cell", "Healthy");
+    page.until("cell status", "Healthy");
     page
 }
 
@@ -265,7 +265,7 @@ fn a_command_that_follows_runs_beside_another_and_stops() {
     assert!(matches!(refused, Reply::Refused { .. }), "{refused:?}");
 
     // Also a command that did not start yet.
-    let command = page.start("status cell");
+    let command = page.start("cell status");
     assert_eq!(page.ask(&Request::Stop { command }), Reply::Waits);
     page.step(100);
     assert_eq!(page.last.exits, stopped(command));
@@ -303,7 +303,7 @@ fn a_cell_with_no_visitor_has_no_fault() {
         page.step(60_000);
     }
     assert_eq!(page.text, "");
-    page.until("status cell", "Healthy");
+    page.until("cell status", "Healthy");
 }
 
 #[test]
@@ -325,12 +325,12 @@ fn a_request_that_is_not_possible_is_refused_with_its_bound() {
     refused(&mut live, r#"{"ask":"stop","command":9}"#, "does not run");
     refused(
         &mut live,
-        r#"{"ask":"run","line":"status cell > x"}"#,
+        r#"{"ask":"run","line":"cell status > x"}"#,
         "for a shell",
     );
     for line in [
-        "status cell; status cell",
-        "status cell|x",
+        "cell status; cell status",
+        "cell status|x",
         "a $HOME",
         "a \\\"$x\\\"",
     ] {
@@ -377,13 +377,13 @@ fn a_request_that_is_not_possible_is_refused_with_its_bound() {
     assert_eq!(step.exits, [Exit { command, status }]);
     // Wrong lines count too: a page that never lets the time go on cannot fill
     // the memory with their texts.
-    for line in ["status cell", "journal erase"].repeat(4) {
+    for line in ["cell status", "journal erase"].repeat(4) {
         let run = format!(r#"{{"ask":"run","line":"{line}"}}"#);
         assert!(live.ask(&run).contains("runs"), "{line}");
     }
     refused(
         &mut live,
-        r#"{"ask":"run","line":"status cell"}"#,
+        r#"{"ask":"run","line":"cell status"}"#,
         "the most",
     );
 }
@@ -425,7 +425,7 @@ fn a_quoted_record_keeps_its_signs_and_a_command_has_an_exit_status() {
     }
     for line in [
         "journal write acme/default/orders x --json --timeout 20s",
-        "status cell --bogus --json",
+        "cell status --bogus --json",
     ] {
         let (answer, note) = page.run(line);
         for said in answer.lines().chain(note.lines()) {
@@ -435,7 +435,7 @@ fn a_quoted_record_keeps_its_signs_and_a_command_has_an_exit_status() {
         assert!(note.contains("error"), "{line}: {note}");
     }
     assert_eq!(
-        status(&mut page, "status cell"),
+        status(&mut page, "cell status"),
         1,
         "the cell is not available"
     );

@@ -24,9 +24,9 @@
 //! turn, and every journal is there, in its true state, with its members in force. The
 //! judge compares the whole [`Report`] with the one that the harness makes
 //! ([`truth`]): also the spares, the fault tolerance, each task of a journal with
-//! its machine, and the members and the spares of each machine. Then `status namespace`
-//! and `status tenant` show their own journals, all of them and no other
-//! ([`Looker::parts`]). `status journal` says what each controller of the journal
+//! its machine, and the members and the spares of each machine. Then `namespace status`
+//! and `tenant status` show their own journals, all of them and no other
+//! ([`Looker::parts`]). `journal status` says what each controller of the journal
 //! waits for: the reason, the member that is down or lost its store, and a time
 //! that grows as the clock does ([`Looker::waits`]).
 
@@ -56,13 +56,13 @@ use crate::neighbour;
 use crate::planted::Break;
 use crate::record::{Presence, Record};
 
-/// A `status journal` of a journal whose controllers wait was true.
+/// A `journal status` of a journal whose controllers wait was true.
 pub(crate) const OF_A_STUCK_JOURNAL: &str = "status of a journal whose repair waits";
 
-/// The time between two `status journal` of a journal that waits.
+/// The time between two `journal status` of a journal that waits.
 const BETWEEN: Duration = Duration::from_secs(3);
 
-/// A person who runs `parosctl status cell` again and again.
+/// A person who runs `parosctl cell status` again and again.
 pub(crate) struct Looker {
     ctx: SimContext,
     record: Record,
@@ -169,7 +169,7 @@ impl Looker {
         None
     }
 
-    /// `status journal` in the quiet tail: why it does not say what the controllers of
+    /// `journal status` in the quiet tail: why it does not say what the controllers of
     /// a journal of `journals`, all of `cell`, wait for. The machines are in `states`.
     ///
     /// It looks at any journal, and at one that waits, because only there a wait can

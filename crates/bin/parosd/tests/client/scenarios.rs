@@ -496,7 +496,7 @@ async fn two_tenants(
         ),
         (&["tenant", "create", "acme"], "tenant acme exists already"),
         (
-            &["status", "journal", "beta/default/bills"],
+            &["journal", "status", "beta/default/bills"],
             "journal beta/default/bills does not exist",
         ),
         (
@@ -738,8 +738,8 @@ async fn person_in_paros(ctx: &SimContext, own: &str) -> SimulationResult<()> {
     let read = parosctl(ctx, &["journal", "read", &control, "--limit", "1"]).await?;
     assert!(read.as_ref().is_ok_and(|text| !text.is_empty()), "{read:?}");
     for words in [
-        ["status", "journal", &control],
-        ["status", "tenant", "paros"],
+        ["journal", "status", &control],
+        ["tenant", "status", "paros"],
     ] {
         let status = parosctl(ctx, &words).await?;
         assert!(status.is_ok(), "{words:?}: {status:?}");

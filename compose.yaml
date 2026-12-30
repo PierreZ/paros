@@ -71,7 +71,7 @@ services:
     networks: {cell: {ipv4_address: 10.213.45.15}}
 
   # The host of the operator. It forms the cell, then waits for commands:
-  # `docker compose exec shell parosctl status cell'.
+  # `docker compose exec shell parosctl cell status'.
   shell:
     image: paros:local
     pull_policy: never

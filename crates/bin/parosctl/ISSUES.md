@@ -14,8 +14,8 @@ Each level of `status` has `issues`, the list of what is wrong. Each issue is on
 
 Read `available` or `state` before `issues`: an empty list does not say that all is well.
 When no node answers, `state` is `no_answer`, or `unknown` after a short `--timeout`, and the
-only issue can be `node_in_other_cell`. `status universe` has the `state` of its cell in
-`cells`. `status node` has `state` and no `available`: for a node that is down it says
+only issue can be `node_in_other_cell`. `universe status` has the `state` of its cell in
+`cells`. `node status` has `state` and no `available`: for a node that is down it says
 `"state":"down"`, and has no issue for it.
 
 One name can be there more than one time, for example `node_down` for two nodes. The order of
@@ -51,10 +51,10 @@ ones that it does not know.
 | `create_waits` | | `cell` | Too few nodes are up for a new journal, or the controller hears too few. |
 | `nodes_not_listed` | | `cell` | Nobody could list the nodes of the cell. |
 | `journals_not_listed` | | `cell`, `node` | Nobody could list all the journals of the cell. |
-| `cell_has_issues` | | `universe` | The cell has issues, and `status cell` says which. |
+| `cell_has_issues` | | `universe` | The cell has issues, and `cell status` says which. |
 
 To print the nodes that are down:
 
 ```
-parosctl status cell --json | jq -r '.issues[] | select(.name == "node_down") | .node'
+parosctl cell status --json | jq -r '.issues[] | select(.name == "node_down") | .node'
 ```

@@ -95,13 +95,13 @@ export function goals(text = repoFile("docs/design/goals.md")) {
 }
 
 /**
- * The roles of a journal: the list of the section "The roles in `status journal`"
+ * The roles of a journal: the list of the section "The roles in `journal status`"
  * of `docs/demo.md` (`- **Role**: what it does.`).
  * @returns {{ role: string, does: string }[]}
  */
 export function journalRoles(text = repoFile("docs/demo.md")) {
-  const at = text.indexOf("## The roles in `status journal`\n");
-  if (at < 0) throw new Error("demo.md has no section The roles in `status journal`");
+  const at = text.indexOf("## The roles in `journal status`\n");
+  if (at < 0) throw new Error("demo.md has no section The roles in `journal status`");
   const section = text.slice(at, text.indexOf("\n## ", at + 1));
   const items = section.split("\n- ").slice(1);
   if (!items.length) throw new Error("demo.md: the section of the roles has no role");

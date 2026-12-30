@@ -9,7 +9,8 @@
 //! [`Universe`], and one on nodes asks the nodes that the person names, with a [`Client`].
 //! [`program`] makes both and runs one command. Each line of the output names the
 //! thing that it is about, by its name or its address and never by an id. [`data`] writes a journal, claims it and reads it.
-//! [`status`] holds the calls, the rules and the text of `status`. [`terminal`] is what a command reads and
+//! Each command names its thing first, then what to do: `journal create`, `cell status`.
+//! [`status`] holds the calls, the rules and the text of each `status`. [`terminal`] is what a command reads and
 //! where it prints.
 
 pub mod data;
@@ -33,6 +34,8 @@ use paros_client::{
     ListedTenant, NamespaceName, NamespacePath, Owner, TenantName, Universe, WriteLimits,
 };
 use paros_control::cell::Shape;
+use paros_control::universe::Map;
+use paros_protocol::{MachinesReply, MachinesRequest};
 use serde_json::{Value as Json, json};
 
 use crate::terminal::Terminal;
@@ -91,8 +94,8 @@ pub struct Reach {
 pub struct CellReach {
     /// Nodes of the cell, with commas between them
     ///
-    /// `cell init` needs every node of the new cell. `status` needs one that answers, and
-    /// without --cell it asks the nodes of --universe.
+    /// `cell init` needs every node of the new cell. The other commands need one that
+    /// answers, and without --cell they ask the nodes of --universe.
     #[arg(
         id = "cell",
         long,
@@ -103,7 +106,7 @@ pub struct CellReach {
         value_parser = address
     )]
     pub machines: Vec<SocketAddr>,
-    /// The id of the cell, as `parosctl status cell` prints it
+    /// The id of the cell, as `parosctl cell status` prints it
     ///
     /// With it, the command works with no other cell, also when the nodes are the wrong
     /// ones.
@@ -121,7 +124,9 @@ impl Cli {
         let near = self.command.cell().map(|cell| cell.machines.as_slice());
         let any = self.reach.machines.as_slice();
         let (nodes, none) = match (&self.command, near) {
-            (Command::Cell(_), near) => (near.unwrap_or_default(), NoNodes::NewCell),
+            (Command::Cell(CellCommand::Init(_)), near) => {
+                (near.unwrap_or_default(), NoNodes::NewCell)
+            }
             (_, Some([])) => (any, NoNodes::Cell),
             (_, Some(near)) => (near, NoNodes::Cell),
             (_, None) => (any, NoNodes::Universe),
@@ -134,19 +139,35 @@ impl Cli {
     }
 }
 
-/// What a person can do after the wrong line of `error`, when it has an option of a
-/// cell at a wrong place: clap knows no better place.
+/// What a person can do after the wrong line of `error`, when clap knows no better tip:
+/// an option of a cell at a wrong place, or an action before its thing.
 #[must_use]
 pub fn misplaced(error: &clap::Error) -> Option<&'static str> {
     use clap::error::{ContextKind, ContextValue, ErrorKind};
-    let Some(ContextValue::String(option)) = error.get(ContextKind::InvalidArg) else {
-        return None;
-    };
-    let is_of_cell = matches!(option.as_str(), "--cell" | "--cell-id");
-    (error.kind() == ErrorKind::UnknownArgument && is_of_cell).then_some(
-        "--cell and --cell-id go after `cell init', `status cell' or `status node'\n\
-         Every other command finds the cell itself: name any node with --universe",
-    )
+    match (error.kind(), error.get(ContextKind::InvalidArg)) {
+        (ErrorKind::UnknownArgument, Some(ContextValue::String(option)))
+            if matches!(option.as_str(), "--cell" | "--cell-id") =>
+        {
+            Some(
+                "--cell and --cell-id go after `cell init', `cell status', `node list' or `node status'\n\
+                 Every other command finds the cell itself: name any node with --universe",
+            )
+        }
+        _ => {
+            let Some(ContextValue::String(word)) = error.get(ContextKind::InvalidSubcommand) else {
+                return None;
+            };
+            let is_action = Cli::command().get_subcommands().any(|thing| {
+                thing
+                    .get_subcommands()
+                    .any(|action| action.get_name() == word)
+            });
+            (error.kind() == ErrorKind::InvalidSubcommand && is_action).then_some(
+                "The thing goes first, then what to do with it, as in `parosctl cell status'\n\
+                 See the things: parosctl --help",
+            )
+        }
+    }
 }
 
 /// The person did not say where the command goes.
@@ -245,24 +266,27 @@ impl FromStr for JournalPath {
     }
 }
 
-/// A command: a thing and what to do with it, or a question on the health.
+/// A command: a thing, then what to do with it.
 #[derive(Clone, Debug, PartialEq, Eq, Subcommand)]
 pub enum Command {
-    /// Form a cell from new nodes
+    /// Show the health of the universe
+    #[command(subcommand)]
+    Universe(UniverseCommand),
+    /// Form, list and check cells
     #[command(subcommand)]
     Cell(CellCommand),
-    /// Create and list tenants
+    /// List and check the nodes of a cell
+    #[command(subcommand)]
+    Node(NodeCommand),
+    /// Create, list and check tenants
     #[command(subcommand)]
     Tenant(TenantCommand),
-    /// Create and list the namespaces of a tenant
+    /// Create, list and check the namespaces of a tenant
     #[command(subcommand)]
     Namespace(NamespaceCommand),
-    /// Create, list, write and read journals
+    /// Create, list, write, read and check journals
     #[command(subcommand)]
     Journal(JournalCommand),
-    /// Show the health of the universe, a cell, a node, a tenant, a namespace or a journal
-    #[command(subcommand)]
-    Status(Level),
     /// Print the completion of a shell, for its start file
     ///
     /// For bash: `source <(parosctl completion bash)`. It needs no cell.
@@ -298,6 +322,15 @@ pub(crate) fn print_completion(
     terminal.print(&text).map_err(CommandError::Terminal)
 }
 
+/// A command on the universe.
+#[derive(Clone, Debug, PartialEq, Eq, Subcommand)]
+pub enum UniverseCommand {
+    /// Show the health of every cell
+    ///
+    /// The exit code is 0 when the universe is available.
+    Status,
+}
+
 /// A command on a cell.
 #[derive(Clone, Debug, PartialEq, Eq, Subcommand)]
 pub enum CellCommand {
@@ -306,6 +339,30 @@ pub enum CellCommand {
     /// `--cell` names every node of it. Run the command again when it stopped
     /// in the middle.
     Init(CellReach),
+    /// List the cells of the universe
+    List,
+    /// Show the health of the nodes and the journals of the cell
+    ///
+    /// The exit code is 0 when the cell is available.
+    Status(CellReach),
+}
+
+/// A command on the nodes of a cell.
+#[derive(Clone, Debug, PartialEq, Eq, Subcommand)]
+pub enum NodeCommand {
+    /// List the nodes of the cell
+    List(CellReach),
+    /// Show the health of one node, and its roles in each journal
+    ///
+    /// The exit code is 0 when the node is up.
+    Status {
+        /// The address of the node.
+        #[arg(value_name = "IP:PORT", value_parser = address)]
+        node: SocketAddr,
+        /// Its cell.
+        #[command(flatten)]
+        cell: CellReach,
+    },
 }
 
 /// A command on the journals.
@@ -370,11 +427,18 @@ pub enum JournalCommand {
         #[command(flatten)]
         range: Range,
     },
+    /// Show the health of a journal, and the nodes of each role
+    ///
+    /// The exit code is 0 when the journal is available.
+    Status {
+        /// The journal, as in `acme/default/orders`.
+        #[arg(value_name = "TENANT/NAMESPACE/JOURNAL")]
+        journal: JournalPath,
+    },
 }
 
-/// What [`Command::Status`] is asked about. The exit code is 0 when it is
-/// available.
-#[derive(Clone, Debug, PartialEq, Eq, Subcommand)]
+/// What a `status` command is about ([`Command::level`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Level {
     /// Every cell
     Universe,
@@ -383,28 +447,23 @@ pub enum Level {
     /// One node, and its roles in each journal
     Node {
         /// The address of the node.
-        #[arg(value_name = "IP:PORT", value_parser = address)]
         node: SocketAddr,
         /// Its cell.
-        #[command(flatten)]
         cell: CellReach,
     },
     /// One tenant, and its journals
     Tenant {
         /// The tenant.
-        #[arg(value_parser = tenant_name)]
         tenant: TenantName,
     },
     /// One namespace, and its journals
     Namespace {
-        /// The namespace, as in `acme/default`.
-        #[arg(value_name = "TENANT/NAMESPACE", value_parser = namespace_path)]
+        /// The namespace.
         namespace: NamespacePath,
     },
     /// One journal, and the nodes of each role
     Journal {
-        /// The journal, as in `acme/default/orders`.
-        #[arg(value_name = "TENANT/NAMESPACE/JOURNAL")]
+        /// The journal.
         journal: JournalPath,
     },
 }
@@ -435,6 +494,14 @@ pub enum TenantCommand {
     },
     /// List the tenants
     List,
+    /// Show the health of one tenant, and its journals
+    ///
+    /// The exit code is 0 when the tenant is available.
+    Status {
+        /// The tenant.
+        #[arg(value_parser = tenant_name)]
+        tenant: TenantName,
+    },
 }
 
 /// A command on the namespaces.
@@ -451,6 +518,14 @@ pub enum NamespaceCommand {
         /// The tenant.
         #[arg(value_parser = tenant_name)]
         tenant: TenantName,
+    },
+    /// Show the health of one namespace, and its journals
+    ///
+    /// The exit code is 0 when the namespace is available.
+    Status {
+        /// The namespace, as in `acme/default`.
+        #[arg(value_name = "TENANT/NAMESPACE", value_parser = namespace_path)]
+        namespace: NamespacePath,
     },
 }
 
@@ -501,7 +576,7 @@ pub enum CommandError {
     Network(io::Error),
     /// The output takes no more text, or the input failed.
     Terminal(io::Error),
-    /// [`Command::Status`] printed that the cell is not available, or that it
+    /// A `status` command ([`Command::level`]) printed that the cell is not available, or that it
     /// is not known. The person needs no other text.
     NotAvailable,
 }
@@ -589,7 +664,7 @@ impl CommandError {
     /// What the person can do now.
     #[must_use]
     pub fn hint(&self) -> Option<String> {
-        const STATUS: &str = "See what is wrong: parosctl status cell";
+        const STATUS: &str = "See what is wrong: parosctl cell status";
         match self {
             Self::NoTenant(tenant) => Some(format!(
                 "See all: parosctl tenant list\nCreate it: parosctl tenant create {tenant}"
@@ -613,7 +688,7 @@ impl CommandError {
                     path.of.tenant
                 ))
             }
-            Self::NoNode(_) => Some("See all: parosctl status cell".to_owned()),
+            Self::NoNode(_) => Some("See all: parosctl cell status".to_owned()),
             Self::AmongOthers { error, others } => {
                 let others = others.iter();
                 let lines = others.map(|(at, cell)| status::in_other_cell(*at, *cell));
@@ -657,7 +732,7 @@ impl CommandError {
 
 /// The next step after a claim or a release that is not known to be done.
 fn look_first(path: &JournalPath) -> String {
-    format!("See who writes it before you try again: parosctl status journal {path}")
+    format!("See who writes it before you try again: parosctl journal status {path}")
 }
 
 impl fmt::Display for CommandError {
@@ -793,12 +868,42 @@ impl Command {
                 | JournalCommand::Claim { .. }
                 | JournalCommand::Release { .. },
             ) => true,
-            Self::Tenant(TenantCommand::List)
-            | Self::Namespace(NamespaceCommand::List { .. })
-            | Self::Journal(JournalCommand::List { .. } | JournalCommand::Read { .. })
-            | Self::Status(_)
+            Self::Universe(_)
+            | Self::Cell(CellCommand::List | CellCommand::Status(_))
+            | Self::Node(_)
+            | Self::Tenant(TenantCommand::List | TenantCommand::Status { .. })
+            | Self::Namespace(NamespaceCommand::List { .. } | NamespaceCommand::Status { .. })
+            | Self::Journal(
+                JournalCommand::List { .. }
+                | JournalCommand::Read { .. }
+                | JournalCommand::Status { .. },
+            )
             | Self::Completion { .. } => false,
         }
+    }
+
+    /// What the command asks the `status` of. `None`: it is no `status`.
+    #[must_use]
+    pub fn level(&self) -> Option<Level> {
+        let level = match self {
+            Self::Universe(UniverseCommand::Status) => Level::Universe,
+            Self::Cell(CellCommand::Status(cell)) => Level::Cell(cell.clone()),
+            Self::Node(NodeCommand::Status { node, cell }) => Level::Node {
+                node: *node,
+                cell: cell.clone(),
+            },
+            Self::Tenant(TenantCommand::Status { tenant }) => Level::Tenant {
+                tenant: tenant.clone(),
+            },
+            Self::Namespace(NamespaceCommand::Status { namespace }) => Level::Namespace {
+                namespace: namespace.clone(),
+            },
+            Self::Journal(JournalCommand::Status { journal }) => Level::Journal {
+                journal: journal.clone(),
+            },
+            _ => return None,
+        };
+        Some(level)
     }
 
     /// The cell that the command names. `None`: the command is on a name, or on the
@@ -806,12 +911,13 @@ impl Command {
     #[must_use]
     pub fn cell(&self) -> Option<&CellReach> {
         match self {
-            Self::Cell(CellCommand::Init(cell))
-            | Self::Status(Level::Cell(cell) | Level::Node { cell, .. }) => Some(cell),
-            Self::Tenant(_)
+            Self::Cell(CellCommand::Init(cell) | CellCommand::Status(cell))
+            | Self::Node(NodeCommand::List(cell) | NodeCommand::Status { cell, .. }) => Some(cell),
+            Self::Universe(_)
+            | Self::Cell(CellCommand::List)
+            | Self::Tenant(_)
             | Self::Namespace(_)
             | Self::Journal(_)
-            | Self::Status(_)
             | Self::Completion { .. } => None,
         }
     }
@@ -819,25 +925,28 @@ impl Command {
     /// The namespace that the command is about: it runs in the cell of it.
     fn namespace(&self) -> Option<NamespacePath> {
         match self {
-            Self::Tenant(TenantCommand::Create { name: tenant })
+            Self::Tenant(
+                TenantCommand::Create { name: tenant } | TenantCommand::Status { tenant },
+            )
             | Self::Namespace(NamespaceCommand::List { tenant })
-            | Self::Journal(JournalCommand::List { tenant })
-            | Self::Status(Level::Tenant { tenant }) => {
+            | Self::Journal(JournalCommand::List { tenant }) => {
                 Some(NamespacePath::default_of(tenant.clone()))
             }
-            Self::Namespace(NamespaceCommand::Create { namespace })
-            | Self::Status(Level::Namespace { namespace }) => Some(namespace.clone()),
+            Self::Namespace(
+                NamespaceCommand::Create { namespace } | NamespaceCommand::Status { namespace },
+            ) => Some(namespace.clone()),
             Self::Journal(
                 JournalCommand::Create { journal }
                 | JournalCommand::Write { journal, .. }
                 | JournalCommand::Claim { journal }
                 | JournalCommand::Release { journal }
-                | JournalCommand::Read { journal, .. },
-            )
-            | Self::Status(Level::Journal { journal }) => Some(journal.of.clone()),
-            Self::Cell(_)
+                | JournalCommand::Read { journal, .. }
+                | JournalCommand::Status { journal },
+            ) => Some(journal.of.clone()),
+            Self::Universe(_)
+            | Self::Cell(_)
+            | Self::Node(_)
             | Self::Tenant(TenantCommand::List)
-            | Self::Status(Level::Universe | Level::Cell(_) | Level::Node { .. })
             | Self::Completion { .. } => None,
         }
     }
@@ -863,8 +972,8 @@ impl Command {
             now: &now,
             json,
         };
-        let ended = match (self, self.namespace()) {
-            (Self::Status(level), Some(path)) => {
+        let ended = match (self.level(), self.namespace()) {
+            (Some(level), Some(path)) => {
                 // `status` says by itself which node is silent, so the map gets only a
                 // part of its time.
                 let within = status::time_for(near.calls().patience());
@@ -874,12 +983,16 @@ impl Command {
                     .await;
                 let there = found.ok().and_then(Result::ok);
                 let within = (started + within).saturating_sub(time.now());
-                status_of(level, there.as_deref().unwrap_or(near), within, out).await
+                status_of(&level, there.as_deref().unwrap_or(near), within, out).await
             }
-            (_, None) => self.answer(near, out).await,
+            (Some(level), None) => {
+                let within = status::time_for(near.calls().patience());
+                status_of(&level, near, within, out).await
+            }
+            (None, None) => self.answer(near, universe, out).await,
             (_, Some(path)) => {
                 let called = universe.call(&path, |there| async move {
-                    match self.answer(&there, out).await {
+                    match self.answer(&there, universe, out).await {
                         Err(CommandError::Client(ClientError::NotHere(map))) => {
                             Err(ClientError::NotHere(map))
                         }
@@ -913,15 +1026,23 @@ impl Command {
         Err(error)
     }
 
+    /// The answer of a command that is no `status`.
     async fn answer<P: RpcProviders, T: Terminal>(
         &self,
         client: &Client<P>,
+        universe: &Universe<P>,
         out: &Out<'_, T>,
     ) -> Result<(), CommandError> {
         let start = out.clock();
         let millis = || out.clock().saturating_sub(start).as_millis();
         let answer = match self {
             Self::Cell(CellCommand::Init(_)) => formed(&client.init(WriteLimits::DEFAULT).await?),
+            Self::Cell(CellCommand::List) => cells(&*universe.map().await?),
+            Self::Node(NodeCommand::List(_)) => {
+                let request = MachinesRequest::default();
+                let reply = client.calls().catalog(|at| at.machines(), &request).await;
+                listed_nodes(&reply.map_err(ClientError::from)?)?
+            }
             Self::Tenant(TenantCommand::Create { name }) => {
                 let created = client.create_tenant(name).await;
                 created.map_err(|error| CommandError::of_tenant(error, name))?;
@@ -997,9 +1118,13 @@ impl Command {
             Self::Completion { shell } => {
                 return print_completion(*shell, out.terminal, out.json);
             }
-            Self::Status(level) => {
-                let within = status::time_for(client.calls().patience());
-                return status_of(level, client, within, out).await;
+            Self::Universe(UniverseCommand::Status)
+            | Self::Cell(CellCommand::Status(_))
+            | Self::Node(NodeCommand::Status { .. })
+            | Self::Tenant(TenantCommand::Status { .. })
+            | Self::Namespace(NamespaceCommand::Status { .. })
+            | Self::Journal(JournalCommand::Status { .. }) => {
+                unreachable!("`run` answers a status")
             }
         };
         out.say(&answer)
@@ -1094,6 +1219,47 @@ pub fn listed(tenants: &[ListedTenant]) -> Answer {
         text: table(&["TENANT", "NOTE"], rows),
         json: json!({"tenants": each.collect::<Vec<_>>()}),
     }
+}
+
+/// What `cell list` prints: each cell of the `map`, with the addresses that the map
+/// knows. They are some of its nodes: `node list` gives all of them.
+#[must_use]
+pub fn cells(map: &Map) -> Answer {
+    let addresses = |nodes: &BTreeSet<SocketAddr>| -> Vec<String> {
+        nodes.iter().map(ToString::to_string).collect()
+    };
+    let rows = (map.cells().iter())
+        .map(|(cell, nodes)| vec![cell.to_string(), addresses(nodes).join(", ")]);
+    let each = map
+        .cells()
+        .iter()
+        .map(|(cell, nodes)| json!({"cell": cell.to_string(), "addresses": addresses(nodes)}));
+    Answer {
+        text: table(&["CELL", "ADDRESSES"], rows),
+        json: json!({
+            "universe": map.universe().to_string(),
+            "cells": each.collect::<Vec<_>>(),
+        }),
+    }
+}
+
+/// What `node list` prints: the nodes of the cell that `reply` names. A node that lost
+/// its disk left the cell, and is not there.
+///
+/// # Errors
+///
+/// [`CommandError::Client`], when the reply has an address that is no address.
+pub fn listed_nodes(reply: &MachinesReply) -> Result<Answer, CommandError> {
+    let nodes = reply.machines.iter().filter(|one| one.in_service);
+    let nodes = nodes.map(|one| one.socket.parse::<SocketAddr>());
+    let nodes: BTreeSet<SocketAddr> = nodes
+        .collect::<Result<_, _>>()
+        .map_err(|_| CommandError::Client(ClientError::Version))?;
+    let names: Vec<String> = nodes.iter().map(ToString::to_string).collect();
+    Ok(Answer {
+        text: table(&["NODE"], names.iter().map(|name| vec![name.clone()])),
+        json: json!({"nodes": names}),
+    })
 }
 
 /// What `cell init` prints.

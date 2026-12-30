@@ -27,8 +27,8 @@ parosctl tenant create acme                      # Tenant acme created
 parosctl journal create acme/default/orders      # Journal acme/default/orders created on 5 nodes
 parosctl journal write acme/default/orders hello # Journal acme/default/orders: 1 record written, position 0
 parosctl journal read acme/default/orders        # hello
-parosctl status journal acme/default/orders      # its health, and the nodes of each role
-parosctl status cell                             # The cell is available.
+parosctl journal status acme/default/orders      # its health, and the nodes of each role
+parosctl cell status                             # The cell is available.
 ```
 
 The tenant `acme` has the namespace `default` from its start. A namespace holds journals,
@@ -38,18 +38,26 @@ and a tenant can have more of them:
 parosctl namespace create acme/billing      # Namespace acme/billing created
 parosctl namespace list acme                # acme/billing and acme/default
 parosctl journal create acme/billing/orders # another journal than acme/default/orders
-parosctl status namespace acme/billing      # the health of its journals
+parosctl namespace status acme/billing      # the health of its journals
 ```
 
-A command is a thing and what to do with it: `parosctl journal create`. `status`
-is a question on the health, at six levels: `universe`, `cell`, `node`, `tenant`,
-`namespace` and `journal`, with the layout of `status` in `fdbcli`. `parosctl` alone lists
-the things, and `parosctl journal` the commands of one. With `--json`, each command prints
-JSON for a script, its errors too. `crates/bin/parosctl/ISSUES.md` lists the names of the
-problems that `status` can find.
+A command is a thing and what to do with it: `parosctl journal create`. Each thing has
+`status`, a question on its health: `universe`, `cell`, `node`, `tenant`, `namespace` and
+`journal`, with the layout of `status` in `fdbcli`. `list` gives the things of each kind:
 
-A machine of the cell is a node. `status cell` lists the nodes and names the
-controller of the cell. Node 2 is the container `parosd2`, at the address
+```sh
+parosctl cell list                 # each cell of the universe
+parosctl node list                 # the nodes of the cell
+parosctl tenant list               # acme, and paros, the tenant of paros itself
+parosctl journal list acme         # acme/billing/orders and acme/default/orders
+```
+
+`parosctl` alone lists the things, and `parosctl journal` the commands of one. With `--json`,
+each command prints JSON for a script, its errors too. `crates/bin/parosctl/ISSUES.md` lists
+the names of the problems that `status` can find.
+
+A machine of the cell is a node. `cell status` lists the nodes with their state and names
+the controller of the cell. Node 2 is the container `parosd2`, at the address
 10.213.45.12.
 
 `journal write` also takes each line of its input as a record. For a file of your host:
@@ -82,8 +90,8 @@ docker compose kill parosd2
 ```
 
 ```sh
-parosctl status cell                        # 10.213.45.12:4500 is DOWN
-parosctl status journal acme/default/orders # the roles that are on it
+parosctl cell status                        # 10.213.45.12:4500 is DOWN
+parosctl journal status acme/default/orders # the roles that are on it
 parosctl journal write acme/default/orders "one node is dead"
 parosctl journal read acme/default/orders
 ```
@@ -97,7 +105,7 @@ that node. After about 15 seconds the cell gives the last three to other nodes. 
 waits for its node. While a replica is down, about every
 second `parosctl journal write` takes half a second more, or one second, and none is
 lost ([#2090](https://github.com/PierreZ/paros/issues/2090)).
-`docker compose start parosd2` brings the node back, and `status cell` says
+`docker compose start parosd2` brings the node back, and `cell status` says
 `Healthy` again.
 
 ## Break it in other ways
@@ -108,7 +116,7 @@ lost ([#2090](https://github.com/PierreZ/paros/issues/2090)).
 | a frozen node | `docker compose pause parosd2` | `docker compose unpause parosd2` |
 | a cut of the network | `docker compose exec parosd2 ip link set eth0 down` | the same with `up` |
 
-`status cell` can say of a frozen node, or of one with its network cut, that it gave `no answer
+`cell status` can say of a frozen node, or of one with its network cut, that it gave `no answer
 yet`. It is known to be dead after 7 to 14 seconds, and `status` takes 10 at most.
 
 Break one node at a time to see the cell heal. With two broken at once, a
@@ -116,16 +124,16 @@ journal can stop until one is back, and it loses no record.
 
 ## Kill the controller
 
-`parosctl status cell` names it. Kill its container, then:
+`parosctl cell status` names it. Kill its container, then:
 
 ```sh
 parosctl journal create acme/default/bills # Journal acme/default/bills created
-parosctl status cell                       # another controller
+parosctl cell status                       # another controller
 parosctl journal write acme/default/orders "the controller is dead"
 ```
 
 Another node takes its place in about twenty seconds. `journal create` waits for it, and
-says how long it still waits at most. Until then `status cell` names the dead one, or none. Writes and reads do not need
+says how long it still waits at most. Until then `cell status` names the dead one, or none. Writes and reads do not need
 the controller. Start the node again with `docker compose start` and its name.
 
 ## Lose a disk
@@ -138,13 +146,13 @@ nix run .#compose -- wipe 4
 ```
 
 ```sh
-parosctl status cell                         # HEALING or SHORT, then Healthy
+parosctl cell status                         # HEALING or SHORT, then Healthy
 parosctl journal create acme/default/refunds # Journal acme/default/refunds created
 parosctl journal write acme/default/refunds "on a new disk"
 parosctl journal read acme/default/orders    # every record
 ```
 
-Just after the wipe, `status cell` can also say for some seconds that the state of a
+Just after the wipe, `cell status` can also say for some seconds that the state of a
 journal is unknown. The controller takes the new node in a few seconds, and new journals can use
 it. The journals that the node had move to their spares, and the new node
 becomes a spare of them. It also takes the replicas, the proxy leaders, the
@@ -152,10 +160,10 @@ batchers and the unbatchers of the lost one, and `SHORT` ends with that. When th
 node was the controller, all this takes about twenty seconds more.
 
 So you can wipe every node, one after the other. **Wipe one node at a
-time, and only when `parosctl status cell` says `Healthy`.** Two at once can delete the
+time, and only when `parosctl cell status` says `Healthy`.** Two at once can delete the
 records of a journal for ever, so `wipe` refuses
 before that (`--force` does it anyway). In a cell of five nodes a journal has one
-spare acceptor, and `status journal` shows it.
+spare acceptor, and `journal status` shows it.
 
 ## Kill all five
 
@@ -164,7 +172,7 @@ spare acceptor, and `status journal` shows it.
 
 ```sh
 parosctl journal read acme/default/orders # every record
-parosctl status cell                      # The cell is available.
+parosctl cell status                      # The cell is available.
 ```
 
 ## Look, stop, delete
@@ -187,7 +195,7 @@ parosctl status cell                      # The cell is available.
 - `docker compose --profile metrics up -d`: a Prometheus server that reads all five, at
   <http://127.0.0.1:9090>. Its page *Alerts* has the alerts of `monitoring/alerts.yml`,
   and each one says what to do. Stop a node: `ParosMachineDown` fires after a
-  minute. When `Journal health` in `status cell` goes from `HEALING` to `SHORT` or
+  minute. When `Journal health` in `cell status` goes from `HEALING` to `SHORT` or
   `Healthy`, stop another one: no spare is left, and `ParosJournalCannotHeal` fires
   after five minutes.
 - `docker compose stop`: the cell stops, and the records stay.
@@ -246,7 +254,7 @@ The crate `paros-client` is what `parosctl` uses: a program creates, lists, writ
 and reads journals with it. `crates/bin/parosd/examples/cell.rs` is a program that
 uses a cell of five nodes, on a simulated network.
 
-## The roles in `status journal`
+## The roles in `journal status`
 
 These are the roles of the Compartmentalized Paxos and Matchmaker Paxos papers, and
 the controller of paros.
@@ -260,8 +268,8 @@ the controller of paros.
   their votes.
 - **Replica**: it applies the records in order, and gives the result of each write.
 - **Unbatcher**: it gives each writer its own answer.
-- **Controller**: the one of the cell, in `status cell`, gives nodes to journals. The
-  ones of a journal, in `status journal`, move that journal from a lost node to a spare.
+- **Controller**: the one of the cell, in `cell status`, gives nodes to journals. The
+  ones of a journal, in `journal status`, move that journal from a lost node to a spare.
   `Controller details` says what each of them does, or what it waits for and since
   when.
 
