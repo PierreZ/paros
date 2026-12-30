@@ -121,9 +121,36 @@ fn a_lost_accept_leaves_the_write_unanswered_until_a_new_round() {
         );
     }
     assert!(
+        flow.view().wire.is_empty(),
+        "the 200 steps carry every message"
+    );
+    assert!(
         flow.view().heard.is_empty(),
         "nobody voted, so nothing is chosen"
     );
+    // The leader's clock runs out on the open round, and a new round
+    // chooses the write.
+    tick_until_heard(&mut flow);
+    assert!(flow.view().safe);
+}
+
+/// Tick and settle until the client hears an answer to a write.
+fn tick_until_heard(flow: &mut Flow) {
+    for _ in 0..40 {
+        act(flow, &Move::Tick);
+        if !flow.view().wire.is_empty() {
+            act(flow, &Move::Settle);
+        }
+        if flow
+            .view()
+            .heard
+            .iter()
+            .any(|h| h.starts_with("The client hears: written"))
+        {
+            return;
+        }
+    }
+    panic!("no answer after 40 ticks: {:?}", flow.view().heard);
 }
 
 #[test]
@@ -136,7 +163,7 @@ fn a_read_at_a_replica_is_served_after_a_write() {
         flow.view()
             .heard
             .iter()
-            .any(|h| h.contains("serves the read at slot")),
+            .any(|h| h.contains("the read is served at slot")),
         "{:?}",
         flow.view().heard
     );
@@ -169,7 +196,7 @@ fn the_spare_takes_the_place_of_a_dead_acceptor_and_the_journal_goes_on() {
     assert_eq!(
         grid,
         ["n1", "n2", "n4", "n5"],
-        "acceptor 5 takes the seat of acceptor 3"
+        "acceptor 5 comes in, acceptor 3 goes out"
     );
     assert_eq!(view.leader.as_deref(), Some("n1"));
     write(&mut flow, "after");
@@ -291,28 +318,7 @@ fn a_write_whose_proxy_leader_dies_is_chosen_after_a_new_round() {
     act(&mut flow, &Move::Settle);
     assert_eq!(flow.view().heard, Vec::<String>::new());
     // The leader's clock runs out and it opens a new round on a live proxy leader.
-    for _ in 0..40 {
-        act(&mut flow, &Move::Tick);
-        if !flow.view().wire.is_empty() {
-            act(&mut flow, &Move::Settle);
-        }
-        if flow
-            .view()
-            .heard
-            .iter()
-            .any(|h| h.starts_with("The client hears"))
-        {
-            break;
-        }
-    }
-    assert!(
-        flow.view()
-            .heard
-            .iter()
-            .any(|h| h.starts_with("The client hears")),
-        "{:?}",
-        flow.view().heard
-    );
+    tick_until_heard(&mut flow);
     assert!(flow.view().safe);
 }
 
@@ -349,4 +355,200 @@ fn a_replica_that_was_down_catches_up() {
         "replica 2 learns the write: {:?}",
         slot.values
     );
+}
+
+#[test]
+fn a_settle_after_many_ticks_stops_at_its_budget_and_says_so() {
+    let mut flow = Flow::new();
+    for _ in 0..400 {
+        act(&mut flow, &Move::Tick);
+    }
+    act(&mut flow, &Move::Settle);
+    let view = flow.view();
+    assert!(
+        view.said.iter().any(|s| s.contains("still on the wire")),
+        "{:?}",
+        view.said
+    );
+    while !flow.view().wire.is_empty() {
+        act(&mut flow, &Move::Settle);
+    }
+    assert!(flow.view().safe);
+}
+
+#[test]
+fn a_read_whose_questions_are_lost_is_dropped_and_the_next_read_is_served() {
+    let mut flow = Flow::new();
+    write(&mut flow, "a");
+    act(&mut flow, &Move::Read { replica: 1 });
+    let dropped: Vec<u64> = flow
+        .view()
+        .wire
+        .iter()
+        .filter(|m| m.from == "r1")
+        .map(|m| m.id)
+        .collect();
+    assert!(!dropped.is_empty(), "the reader asks somebody");
+    for id in dropped {
+        act(&mut flow, &Move::Drop { id });
+    }
+    for _ in 0..40 {
+        act(&mut flow, &Move::Tick);
+        if !flow.view().wire.is_empty() {
+            act(&mut flow, &Move::Settle);
+        }
+        if flow.view().heard.iter().any(|h| h.contains("are dropped")) {
+            break;
+        }
+    }
+    assert!(
+        flow.view().heard.iter().any(|h| h.contains("are dropped")),
+        "the reader gives up on the read: {:?}",
+        flow.view().heard
+    );
+    act(&mut flow, &Move::Read { replica: 1 });
+    act(&mut flow, &Move::Settle);
+    assert!(
+        flow.view()
+            .heard
+            .iter()
+            .any(|h| h.contains("the read is served")),
+        "{:?}",
+        flow.view().heard
+    );
+}
+
+#[test]
+fn the_view_names_the_leader_of_the_highest_ballot_when_two_believe_they_lead() {
+    let mut flow = Flow::new();
+    act(
+        &mut flow,
+        &Move::Campaign {
+            who: "n2".to_string(),
+        },
+    );
+    // Every message lands, except those to acceptor 1: it still believes
+    // that it leads.
+    for _ in 0..500 {
+        let view = flow.view();
+        let Some(first) = view.wire.first() else {
+            break;
+        };
+        let to_one = first.to == "n1";
+        act(
+            &mut flow,
+            &if to_one {
+                Move::Drop { id: first.id }
+            } else {
+                Move::Deliver { id: first.id }
+            },
+        );
+    }
+    let view = flow.view();
+    let leads: Vec<&str> = view
+        .lanes
+        .iter()
+        .filter(|lane| lane.leads)
+        .map(|lane| lane.id.as_str())
+        .collect();
+    assert_eq!(
+        leads,
+        ["n1", "n2"],
+        "each lane says what its acceptor believes"
+    );
+    assert_eq!(view.leader.as_deref(), Some("n2"), "the newer ballot leads");
+}
+
+#[test]
+fn a_refused_move_changes_nothing() {
+    let mut flow = Flow::new();
+    act(
+        &mut flow,
+        &Move::Crash {
+            who: "b0".to_string(),
+        },
+    );
+    let before = serde_json::to_string(&flow.view()).expect("a view");
+    let why = flow
+        .act(Move::Write {
+            value: "x".to_string(),
+        })
+        .expect_err("batcher 0 is down");
+    assert_eq!(why.0, "batcher 0 is down: start it again");
+    assert_eq!(serde_json::to_string(&flow.view()).expect("a view"), before);
+    let why = flow
+        .act(Move::Campaign {
+            who: "n1".to_string(),
+        })
+        .expect_err("acceptor 1 leads");
+    assert_eq!(why.0, "acceptor 1 leads already");
+    assert_eq!(serde_json::to_string(&flow.view()).expect("a view"), before);
+}
+
+/// One move of every kind, picked by `pick`, on a role picked by `role`.
+fn any_move(pick: u64, role: u64, flow: &Flow) -> Move {
+    const ROLES: [&str; 17] = [
+        "n1", "n2", "n3", "n4", "n5", "m0", "m1", "m2", "p0", "p1", "p2", "r0", "r1", "r2", "b0",
+        "b1", "u0",
+    ];
+    let who = ROLES[usize::try_from(role % 17).expect("small")].to_string();
+    let wire = flow.view().wire;
+    let id = if wire.is_empty() {
+        0
+    } else {
+        wire[usize::try_from(role).expect("small") % wire.len()].id
+    };
+    match pick % 11 {
+        0 => Move::Deliver { id },
+        1 => Move::Drop { id },
+        2 | 3 => Move::Next,
+        4 => Move::Settle,
+        5 => Move::Write {
+            value: format!("v{role}"),
+        },
+        6 => Move::Read { replica: role % 3 },
+        7 => Move::Tick,
+        8 => Move::Crash { who },
+        9 => Move::Restart { who },
+        _ => {
+            if role.is_multiple_of(2) {
+                Move::Campaign { who }
+            } else {
+                Move::Replace { dead: who }
+            }
+        }
+    }
+}
+
+/// A run of `moves` moves of `seed`, from a small generator of the test.
+fn run(seed: u64, moves: usize) -> Flow {
+    let mut flow = Flow::new();
+    let mut state = seed;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        state >> 33
+    };
+    for _ in 0..moves {
+        let (pick, role) = (next(), next());
+        let action = any_move(pick, role, &flow);
+        let _ = flow.act(action);
+        assert!(flow.view().safe, "seed {seed}: one slot has two values");
+    }
+    flow
+}
+
+#[test]
+fn no_move_of_a_visitor_stops_the_engine_or_breaks_the_rule() {
+    for seed in 0..40 {
+        run(seed, 200);
+    }
+}
+
+#[test]
+fn the_same_moves_give_the_same_journal() {
+    let one = serde_json::to_string(&run(7, 200).view()).expect("a view");
+    let two = serde_json::to_string(&run(7, 200).view()).expect("a view");
+    assert_eq!(one, two);
 }

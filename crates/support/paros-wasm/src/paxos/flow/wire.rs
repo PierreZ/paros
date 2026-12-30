@@ -5,7 +5,7 @@ use paros_consensus::batcher::Batch;
 use paros_consensus::contract::ResultBatch;
 use paros_consensus::contract::reply::Reply;
 use paros_consensus::journal::Request;
-use paros_consensus::matchmaker::{FromMatchmaker, ToMatchmaker};
+use paros_consensus::matchmaker::{FromMatchmaker, MatchPurpose, ToMatchmaker};
 
 use super::Who;
 
@@ -41,15 +41,10 @@ impl Carried {
     pub fn kind(&self) -> String {
         match self {
             Carried::Peer(message) => message.kind().to_string(),
-            Carried::ToMatchmaker(ToMatchmaker::Match(request)) => {
-                let purpose = format!("{:?}", request.purpose);
-                let purpose = purpose
-                    .split([' ', '{', '('])
-                    .next()
-                    .unwrap_or_default()
-                    .to_string();
-                format!("Match {purpose}")
-            }
+            Carried::ToMatchmaker(ToMatchmaker::Match(request)) => match request.purpose {
+                MatchPurpose::Register(_) => "Match Register".to_string(),
+                MatchPurpose::Retire { .. } => "Match Retire".to_string(),
+            },
             Carried::ToMatchmaker(ToMatchmaker::Gc(_)) => "Gc".to_string(),
             Carried::ToMatchmaker(ToMatchmaker::Reconfigure(_)) => "Reconfigure".to_string(),
             Carried::FromMatchmaker(FromMatchmaker::Match(_)) => "MatchReply".to_string(),

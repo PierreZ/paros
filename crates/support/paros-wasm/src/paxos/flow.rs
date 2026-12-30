@@ -25,16 +25,18 @@ mod wire;
 
 use std::collections::{BTreeMap, VecDeque};
 
+use crate::paxos::view::value_text;
 use paros_consensus::batcher::{BatchLimits, Batcher};
-use paros_consensus::contract::{Audience, MemStorage};
+use paros_consensus::contract::{Audience, MemStorage, Storage};
 use paros_consensus::journal::{
     ClientAddress, ClientId, Entry, JournalId, Op, Request, RequestId, Seq,
 };
-use paros_consensus::matchmaker::{FromMatchmaker, MatchmakerConfig, MemRegistry};
+use paros_consensus::matchmaker::{MatchmakerConfig, MemRegistry};
 use paros_consensus::membership::{
     AcceptorConfig, MatchmakerId, ProxyId, QuorumSystem, ReaderId, ReplicaId,
 };
 use paros_consensus::node::{Delegation, ProposeResult, ReconfigureResult};
+use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::reader::Reader;
 use paros_consensus::{
     ColocatedNode, Config, Limits, Matchmaker, NodeId, ProxyLeader, ReplicaNode, Slot, Value,
@@ -53,7 +55,12 @@ const ELECTION_TICKS: u64 = 8;
 /// The spare acceptor: in the pool, outside the configuration.
 const SPARE: u64 = 5;
 /// The grid of a journal of a cell.
-const GRID: QuorumSystem = QuorumSystem::Grid { rows: 2, cols: 2 };
+const GRID: QuorumSystem = QuorumSystem::Grid {
+    rows: GRID_COLS,
+    cols: GRID_COLS,
+};
+/// The columns (and the rows) of [`GRID`].
+pub(super) const GRID_COLS: usize = 2;
 /// The matchmakers.
 const MATCHMAKERS: u64 = 3;
 /// The proxy leaders, the replicas, the batchers and the unbatchers: the
@@ -64,7 +71,8 @@ const COUNT: usize = 3;
 /// A replica's node id is this plus its rank: replicas and acceptors share
 /// one id space on the wire.
 const REPLICA_BASE: u64 = 10;
-/// The most messages that one move may carry before it is called a loop.
+/// The most steps of one role's drain, and the most messages that one
+/// settle carries.
 const BUDGET: usize = 4_096;
 /// The first leader.
 const FIRST_LEADER: u64 = 1;
@@ -137,7 +145,7 @@ pub struct Flow {
     readers: BTreeMap<NodeId, Reader>,
     wire: VecDeque<Packet>,
     next_id: u64,
-    /// The next request id of the client, and the next record position.
+    /// The last request id of the client, also the token of its last read.
     next_request: u64,
     /// The batcher that takes the next write.
     turn: usize,
@@ -239,7 +247,16 @@ impl Flow {
     /// When the move names no message on the wire, no role, or a role in a
     /// state that cannot take the move.
     pub fn act(&mut self, action: Move) -> Result<(), Refused> {
-        self.said.clear();
+        // A refused move changes nothing, and what the last move said stays.
+        let before = std::mem::take(&mut self.said);
+        let done = self.apply(action);
+        if done.is_err() {
+            self.said = before;
+        }
+        done
+    }
+
+    fn apply(&mut self, action: Move) -> Result<(), Refused> {
         match action {
             Move::Deliver { id } => self.carry_id(id, Fate::Deliver),
             Move::Drop { id } => self.carry_id(id, Fate::Lose),
@@ -279,8 +296,7 @@ impl Flow {
     // ---- the roles ------------------------------------------------------------
 
     fn boot(&mut self, id: NodeId) {
-        let mut node =
-            ColocatedNode::new(&self.disks[&id], Limits::DEFAULT).with_unbatcher_count(COUNT);
+        let mut node = ColocatedNode::new(&self.disks[&id], Limits::DEFAULT);
         node.set_election_timeout(election_ticks(id));
         assert!(
             self.nodes.insert(id, node).is_none(),
@@ -292,11 +308,14 @@ impl Flow {
         self.nodes.get_mut(&id).expect("the acceptor runs")
     }
 
-    /// The acceptor that leads, if one does.
+    /// The acceptor that leads at the highest ballot, if one leads. Two
+    /// acceptors can believe that they lead while the older one has not
+    /// heard of the newer ballot.
     fn leader(&self) -> Option<NodeId> {
         self.nodes
             .iter()
-            .find(|(_, node)| node.is_leader())
+            .filter(|(_, node)| node.is_leader())
+            .max_by_key(|(_, node)| node.ballot())
             .map(|(id, _)| *id)
     }
 
@@ -322,7 +341,17 @@ impl Flow {
             let ready = node.ready();
             if ready.is_empty() {
                 ready.advance();
-                return;
+                // Old records come back from the disk.
+                let records: BTreeMap<_, _> = node
+                    .recalls()
+                    .iter()
+                    .map(|slot| (*slot, disk.learned(*slot).expect("a disk in memory")))
+                    .collect();
+                if records.is_empty() {
+                    return;
+                }
+                node.recalled(records);
+                continue;
             }
             disk.apply(ready.writes());
             let mut out = Vec::new();
@@ -343,7 +372,7 @@ impl Flow {
             let learned: Vec<(Slot, String)> = ready
                 .committed()
                 .iter()
-                .map(|c| (c.slot, view::command_text(&c.command)))
+                .map(|c| (c.slot, value_text(&c.command)))
                 .collect();
             ready.advance();
             node.advance_recovery();
@@ -393,7 +422,7 @@ impl Flow {
             let learned: Vec<(Slot, String)> = ready
                 .committed()
                 .iter()
-                .map(|c| (c.slot, view::command_text(&c.command)))
+                .map(|c| (c.slot, value_text(&c.command)))
                 .collect();
             ready.advance();
             replica.advance_recovery();
@@ -401,19 +430,24 @@ impl Flow {
                 self.send(Who::of(id), to, &Carried::Peer(message));
             }
             for batch in results {
-                // With unbatchers, a result batch names the one of its turn.
-                let to = batch.unbatcher.map_or(Who::Client, |u| Who::Unbatcher(u.0));
+                // A result batch names the unbatcher of its turn.
+                let to = Who::Unbatcher(
+                    batch
+                        .unbatcher
+                        .expect("the deployment has unbatchers: each result batch names one")
+                        .0,
+                );
                 self.send(Who::of(id), vec![to], &Carried::Results(batch));
             }
             for slot in served {
                 let text = match slot {
                     Some(slot) => format!(
-                        "{} serves the read at slot {}.",
+                        "The client hears from {}: the read is served at slot {}.",
                         parts::name(Who::of(id)),
                         slot.0
                     ),
                     None => format!(
-                        "{} serves the read: the log is empty.",
+                        "The client hears from {}: the read is served, the log is empty.",
                         parts::name(Who::of(id))
                     ),
                 };
@@ -469,10 +503,7 @@ impl Flow {
         }
         let mut out = Vec::new();
         for (to, reply) in ready.replies() {
-            // The flow moves no matchmaker set: no handover answer comes.
-            if !matches!(reply, FromMatchmaker::Reconfigure(_)) {
-                out.push((to, reply));
-            }
+            out.push((to, reply));
         }
         ready.advance();
         for (to, reply) in out {
@@ -625,19 +656,12 @@ impl Flow {
                 self.heard.push(text.clone());
                 self.say(text);
             }
-            (Who::Client, Carried::Results(batch)) => {
-                for reply in paros_consensus::batcher::Unbatcher::scatter(batch) {
-                    let text = view::reply_text(&reply);
-                    self.heard.push(text.clone());
-                    self.say(text);
-                }
-            }
             (to, carried) => unreachable!("{} does not take a {}", parts::name(to), carried.kind()),
         }
     }
 
-    /// The batch of batcher `b` goes to the acceptor that the batcher
-    /// believes leads.
+    /// The batch of batcher `b` goes to the acceptor that leads at the
+    /// highest ballot, or to the first leader when none leads.
     fn send_batch(&mut self, b: u64, batch: paros_consensus::batcher::Batch) {
         let to = self.leader().map_or(Who::Node(FIRST_LEADER), Who::of);
         self.say(format!(
@@ -658,25 +682,32 @@ impl Flow {
             .propose_in(batch.requests.clone(), None, Delegation::Auto);
         match result {
             ProposeResult::Accepted(slot) => {
-                let proxy = self.nodes[&id]
-                    .acceptors()
-                    .proxy_of(slot, self.nodes[&id].ballot().round);
-                let to =
-                    proxy.map_or_else(|| "itself".to_string(), |p| format!("proxy leader {}", p.0));
+                let first = self.next_id;
+                self.pump_node(id);
+                let proxies: Vec<String> = self
+                    .wire
+                    .iter()
+                    .filter(|packet| packet.id >= first && packet.from == Who::Node(id.0))
+                    .filter_map(|packet| match packet.to {
+                        Who::Proxy(p) => Some(format!("proxy leader {p}")),
+                        _ => None,
+                    })
+                    .collect();
+                let to = proxies
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "no proxy leader: it sends the Accepts itself".to_string());
                 self.say(format!(
                     "Acceptor {} leads: it gives the batch of {count} slot {} and hands the slot to {to}.",
                     id.0, slot.0
                 ));
-                self.pump_node(id);
             }
             other @ ProposeResult::NotLeader(_) => {
                 self.say(format!(
-                    "Acceptor {} does not take the batch ({}). The client tries again.",
+                    "Acceptor {} does not take the batch ({}). Its writes get no answer.",
                     id.0,
                     view::refusal_text(&other)
                 ));
-                self.heard
-                    .push("A write was refused: try again.".to_string());
             }
         }
     }
@@ -700,7 +731,8 @@ impl Flow {
         }
     }
 
-    /// Every message lands, in order, until the journal is quiet.
+    /// Every message lands, in order, until the journal is quiet or the
+    /// settle has carried [`BUDGET`] messages.
     fn settle(&mut self) {
         for _ in 0..BUDGET {
             let Some(packet) = self.wire.pop_front() else {
@@ -708,7 +740,10 @@ impl Flow {
             };
             self.carry(packet, Fate::Deliver);
         }
-        panic!("the journal did not become quiet");
+        self.say(format!(
+            "{} messages are still on the wire: settle again to carry them.",
+            self.wire.len()
+        ));
     }
 
     /// [`Flow::settle`] with nothing said: the setup of the page.
@@ -724,10 +759,10 @@ impl Flow {
             return Err(Refused("a record has 1 to 32 bytes".to_string()));
         }
         let b = self.turn as u64;
-        self.turn = (self.turn + 1) % COUNT;
         if !self.runs(Who::Batcher(b)) {
             return Err(Refused(format!("batcher {b} is down: start it again")));
         }
+        self.turn = (self.turn + 1) % COUNT;
         self.next_request += 1;
         let request = Request {
             client: ClientId(1),
@@ -767,11 +802,34 @@ impl Flow {
             reader.learn_basis(basis);
         }
         self.next_request += 1;
-        let _ = reader.read(self.next_request, at, None);
-        self.say(format!(
-            "The client reads at replica {rank}. The reader beside it asks a row of the grid how far each acceptor voted."
-        ));
-        self.pump_reader(at);
+        if matches!(
+            reader.read(self.next_request, at, None),
+            ReadOpen::TokenInUse
+        ) {
+            unreachable!("each read has a new token");
+        }
+        let messages = reader.take_messages();
+        let asks_grid = messages
+            .iter()
+            .any(|(to, _)| !Self::replica_ids().any(|replica| replica == *to));
+        self.say(if asks_grid {
+            format!(
+                "The client reads at replica {rank}. The reader beside it asks a row of the grid how far each acceptor voted."
+            )
+        } else if messages.is_empty() {
+            format!("The client reads at replica {rank}. The reader waits for its next beat.")
+        } else {
+            format!(
+                "The client reads at replica {rank}. The reader beside it first asks the replica for its basis."
+            )
+        });
+        for (to, message) in messages {
+            self.send(
+                Who::Reader(at.0),
+                vec![Who::of(to)],
+                &Carried::Peer(message),
+            );
+        }
         Ok(())
     }
 
@@ -795,6 +853,23 @@ impl Flow {
             }
             self.pump_replica(id);
         }
+        let readers: Vec<NodeId> = self.readers.keys().copied().collect();
+        for at in readers {
+            let reader = self.readers.get_mut(&at).expect("a reader");
+            let before = reader.counters().expired;
+            reader.tick();
+            let expired = reader.counters().expired - before;
+            if expired > 0 {
+                let text = format!(
+                    "The client hears from the reader of {}: {expired} read(s) got no answer in \
+                     time and are dropped. The client must read again.",
+                    parts::name(Who::Replica(at.0 - REPLICA_BASE))
+                );
+                self.heard.push(text.clone());
+                self.say(text);
+            }
+            self.pump_reader(at);
+        }
         for b in 0..THREE {
             let flushed = self.batchers[index(b)]
                 .as_mut()
@@ -806,7 +881,7 @@ impl Flow {
     }
 
     fn crash(&mut self, who: Who) -> Result<(), Refused> {
-        if !self.runs(who) || who == Who::Client || matches!(who, Who::Reader(_)) {
+        if !self.runs(who) {
             return Err(Refused(format!("{} does not run", parts::name(who))));
         }
         match who {
@@ -827,7 +902,9 @@ impl Flow {
             }
             Who::Batcher(b) => self.batchers[index(b)] = None,
             Who::Unbatcher(u) => self.unbatchers[index(u)] = false,
-            Who::Client | Who::Reader(_) => unreachable!("refused above"),
+            Who::Client | Who::Reader(_) => {
+                unreachable!("no name parses to the client or a reader")
+            }
         }
         let disk = match who {
             Who::Node(_) | Who::Replica(_) | Who::Matchmaker(_) => " Its disk stays.",
@@ -868,7 +945,7 @@ impl Flow {
             Who::Batcher(b) => self.batchers[index(b)] = Some(new_batcher()),
             Who::Unbatcher(u) => self.unbatchers[index(u)] = true,
             Who::Client | Who::Reader(_) => {
-                return Err(Refused(format!("{} does not crash", parts::name(who))));
+                unreachable!("no name parses to the client or a reader")
             }
         }
         let from = match who {
@@ -885,6 +962,15 @@ impl Flow {
         };
         if !self.runs(who) {
             return Err(Refused(format!("acceptor {id} is down")));
+        }
+        let node = &self.nodes[&NodeId(id)];
+        if node.is_leader() {
+            return Err(Refused(format!("acceptor {id} leads already")));
+        }
+        if node.matchmaking_pending() {
+            return Err(Refused(format!(
+                "acceptor {id} campaigns already: it waits for the matchmakers"
+            )));
         }
         self.node(NodeId(id)).campaign();
         self.say(format!(
@@ -911,14 +997,17 @@ impl Flow {
         };
         let next: Vec<NodeId> = members
             .iter()
-            .map(|id| if *id == NodeId(dead) { spare } else { *id })
+            .copied()
+            .filter(|id| *id != NodeId(dead))
+            .chain([spare])
             .collect();
         let config = AcceptorConfig::new(next, GRID).with_counts(COUNT, COUNT);
         match self.node(leader).reconfigure(&config) {
             ReconfigureResult::Started(ballot) => {
                 self.say(format!(
                     "Acceptor {} moves the journal to a new grid at ballot {ballot}: acceptor {} \
-                     takes the place of acceptor {dead}. It registers the new grid at the \
+                     comes in and acceptor {dead} goes out. The grid lays out its members in \
+                     the order of their ids. The leader registers the new grid at the \
                      matchmakers, then fences the old one with a Phase 1.",
                     leader.0, spare.0
                 ));

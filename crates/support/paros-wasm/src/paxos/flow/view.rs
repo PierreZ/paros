@@ -5,13 +5,14 @@ use paros_consensus::Message;
 use paros_consensus::NodeId;
 use paros_consensus::contract::reply::Reply;
 use paros_consensus::journal::{Command, Outcome};
+use paros_consensus::matchmaker::ToMatchmaker;
 use paros_consensus::membership::{MatchmakerId, ProxyId};
 use paros_consensus::node::ProposeResult;
 use serde::Serialize;
 
 use super::parts::{self, Who};
 use super::wire::Carried;
-use super::{Flow, index};
+use super::{Flow, GRID_COLS, index};
 use crate::paxos::view::{message_view, value_text};
 
 /// The whole page.
@@ -81,7 +82,7 @@ pub(super) fn of(flow: &Flow) -> FlowView {
         });
     let lanes = parts::lanes()
         .into_iter()
-        .map(|who| lane(flow, who, leader, &members))
+        .map(|who| lane(flow, who, &members))
         .collect();
     let wire = flow
         .wire
@@ -131,7 +132,7 @@ pub(super) fn of(flow: &Flow) -> FlowView {
     }
 }
 
-fn lane(flow: &Flow, who: Who, leader: Option<NodeId>, members: &[NodeId]) -> LaneView {
+fn lane(flow: &Flow, who: Who, members: &[NodeId]) -> LaneView {
     let up = flow.runs(who);
     let mut leads = false;
     let mut spare = false;
@@ -160,9 +161,9 @@ fn lane(flow: &Flow, who: Who, leader: Option<NodeId>, members: &[NodeId]) -> La
         Who::Node(id) => {
             let at = members.iter().position(|m| m.0 == id);
             spare = at.is_none();
-            grid = at.map(|n| (n / 2, n % 2));
+            grid = at.map(|n| (n / GRID_COLS, n % GRID_COLS));
             if let Some(node) = flow.nodes.get(&NodeId(id)) {
-                leads = leader == Some(NodeId(id));
+                leads = node.is_leader();
                 let role = if leads {
                     "leads"
                 } else if node.matchmaking_pending()
@@ -230,15 +231,18 @@ fn driver(carried: &Carried) -> String {
         Carried::Batch(batch) => format!("{} write(s) in one batch", batch.requests.len()),
         Carried::Results(batch) => format!("the results of slot {}", batch.slot.0),
         Carried::Reply(reply) => reply_text(reply),
-        Carried::ToMatchmaker(_) => "asks the matchmakers".to_string(),
+        Carried::ToMatchmaker(ToMatchmaker::Match(request)) => {
+            crate::paxos::trace::content::match_request(request).voice
+        }
+        Carried::ToMatchmaker(ToMatchmaker::Gc(_)) => {
+            "Drop the configurations below the floor: no ballot needs them now.".to_string()
+        }
+        Carried::ToMatchmaker(ToMatchmaker::Reconfigure(_)) => {
+            unreachable!("the flow moves no matchmaker set")
+        }
         Carried::FromMatchmaker(_) => "the matchmaker's answer".to_string(),
         Carried::Peer(_) => unreachable!("a message of the core"),
     }
-}
-
-/// A command as the log shows it.
-pub(super) fn command_text(command: &Command) -> String {
-    value_text(command)
 }
 
 /// What the client hears in one answer.

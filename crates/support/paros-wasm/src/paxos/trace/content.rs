@@ -56,7 +56,7 @@ pub fn content(entry: &InFlight, log: bool) -> Content {
 }
 
 /// A matchmaking request: a registration or a retirement check.
-fn match_request(request: &MatchRequest) -> Content {
+pub(in crate::paxos) fn match_request(request: &MatchRequest) -> Content {
     let mut fields = vec![
         field("ballot", ballot_text(request.ballot)),
         field("acceptors", show_members(request.config.members())),
