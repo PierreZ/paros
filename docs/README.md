@@ -16,8 +16,6 @@ Design, research and notes behind paros. No code here.
   - `timers.md`: every timer of the product, its default, and what it counts.
   - `paper-departures.md`: each rule of the code that its paper does not give, with its check.
 
-  The older, larger design of the service (cells, tenants, machines, coordinators, the frontend, the
-  universe) is in [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture).
 - `knowledge/`: the Paxos knowledge base. One card per concept that paros uses, each backed
   by a paper or a real implementation and mapped onto the code. Start here for a protocol
   question: `knowledge/CLAUDE.md` is its map and `knowledge/concepts.md` its index.

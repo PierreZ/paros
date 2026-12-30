@@ -4,9 +4,10 @@ The four calls of a paros journal as one trait: `Journal`, with `write`,
 `read`, `set_leader` and `truncate`. A library that runs on a journal
 depends on this trait, never on the type of one client:
 
-- `paros-journal`'s `Handle` implements it now;
-- a client of parosd can implement it later, and the libraries above
-  (`paros-replicated-state-machine`, later `paros-election`) and their simulations do not change.
+- `paros-journal`'s `Handle` implements it, and so does `MemJournal`, a
+  journal in memory for tests;
+- the libraries above (`paros-replicated-state-machine`, and the election
+  of `paros-client`) and their simulations run on any of them.
 
 The trait has no call that waits for records: a library that follows the
 journal reads again on the clock of its program. The rules of each call

@@ -1,0 +1,47 @@
+---
+// The Quint models of paros-consensus (their doc comments) and the walks that
+// each one follows (the table of docs/walk-traces.md).
+import Doc from "../../layouts/Doc.astro";
+import { REPO, url } from "../../nav";
+import { quintModels, repoFile, tableAfter } from "../../lib/source.mjs";
+const MODELS = quintModels();
+const [head, ...rows] = tableAfter(repoFile("docs/walk-traces.md"), "These walks have one");
+const BLOB = `${REPO}/blob/main`;
+---
+<Doc title="Does the code stay inside a model?" kicker="The checks" section="checks/"
+  description="A Quint model of each rule sits beside the code of the role. A walk of the code runs, and the model takes each step with it and must allow it.">
+  <p>A model of a rule lives in the crate of the role, written from the paper. It is checked two ways:
+  TLC visits every state of a few small sizes, and a walk of the real code runs with the model beside it.</p>
+
+  <table>
+    <thead><tr><th>Model</th><th>What it states</th></tr></thead>
+    <tbody>{MODELS.map((m) => <tr><td><a href={`${BLOB}/${m.path}`}><code>{m.name}.qnt</code></a></td><td>{m.says}</td></tr>)}</tbody>
+  </table>
+
+  <h2 id="follow">A model that follows a walk</h2>
+  <p>After each step of the code, the model takes the same step. The model must allow it, and the state
+  that each party shows must be the state of the model. So a wrong step is red where it happens, on each seed.</p>
+  <table>
+    <thead><tr>{head.map((h) => <th>{h}</th>)}</tr></thead>
+    <tbody>{rows.map((r) => <tr>{r.map((c) => <td>{c}</td>)}</tr>)}</tbody>
+  </table>
+
+  <h2 id="controls">Each rule of a model has its control</h2>
+  <p>A test takes each guard out of a model, one at a time, and a script of the model must fail on each
+  wrong model. So a new guard that no script needs turns the test red.</p>
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>A green walk says that the code stays inside the model. It does not say that the model is right.</li>
+      <li>The models have no proxy leader, no read and no faulty record. The <a href={url("checks/claims/")}>oracles</a> judge them.</li>
+      <li>TLC runs on a laptop (<code>check-models</code>), not in CI. CI runs the walks that a model follows.</li>
+    </ul>
+  </aside>
+
+  <h2 id="in-the-code">In the code</h2>
+  <ul>
+    <li><a href={`${REPO}/tree/main/crates/lib/paros-consensus/models`}><code>paros-consensus/models/</code></a>: the models.</li>
+    <li><a href={`${BLOB}/docs/walk-traces.md`}><code>docs/walk-traces.md</code></a>: the models, the traces and what a green walk says.</li>
+    <li><a href={`${BLOB}/crates/sim/consensus-sim/examples/check-models.rs`}><code>consensus-sim/examples/check-models.rs</code></a>: TLC on each model.</li>
+  </ul>
+</Doc>

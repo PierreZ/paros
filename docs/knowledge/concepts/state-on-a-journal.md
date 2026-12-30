@@ -141,10 +141,10 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 - A state machine on it: the election of `paros-client` (`election/state.rs`), on a journal with
   many writers. `docs/design/cell.md` has its rules, and `crates/sim/election-sim` its judges.
 - Divergence from Delos: no LocalStore and no playback cursor on disk. A member keeps its state
-  in memory and rebuilds it from the journal, as a stateless coordinator does
-  ([`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) §3.9: local copies of a fold are caches only).
+  in memory and rebuilds it from the journal, as a stateless coordinator does: a local copy of a
+  fold is a cache only.
 - Divergence: the checkpoint is a run of records in the journal, not a local snapshot
-  ([`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) §3.9, #353 (checkpoints in many slots)).
+  (#353 (checkpoints in many slots)).
 
 ## 10. Pitfalls
 

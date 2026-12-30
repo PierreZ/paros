@@ -1,0 +1,43 @@
+---
+// The service: what one cell of parosd is, how to start one, the goals of
+// paros (docs/design/goals.md), and the map of the section.
+import Doc from "../../layouts/Doc.astro";
+import SectionMap from "../../components/SectionMap.astro";
+import { REPO, url } from "../../nav";
+import { excerpt, goals, repoFile, spelled } from "../../lib/source.mjs";
+const GOALS = goals();
+const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+const RUN = excerpt(repoFile("docs/demo.md"), "nix run .#compose", "```").replace(/\n```$/, "");
+const BLOB = `${REPO}/blob/main`;
+---
+<Doc title="What is the paros service?" kicker="The service" section="service/" siblings={[]}
+  description="One binary, parosd, on the machines of a cell. It serves journals to many tenants, and the cell heals itself when a machine dies.">
+  <p>A journal is an ordered, durable list of records. A cell is a group of machines that serves
+  journals by name: a client creates the journal <code>orders</code> of the tenant <code>acme</code>,
+  opens it, and then reads and writes it with no help from the cell.</p>
+  <p>Each journal runs the roles of Compartmentalized Paxos on the machines of the cell, and the
+  matchmakers of Matchmaker Paxos change its members. The cell keeps its own state in two journals
+  of the tenant <code>paros</code>.</p>
+
+  <h2 id="run">Start a cell</h2>
+  <p><a class="btn primary" href={url("playground/")}>▶ In this browser</a></p>
+  <p>Or in a clone of paros on Linux, with Nix and Docker: five machines on one host
+  (<a href={url("service/run/")}>the walk-through</a>).</p>
+  <pre><code>{RUN}</code></pre>
+
+  <SectionMap section="service/" />
+
+  <h2 id="goals">The goals</h2>
+  <p>{cap(spelled(GOALS.length))} goals say what paros is for. Each rule of the design comes from
+  one of them (<a href={`${BLOB}/docs/design/goals.md`}><code>docs/design/goals.md</code></a>).</p>
+  <ol>
+    {GOALS.map((g) => <li>{g.goal.replace(/\.$/, "")}</li>)}
+  </ol>
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>paros is a learning project, not for production.</li>
+      <li>It runs one cell. There is no TLS and no credential, and no command deletes a journal.</li>
+    </ul>
+  </aside>
+</Doc>

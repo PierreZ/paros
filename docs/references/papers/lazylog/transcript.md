@@ -109,30 +109,3 @@ order over unmodified Kafka shards.
 | Ordering | After the ack, in the background, by the sequencing leader's log order; final at `stable-gp` |
 | What a seal must carry | Every acknowledged but unordered record of the sealed view (the flush) |
 | Offload | Not covered |
-
-## What this means for the paros journal
-
-The journal design doc already has a "LazyLog (SOSP 2024) and SpecLog (OSDI 2025)" subsection.
-Its verdict: keep "ack after chosen and applied" for v1; a lazy mode can come later as a
-separate append call; LazyLog is not part of #1213 (segments experiment). The primary text
-supports that verdict. Additional points from the paper:
-
-- **The lost-ack case is real, and the paper shows why.** The journal design noted that a lazily
-  acked paros write could be ordered after a `SetLeader` and refused at apply. LazyLog has no
-  writer fence, so the case does not occur there. A lazy paros mode must either drop the fence for
-  those writes (as the doc proposes) or check the fence at ack time against a fence value that
-  cannot change before the write is ordered.
-- **"Stable" is paros's "chosen and applied".** `stable-gp` advances only after every sequencing
-  replica dropped the batch, so no recovery can reorder a read position. In paros the chosen
-  prefix has this property by Paxos; a lazy mode would need a second watermark (durable but
-  unordered) below which nothing is readable.
-- **The seal must carry the unordered tail.** In Erwin the flush of the sealed view is the most
-  critical step of recovery. The journal design's note "a seal would have to order, or carry into
-  the successor, every record that is acked but not yet ordered" matches the paper. It is a third
-  thing a paros segment end would need, after the end slot and the gap fill.
-- **"Order pointers, not payloads" is Erwin-st.** Data to storage replicas, ids to the sequencer.
-  In paros this would put payloads on replicas and only ids through the leader, which is a large
-  change to the Compartmentalized Paxos roles. Not for v1.
-- **Writes to all replicas, not a quorum.** Erwin's 1-RTT append needs every sequencing replica,
-  so any replica failure stops appends until a reconfiguration. This is the Delos "seal and
-  move on" model again, and the opposite of paros's quorum-based Paxos inside a segment.

@@ -59,6 +59,11 @@ impl Visitor {
                     "is not killed: moonpool refused it"
                 }
             }
+            // A node that is off runs already, and waits for this.
+            Fault::Start if self.0.state(node) == Some(State::Off) => {
+                self.0.set(node, State::Starting);
+                "is added"
+            }
             Fault::Start => {
                 self.0.set(node, State::Starting);
                 ctx.restart(&at)?;

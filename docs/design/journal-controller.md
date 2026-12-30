@@ -100,8 +100,11 @@ configuration (`NodeFeedback::campaign`) is blocked. It gives that node the regi
 `(at, c)` with the highest `at` among the registrations that the fresh, active members of the
 set in force keep and that name no node they hold retired (`MatchmakerFeedback::unretired`),
 where `c` is not blocked, is drawn from the node's pool, keeps the replica tier of the
-configuration the node believes in force (the node refuses a tier change), and the fresh nodes hold a Phase-1 quorum of `c` and a Phase-2 quorum of each column
-(`Order::Adopt`). One order for each evaluation; the next one takes the next blocked node.
+configuration the node believes in force (the node refuses a tier change), and the fresh nodes hold a Phase-1 quorum of `c`
+(`Order::Adopt`). Rule 4 asks the same of a leader: a campaign on `c` can win, and the leader
+then replaces a silent member of `c` with rules 7 to 14. The rule asks no Phase-2 quorum of each
+column: the registration that a garbage collection keeps often names the member whose loss
+started the heal, and a blocked node with no registration campaigns for good. One order for each evaluation; the next one takes the next blocked node.
 
 An **adoption** is not an **order**. An order is a new configuration of the owner, bound to no
 ballot (`Bound::Order`), and its first campaign is exempt from the GC floor. An adoption points
@@ -549,7 +552,7 @@ the stored configuration)).
   its old configuration above the floor, every later `H_b` must then cover it, and a wipe of
   its members (which nothing keeps once the floor passed it) leaves no leader for good
   ([`specs/tla/owner-config/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/owner-config/), `stale` passes and the control `stale_none` breaks
-  `Electable`; witness: journal-sim top 1770631419742841741 on 7c5f3ab).
+  `Electable`).
 - The matchmakers report no configuration in force: a node campaigns with the configuration it
   stores, and a matchmaker feedback reports to the controller the newest reconfiguration
   registration it keeps (`MatchmakerFeedback::reconfigured`, rule 3).

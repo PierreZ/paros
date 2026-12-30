@@ -127,16 +127,3 @@ variants:
   of servers. A master tracks the composition of each file and the locations of its chunks." GFS
   is not consistent; it "can be made consistent ... by making each chunk a separate state machine
   implemented with Vertical Paxos".
-
-## Relevance to paros
-
-- The journal's register at the matchmakers plays the master: it holds each segment's grid and the
-  ballot bound to it ([`docs/journal/03-segments-and-records.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/03-segments-and-records.md) §J3.4). The paper's master is "a
-  replicated state machine"; ours is a compare-and-set register.
-- The journal's seal and retire are close to VP II: the new grid is not in force until the old one
-  is sealed, and a leader then reads only grids that are not retired. VP I's "complete ballot"
-  matches a retire: no leader reads below it again.
-- The GFS remark (a chunk as its own state machine with a master tracking chunk locations) is the
-  shape of segments that spread one log across machines (Pierre, 2026-11-24).
-- Matchmaker Paxos (`../matchmaker-paxos/`) cites Vertical Paxos as the master-based ancestor and
-  replaces the master with matchmakers.

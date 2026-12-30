@@ -19,13 +19,12 @@ state, which:
 This is the base engine of Delos (`propose`, then play the log to that
 entry; `sync`, play the log to the tail; an entry with the header of its
 layer: `docs/references/papers/delos-log-structured-protocols/`, §3). The
-checkpoint is the run of [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) §3.9, with the rule of
-"The coordination store" in [`docs/architecture/04-roles.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/04-roles.md): the fold takes
-a run at the position it covers, or behind other records (`src/fold.rs`).
+checkpoint is a run of records: the fold takes a run at the position it
+covers, or behind other records (`src/fold.rs`).
 
 The library reaches the journal only through the trait of
-`paros-journal-port`, so the handle of `paros-journal`, the journal in
-memory of the tests, and a client of parosd later all fit.
+`paros-journal-port`, so the handle of `paros-journal` and the journal in
+memory of the tests both fit.
 
 ## Writer modes
 

@@ -1,9 +1,7 @@
 # paros-authz-biscuit
 
 Biscuit tokens for paros (#245 (Biscuit tokens), #400 (keygen and offline tokens)): root keys,
-offline minting and derivation, and the verifier of each request. `publish = false`: not released
-yet. The design is
-[`docs/architecture/03-5-frontend-and-resolver.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/03-5-frontend-and-resolver.md) §3.5 "Tokens are Biscuits".
+offline minting and derivation, and the verifier of each request. `publish = false`.
 
 The crate stands alone. It depends on no other paros crate, it uses no runtime, and no crate of
 the workspace depends on it yet. It is in layer 6 of `scripts/layers.sh`, with the adapters:
@@ -12,8 +10,7 @@ it implements the `Authz` port over an external crate (`biscuit-auth`, which dra
 the `paros` facade. Biscuit's wasm32 clock needs JavaScript, so the crate does not build for
 `wasm32-unknown-unknown` (a finding of #1411 (CI checks that hold the layering)).
 
-It came from the tag `v0.2.0-alpha.1` without its adapter to the old frontend. A new
-frontend writes its own adapter: it builds a `Request` for each call and calls `authorize`.
+A caller builds a `Request` for each call and calls `authorize`.
 
 ## Map
 

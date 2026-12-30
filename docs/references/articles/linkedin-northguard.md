@@ -93,32 +93,3 @@ MySQL, coordination in ZooKeeper, consumer checkpoints in Vitess with a Couchbas
 | Ordering across segments | The range's segment order; across ranges, split and merge give happens-before |
 | Offload | Not described. Retention deletes whole segments |
 | Readers | Find segments through the vnode metadata |
-
-## What this means for the paros journal
-
-- **The segment record fields.** Northguard's segment record is a good checklist for design A of
-  #1213 (segments experiment): replica set, state (active, sealed, reassigning), start and length,
-  create and seal time. The journal design's review problem 1 asks the same: add the replica set
-  to the segment record and a re-replication action for a dead replica of a sealed segment.
-  Northguard's "reassigning" state is that action.
-- **Roll by size and age.** Northguard rolls at 1 GB or one hour. The journal design adopted a roll
-  by size or age as a same-grid reconfiguration (Fable review question 5, Pierre's rule 1). The
-  numbers are LinkedIn's, not a paros decision.
-- **Seal on replica failure is the "dumb segment" model.** Like a Delos Loglet, a Northguard
-  segment does not survive a replica failure: it seals and producers move on. paros decided the
-  opposite (decision 1.A): Paxos runs inside the segment, so one dead acceptor does not seal it;
-  a reshape replaces the acceptor through the matchmakers.
-- **Striping is the grid controller's model.** New segments on new machines, no data moves, the
-  cluster balances by itself. This matches the journal design's automated grid: a reshape opens a
-  segment on a new grid, and sealed data stays where it is.
-- **Metadata sharded by range id.** Northguard shards segment metadata over 128+ Raft groups.
-  paros goes further, one matchmaker set per journal (Pierre, 2026-11-19), multiplexed on shared
-  machines.
-- **Ranges are the later scaling option.** Split and merge with happens-before is how Northguard
-  scales one topic past one leader. The journal design keeps one leader per journal for v1 and
-  lists key ranges as a later option. Northguard's buddy-range rules are a reference for that.
-- **Deterministic simulation.** Northguard uses the same test method as paros (moonpool).
-
-Correction to earlier notes: the design doc and #1213 said "the vnode leader (coordinator) seals
-and creates the next segment". The post does not say who seals. It says that the coordinator
-keeps segment state and drives splits, merges and re-replication.

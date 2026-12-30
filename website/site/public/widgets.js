@@ -1,11 +1,10 @@
-// The live parts of the Engineering pages and of the Consensus driver page (#812 (website redo 3/4), #1349).
+// The live parts of the pages of the code (#812 (website redo 3/4), #1349).
 //
 // The widgets run paros-consensus compiled to wasm (the `paxos` bundle of
 // paros-wasm, staged at /paxos/wasm/ by scripts/build-wasm.sh) and draw what
 // it returns. No protocol logic here: every fact comes from the core.
 //
-//   [data-widget="ready"]        the Ready inspector (consensus/driver)
-//   [data-widget="quorums"]      the quorum picker (grid quorums)
+//   [data-widget="ready"]        the Ready inspector (code/driver)
 const PAXOS = new URL("paxos/wasm/paros_paxos.js", import.meta.url);
 
 // ---- small helpers ----
@@ -175,64 +174,4 @@ function readyLab(mount, engine) {
   draw();
 }
 
-// ---- grid-quorums: the quorum picker ----
-
-function quorums(mount) {
-  paxos().then((engine) => picker(mount, engine), (e) => needsWasm(mount, e));
-}
-
-function picker(mount, engine) {
-  const ui = panel("01", "Stop some acceptors", null);
-  const rSel = el("select"); rSel.setAttribute("aria-label", "Rows");
-  for (const r of [2, 3, 4]) rSel.append(new Option(`${r} rows`, String(r)));
-  const cSel = el("select"); cSel.setAttribute("aria-label", "Columns");
-  for (const c of [2, 3, 4]) cSel.append(new Option(`${c} columns`, String(c)));
-  cSel.value = "3";
-  const controls = el("div", "eng-controls");
-  controls.append(rSel, cSel);
-  const grid = el("div", "qgrid");
-  const result = el("div", "eng-top");
-  ui.body.append(controls, grid, result);
-  mount.replaceChildren(ui.panel);
-  window.keepFocus(mount);
-  let down = new Set();
-
-  rSel.onchange = cSel.onchange = () => { down = new Set(); draw(); };
-
-  function draw() {
-    const v = JSON.parse(engine.quorum_reach(JSON.stringify({ rows: Number(rSel.value), cols: Number(cSel.value), down: [...down] })));
-    if (v.error) { result.replaceChildren(el("p", "callout", v.error)); return; }
-    grid.style.setProperty("--cols", String(v.cols));
-    grid.replaceChildren();
-    for (let c = 0; c < v.cols; c++) {
-      const h = el("div", "qhead label", `column ${c} ${v.phase2[c] ? "✓" : "✗"}`);
-      h.classList.toggle("lost", !v.phase2[c]);
-      h.style.gridColumn = String(c + 1);
-      h.style.gridRow = "1";
-      grid.append(h);
-    }
-    v.cells.forEach(([row, col], i) => {
-      const b = button(down.has(i) ? `acceptor ${i} · down` : `acceptor ${i}`);
-      b.classList.add("qcell");
-      b.setAttribute("aria-pressed", String(down.has(i)));
-      b.style.gridColumn = String(col + 1);
-      b.style.gridRow = String(row + 2);
-      b.onclick = () => { if (down.has(i)) down.delete(i); else down.add(i); draw(); };
-      grid.append(b);
-    });
-    const writes = v.phase2.filter(Boolean).length;
-    result.replaceChildren(
-      strip([
-        ["Election and tail read", chip(v.phase1 ? "CAN FINISH" : "BLOCKED", v.phase1 ? "done" : "gap")],
-        ["Columns that take writes", chip(`${writes} OF ${v.cols}`, writes === v.cols ? "done" : writes ? "" : "gap")],
-      ]),
-      el("p", "eng-verdict", `A write needs every acceptor of one column. An election needs every acceptor of one row. ${
-        v.phase1 ? (writes === v.cols ? "Every quorum still holds." : writes ? "A slot in a lost column moves to the next column that is whole; an election can still finish and reconfigure." : "No column is whole, so no write can finish. An election can still finish and reconfigure.")
-          : writes ? "No election can finish: every row has an acceptor down. The leader in place still writes to the columns that are whole." : "Nothing can finish."}`),
-    );
-  }
-  draw();
-}
-
 for (const mount of document.querySelectorAll('[data-widget="ready"]')) ready(mount);
-for (const mount of document.querySelectorAll('[data-widget="quorums"]')) quorums(mount);

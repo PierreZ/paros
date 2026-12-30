@@ -44,8 +44,8 @@ one.
 
 ## A call that comes two times
 
-The network delivers a packet at most once, like a TCP connection, and a handle never sends a
-call again under the same id. As defence in depth, a node takes only the first copy of a call (by
+The network delivers a packet at most once, like a TCP connection, and a handle never sends an
+operator call again under the same id. As defence in depth, a node takes only the first copy of a call (by
 the address of the sender and the id of the call), and remembers it for `Tunables::pending_ticks`
 beats (200 beats, 10 s by default). A restart forgets it. A copy that comes later still changes
 no record: a write names its position, a set leader is a compare-and-set, and a truncate never
@@ -156,7 +156,8 @@ since its move cannot take effect. The move is done when `members()` reports `me
 `moving` is false. The journal serves no write until it leads again on the new configuration.
 A set of one or two nodes survives no failure, so a replicated journal moves only onto three
 nodes or more; a single journal, chosen by a first configuration of one node, keeps that node.
-`hand_over_matchmakers(generation, matchmakers)` asks a journal controller, the one owner of
+
+**`hand_over_matchmakers(generation, matchmakers)`** asks a journal controller, the one owner of
 the matchmaker set (#1766), to replace the set of `generation` with a set from the matchmaker
 pool; the handle asks each controller of `JournalConfig::controllers` in turn until one
 answers. It returns the generation that it replaces, and it is done when `members()` reports a

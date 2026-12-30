@@ -139,7 +139,7 @@ a short fixed range.
 | The decree (a one-slot proposer) | `paros-consensus/src/decree.rs`: `Decree`, `DECREE_SLOT`, `on_promise`, `on_accepted`, `on_nack`, `DecreePromise`, `AcceptFold` |
 | The ballot | `paros-consensus/src/types.rs`: `Ballot { round, node, step }` |
 | The durable writes | `paros-consensus/src/contract/write.rs`: `AcceptorWrite::SetPromise`, `AcceptorWrite::AppendAccepted` |
-| Decree users | `paros-consensus/src/matchmaker/reconfigurer.rs` (the matchmaker handover, `SuccessorDecree`); `paros-machine` (`cell init`, #277) |
+| Decree users | `paros-consensus/src/matchmaker/reconfigurer.rs` (the matchmaker handover, `SuccessorDecree`) |
 
 The rule is stated in the module docs of `acceptor.rs` (the acceptor knows nothing but its
 votes) and `decree.rs` (no separate kernel: a decree is the `Proposer` over one slot).

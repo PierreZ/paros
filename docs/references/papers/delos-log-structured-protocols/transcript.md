@@ -87,7 +87,7 @@ smaller stack without the ViewTrackingEngine. The authors kept a linear stack an
 
 This paper does not change segments or sealing: the shared log under the stack is the
 VirtualLog of the OSDI 2020 paper, which keeps the chain of Loglets. Two engines touch the
-questions of #1213 (segments experiment):
+questions of segments:
 
 - **Offload coordinated through the log itself.** The LogBackupEngine divides the log into
   segments for upload, and the claim and the completion of each upload are log entries. The
@@ -95,23 +95,3 @@ questions of #1213 (segments experiment):
 - **Trim as the minimum of several constraints.** Playback of every live server
   (ViewTrackingEngine), backup (LogBackupEngine), snapshot backup, and time (TimeEngine) each hold
   back the trim point.
-
-## What this means for the paros journal
-
-- **Design B of #1213 has a Delos precedent.** In design B, replicas cut the chosen log into
-  chunks and offload them locally, and the matchmakers know nothing. The LogBackupEngine shows a
-  middle way: offload claims and completions as entries **in the journal's own log**. That gives
-  every reader one decided view of what is offloaded (check 6 of #1213) without putting a segment
-  table in the matchmakers. The #1213 report can name this as variant B' if design B fails
-  check 6. This is my reading; the paper does not compare it with a metadata table.
-- **Trim needs a minimum over named constraints.** The journal design's open problem 7 (cursors
-  versus `Truncate`) and problem 8 (offload before trim) are the same question Delos answers with
-  `setTrimPrefix`: each holder states a floor, and the log trims below the lowest. In paros
-  `Truncate` is a client decision fenced by the writer uuid, so the order between a client
-  `Truncate` and an offload floor is still **Open** (journal design, problem 7).
-- **A rule change at one log position.** Delos enables an engine by a log command so all servers
-  switch at the same position. paros already judges journal control commands at apply
-  (`journal/state.rs`). A future change of an offload or trim policy can use the same pattern.
-- **Leases above the log.** The LeaseEngine shows that 0-RTT reads need a designated proposer,
-  not a leader inside consensus. paros has one leader per journal, so this is already the
-  case; leaderless reads ([`specs/tla/reads/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads/)) are the other path.

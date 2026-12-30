@@ -1,0 +1,53 @@
+---
+// The claims of the core: one row for each oracle of consensus-sim, with what
+// it says (its constant), and the planted bugs that it must catch
+// (tests/mutants.rs). Both are read from the code at build time.
+import Doc from "../../layouts/Doc.astro";
+import { REPO, url } from "../../nav";
+import { oracleControls, oracles, walkChecks } from "../../lib/source.mjs";
+const ORACLES = oracles();
+const CONTROLS = oracleControls();
+const WORK = walkChecks(CONTROLS);
+const bugs = (name: string) => CONTROLS.get(name) ?? [];
+const BLOB = `${REPO}/blob/main`;
+---
+<Doc title="What does the core promise?" kicker="The checks" section="checks/"
+  description="Each safety rule of paros-consensus is an oracle of its walks, with the planted bugs that it must catch. Other checks of the walks say that the work goes on.">
+  <p>An oracle is one rule of the papers or of the contract of the core, written again with no code
+  of the core. It judges each step of each walk. Its control plants one bug in the driver of the
+  walk, never in the core, and the walk must turn red with the message of that oracle.</p>
+
+  <table>
+    <thead><tr><th>Oracle</th><th>What it says</th><th>Planted bug · walk</th></tr></thead>
+    <tbody>
+      {ORACLES.map((o) => (
+        <tr>
+          <td><a href={`${BLOB}/${o.file}`}><code>{o.name}</code></a></td>
+          <td>{o.says}</td>
+          <td>{bugs(o.name).map((c, i) => <>{i > 0 && <br />}<code>{c.mutant}</code> · <code>{c.flavor}</code></>)}{!CONTROLS.has(o.name) && "its unit tests"}</td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+
+  <h2 id="work">The work goes on</h2>
+  <p>A safe core can still stop. These checks of the walks say that a write, a read or a role moves on
+  past a fault, and each one has its planted bug too.</p>
+  <table>
+    <thead><tr><th>Check</th><th>What it says</th><th>Planted bug · walk</th></tr></thead>
+    <tbody>{WORK.map((w) => <tr><td><a href={`${BLOB}/${w.file}`}><code>{w.name}</code></a></td><td>{w.says}</td><td>{bugs(w.name).map((c, i) => <>{i > 0 && <br />}<code>{c.mutant}</code> · <code>{c.flavor}</code></>)}</td></tr>)}</tbody>
+  </table>
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>An oracle judges the walks of the core alone, with a test driver. The layers above have their <a href={url("checks/judges/")}>judges</a>.</li>
+      <li>A walk is a finite run. A model checks more orders of events, on small sizes (<a href={url("checks/models/")}>models</a>).</li>
+    </ul>
+  </aside>
+
+  <h2 id="in-the-code">In the code</h2>
+  <ul>
+    <li><a href={`${REPO}/tree/main/crates/sim/consensus-sim/src/oracle`}><code>consensus-sim/src/oracle/</code></a>: the oracles.</li>
+    <li><a href={`${BLOB}/crates/sim/consensus-sim/tests/mutants.rs`}><code>consensus-sim/tests/mutants.rs</code></a>: the controls.</li>
+  </ul>
+</Doc>

@@ -1,0 +1,41 @@
+---
+// The checks: how paros shows that each rule holds, in figures read from the
+// code, and the map of the section.
+import Doc from "../../layouts/Doc.astro";
+import SectionMap from "../../components/SectionMap.astro";
+import { url } from "../../nav";
+import { ciWorkflows, departures, oracleControls, oracles, plantedBugs, quintModels, simulations } from "../../lib/source.mjs";
+const SIMS = simulations();
+const FIGURES = [
+  ["Simulations", SIMS.length],
+  ["Judges and oracles", SIMS.reduce((n, s) => n + s.judges.length, 0)],
+  ["Planted bugs", plantedBugs().all.size],
+  ["Quint models", quintModels().length],
+  ["Paper departures", departures().length],
+  ["Nightly workflows", ciWorkflows().filter((w) => w.nightly).length],
+];
+const ORACLES = oracles().map((o) => o.name);
+const CONTROLS = oracleControls();
+const controlled = ORACLES.filter((n) => CONTROLS.has(n)).length;
+---
+<Doc title="How does paros show that it is right?" kicker="The checks" section="checks/" siblings={[]}
+  description="Simulation of the code that ships, judges that share no code with it, planted bugs that the judges must catch, and models that the code must follow.">
+  <div class="strip" aria-label="The checks in figures">
+    {FIGURES.map(([k, v]) => <div><span class="k">{k}</span><span class="v">{v}</span></div>)}
+  </div>
+
+  <p>paros does not argue safety in prose. A rule holds when a judge states it, a run of the real code
+  keeps it, and a control without the rule turns the judge red.</p>
+  <p>The checks go from the pure core to a whole cell. Of the <span class="tnum">{ORACLES.length}</span> <a href={url("checks/claims/")}>oracles</a> of the core,
+  <span class="tnum">{controlled}</span> have a planted bug that they must catch. The <a href={url("checks/models/")}>models</a> follow
+  the walks of the core, and other <a href={url("checks/judges/")}>judges</a> check each layer above it.</p>
+
+  <SectionMap section="checks/" />
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>No proof covers the Rust code. The models and the runs are finite.</li>
+      <li>A judge checks what its simulation records, inside the contract of the faults.</li>
+    </ul>
+  </aside>
+</Doc>

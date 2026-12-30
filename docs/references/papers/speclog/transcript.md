@@ -88,27 +88,3 @@ add/remove with low e2e latency. Applications: intrusion detection, fraud monito
 | Seal | A view change on whole-shard failure; speculation past `confirmed-gp` fails |
 | Ordering | Shards report durable counts; the sequencer's actual cut is the order; predicted cuts make it known early |
 | Offload | Not covered |
-
-## What this means for the paros journal
-
-The journal design doc's LazyLog/SpecLog subsection says: "each shard gets a fixed quota of slots
-per round, so a writer can predict its position and readers act on it before the order is final,
-with rollback". From the paper, one correction: it is the **shard**, not the writer, that predicts
-the position, and the writer's ack still waits for the actual cut. The doc's verdict (no lazy or
-speculative mode in v1, not part of #1213 (segments experiment)) is unchanged. Further points:
-
-- **Fix-ante is a predetermined slot partition.** Slots are assigned to shards in advance and
-  filled with no-ops when a shard has nothing. That is the idea of Mencius (several leaders that
-  share slots by a fixed rule and skip their own slots with no-ops), which the journal design
-  lists as a later option past one leader per journal. SpecLog is a recent production-scale
-  example of that idea; read it with the Mencius paper when that option comes up.
-- **Change the layout only at a boundary that every party knows.** The speculation lease window
-  is the same rule as plan rule 1 in the journal design: the slot layout (the grid in paros, the
-  quotas in Belfast) changes only at a known boundary, and never under a slot someone already
-  predicted. For paros the boundary is the segment end slot.
-- **A failed shard's slots are filled, not removed, until the boundary.** Belfast keeps the
-  positions of other shards valid by having a live shard write no-ops for the dead one. paros
-  does the same at an election (gap fill with `Noop` below the frontier).
-- **Speculative delivery to readers** would need paros to expose slots that are not yet chosen.
-  The paros leaderless read and the replica serve only the chosen prefix. A speculative read is
-  out of scope for v1.

@@ -7,7 +7,7 @@ each slot's `Accept`, folds the `Accepted`s and emits the `Commit`. Only the fir
 serial. A **proxy leader** takes the second job: the leader sends one delegated `Accept` per
 command to a proxy, and the proxy runs the Phase-2 fan-out and fold ([SRSM §3.1]). A proxy
 contributes nothing to the decision, so moving it cannot break agreement. In paros the proxy is
-`ProxyLeader` (#142, #1788): the proxy leader of frankenpaxos, with one round for each
+`ProxyLeader`: the proxy leader of frankenpaxos, with one round for each
 (slot, ballot), no timer, and no state that survives a crash.
 
 ## 1. Problem
@@ -168,7 +168,6 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in [`
 | The walk | `consensus-sim`: the flavors `proxy-leaders` and `lost-proxy` (a proxy leader that is down, slow or cut from the acceptors under steady writes), the oracles `ONE_VALUE` and `COMMIT_BACKED`, the trace check [`specs/tla/node/ProxyLeaderTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/ProxyLeaderTrace.tla) |
 | The TLA+ model | [`specs/tla/proxy-leader/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/proxy-leader/) (#1188 (rework 2.9), #1788): a `Commit` only on a Phase-2 quorum of the configuration that the delegation carried |
 | The journal | `paros-journal/src/task/proxy_leader.rs`: `run_proxy_leader`; `JournalConfig::with_proxy_leaders` (zero, or two or more: a journal runs no proxy leader alone); a node sends a delegated `Accept` to the address of its proxy, and a proxy leader's packets reach a node as `Packet::FromProxy`; `task/node/counted.rs` gives the core the count at each boot, because the format marker records none (#1868 (deploy the Compartmentalized roles), step 1) |
-| The old driver | `paros-roles/src/proxy_leader.rs` at the tag `v0.2.0-alpha.1`: `run_proxy`; a machine runs the proxy of each `Role::ProxyLeader` booking the registry holds for it (PR #775 (machine proxy leaders), #765 (machines serve the booked proxy leaders and replicas)) |
 
 **Judges today:**
 

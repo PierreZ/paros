@@ -1,0 +1,21 @@
+---
+// Where to see each part of paros, one column for each section (src/where.ts).
+import { url } from "../nav";
+import { PARTS } from "../where";
+import { SECTIONS } from "../sections";
+const TITLE = new Map(Object.values(SECTIONS).flat().map((p) => [p.path, p.title]));
+TITLE.set("playground/", "A cell");
+TITLE.set("playground/flow/", "The flow of one journal");
+const COLS = [["learn", "Learn"], ["play", "Play"], ["service", "The service"], ["code", "The code"], ["checks", "The checks"]] as const;
+---
+<table class="where">
+  <thead><tr><th>Part</th>{COLS.map(([, h]) => <th>{h}</th>)}</tr></thead>
+  <tbody>
+    {PARTS.map((p) => (
+      <tr>
+        <td>{p.part}</td>
+        {COLS.map(([k]) => <td>{p[k] ? <a href={url(p[k]!)}>{TITLE.get(p[k]!)}</a> : "·"}</td>)}
+      </tr>
+    ))}
+  </tbody>
+</table>

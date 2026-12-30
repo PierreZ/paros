@@ -1,10 +1,9 @@
 //! **paros-journal-port**: the four calls of a paros journal as one trait.
 //!
-//! A library that runs on a journal (paros-replicated-state-machine, and later paros-election)
-//! depends on the trait [`Journal`], never on the type of one client. The
-//! handle of paros-journal implements it now; a client of parosd can
-//! implement it later, and the libraries above and their simulations do
-//! not change.
+//! A library that runs on a journal (paros-replicated-state-machine, and the
+//! election of paros-client) depends on the trait [`Journal`], never on the
+//! type of one client. The handle of paros-journal implements it, and so
+//! does [`MemJournal`](crate::mem::MemJournal) for tests.
 //!
 //! The trait has the four calls of the data plane
 //! (`docs/design/journal-calls.md`): [`Journal::write`],

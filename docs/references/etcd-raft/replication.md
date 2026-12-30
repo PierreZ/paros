@@ -50,9 +50,8 @@ does not promise anything, so it may leave while the leader's own copy is still 
 
 **(c) maps to paros.** `Ready` (`paros-consensus/src/node/ready.rs`) orders the buckets: persist
 `writes`, then send `messages`. `MustSync::for_batch` (`paros-consensus/src/contract/write.rs`) says
-when the batch needs an fsync. The leader exception is #578 (leader sends Accept before its own
-fsync): the driver sends a batch's `Accept`s before its flush, unless the batch raises the
-promise (`split_early`, `paros-roles/src/node/ready.rs`).
+when the batch needs an fsync. The node task of `paros-journal` takes no leader exception: it
+persists a batch before it sends any of its messages.
 
 ## 2. Progress: one record per follower, three states
 

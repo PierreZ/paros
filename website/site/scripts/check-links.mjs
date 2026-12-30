@@ -5,16 +5,14 @@
 //   - a link inside the site (under /paros/, or relative) names a file of
 //     dist/, not an old address that only redirects, and its `#anchor` names an
 //     `id` of the target page;
-//   - a link to this repository on GitHub (`blob/<ref>/<path>` or
-//     `tree/<ref>/<path>`) names a file or folder that exists at that ref:
-//     the working tree for `main` (so a pull request is checked against its
-//     own tree), `git ls-tree` for any other ref (the tag v0.2.0-alpha.1 or a full commit hash;
-//     CI fetches it). Its `#anchor` on a Markdown file names a heading of
+//   - a link to this repository on GitHub (`blob/main/<path>` or
+//     `tree/main/<path>`) names a file or folder of the working tree (so a
+//     pull request is checked against its own tree). The site shows only what
+//     is on main: a link at any other ref (a tag, a commit) is broken. Its `#anchor` on a Markdown file names a heading of
 //     that file, with the anchor GitHub makes for it (`§J4.2 The journal's
 //     sans-IO contract` is `#j42-the-journals-sans-io-contract`).
 // Links to other sites are not fetched: the check runs with no network.
 // Every broken link fails the check. There is no list of links to skip.
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -104,43 +102,15 @@ function anchorsOf(markdown) {
   return out;
 }
 
-// What exists at a git ref: the working tree for `main`, else `git ls-tree`.
-const trees = new Map();
-const missingRefs = new Set();
-function at(ref) {
-  if (ref === "main") {
-    return {
-      kind(path) {
-        const full = join(ROOT, path);
-        if (!existsSync(full)) return null;
-        return statSync(full).isDirectory() ? "tree" : "blob";
-      },
-      read: (path) => readFileSync(join(ROOT, path), "utf8"),
-    };
-  }
-  if (!trees.has(ref)) {
-    let listing;
-    try {
-      listing = execFileSync("git", ["-C", ROOT, "ls-tree", "-r", "-t", ref], { encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] });
-    } catch {
-      // Not in this clone: every link to it is broken. CI fetches each ref
-      // that the site names (pages.yml), so a ref missing there is missing
-      // on GitHub too.
-      listing = "";
-      missingRefs.add(ref);
-    }
-    const kinds = new Map(listing ? [["", "tree"]] : []);
-    for (const line of listing.split("\n")) {
-      const m = /^\d+ (blob|tree) \w+\t(.*)$/.exec(line);
-      if (m) kinds.set(m[2], m[1]);
-    }
-    trees.set(ref, {
-      kind: (path) => kinds.get(path) || null,
-      read: (path) => execFileSync("git", ["-C", ROOT, "show", `${ref}:${path}`], { encoding: "utf8" }),
-    });
-  }
-  return trees.get(ref);
-}
+// What exists on main: the working tree.
+const MAIN = {
+  kind(path) {
+    const full = join(ROOT, path);
+    if (!existsSync(full)) return null;
+    return statSync(full).isDirectory() ? "tree" : "blob";
+  },
+  read: (path) => readFileSync(join(ROOT, path), "utf8"),
+};
 
 const broken = [];
 let checked = 0;
@@ -156,9 +126,10 @@ for (const file of files) {
     if (repo) {
       const [, kind, ref, rawPath, anchor] = repo;
       const path = decodeURIComponent(rawPath || "").replace(/\/$/, "");
-      const tree = at(ref);
+      if (ref !== "main") { bad(`a link at ${ref}: the site links only main`); continue; }
+      const tree = MAIN;
       const found = tree.kind(path);
-      if (!found) { bad(missingRefs.has(ref) ? `no ref ${ref} in this clone` : `no ${path} at ${ref}`); continue; }
+      if (!found) { bad(`no ${path} on main`); continue; }
       if (kind === "blob" && found !== "blob") { bad(`${path} is a folder: use tree/`); continue; }
       if (anchor && /\.md$/.test(path) && !/^L\d+/.test(anchor)) {
         if (!anchorsOf(tree.read(path)).has(decodeURIComponent(anchor))) bad(`no heading #${anchor} in ${path}`);

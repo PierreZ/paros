@@ -1,0 +1,77 @@
+---
+// The code: the crates of the workspace in the order of scripts/layers.sh,
+// each with the page that shows it ("" for none), and the map of the section.
+// A crate with no entry here, or an entry for a crate that is gone, fails the build.
+import Doc from "../../layouts/Doc.astro";
+import SectionMap from "../../components/SectionMap.astro";
+import { REPO, url } from "../../nav";
+import { crates } from "../../lib/source.mjs";
+import { SECTIONS } from "../../sections";
+import { same } from "../../lib/lists.mjs";
+const CRATES = crates();
+const PAGE_OF: Record<string, string> = {
+  "paros-consensus": "code/consensus/",
+  "paros-metrics": "code/examples/",
+  "paros-metrics-prometheus": "code/examples/",
+  "paros-controller": "code/journal/",
+  "paros-journal": "code/journal/",
+  "paros-journal-moonpool": "code/journal/",
+  "paros-journal-port": "service/journal/",
+  "paros-control": "service/cell/",
+  "paros-protocol": "service/cell/",
+  "paros-client": "service/cell/",
+  "parosctl": "service/run/",
+  "paros-bench": "",
+  "parosd": "service/",
+  "paros-replicated-state-machine": "code/examples/",
+  "paros-authz-biscuit": "",
+  "paros": "code/deployments/",
+  "consensus-sim": "checks/simulation/",
+  "journal-sim": "checks/simulation/",
+  "parosd-sim": "checks/simulation/",
+  "replicated-state-machine-sim": "checks/simulation/",
+  "election-sim": "checks/simulation/",
+  "paros-wasm": "playground/",
+};
+same("crates of the workspace", "code/", CRATES.map((c) => c.name), Object.keys(PAGE_OF));
+// The question of each page, as the section maps name it.
+const TITLE = new Map(Object.values(SECTIONS).flat().map((p) => [p.path, p.title]));
+TITLE.set("playground/", "The playground");
+for (const p of Object.values(PAGE_OF)) if (p && !TITLE.has(p)) throw new Error(`code/: no page ${p}`);
+const spans = (d: string) => d.split("`").map((part, i) => ({ code: i % 2 === 1, part }));
+const LAYERS = `${REPO}/blob/main/scripts/layers.sh`;
+---
+<Doc title="How is the code built?" kicker="The code" section="code/" siblings={[]}
+  description="paros is a stack of crates. Each crate is a layer that a program that is not paros can use alone, and it depends only on lower layers.">
+  <p>The pure crates at the bottom do no I/O and start no runtime, so they build for the browser too.
+  The adapters put them on moonpool, the programs run them, and the simulations test them.
+  A check of CI fails when a crate depends on a higher layer.</p>
+
+  <table class="crates">
+    <thead><tr><th>Layer</th><th>Crate</th><th>What it is</th><th>Page</th></tr></thead>
+    <tbody>
+      {CRATES.map((c) => (
+        <tr>
+          <td class="tnum">{c.layer}</td>
+          <td><a href={`${REPO}/tree/main/${c.path}`}><code>{c.name}</code></a></td>
+          <td data-from={`${c.path}/Cargo.toml`}>{spans(c.description).map((s) => s.code ? <code>{s.part}</code> : s.part)}</td>
+          <td>{PAGE_OF[c.name] && <a href={url(PAGE_OF[c.name])}>{TITLE.get(PAGE_OF[c.name])}</a>}</td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+
+  <SectionMap section="code/" />
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>The core knows no cell, no tenant and no placement. A crate above it adds them.</li>
+    </ul>
+  </aside>
+
+  <h2 id="in-the-code">In the code</h2>
+  <ul>
+    <li><a href={LAYERS}><code>scripts/layers.sh</code></a>: the table of layers, and <code>scripts/check-layers.sh</code>, which holds it.</li>
+    <li><a href={`${REPO}/blob/main/docs/design/layers.md`}><code>docs/design/layers.md</code></a>: why the core is a library for everyone.</li>
+  </ul>
+</Doc>
