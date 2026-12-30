@@ -100,8 +100,11 @@ configuration (`NodeFeedback::campaign`) is blocked. It gives that node the regi
 `(at, c)` with the highest `at` among the registrations that the fresh, active members of the
 set in force keep and that name no node they hold retired (`MatchmakerFeedback::unretired`),
 where `c` is not blocked, is drawn from the node's pool, keeps the replica tier of the
-configuration the node believes in force (the node refuses a tier change), and the fresh nodes hold a Phase-1 quorum of `c` and a Phase-2 quorum of each column
-(`Order::Adopt`). One order for each evaluation; the next one takes the next blocked node.
+configuration the node believes in force (the node refuses a tier change), and the fresh nodes hold a Phase-1 quorum of `c`
+(`Order::Adopt`). Rule 4 asks the same of a leader: a campaign on `c` can win, and the leader
+then replaces a silent member of `c` with rules 7 to 14. The rule asks no Phase-2 quorum of each
+column: the registration that a garbage collection keeps often names the member whose loss
+started the heal, and a blocked node with no registration campaigns for good. One order for each evaluation; the next one takes the next blocked node.
 
 An **adoption** is not an **order**. An order is a new configuration of the owner, bound to no
 ballot (`Bound::Order`), and its first campaign is exempt from the GC floor. An adoption points

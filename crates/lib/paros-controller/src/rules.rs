@@ -10,7 +10,7 @@
 //! | M1 | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped with no successor; read first | Order: [`Order::RunHandover`] of that set toward the controller's own target (below) |
 //! | M1b | `S` is the chosen set of item M3 (below), no majority of its members sends a fresh feedback that it serves `S`, `S` was first reported at least [`Policy::install_ticks`] ticks ago ([`View::known_for`]), a fresh member of `S` whose store is not lost does not serve it, and a majority of the set before `S`, with stores that are not lost, sends a fresh feedback that it can close a stop: a member froze (it reports that set stopped, or it recorded `S`), or it still serves the set before, and the stop freezes it; read after item M1 | Order: [`Order::RunHandover`] of the set before `S` toward `S` |
 //! | 1 | No fresh feedback of a leader | The order of item M2, if any; else the order of item M3, if any; else the order of rule 1b, if any; else hold: [`HoldReason::NoLeader`] |
-//! | 1b | Rule 1 holds and items M2 and M3 give no order, or rule 2 would hold on [`HoldReason::LeadershipMoves`] and items M2 and M3 give no order; rule 3 gives a set in force `S`, a fresh node that does not lead and whose retire mark is not checked has a **blocked** campaign configuration (below), and a fresh active member of `S` keeps a registration `(at, c)` that names no node it holds retired ([`MatchmakerFeedback::unretired`]) where `c` is not blocked, is drawn from the pool of that node, is not its campaign configuration, and the fresh nodes are a Phase-1 quorum of `c` that holds a Phase-2 quorum of each column | Order: [`Order::Adopt`] to the lowest such node, of the candidate with the highest `at` |
+//! | 1b | Rule 1 holds and items M2 and M3 give no order, or rule 2 would hold on [`HoldReason::LeadershipMoves`] and items M2 and M3 give no order; rule 3 gives a set in force `S`, a fresh node that does not lead and whose retire mark is not checked has a **blocked** campaign configuration (below), and a fresh active member of `S` keeps a registration `(at, c)` that names no node it holds retired ([`MatchmakerFeedback::unretired`]) where `c` is not blocked, is drawn from the pool of that node, is not its campaign configuration, and the fresh nodes are a Phase-1 quorum of `c`, as rule 4 asks of a leader | Order: [`Order::Adopt`] to the lowest such node, of the candidate with the highest `at` |
 //! | 2 | A fresh node or proxy reports a ballot above the ballot of `L`, or a fresh, active member of the matchmaker set in force keeps a registration above it ([`MatchmakerFeedback::registered`]; a later step of the round of `L` is its own move and does not count) while a campaign above it can win: the fresh nodes hold a Phase 1 quorum of the configuration of `L` and of the newest reconfiguration above `L` that each such member reports ([`MatchmakerFeedback::reconfigured`]) | Order: [`Order::StepDown`] of `L` when each such node is **stranded** above `L` and no such proxy reports (the controller takes a registration with no node above `L` as stranded), with the highest such registration as `above`, when a matchmaker set is in force and the fresh nodes hold that Phase 1 quorum (else rule 2 gives nothing: rules 3 to 14); else the order of item M2, if any; else the order of item M3, if any; else the order of rule 1b, if any; else hold: [`HoldReason::LeadershipMoves`] |
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`], with that set and its members that do not serve it; in the second case [`HoldReason::LeaderBehind`] |
 //! | M2 | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6, and in rules 1 and 2, where only its order counts | Order: [`Order::RunHandover`] of `S` to `S` with the first spare matchmaker outside `S` that answers and whose store is not lost, in place of the lowest such member; else, when a member that does not serve `S` sends a fresh feedback and its store is not lost ([`MatchmakerFeedback::lost`]), [`Order::RunHandover`] of `S` to `S` itself; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
@@ -1047,6 +1047,13 @@ fn blocked(config: &AcceptorConfig, set: &MatchmakerSet, voters: &[&MatchmakerFe
 /// node whose campaign configuration is blocked and for which a
 /// registration passes the rule: a node that no registration suits does not
 /// stop the search. `None` when no set is in force or no such node exists.
+///
+/// A registration needs a Phase-1 quorum of fresh nodes, as rule 4 asks of
+/// a leader, and no more: a campaign on it can win, and the leader then
+/// replaces a silent member with rules 7 to 14. A registration often names
+/// the member whose loss started the heal, so a Phase-2 quorum of each
+/// column would refuse the one registration that a garbage collection
+/// keeps, and the blocked node would campaign for good.
 fn adoption(view: &View, policy: &Policy) -> Option<Order> {
     let (set, voters) = set_in_force(view, policy)?;
     let fresh = fresh_nodes(view, policy);
@@ -1068,7 +1075,7 @@ fn adoption(view: &View, policy: &Policy) -> Option<Order> {
                             .iter()
                             .all(|member| victim.pool.contains(member))
                         && keeps_the_tier(&victim.acceptors, config)
-                        && is_live(config, &fresh)
+                        && config.has_phase1_quorum(&fresh)
                 })
                 .max_by_key(|(at, _)| *at)
                 .map(|(at, config)| (victim, at, config))
