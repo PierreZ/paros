@@ -441,7 +441,8 @@ library in its own machine, and the journal of the election is the only server.
   Each machine that carries the journal of the election has a register
   in memory, as a coordinator of FoundationDB has. It holds the highest beat number of
   each session, and a random number of its own start. A candidate sends a beat with a new
-  number to all registers. The beat counts when a majority of the registers in
+  number to all registers each 0.5 s to 1 s, and does not wait for the answer to the one
+  before: a slow answer delays no beat. The beat counts when a majority of the registers in
   force answered it. A register says who is alive, and never who leads.
 - **The end of a session.** The candidate resigns, or another candidate writes an
   `Expire`. It does so only after a majority of the registers in force each showed it
@@ -457,12 +458,14 @@ library in its own machine, and the journal of the election is the only server.
   so it stops before the others replace it, while the two
   clocks run at about the same speed.
   By default a lease is 14 s and the timeout is 17 s. The lease outlives one lost
-  answer (3 s) when each other call takes up to three quarters of that
+  answer of a read (3 s) when each other read takes up to three quarters of that
   (`Config::lease_for`). A call on a link that carries large data can take longer than
   that. What the lease does not cover is L39 in `docs/design/known-limits.md`. The price: when the machine of the controller
   dies, the cell usually has a new one after 18 to 20 s.
   Writes to the journals go on in that time. A controller that stops in order
-  resigns, and the next one does not wait.
+  resigns, and the next one does not wait. A controller also resigns when two calls of the
+  control journal in a row had no answer (`Rules::silent_calls`). A call counts only silence,
+  so a slow read of a long control journal takes no turn.
   A candidate that waited can have little of its lease left when its turn
   comes: then it waits for one more beat before it leads.
 - **A lapse is final.** A session with no beat that counted for one lease is over for its own
@@ -477,6 +480,8 @@ library in its own machine, and the journal of the election is the only server.
   answers, the leader puts the ones that answer in force, three at least. A register
   counts as lost only after one timeout, so some of the others can have stopped just now.
   So the leader asks each of them again first, and leaves out the ones that do not answer.
+  A register whose machine lives and that gives no answer counts as lost later, after two
+  timeouts: each call to it ends in silence only after one.
   With fewer than three left it writes nothing and asks again. When a lost one is back and the leader heard
   it for four timeouts of its own term, it takes it in again, when every register of the larger set answers. So a new leader takes back
   at once no machine that only it reaches, and one broken link costs few changes of controller. `Hand` also ends every open session, so

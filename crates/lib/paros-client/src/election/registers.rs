@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::time::Duration;
 
 use moonpool_rpc::{AccessClass, BootstrapAddress, RpcHandle, RpcProviders, WellKnownRef};
 use paros_consensus::journal::JournalId;
@@ -22,7 +21,8 @@ pub trait Registers: Clone {
     fn count(&self) -> usize;
 
     /// Sends `request` to the register at the place `register`, below
-    /// [`Registers::count`], one time. `None` when no answer came in time.
+    /// [`Registers::count`], one time. `None` when its machine was lost before it
+    /// answered.
     async fn beat(&self, register: usize, request: BeatRequest) -> Option<BeatReply>;
 }
 
@@ -34,14 +34,13 @@ pub struct RpcRegisters<P: RpcProviders> {
     cell: CellId,
     election: JournalId,
     machines: Vec<SocketAddr>,
-    /// How long a call waits for its answer.
-    patience: Duration,
 }
 
 impl<P: RpcProviders> RpcRegisters<P> {
     /// The registers of the election on the journal `election` of `cell`, at the
     /// addresses `machines`: the ones that the plan of the cell gives
-    /// ([`Plan::registers`]). A call waits for `patience` at most.
+    /// ([`Plan::registers`]). A call has no
+    /// clock: it ends when the connection is lost.
     ///
     /// Each candidate must call the same registers. The nodes of the journal can move to
     /// other machines, so a description of it does not give them. A machine that lost its
@@ -53,7 +52,6 @@ impl<P: RpcProviders> RpcRegisters<P> {
         rpc: RpcHandle<P>,
         (cell, election): (CellId, JournalId),
         machines: impl IntoIterator<Item = SocketAddr>,
-        patience: Duration,
     ) -> Self {
         let machines: BTreeSet<_> = machines.into_iter().collect();
         let machines = machines.into_iter().collect();
@@ -62,7 +60,6 @@ impl<P: RpcProviders> RpcRegisters<P> {
             cell,
             election,
             machines,
-            patience,
         }
     }
 }
@@ -79,9 +76,6 @@ impl<P: RpcProviders> Registers for RpcRegisters<P> {
         let target = WellKnownRef::<Beat>::new(known, REGISTER, AccessClass::Public);
         let calls = target.at(machine).bind(&self.rpc);
         let request = request.to_cell(self.cell.0);
-        calls
-            .try_get_reply_within(&request, self.patience)
-            .await
-            .ok()
+        calls.try_get_reply(&request).await.ok()
     }
 }

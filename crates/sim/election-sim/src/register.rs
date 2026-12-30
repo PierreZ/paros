@@ -153,16 +153,12 @@ impl Process for RegisterProcess {
     }
 }
 
-/// The registers of the run, for a member on the machine of `ctx`. A call waits
-/// for `patience`.
+/// The registers of the run, for a member on the machine of `ctx`.
 ///
 /// # Errors
 ///
 /// The network runtime does not start.
-pub async fn reach(
-    ctx: &SimContext,
-    patience: Duration,
-) -> SimulationResult<(Driver, RpcRegisters<SimProviders>)> {
+pub async fn reach(ctx: &SimContext) -> SimulationResult<(Driver, RpcRegisters<SimProviders>)> {
     // Each runtime of the run has a port of its own: a program that starts again
     // meets no late message of the one before.
     let port = u16::try_from(Registry::of(ctx.state()).new_caller())
@@ -175,8 +171,5 @@ pub async fn reach(
     let machines = ctx.topology().ips_in_group(GROUP).into_iter();
     let machines = machines.map(|ip| format!("{ip}:{PORT}").parse::<SocketAddr>());
     let machines: Vec<_> = machines.collect::<Result<_, _>>().map_err(stopped)?;
-    Ok((
-        driver,
-        RpcRegisters::new(rpc, (CELL, JOURNAL), machines, patience),
-    ))
+    Ok((driver, RpcRegisters::new(rpc, (CELL, JOURNAL), machines)))
 }

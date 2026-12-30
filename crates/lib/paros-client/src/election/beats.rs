@@ -7,10 +7,13 @@
 
 use std::convert::Infallible;
 use std::fmt;
+use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use futures::FutureExt;
 use futures::future::select_all;
+use futures::stream::{FuturesUnordered, StreamExt};
 use moonpool_core::{LocalProviders, LocalTimeProvider};
 use paros_consensus::journal::Seq;
 use paros_protocol::{BeatRequest, OpenSessions, SessionBeat, Status};
@@ -94,33 +97,48 @@ impl<P: LocalProviders, R: Registers> Beats<P, R> {
         select_all(loops).await.0
     }
 
-    /// Calls one register again and again, one call at a time.
+    /// Calls one register again and again. A call does not wait for the answer to the
+    /// one before, so a slow answer delays no beat.
     async fn keep(&self, register: usize) -> Result<Infallible, Error> {
+        let mut open = FuturesUnordered::new();
         loop {
-            let sent = self.now();
-            let request = self.next(sent);
-            let beat = request.beat.map(|beat| Session(Seq(beat.session)));
-            let reply = self.registers.beat(register, request).await;
-            // A machine with no plan holds no register.
-            let reply = reply.filter(|reply| reply.status() == Status::Done);
-            if let Some(reply) = reply {
-                let beats = reply.beats.iter();
-                let shown = Shown {
-                    sent,
-                    beat,
-                    birth: reply.birth,
-                    beats: beats
-                        .map(|beat| (Session(Seq(beat.session)), beat.number))
-                        .collect(),
-                };
-                let mut known = self.known();
-                known.pulse.answers(self.now(), register, &shown);
-                known.renew(self.now());
-            } else {
-                self.known().pulse.misses(register, sent);
+            open.push(self.call(register));
+            let mut pause = pin!(self.config.pause(&self.providers).fuse());
+            loop {
+                futures::select_biased! {
+                    () = open.select_next_some() => {}
+                    slept = pause => break slept?,
+                }
             }
-            self.config.pause(&self.providers).await?;
         }
+    }
+
+    /// Sends one beat to `register`, and takes the answer. After one timeout an
+    /// answer counts for nothing, so the call ends then.
+    async fn call(&self, register: usize) {
+        let sent = self.now();
+        let request = self.next(sent);
+        let beat = request.beat.map(|beat| Session(Seq(beat.session)));
+        let asked = self.registers.beat(register, request);
+        let reply = self.providers.time().timeout(self.config.timeout, asked);
+        // A machine with no plan holds no register.
+        let reply = reply.await.ok().flatten();
+        let Some(reply) = reply.filter(|reply| reply.status() == Status::Done) else {
+            self.known().pulse.misses(register, sent);
+            return;
+        };
+        let beats = reply.beats.iter();
+        let shown = Shown {
+            sent,
+            beat,
+            birth: reply.birth,
+            beats: beats
+                .map(|beat| (Session(Seq(beat.session)), beat.number))
+                .collect(),
+        };
+        let mut known = self.known();
+        known.pulse.answers(self.now(), register, &shown);
+        known.renew(self.now());
     }
 
     /// The next call of a register, sent just after `now`.

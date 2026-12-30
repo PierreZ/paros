@@ -28,7 +28,7 @@ use crate::controller::Machinery;
 use crate::journal;
 use crate::machine::MachineError;
 use crate::metrics::Caller;
-use crate::watch::{CellJournal, Watch};
+use crate::watch::{CellHandle, Watch};
 
 /// A request that waits for a read, and who asked.
 pub(crate) type Asked<'a, T, M> = (Caller<'a, T, M>, CatalogRequest);
@@ -50,7 +50,7 @@ pub(crate) async fn follow<'a, P: RpcProviders, W: Watch>(
     mut asked: UnboundedReceiver<Asked<'a, P::Time, W::Metrics>>,
 ) -> MachineError {
     let (providers, settings) = (on.providers, on.settings);
-    let opened = journal::open(on, CellJournal::Control, &control, "reader");
+    let opened = journal::open(on, CellHandle::Reader, &control);
     let (handle, receiver) = match opened {
         Ok(opened) => opened,
         Err(error) => return MachineError::Failed(error),

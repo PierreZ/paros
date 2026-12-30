@@ -70,7 +70,7 @@ impl Calls {
             last: sent,
         });
         Self {
-            first,
+            first: first.min(sent),
             last: last.max(sent),
         }
     }
@@ -85,7 +85,8 @@ impl Calls {
 struct Seen {
     /// The calls that it answered, each one less than the timeout after the one before.
     answered: Option<Calls>,
-    /// The calls with no answer since the last one that it answered.
+    /// The calls with no answer that were sent after the last one that it answered. An
+    /// answer that comes late, of an older call, clears them too: the register lives.
     missed: Option<Calls>,
     looks: BTreeMap<Session, Look>,
 }
@@ -228,9 +229,13 @@ impl Pulse {
         }
     }
 
-    /// No answer came from `register` to a call of `sent`.
+    /// No answer came from `register` to a call of `sent`. An answer to a later call
+    /// says more.
     pub(super) fn misses(&mut self, register: usize, sent: Duration) {
         let seen = &mut self.seen[register];
+        if seen.answered.is_some_and(|calls| calls.last >= sent) {
+            return;
+        }
         seen.missed = Some(Calls::and(seen.missed, sent));
     }
 

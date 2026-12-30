@@ -178,7 +178,7 @@ pub enum Break {
     /// A controller serves again while a write has no answer. The harness
     /// adds the step: it shows that the judge sees it.
     NeverSettles,
-    /// A controller that cannot serve keeps its turn.
+    /// A controller whose calls get no answer keeps its turn.
     NeverResigns,
     /// The record of a creation holds the request id of an older one.
     TwoRecords,

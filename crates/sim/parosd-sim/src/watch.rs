@@ -28,7 +28,7 @@ use paros_journal::ports::{
 use paros_journal::wire::{ClientCall, Packet};
 use paros_journal_moonpool::storage::{self, NodeImage};
 use paros_replicated_state_machine::journal::Journal;
-use parosd::{CellJournal, Found, Watch};
+use parosd::{CellHandle, Found, Watch};
 
 use crate::beats::Beats;
 use crate::calls::Calls;
@@ -251,7 +251,7 @@ impl Watch for Watched {
 
     fn journal<J: Journal>(
         &self,
-        journal: CellJournal,
+        who: CellHandle,
         description: &Description,
         handle: J,
     ) -> Line<J> {
@@ -261,7 +261,7 @@ impl Watch for Watched {
             record: self.record.clone(),
             ledger: self.record.ledger(description.booking().journal),
             life: self.life,
-            is_control: journal == CellJournal::Control,
+            who,
             has_reboots: self.level >= Level::Reboot,
             planted: self.planted,
         }
@@ -291,18 +291,12 @@ impl Watch for Watched {
             let lost = self.record.all_gone(&self.ctx);
             self.record.reigns().looks(self.life, lost);
         }
-        // This break never gives its turn up: another judge sees it.
-        if self.planted != Some(Break::StopsOnRefusal) {
-            let takeover = self.record.pace(&self.ctx).reign.takeover;
-            let now = self.ctx.time().now();
-            let step = match step {
-                Step::Settle if self.planted == Some(Break::NeverSettles) => Step::Serve,
-                step => step,
-            };
-            let tried = self.record.reigns().tries(self.life, step, now, takeover);
-            if let Err(why) = tried {
-                self.record.red(why);
-            }
+        let step = match step {
+            Step::Settle if self.planted == Some(Break::NeverSettles) => Step::Serve,
+            step => step,
+        };
+        if let Err(why) = self.record.reigns().tries(self.life, step) {
+            self.record.red(why);
         }
     }
 

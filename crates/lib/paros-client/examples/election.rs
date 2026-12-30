@@ -84,8 +84,7 @@ async fn listen(
 
 /// The registers of the election: one on each machine of the journal.
 fn registers(rpc: &RpcHandle<SimProviders>) -> RpcRegisters<SimProviders> {
-    let call = journal().tunables.call_timeout;
-    RpcRegisters::new(rpc.clone(), (CELL, JOURNAL), (1..=3).map(socket), call)
+    RpcRegisters::new(rpc.clone(), (CELL, JOURNAL), (1..=3).map(socket))
 }
 
 /// The register of this machine. It is new at each start of the machine.

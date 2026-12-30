@@ -36,7 +36,7 @@ use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written}
 use paros_replicated_state_machine::{StateMachine, record::Record};
 use parosctl::terminal::Terminal;
 use parosctl::{Cli, CommandError, program};
-use parosd::{CellJournal, Found, Settings, Watch};
+use parosd::{CellHandle, Found, Settings, Watch};
 
 use crate::slow_disk::SlowDisk;
 
@@ -346,14 +346,9 @@ impl<'a> Watch for Watched<'a> {
         network
     }
 
-    fn journal<J: Journal>(
-        &self,
-        journal: CellJournal,
-        _: &Description,
-        inner: J,
-    ) -> Watching<'a, J> {
+    fn journal<J: Journal>(&self, who: CellHandle, _: &Description, inner: J) -> Watching<'a, J> {
         Watching {
-            control: journal == CellJournal::Control,
+            control: who != CellHandle::Candidate,
             inner,
             time: self.time.clone(),
             machines: self.machines,

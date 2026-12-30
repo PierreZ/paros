@@ -139,6 +139,7 @@ const WANTED: [Wanted; 13] = [
             "init on a formed cell",
             "reign goes on in the same term",
             "takeover that outlives its lease",
+            "read of a controller with no answer",
             "read that outlives the lease",
             "late register refused while faults ran",
             "machine fails to read a new journal that a client opens",
@@ -176,6 +177,7 @@ const WANTED: [Wanted; 13] = [
         counts: &[
             "init stopped in the middle",
             "takeover that outlives its lease",
+            "read of a controller with no answer",
             "machine fails to read a new journal that a client opens",
         ],
     },

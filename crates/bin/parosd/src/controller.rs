@@ -67,7 +67,7 @@ use crate::helpers::Helpers;
 use crate::machine::{MachineError, Settings};
 use crate::metrics::{CONTROLLER, Called, Caller};
 use crate::place::Maps;
-use crate::watch::{CellJournal, Watch};
+use crate::watch::{CellHandle, Watch};
 use crate::{answer, journal};
 use create::{Asked, Declared, What};
 use health::Checks;
@@ -134,23 +134,22 @@ pub async fn run_cell_controller<P: RpcProviders, W: Watch>(
         "a checkpoint comes after a record"
     );
     let [control, booked] = &journals;
-    let opened = |journal, description| journal::open(on, journal, description, "controller");
+    let opened = |who, description| journal::open(on, who, description);
     let server = CellControllerServer::register(on.rpc, AccessClass::Public);
     let (server, control, election) = match (
         server,
-        opened(CellJournal::Control, control),
-        opened(CellJournal::Election, booked),
+        opened(CellHandle::Controller, control),
+        opened(CellHandle::Candidate, booked),
     ) {
         (Ok(server), Ok(control), Ok(election)) => (server, control, election),
         (Err(error), ..) => return error.into(),
         (_, Err(error), _) | (.., Err(error)) => return MachineError::Failed(error),
     };
     let cell = on.calls.cell().expect("a controller has a cell");
-    let patience = on.settings.limits.tunables().call_timeout;
     // The state of a copy that read nothing yet.
     let formed = Cell::formed(plan);
     let named = (cell, booked.booking().journal);
-    let registers = RpcRegisters::new(on.rpc.clone(), named, plan.registers(), patience);
+    let registers = RpcRegisters::new(on.rpc.clone(), named, plan.registers());
     let registers = on.watch.registers(registers);
     let candidate = Candidate {
         on,
@@ -413,7 +412,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             server: &mut candidate.server,
             holding,
             checks,
-            rules: Reign::new(on.settings.reign, on.providers.time().timer()),
+            rules: Reign::new(on.settings.reign),
             member: Member::new(
                 Held {
                     journal: candidate.control,
@@ -442,6 +441,8 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         loop {
             match self.step() {
                 Step::Wait => {
+                    // It can wait for as long as another machine reigns.
+                    self.give_up();
                     let wait = self
                         .on
                         .providers
@@ -458,7 +459,11 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                 }
                 Step::Settle => {
                     let settled = busy(self.on, self.server, self.member.settle()).await?;
-                    self.ended(&settled).await?;
+                    if settled == Ok(None) {
+                        self.rules.settled_nothing();
+                    } else {
+                        self.ended(&settled).await?;
+                    }
                 }
                 Step::Sync => {
                     let read = busy(self.on, self.server, self.member.sync()).await?;
@@ -493,7 +498,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     fn step(&mut self) -> Step {
         let turn = self.holding.turn();
         let drawn = LeaderUuid(self.on.providers.random().random());
-        let step = self.rules.next(self.now(), turn, drawn);
+        let step = self.rules.next(turn, drawn);
         self.on.watch.step(step);
         step
     }
@@ -532,6 +537,10 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         if let Err(Error::Fold(error)) = read {
             return Err(error.into());
         }
+        // The read ends no wait after the refusal, and its silence counts.
+        if let Some(answer @ (Answer::Done | Answer::Unknown)) = Answer::of(&read) {
+            self.rules.ended(answer, self.now());
+        }
         let mut bookings = self.member.state().into_iter().flat_map(Cell::bookings);
         if read.is_ok() && !bookings.any(|one| one.journal == declared.journal) {
             declared.sent = false;
@@ -539,10 +548,13 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         Ok(())
     }
 
-    /// This controller stops for now: the request that waits goes to the next
+    /// This controller stops for now: the requests that wait go to the next
     /// one.
     fn give_up(&mut self) {
         if let Some(asked) = self.asked.take() {
+            asked.not_ready();
+        }
+        while let Ok(asked) = self.visited.try_recv() {
             asked.not_ready();
         }
     }
@@ -620,8 +632,14 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     /// Carries `asked` out, or first asks who is at the address of a registration.
     async fn takes(&mut self, asked: Asked<CallerOf<'a, P, W>>) -> Result<(), MachineError> {
         if let What::Machine { .. } = asked.what {
-            // The other end lives as long as the term.
-            let _ = self.visit.unbounded_send(asked);
+            // The wait for the request can outlast the turn, and then nobody asks the
+            // address.
+            if self.holding.turn().held {
+                // The other end lives as long as the term.
+                let _ = self.visit.unbounded_send(asked);
+            } else {
+                asked.not_ready();
+            }
             return Ok(());
         }
         self.carry_out(asked).await

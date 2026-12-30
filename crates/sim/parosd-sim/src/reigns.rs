@@ -105,8 +105,9 @@ struct Inner {
     /// The last session that each start sent a beat of, and when it sent the last beat
     /// that each register took.
     beats: BTreeMap<Life, (u64, Vec<Option<Duration>>)>,
-    /// A controller that hears nothing, and until when.
-    stall: Option<(Life, Duration)>,
+    /// A controller whose read is slow, and until when. Or, with `true`, its reads get no
+    /// answer until a short time before.
+    stall: Option<(Life, Duration, bool)>,
     /// The controller whose machine stops at its next read.
     struck: Option<Life>,
     /// The writers whose call was late.
@@ -432,19 +433,12 @@ impl Reigns {
         ))
     }
 
-    /// The controller of `life` is about to do `step` `now`, on its clock. It
-    /// gives its turn up after it tried for `takeover`.
+    /// The controller of `life` is about to do `step`.
     ///
     /// # Errors
     ///
     /// It breaks a rule of [`Tries`].
-    pub fn tries(
-        &self,
-        life: Life,
-        step: Step,
-        now: Duration,
-        takeover: Duration,
-    ) -> Result<(), String> {
+    pub fn tries(&self, life: Life, step: Step) -> Result<(), String> {
         let mut inner = self.lock();
         let turn = inner.turn().filter(|(_, holder)| *holder == life);
         let Some((term, _)) = turn else {
@@ -454,7 +448,12 @@ impl Reigns {
         };
         let sent = inner.asked.get(&life).copied().unwrap_or_default();
         let tries = inner.tries.entry(life).or_default();
-        tries.step(step, term, now, sent, takeover)
+        tries.step(step, term, sent)
+    }
+
+    /// `act` on what the controller of `life` tries.
+    pub fn trying<T>(&self, life: Life, act: impl FnOnce(&mut Tries) -> T) -> T {
+        act(self.lock().tries.entry(life).or_default())
     }
 
     /// The control journal refused a call of the start `life` `now`.
@@ -667,36 +666,39 @@ impl Reigns {
         self.lock().struck.take_if(|one| *one == life).is_some()
     }
 
-    /// The start `life` hears nothing until `past` the start of its lease.
+    /// A read of the start `life` is slow until `past` the start of its lease.
     /// Does nothing when it is so already. Each machine has its own clock, so
-    /// this compares times of one start only. Answers whether it does it.
+    /// this compares times of one start only. With `is_mute`, its reads get no answer in
+    /// that time. Answers whether it does it.
     #[must_use]
-    pub fn stall(&self, life: Life, past: Duration) -> bool {
+    pub fn stall(&self, life: Life, past: Duration, is_mute: bool) -> bool {
         let mut inner = self.lock();
         if let Some(sent) = inner.asked.get(&life).copied()
             && inner
                 .stall
-                .is_none_or(|(one, until)| one != life || until < sent)
+                .is_none_or(|(one, until, _)| one != life || until < sent)
         {
-            inner.stall = Some((life, sent + past));
+            inner.stall = Some((life, sent + past, is_mute));
             inner.strikes += 1;
             return true;
         }
         false
     }
 
-    /// How many late calls and silences struck since a controller last answered
+    /// How many late calls and slow reads struck since a controller last answered
     /// for a creation.
     #[must_use]
     pub fn strikes(&self) -> usize {
         self.lock().strikes
     }
 
-    /// How long the start `life` still hears nothing.
+    /// How long the reads of the start `life` are still slow, and whether they get no
+    /// answer.
     #[must_use]
-    pub fn stalled(&self, life: Life, now: Duration) -> Option<Duration> {
-        let (_, until) = self.lock().stall.filter(|(one, _)| *one == life)?;
-        until.checked_sub(now).filter(|left| !left.is_zero())
+    pub fn stalled(&self, life: Life, now: Duration) -> Option<(Duration, bool)> {
+        let (_, until, is_mute) = self.lock().stall.filter(|(one, ..)| *one == life)?;
+        let left = until.checked_sub(now).filter(|left| !left.is_zero())?;
+        Some((left, is_mute))
     }
 
     /// The controller of `life` does a [`Step::Serve`], and the disks of the

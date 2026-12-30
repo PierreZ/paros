@@ -11,6 +11,8 @@
 //! 4. It writes the record, and answers once its own copy of the state took
 //!    it. When the write has no answer, the request waits: the rules of the
 //!    reign settle the write, and step 1 finds what became of it.
+//!    A controller that lost its lease does not know when that is, so it says that it
+//!    cannot serve, and the caller asks again.
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;

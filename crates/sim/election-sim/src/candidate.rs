@@ -303,7 +303,7 @@ pub async fn run(
         driver,
         ..
     } = opened;
-    let (calls, registers) = register::reach(ctx, config.tunables.call_timeout).await?;
+    let (calls, registers) = register::reach(ctx).await?;
     let line = Line::new((handle, registers), me, planted, ctx);
     let program = Program {
         ctx,
