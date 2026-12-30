@@ -67,7 +67,7 @@ impl Drop for Taking {
 struct Inner {
     /// How many times each record may be there.
     sent: BTreeMap<Vec<u8>, usize>,
-    /// The positions that the one writer sent each record to ([`Ledger::sends_to`]).
+    /// The positions that a writer of the control journal sent each record to ([`Ledger::sends_to`]).
     sent_to: BTreeSet<(u64, Vec<u8>)>,
     /// Each acknowledged record, by its position.
     acknowledged: BTreeMap<u64, Vec<u8>>,
@@ -142,7 +142,7 @@ impl Ledger {
         *self.lock().sent.entry(record.to_vec()).or_default() += 1;
     }
 
-    /// The one writer sends `record` now, for the position `at`. Another write
+    /// A writer of the control journal sends `record` now, for the position `at`. Another write
     /// can hold an equal record at another position: the controller moves a
     /// task back to a machine with the bytes of an older move. A write that it
     /// sends again to the same position is still one write.
