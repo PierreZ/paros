@@ -89,8 +89,9 @@ pub trait Settled: Send {
     /// A judge is red.
     fn broken(&self) -> Result<(), String>;
 
-    /// The time between two looks that count: the longest time after which a detector of
-    /// the system of this run acts.
+    /// The time between two looks that count: the time after which the system of this run
+    /// acts on a silent member. The failure detector of a machine can take longer
+    /// (`docs/design/timers.md`): what it changes later is open at the next look.
     fn pace(&self) -> Duration;
 
     /// Does what an operator or a client does for what the last look found open. It starts

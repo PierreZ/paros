@@ -203,9 +203,11 @@ the failures that the grid tolerates.
 check does the rest.
 
 - **Settled** means that three looks in a row find nothing open. One look that finds something
-  open starts the count again. The looks are one pace apart: the time after which a detector
-  of the system acts. For a journal that is two windows of beats, so three looks span the
-  four windows of the judge `settle`. For the election it is the timeout of a session.
+  open starts the count again. The looks are one pace apart: the time after which the
+  system acts on a silent member. For a journal that is two windows of beats, so three looks
+  span the four windows of the judge `settle`. For the election it is the timeout of a session.
+  The failure detector of a machine can take longer (`docs/design/timers.md`): what it changes
+  later is open at the next look, and nothing looks for it after the run ended.
 - **The conditions of a journal** (`src/end/journals.rs`) are the rules of the judge `settle`,
   no view beyond the configuration in force, the clean copies of each shard, no process down,
   no failed disk, and each node that left proven as a member again. A change between two looks
