@@ -5,9 +5,7 @@ Group: Quorums. Status: written 2026-12-15.
 Lay the acceptors out in a grid. A whole **column** decides a slot; a Phase 1 needs a whole
 **row**. Each slot's Phase 2 goes to one column only, so each acceptor sees `1 / cols`
 of the commands and the acceptor tier's throughput grows with `cols` ([SRSM §3.2]). paros builds
-only this full-column grid of the paper (Pierre, 2026-12-07, #1662 (keep only the full-column
-grid)). The acceptor partitions of #532 (a majority of one column decides) and the free `acks`
-value left the core with it.
+only this full-column grid of the paper.
 
 ## 1. Problem
 

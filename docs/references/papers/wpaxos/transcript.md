@@ -150,9 +150,9 @@ nodes fail matters (unlike EPaxos's set-based quorums). The paper defines:
 For the 4-by-3 grid with `fn = fz = 0` (Fig. 3a): `Fmin = 2`, `Fmax = 6`. For `fn = fz = 1`
 (Fig. 3b): `Fmin = 3`, `Fmax = 6`.
 
-### Checking the old design's claim: does the printed definition intersect?
+### Does the printed definition intersect?
 
-[`docs/architecture/10-sources.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/10-sources.md) (bibliography, near line 1086) states: *"The printed TLA+ quorum
+A claim was: *"The printed TLA+ quorum
 definition does not intersect; only the floor form the proof uses is sound."* This transcript
 verified that claim against the printed `Q1`/`Q2` set-builders above, independently of the GitHub
 `paxi/tla` specification (not inspected; see "Unresolved issues").

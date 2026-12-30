@@ -7,7 +7,7 @@ each slot's `Accept`, folds the `Accepted`s and emits the `Commit`. Only the fir
 serial. A **proxy leader** takes the second job: the leader sends one delegated `Accept` per
 command to a proxy, and the proxy runs the Phase-2 fan-out and fold ([SRSM §3.1]). A proxy
 contributes nothing to the decision, so moving it cannot break agreement. In paros the proxy is
-`ProxyLeader` (#142, #1788): the proxy leader of frankenpaxos, with one round for each
+`ProxyLeader`: the proxy leader of frankenpaxos, with one round for each
 (slot, ballot), no timer, and no state that survives a crash.
 
 ## 1. Problem

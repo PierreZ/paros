@@ -296,7 +296,7 @@ that a file grows past 1 MiB, which no small store writes.
   readings of its host, one after the other, in one life. A number that the host does not
   tell is there, or once the faults stopped, `parosctl status` gives an old load, or none.
   Or the control journal grows while nobody uses a whole cell.
-- A machine stops with no fault of its disk, or an assert fails. Any fault of its
+- **Stop**: a machine stops with no fault of its disk, or an assert fails. Any fault of its
   disk since its start, or damage that is there, explains a stop: the judge does
   not compare it with the error.
 

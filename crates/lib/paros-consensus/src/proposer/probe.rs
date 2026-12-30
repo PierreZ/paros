@@ -358,9 +358,6 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     /// refuses the `Prepare`, and the probe would wait for an answer that
     /// never comes until the repair timeout ends the leadership.
     ///
-    /// The split floor of `consensus-sim` makes a leader jump with its
-    /// probe blocked below the point.
-    ///
     /// # Panics
     ///
     /// If an assertion on its own invariants, preconditions or postconditions

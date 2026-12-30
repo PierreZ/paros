@@ -164,3 +164,47 @@ test("tableAfter reads the table under a line, and fails with no table", async (
   assert.throws(() => tableAfter(text, "Gone"), /no line/);
   assert.throws(() => tableAfter("Head\n\ntext", "Head"), /no table/);
 });
+
+test("sectionOf and tablesIn read each table of a section, and fail on a cut row", async () => {
+  const { sectionOf, tablesIn } = await import("./source.mjs");
+  const text = "# T\n\n## A\n\n| X | Y |\n|---|---|\n| `a` | b \\| c |\n\ntext\n\n| P |\n|---|\n| q |\n\n## B\n\nno table\n";
+  assert.match(sectionOf(text, "B"), /no table/);
+  assert.deepEqual(tablesIn(text, "A"), [[["X", "Y"], ["a", "b | c"]], [["P"], ["q"]]]);
+  assert.throws(() => tablesIn(text, "B"), /no table in "B"/);
+  assert.throws(() => tablesIn("# T\n\n## A\n\n| X | Y\n", "A"), /does not end with/);
+  assert.throws(() => sectionOf(text, "C"), /no section "C"/);
+});
+
+test("pointsOf reads the bold lead of each item, and readingOrder the files of each step", async () => {
+  const { pointsOf, readingOrder } = await import("./source.mjs");
+  const text = "# T\n\n## P\n\n- **One journal.** The state is a fold. More.\n- plain item\n\n## R\n\n1. `a.rs` and `b/`: what they hold. Then more.\n2. `c.rs`: the next.\n";
+  assert.deepEqual(pointsOf(text, "P"), [{ lead: "One journal", says: "The state is a fold." }]);
+  assert.deepEqual(readingOrder(text, "R"), [{ files: ["a.rs", "b/"], says: "what they hold." }, { files: ["c.rs"], says: "the next." }]);
+  assert.throws(() => pointsOf(text, "R"), /no point/);
+});
+
+test("journalCalls reads every call in bold, drops history, and fails on a call not in bold", async () => {
+  const { journalCalls } = await import("./source.mjs");
+  const names = journalCalls().map((c) => c.name);
+  for (const n of ["write", "read", "set_leader", "truncate", "members", "reconfigure", "hand_over_matchmakers", "retire"]) assert.ok(names.includes(n), n);
+  const text = "## Calls\n\n**`go(a)`** starts a thing (#12 (x)). More.\n";
+  assert.deepEqual(journalCalls(text), [{ section: "Calls", name: "go", args: "a", says: "starts a thing." }]);
+  assert.throws(() => journalCalls("## Calls\n\n`go(a)` starts.\n"), /not in bold/);
+});
+
+test("demoSteps reads the first command of each step, and examples the first sentence of each doc", async () => {
+  const { demoSteps, examples } = await import("./source.mjs");
+  assert.deepEqual(demoSteps("# D\n\n## One\n\n```sh\na\n```\n\n## Two\n\ntext\n\n## Three step\n\n```sh\nb\nc\n```\n\n## Four\n\n```sh\nd\n```\n").map((s) => [s.id, s.run]),
+    [["one", "a"], ["three-step", "b\nc"], ["four", "d"]]);
+  assert.throws(() => demoSteps("# D\n\n## One\n\n```sh\na\n```\n"), /fewer than three/);
+  const grow = examples().find((e) => e.name === "grow");
+  assert.match(grow.says, /^Grow one journal/);
+  assert.ok(examples().every((e) => e.says.endsWith(".") && !/cargo run/.test(e.says)));
+});
+
+test("judgesOf names every judge of a list, also several in one item, and fails on an item with no name", async () => {
+  const { judgesOf } = await import("./source.mjs");
+  const text = "# x\n\n## Red\n\n- **settle**, the quiet tail: all settles.\n- **Votes**, **stores** and **agreement** (journal-sim): one value (#12 (y)).\n";
+  assert.deepEqual(judgesOf(text, "Red"), [{ name: "settle", rule: "all settles." }, { name: "Votes, stores and agreement", rule: "one value." }]);
+  assert.throws(() => judgesOf("# x\n\n## Red\n\n- A machine stops.\n", "Red"), /no bold name/);
+});

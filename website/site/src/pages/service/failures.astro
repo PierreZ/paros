@@ -8,8 +8,6 @@ const TEXT = repoFile("docs/design/failure-contract.md");
 const [CLASSES] = tablesIn(TEXT, "The classes");
 const RULES = pointsOf(TEXT, "The classes");
 const [ROLES] = tablesIn(TEXT, "The contract, role by role");
-// The columns of what the journal owes; the last column says what is built.
-const COLS = ROLES[0].slice(0, 5);
 const DOC = `${REPO}/blob/main/docs/design/failure-contract.md`;
 ---
 <Doc title="What happens when a machine dies?" kicker="The service" section="service/"
@@ -29,9 +27,10 @@ const DOC = `${REPO}/blob/main/docs/design/failure-contract.md`;
   </table>
 
   <h2 id="roles">Role by role</h2>
+  <p>The last column says what the code on <code>main</code> does today.</p>
   <table>
-    <thead><tr>{COLS.map((h) => <th>{h}</th>)}</tr></thead>
-    <tbody>{ROLES.slice(1).map((r) => <tr>{r.slice(0, 5).map((c) => <td>{c}</td>)}</tr>)}</tbody>
+    <thead><tr>{ROLES[0].map((h) => <th>{h}</th>)}</tr></thead>
+    <tbody>{ROLES.slice(1).map((r) => <tr>{r.map((c) => <td>{c}</td>)}</tr>)}</tbody>
   </table>
 
   <aside class="callout" data-tag="What it does not do">

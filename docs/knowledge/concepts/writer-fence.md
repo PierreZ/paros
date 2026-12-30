@@ -17,7 +17,7 @@ place. So one journal has one writer or many, and changes between the two at any
 - [PML §5.3]: a request may reach the master, which then loses (and possibly regains) mastership
   before the request updates the database. Chubby aborts a request if mastership changed, with a
   global **epoch number**: "all DB operations are made conditional on it".
-- A lease-based fence ([MemoryDB §4.1.3]) depends on clocks. paros enforces no lease.
+- A lease-based fence ([MemoryDB §4.1.3]) depends on clocks. The journal fence of paros uses no lease.
 
 ## 2. Model
 
@@ -176,7 +176,7 @@ sequenceDiagram
 
 - [MemoryDB §4.1.1] makes each append name the entry it follows. paros fences by the leader uuid
   and the expected position, judged after Paxos chose the slot, not by the log service before.
-- [MemoryDB §4.1.3] adds leases for leader singularity. paros enforces no lease: a leader serves
+- [MemoryDB §4.1.3] adds leases for leader singularity. The journal fence of paros uses no lease: a leader serves
   nothing it did not read back from the journal.
 - [PML §5.3]'s epoch is a database entry checked by every operation's guard. paros's uuid is the
   same idea, drawn by the client instead of a global number held in the database, so a writer can

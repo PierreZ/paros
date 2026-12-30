@@ -10,9 +10,9 @@ const DOC = `${REPO}/blob/main/docs/design/journal-calls.md`;
 ---
 <Doc title="What does a journal promise?" kicker="The service" section="service/"
   description="A journal takes a write whole or not at all, at the position that the writer names. A read sees every write that the journal took before it.">
-  <p>A program calls a journal through a handle of <code>paros-journal</code>. The handle finds the node
-  that leads, and sends a request again after silence, under the same id. The client table of the journal
-  runs a request once and answers each copy with the outcome of the first run.</p>
+  <p>A program calls a journal through a handle of <code>paros-journal</code>. A write, an append, a set
+  leader and a truncate are requests of the client table: the handle sends such a request again after
+  silence, under the same id, and the journal runs it once and answers each copy with the outcome of the first run.</p>
 
   {SECTIONS.map((s) => (
     <>
@@ -32,7 +32,7 @@ const DOC = `${REPO}/blob/main/docs/design/journal-calls.md`;
 
   <aside class="callout" data-tag="What it does not do">
     <ul>
-      <li>A handle never sends again a call that got no answer. Only the program knows if a second copy is safe.</li>
+      <li>A handle never sends again a call that ended as <code>Unknown</code>. Only the program knows if a second copy is safe.</li>
       <li>No call deletes a journal.</li>
     </ul>
   </aside>

@@ -27,7 +27,7 @@ const DOC = `${REPO}/blob/main/docs/design/cell.md`;
 
   <aside class="callout" data-tag="What it does not do">
     <ul>
-      <li>A cell has no zones: it places a journal on machines, not on racks.</li>
+      <li>A spare has no failure domain: the controller picks machines, with no zone or rack.</li>
       <li>One cell only. A tenant lives in the control journal of its cell.</li>
     </ul>
   </aside>

@@ -2,7 +2,7 @@
 // never holds a copy of code, a list or a count that can go stale. Each reader
 // throws when its marker is gone, and a throw fails `npm run build`.
 // `src/lib/source.test.mjs` checks each reader against the real files.
-import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
+import { appendFileSync, readFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /**
@@ -17,9 +17,30 @@ export const ROOT = (() => {
   }
 })();
 
+/**
+ * Each path that the build reads, once, in `READ_LOG`: `scripts/check-reads.mjs`
+ * fails when the filter of `.github/workflows/pages.yml` does not run the site
+ * build for a change of one of them. A folder that a reader lists is logged as
+ * `<folder>/<new>`: a new file there changes the page too.
+ */
+export const READ_LOG = ROOT + "website/site/node_modules/.paros-read";
+const logged = new Set();
+function logRead(path) {
+  if (logged.has(path)) return;
+  logged.add(path);
+  appendFileSync(READ_LOG, path + "\n");
+}
+
 /** A file of the repository, as text. */
 export function repoFile(path) {
+  logRead(path);
   return readFileSync(ROOT + path, "utf8");
+}
+
+/** The entries of a folder of the repository. */
+function listDir(dir, options) {
+  logRead(`${dir}/<new>`);
+  return readdirSync(ROOT + dir, options);
 }
 
 /**
@@ -49,18 +70,20 @@ export function lineWith(text, needle) {
 }
 
 /**
- * The runnable examples of the library crates: each `examples/<name>.rs` of a
- * crate of `crates/lib/`, as `cargo run -p <crate> --example <name>` runs it.
+ * The runnable examples of the library crates and the programs: each
+ * `examples/<name>.rs` of a crate of `crates/lib/` or `crates/bin/`, as `cargo run -p <crate> --example <name>` runs it.
  * `examples/common/` is code that the examples share, not an example. `says`
  * is the first sentence of the doc comment of the file.
  * @returns {{ crate: string, name: string, path: string, says: string }[]}
  */
 export function examples() {
   const out = [];
-  for (const crate of readdirSync(ROOT + "crates/lib").sort()) {
-    const dir = `crates/lib/${crate}/examples`;
-    if (!existsSync(ROOT + dir)) continue;
-    for (const file of readdirSync(ROOT + dir).sort()) {
+  // A new crate shows here only through its examples folder, which listDir logs.
+  const all = ["lib", "bin"].flatMap((g) => readdirSync(ROOT + `crates/${g}`).sort().map((crate) => [g, crate]));
+  for (const [group, crate] of all) {
+    const dir = `crates/${group}/${crate}/examples`;
+    if (!existsSync(ROOT + dir)) { logRead(`${dir}/<new>`); continue; }
+    for (const file of listDir(dir).sort()) {
       if (!file.endsWith(".rs")) continue;
       const path = `${dir}/${file}`;
       const doc = repoFile(path).split("\n").filter((l) => l.startsWith("//!")).map((l) => l.slice(3).trim());
@@ -69,7 +92,7 @@ export function examples() {
       out.push({ crate, name: file.slice(0, -3), path, says });
     }
   }
-  if (!out.length) throw new Error("no example in crates/lib/*/examples");
+  if (!out.length) throw new Error("no example in crates/{lib,bin}/*/examples");
   return out;
 }
 
@@ -127,7 +150,7 @@ export function journalRoles(text = repoFile("docs/demo.md")) {
 export function oracles() {
   const dir = "crates/sim/consensus-sim/src/oracle";
   const out = [];
-  for (const file of readdirSync(ROOT + dir).sort()) {
+  for (const file of listDir(dir).sort()) {
     if (!file.endsWith(".rs")) continue;
     const text = repoFile(`${dir}/${file}`);
     const found = [...text.matchAll(/^pub const ([A-Z][A-Z_]+): &str =\s*"([^"\\]+)";/gm)];
@@ -226,8 +249,26 @@ export function plantedBugs(
   return { all, caught };
 }
 
+/**
+ * A text with no issue number and no dated decision in parentheses, such as
+ * "(#2331 (large writes))" or "(Pierre, 2026-12-10: ...)": that is history,
+ * and a page shows the rule.
+ */
+export const noHistory = (s) => s.replace(/\s*\((?:#\d+|[A-Z][a-z]+, \d{4}-\d\d-\d\d)(?:[^()]|\([^()]*\))*\)/g, "");
+
 /** A Markdown text with no marks: no code ticks, no bold, no link targets. */
 const bare = (s) => s.replace(/\]\([^)]*\)/g, "]").replace(/[`*[\]]/g, "").replace(/\s+/g, " ").trim();
+
+/**
+ * The cells of a row of a Markdown table, with no marks (`\|` is a bar in a
+ * cell), or null for the line under the head. A row that does not end with
+ * `|` fails: it would lose a character.
+ */
+function rowCells(line) {
+  if (!/\|\s*$/.test(line)) throw new Error(`a table row that does not end with |: ${line.slice(0, 60)}`);
+  const cells = line.trim().slice(1, -1).split(/(?<!\\)\|/).map((c) => bare(c.replace(/\\\|/g, "|")));
+  return cells.every((c) => /^:?-+:?$/.test(c)) ? null : cells;
+}
 
 /** The text of the section `## heading` of a Markdown text, up to the next `## `. */
 export function sectionOf(text, heading) {
@@ -246,8 +287,8 @@ export function tablesIn(text, heading) {
   let rows = [];
   for (const l of [...sectionOf(text, heading).split("\n"), ""]) {
     if (l.startsWith("|")) {
-      const cells = l.slice(1, -1).split(/(?<!\\)\|/).map((c) => bare(c.replace(/\\\|/g, "|")));
-      if (!cells.every((c) => /^:?-+:?$/.test(c))) rows.push(cells);
+      const cells = rowCells(l);
+      if (cells) rows.push(cells);
     } else if (rows.length) { tables.push(rows); rows = []; }
   }
   if (!tables.length) throw new Error(`no table in "${heading}"`);
@@ -279,8 +320,9 @@ export function journalCalls(text = repoFile("docs/design/journal-calls.md")) {
   for (const para of text.split(/\n\s*\n/)) {
     const h = /^## (.+)$/m.exec(para);
     if (h && para.startsWith("## ")) section = h[1];
+    if (/^`[a-z_]+\(/.test(para)) throw new Error(`journal-calls.md: a call that opens a paragraph is not in bold: ${para.slice(0, 50)}`);
     const m = /^\*\*`([a-z_]+)\(([^)]*)\)`\*\* ([\s\S]*)/.exec(para);
-    if (m) out.push({ section, name: m[1], args: m[2], says: bare(`${m[1]} ${m[3]}`).split(/(?<=\.) (?=[A-Z`])/)[0].slice(m[1].length + 1) });
+    if (m) out.push({ section, name: m[1], args: m[2], says: noHistory(bare(`${m[1]} ${m[3]}`)).split(/(?<=\.) (?=[A-Z`])/)[0].slice(m[1].length + 1) });
   }
   if (!out.length) throw new Error("journal-calls.md: no call");
   return out;
@@ -316,17 +358,25 @@ export function demoSteps(text = repoFile("docs/demo.md")) {
 
 /**
  * The judges of a simulation, read from the section `heading` of its README:
- * the rows of the first table (judge, rule), or the bold names of a list
- * (`- **name**: rule`; only the first sentence of the rule).
+ * the rows of its tables (judge, rule), or the bold names of a list
+ * (`- **name** (where): rule`; only the first sentence of the rule).
  * @returns {{ name: string, rule: string }[]}
  */
 export function judgesOf(readme, heading) {
   const part = sectionOf(readme, heading);
   const rows = [...part.matchAll(/^\| ([^|]+?) \| ([^|]+?) \|/gm)]
-    .map((m) => ({ name: bare(m[1]), rule: bare(m[2]) }))
+    .map((m) => ({ name: bare(m[1]), rule: noHistory(bare(m[2])) }))
     .filter((r) => !/^-+$/.test(r.name) && r.name !== "Judge");
-  const items = part.split(/\n(?=- )/).map((item) => /^- \*\*([^*]+)\*\*(?: \([^)]*\))?: ([\s\S]*)/.exec(item.split(/\n\s*\n/)[0]))
-    .filter(Boolean).map((m) => ({ name: m[1].trim(), rule: bare(m[2]).split(/(?<=\.) /)[0] }));
+  // Every item of the list is a judge: its bold names, then a colon, then the
+  // rule. An item of another shape fails, so no judge is dropped.
+  const items = part.split(/\n(?=- )/).filter((item) => item.startsWith("- ")).map((item) => {
+    const first = item.split(/\n\s*\n/)[0];
+    const m = /^- ([\s\S]*?): ([\s\S]*)/.exec(first);
+    const names = m ? [...m[1].matchAll(/\*\*([^*]+)\*\*/g)].map((n) => n[1].trim()) : [];
+    if (!names.length) throw new Error(`"${heading}": an item with no bold name before a colon: ${first.slice(0, 60)}`);
+    const name = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+    return { name, rule: noHistory(bare(m[2])).split(/(?<=\.) /)[0] };
+  });
   const out = rows.length ? rows : items;
   if (!out.length) throw new Error(`no judge in "${heading}"`);
   return out;
@@ -370,7 +420,7 @@ export function faultLevels(text = repoFile("crates/sim/journal-sim/src/level.rs
 /** The Quint models of paros-consensus: the file and the first line of its doc. */
 export function quintModels() {
   const dir = "crates/lib/paros-consensus/models";
-  const out = readdirSync(ROOT + dir).filter((f) => f.endsWith(".qnt")).sort().map((f) => {
+  const out = listDir(dir).filter((f) => f.endsWith(".qnt")).sort().map((f) => {
     const doc = repoFile(`${dir}/${f}`).split("\n").filter((l) => l.startsWith("///")).map((l) => l.slice(3).trim());
     const first = doc.join(" ").split(/(?<=\.) /)[0];
     if (!first) throw new Error(`${dir}/${f} has no doc comment`);
@@ -381,14 +431,13 @@ export function quintModels() {
 }
 
 /**
- * The CI workflows: the name, whether a schedule runs it at night, the first
- * sentence of its head comment, and each job with the first sentence of the
+ * The CI workflows, each file of `.github/workflows/`: the name, whether a
+ * schedule runs it at night, the first sentence of its head comment (a
+ * workflow with none fails), and each job with the first sentence of the
  * comment just above it (empty when it has none).
  */
-export function ciWorkflows(files = ["rust.yml", "campaigns.yml", "docs.yml", "pages.yml", "journal-sim-nightly.yml", "coverage-nightly.yml"]) {
-  // An issue number or a dated decision in a comment is history: the page shows the rule.
-  const sentence = (lines) => lines.join(" ").replace(/\s+/g, " ").replace(/\s*\((?:#\d+|[A-Z][a-z]+, \d{4}-\d\d-\d\d)[^)]*\)/g, "")
-    .trim().split(/(?<=\.) /)[0] ?? "";
+export function ciWorkflows(files = listDir(".github/workflows").filter((f) => f.endsWith(".yml")).sort()) {
+  const sentence = (lines) => noHistory(lines.join(" ").replace(/\s+/g, " ")).trim().split(/(?<=\.) /)[0] ?? "";
   return files.map((file) => {
     const lines = repoFile(`.github/workflows/${file}`).split("\n");
     const name = (lines.find((l) => l.startsWith("name:")) ?? "").replace(/^name:\s*/, "").replace(/^['"]|['"]$/g, "");
@@ -408,6 +457,7 @@ export function ciWorkflows(files = ["rust.yml", "campaigns.yml", "docs.yml", "p
       for (let j = i - 1; j > at && /^  #/.test(lines[j]); j--) doc.unshift(lines[j].replace(/^  #\s?/, ""));
       jobs.push({ job: m[1], says: sentence(doc) });
     }
+    if (!sentence(head)) throw new Error(`${file}: no comment above \`on:\` that says what the workflow is for`);
     return { file, name, nightly: lines.some((l) => /^\s+- cron:/.test(l)), says: sentence(head), jobs };
   });
 }
@@ -452,7 +502,7 @@ export function walkChecks(controls = oracleControls()) {
   const dir = "crates/sim/consensus-sim/src";
   const oracle = new Set(oracles().map((o) => o.name));
   const found = new Map();
-  for (const file of readdirSync(ROOT + dir, { recursive: true }).filter((f) => f.endsWith(".rs")).sort()) {
+  for (const file of listDir(dir, { recursive: true }).filter((f) => f.endsWith(".rs")).sort()) {
     for (const m of repoFile(`${dir}/${file}`).matchAll(/^pub const ([A-Z][A-Z_]+): &str =\s*"([^"\\]+)";/gm)) {
       found.set(m[1], { name: m[1], says: m[2], file: `${dir}/${file}` });
     }
@@ -474,9 +524,8 @@ export function tableAfter(text, after) {
   const rows = [];
   for (const l of text.split("\n").slice(at + 1)) {
     if (!l.startsWith("|")) { if (rows.length) break; continue; }
-    const cells = l.slice(1, -1).split("|").map((c) => bare(c));
-    if (cells.every((c) => /^-+$/.test(c))) continue;
-    rows.push(cells);
+    const cells = rowCells(l);
+    if (cells) rows.push(cells);
   }
   if (rows.length < 2) throw new Error(`no table after ${after}`);
   return rows;

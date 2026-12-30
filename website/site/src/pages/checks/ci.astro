@@ -17,8 +17,8 @@ const BLOB = `${REPO}/blob/main/.github/workflows`;
       <table>
         <thead><tr><th>Job</th><th>What it runs</th></tr></thead>
         <tbody>
-          {w.says && <tr><td><i>{w.name}</i></td><td>{w.says}</td></tr>}
-          {w.jobs.filter((j) => j.says).map((j) => <tr><td><code>{j.job}</code></td><td>{j.says}</td></tr>)}
+          <tr><td><i>{w.name}</i></td><td>{w.says}</td></tr>
+          {w.jobs.map((j) => <tr><td><code>{j.job}</code></td><td>{j.says}</td></tr>)}
         </tbody>
       </table>
     </>

@@ -36,7 +36,7 @@ const TREE = `${REPO}/tree/main`;
     <li>A red seed is a finding. No list of seeds or failures is excused.</li>
     <li>Faults stay inside the contract of the code: a disk keeps what an fsync covered.</li>
     <li>A workload finishes its work, and the end of a run waits for a healthy state.</li>
-    <li>A rare branch is a probe. The runs branch from a run that reaches a new probe or edge, and CI fails when a probe is never reached.</li>
+    <li>A rare place of the code must be reached: a probe of the core in <code>consensus-sim</code>, a must-reach point in the others. CI fails when one is never reached.</li>
   </ul>
 
   <aside class="callout" data-tag="What it does not do">

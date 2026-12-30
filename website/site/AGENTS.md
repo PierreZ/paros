@@ -9,7 +9,9 @@ The paros website. One Astro app, one style for every page. Build: `npm ci && np
 The site shows what paros is today, in short pages: the Paxos flavors that it builds, a cell of
 `parosd` to play with in the browser, the service, the code, and how each rule is checked. It
 describes only what is in the repository on `main`: no plan, no old version, no date. No long
-book pages and no "blabla": a page fits its job or goes.
+book pages and no "blabla": a page fits its job or goes. `scripts/check-words.mjs` fails on a
+date, an issue number in parentheses, a plan or an old version in the text of any page
+(`src/lib/now.mjs`), and `scripts/check-links.mjs` on a link to a tag or a commit.
 
 | Path | Source | Job |
 |---|---|---|
@@ -66,7 +68,7 @@ build fails:
   a code block with `source="<path>" from="…" to="…"` (and `after="n"`) and no body is filled
   from the file (`src/lib/code-source.mjs`, a plugin of the Markdown processor):
   the driver loop of `code/driver.md` is the loop of the README of `paros-consensus`.
-- `examples()`: the examples of the library crates (`crates/lib/*/examples/*.rs`), each with the
+- `examples()`: the examples of the library crates and the programs (`crates/{lib,bin}/*/examples/*.rs`), each with the
   first sentence of its doc comment: the table of `/code/examples/`, and each example that a row
   of `/code/consensus/` names must exist.
 - `journalRoles()`: the roles of a journal in `docs/demo.md`, the list of `/playground/`.
@@ -100,8 +102,12 @@ an item has no entry or when an entry names an item that is gone (`same` in
 | flavors of `for_each_flavor!` of `consensus-sim` | the column "Walks" of `src/pages/checks/walks.md` (each name of "Trace view" is a `Spec::name` of `crates/sim/consensus-sim/src/cluster/trace.rs`, or `decree` or `batcher`) | `scripts/check-lists.mjs`, after the build |
 
 The check proves that each item has an entry, not that the entry is right: the row of a walk and
-its trace spec are for the review. `.github/workflows/pages.yml` builds the site on a pull request
-that changes one of these files.
+its trace spec are for the review.
+
+`.github/workflows/pages.yml` builds the site on a pull request that changes a file that the
+build reads. `repoFile()` logs each one, and `scripts/check-reads.mjs`, at the end of `npm run
+build`, fails when the filter of `pages.yml` does not match one of them: a new reader that reads
+a new file adds its path to that filter.
 
 `src/lib/source.test.mjs` checks each reader against the real files (`npm run test-unit`, which
 `npm run build` runs first). A new fact on a page gets its reader here, with its test.
