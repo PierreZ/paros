@@ -59,6 +59,7 @@ Each module's doc (`//!`) says what it does; read it before you change the modul
 | the runs of the pages, one file per page | `src/paxos/trace.rs`, `src/paxos/trace/pages/` |
 | the compartmentalized page, which has its own driver | `src/paxos/trace/compart.rs`, `src/paxos/trace/compart/desk.rs` |
 | the JSON of a step-through, the beats of a story, the rules of a tour run | `src/steps.rs`, `src/steps/story.rs` |
+| the flow playground: one journal in the shape of a parosd journal, moved by the visitor | `src/paxos/flow.rs`, `src/paxos/flow/` |
 | the exercises, one file per page | `src/paxos/lab.rs`, `src/paxos/lab/` |
 | the widgets: quorum picker, `Ready` inspector | `src/paxos/picker.rs`, `src/paxos/ready_lab.rs` |
 

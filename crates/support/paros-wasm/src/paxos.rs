@@ -31,8 +31,11 @@
 //! - [`narration::NarrationEvent`] — what the engine says just happened,
 //!   derived from the transition rather than scripted.
 //! - [`view`] — the world as the recorder reads it.
+//! - [`flow::Flow`] — one journal in the shape of a journal of a cell, every
+//!   role on its own, moved by hand: the flow page of the playground.
 
 pub mod action;
+pub mod flow;
 pub mod lab;
 pub mod level;
 pub mod narration;
@@ -395,6 +398,45 @@ mod wasm {
         }
 
         /// The `LabView` as JSON.
+        #[must_use]
+        pub fn view(&self) -> String {
+            json(&self.inner.view())
+        }
+    }
+
+    /// The flow page of the playground: one journal in the shape of a
+    /// journal of a cell, each message moved by hand.
+    #[wasm_bindgen(js_name = Flow)]
+    pub struct WasmFlow {
+        inner: crate::paxos::flow::Flow,
+    }
+
+    #[wasm_bindgen(js_class = Flow)]
+    impl WasmFlow {
+        /// The journal, with acceptor 1 leading.
+        #[wasm_bindgen(constructor)]
+        #[must_use]
+        pub fn new() -> WasmFlow {
+            console_error_panic_hook::set_once();
+            WasmFlow {
+                inner: crate::paxos::flow::Flow::new(),
+            }
+        }
+
+        /// Run one JSON `Move`; answers the `FlowView` as JSON, or
+        /// `{"error": why}` when the move cannot run.
+        pub fn act(&mut self, input: &str) -> String {
+            let refused = |why: String| serde_json::json!({ "error": why }).to_string();
+            match serde_json::from_str::<crate::paxos::flow::Move>(input) {
+                Ok(action) => match self.inner.act(action) {
+                    Ok(()) => json(&self.inner.view()),
+                    Err(why) => refused(why.to_string()),
+                },
+                Err(error) => refused(error.to_string()),
+            }
+        }
+
+        /// The `FlowView` as JSON.
         #[must_use]
         pub fn view(&self) -> String {
             json(&self.inner.view())
