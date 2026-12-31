@@ -204,6 +204,7 @@
 .net .way-label { fill: var(--muted); font: 10px var(--font-mono); text-anchor: middle; }
 .net .msg { fill: var(--msg); stroke: var(--bg); stroke-width: 1.5; cursor: pointer; }
 .net .msg:hover { fill: var(--accent); }
+.net .msg.lost { fill: var(--fault); opacity: .35; transition: opacity .3s; }
 .net-hands { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .net-hands .more { margin-left: auto; }
 .net-hands .more summary { cursor: pointer; color: var(--muted); font: 12px var(--font-mono); }

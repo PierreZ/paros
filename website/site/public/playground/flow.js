@@ -3,8 +3,8 @@
 // comes from the engine; this file only draws it and sends moves.
 //
 // Addresses: `#moves=<words>` plays the moves of a visitor again
-// (flow-view.js `encode`), and `#scene=<id>&step=<n>` plays the first n steps
-// of a scene (flow-scenes.js).
+// (flow-view.js `encode`), and `#scene=<id>` plays a scene of flow-scenes.js
+// from its start.
 import { COURSE, encode, gridRows, laneName, layout, logLines, movesOf } from "./flow-view.js";
 import { SCENES, sceneOf } from "./flow-scenes.js";
 
@@ -47,10 +47,12 @@ let flow;
 let view;
 let moves = [];
 let refused = "";
-// The scene that plays, and the count of its steps done; null when the
-// visitor moves alone.
+// The scene on the page, and the index of the step that plays; null when
+// the visitor moves alone.
 let scene = null;
 let step = 0;
+// True when the visitor stopped the scene before its end.
+let stopped = false;
 // The role whose card is open, by its lane id.
 let picked = "client";
 // When each message in flight left its sender, by id, for its dot.
@@ -76,7 +78,7 @@ function act(move, keep = true) {
 
 function remember() {
   if (scene) {
-    history.replaceState(null, "", `${location.pathname}${location.search}#scene=${scene.id}&step=${step}`);
+    history.replaceState(null, "", `${location.pathname}${location.search}#scene=${scene.id}`);
     return;
   }
   const hash = moves.length ? `#moves=${encode(moves)}` : "";
@@ -86,7 +88,7 @@ function remember() {
 function play(move) {
   const focus = document.activeElement?.dataset?.focus ?? null;
   // A move of the visitor ends the scene: from here the address keeps moves.
-  scene = null;
+  endScene();
   act(move);
   remember();
   draw();
@@ -115,30 +117,125 @@ function reset(list) {
   refused = "";
 }
 
-// One step of the scene: its moves, made on the view of this time. The page
-// shows what every move of the step said, not only the last one.
-function runStep(one) {
-  const said = [];
-  const make = (move) => {
-    if (act(move)) said.push(...view.said);
-  };
-  const loop = one.moves;
-  if (loop.repeat) {
-    for (let i = 0; i < loop.max && !loop.done(view); i++) {
-      make({ do: "tick" });
-      if (view.wire.length) make({ do: "settle" });
-    }
-  } else {
-    for (const move of one.moves(view)) make(move);
-  }
-  view.said = said;
-}
+// ---- the scene player -------------------------------------------------------
+//
+// A scene plays by itself, as one animation. Each step shows its sentence,
+// then makes its moves on the engine. A move that carries a message makes
+// its dot fly to the receiver, then the message lands (or fades, when it is
+// lost). The moves are the ones a click would make, in the same order, so
+// the check of the scene holds.
 
-function startScene(id, steps) {
+// The time to read the sentence of a step, and the pause after a move, at speed 1.
+const READ_MS = 1800;
+const PAUSE_MS = 300;
+// With reduced motion a message lands at once: only the time to read stays.
+const STILL = matchMedia("(prefers-reduced-motion: reduce)").matches;
+// Settle carries at most this many messages, as the engine does.
+const BUDGET = 4096;
+// The step that plays, and where it is: "read" (its sentence shows) or "run".
+let player = null;
+// The messages that fly now, by id: when they left, and whether they land.
+const flying = new Map();
+
+const carries = (move) => move.do === "deliver" || move.do === "drop" || move.do === "next";
+
+function startScene(id) {
   reset([]);
   scene = sceneOf(id);
   step = 0;
-  while (scene && step < Math.min(steps, scene.steps.length)) runStep(scene.steps[step++]);
+  stopped = false;
+  flying.clear();
+  player = scene ? { phase: "read", since: performance.now(), wait: READ_MS, queue: [], loop: null, settle: 0, flight: null } : null;
+}
+
+// Stop keeps the scene on the page, so that Replay plays it again.
+function stopScene() {
+  stopped = Boolean(player);
+  player = null;
+  flying.clear();
+}
+
+// A move of the visitor ends the scene.
+function endScene() {
+  stopScene();
+  scene = null;
+}
+
+// Dots of `moves` fly together; their messages land when the flight ends.
+// A `next` carries the oldest message that the flight does not carry yet.
+function fly(moves, now) {
+  const taken = new Set(moves.filter((move) => move.do !== "next").map((move) => move.id));
+  const list = moves.map((move) => {
+    if (move.do !== "next") return { id: move.id, move };
+    const id = view.wire.find((m) => !taken.has(m.id))?.id;
+    taken.add(id);
+    return { id, move: { do: "deliver", id } };
+  }).filter((one) => one.id !== undefined);
+  for (const one of list) flying.set(one.id, { start: now, lands: one.move.do === "deliver" });
+  player.flight = { list, start: now };
+}
+
+// A wait follows the speed slider while it runs.
+const waits = (p, now) => now - p.since < p.wait / auto.scale;
+
+function playerTick(now) {
+  const p = player;
+  if (waits(p, now)) return;
+  const pause = () => { p.since = now; p.wait = PAUSE_MS; draw(); };
+  if (p.flight) {
+    if (!STILL && now - p.flight.start < TRAVEL_MS / auto.scale) return;
+    // The page shows what every message of the flight said.
+    const said = [];
+    for (const one of p.flight.list) {
+      flying.delete(one.id);
+      if (act(one.move)) said.push(...view.said);
+    }
+    view.said = said;
+    p.flight = null;
+    return pause();
+  }
+  if (p.settle > 0) {
+    if (!view.wire.length) { p.settle = 0; return; }
+    const all = view.wire.slice(0, p.settle).map((m) => ({ do: "deliver", id: m.id }));
+    p.settle -= all.length;
+    return fly(all, now);
+  }
+  if (p.loop) {
+    if (p.loop.count >= p.loop.max || p.loop.done(view)) { p.loop = null; return; }
+    p.loop.count += 1;
+    act({ do: "tick" });
+    if (view.wire.length) p.settle = BUDGET;
+    return pause();
+  }
+  if (p.phase === "read") {
+    const moves = scene.steps[step].moves;
+    if (moves.repeat) p.loop = { ...moves, count: 0 };
+    else p.queue = [...moves(view)];
+    p.phase = "run";
+    return;
+  }
+  if (p.queue.length) {
+    if (carries(p.queue[0])) {
+      const batch = [];
+      while (p.queue.length && carries(p.queue[0])) batch.push(p.queue.shift());
+      return fly(batch, now);
+    }
+    const move = p.queue.shift();
+    if (move.do === "settle") { p.settle = BUDGET; return; }
+    act(move);
+    return pause();
+  }
+  // The step is done: the next one, or the end.
+  step += 1;
+  if (step >= scene.steps.length) {
+    player = null;
+    draw();
+    return;
+  }
+  p.phase = "read";
+  p.since = now;
+  p.wait = READ_MS;
+  draw();
 }
 
 function drawScene() {
@@ -155,10 +252,12 @@ function drawScene() {
     $("scene-check").hidden = true;
     return;
   }
-  const done = step >= scene.steps.length;
-  $("scene-count").textContent = done ? "The end" : `Step ${step + 1} of ${scene.steps.length}`;
+  const done = !player && !stopped;
+  $("scene-count").textContent = done ? "The end" : `${stopped ? "Stopped at step" : "Step"} ${step + 1} of ${scene.steps.length}`;
   $("scene-say").textContent = done ? `What it shows: ${scene.shows}.` : scene.steps[step].say;
-  $("scene-next").hidden = done;
+  $("scene-next").hidden = false;
+  $("scene-next").textContent = player ? "■ Stop" : "↻ Replay";
+  $("scene-next").classList.toggle("primary", !player);
   const check = $("scene-check");
   check.hidden = !done;
   if (done) {
@@ -388,8 +487,15 @@ function moveDots(now) {
     const from = placed.get(message.from);
     const to = placed.get(message.to);
     if (!dot || !from || !to) return;
-    const end = auto.deliver ? 1 : 0.5;
-    const t = Math.min(end, (now - (born.get(message.id) ?? now)) / travel);
+    const flight = flying.get(message.id);
+    const waited = Math.min(0.5, (now - (born.get(message.id) ?? now)) / travel);
+    // A dot that flies in a scene goes on to its receiver, or stops half way
+    // and fades when it is lost; another one waits half way.
+    const t0 = flight && Math.min(0.5, (flight.start - (born.get(message.id) ?? flight.start)) / travel);
+    const t = flight
+      ? t0 + ((flight.lands ? 1 : 0.5) - t0) * Math.min(1, (now - flight.start) / travel)
+      : auto.deliver && !scene ? Math.min(1, (now - (born.get(message.id) ?? now)) / travel) : waited;
+    dot.classList.toggle("lost", Boolean(flight && !flight.lands));
     // A dot goes from the rim of one circle to the rim of the other, and
     // messages on the same way do not hide each other.
     const dx = to.x - from.x;
@@ -409,7 +515,10 @@ function moveDots(now) {
 // journal.
 function frame(now) {
   requestAnimationFrame(frame);
-  if (view && !scene) {
+  if (view && scene && player) {
+    playerTick(now);
+    moveDots(now);
+  } else if (view && !scene) {
     const travel = TRAVEL_MS / auto.scale;
     const ready = auto.deliver && view.wire.find((m) => now - (born.get(m.id) ?? now) >= travel);
     if (ready) step1({ do: "deliver", id: ready.id });
@@ -549,7 +658,7 @@ function wire() {
   $("settle").onclick = () => play({ do: "settle" });
   $("tick").onclick = () => play({ do: "tick" });
   $("undo").onclick = () => {
-    scene = null;
+    endScene();
     const kept = moves.slice(0, -1);
     reset(kept);
     remember();
@@ -562,16 +671,17 @@ function wire() {
   }));
   $("scene").options[0].value = "";
   $("scene").onchange = () => {
-    if ($("scene").value) startScene($("scene").value, 0);
-    else { scene = null; reset([]); }
+    if ($("scene").value) startScene($("scene").value);
+    else { endScene(); reset([]); }
     remember();
     draw();
   };
+  // While a scene plays the button stops it; at its end it plays it again.
   $("scene-next").onclick = () => {
-    runStep(scene.steps[step++]);
+    if (player) stopScene();
+    else startScene(scene.id);
     remember();
     draw();
-    ($("scene-next").hidden ? $("scene-check") : $("scene-next")).focus();
   };
   $("auto-deliver").onchange = () => { auto.deliver = $("auto-deliver").checked; };
   $("auto-timers").onchange = () => { auto.timers = $("auto-timers").checked; auto.lastTick = performance.now(); };
@@ -580,7 +690,7 @@ function wire() {
     $("scale-out").textContent = `${auto.scale}×`;
   };
   $("reset").onclick = () => {
-    scene = null;
+    endScene();
     reset([]);
     remember();
     draw();
@@ -598,7 +708,7 @@ async function main() {
     return;
   }
   const named = new URLSearchParams(location.hash.slice(1));
-  if (sceneOf(named.get("scene"))) startScene(named.get("scene"), Number(named.get("step")) || 0);
+  if (sceneOf(named.get("scene"))) startScene(named.get("scene"));
   else reset(movesOf(location.hash));
   $("app").hidden = false;
   wire();
