@@ -323,7 +323,7 @@ struct Controller<'a, N> {
     /// booking while it drove no handover.
     own_ended: Option<MatchmakerGeneration>,
     /// Each matchmaker generation that a feedback reported, and whether
-    /// its bookings and set shard ended since a feedback last reported it
+    /// its set shard ended since a feedback last reported it
     /// ([`Self::end_passed_bookings`]).
     reported: BTreeMap<MatchmakerGeneration, bool>,
     /// The operator calls that this run answered, newest last, at most
