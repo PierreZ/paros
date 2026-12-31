@@ -1868,6 +1868,25 @@ test("/playground/: a bundle that does not load says so, and a new start works",
   await expect(page.locator("[data-fault]")).toHaveCount(0);
 });
 
+// The card of one role of the flow playground: a click on its circle opens it.
+async function cardOf(page, id) {
+  await page.locator(`#net [data-lane="${id}"]`).dispatchEvent("click");
+  const card = page.locator("#card .lane");
+  await expect(card).toHaveAttribute("data-lane", id);
+  return card;
+}
+// Settle, behind "More" under the picture.
+async function settle(page) {
+  const more = page.locator("details.more");
+  if (!(await more.evaluate((d) => d.open))) await more.locator("summary").click();
+  await page.click("#settle");
+}
+// A fold of the flow playground, opened.
+async function openFold(page, name) {
+  const fold = page.locator("details.fold", { has: page.locator("summary", { hasText: name }) });
+  if (!(await fold.evaluate((d) => d.open))) await fold.locator("summary").click();
+}
+
 // The flow playground (public/playground/flow.js, the class Flow of the
 // `paxos` bundle): a write goes through every role and the client hears it;
 // a dead proxy leader costs a new round; the address plays the moves again.
@@ -1875,38 +1894,40 @@ test("/playground/flow/: a write reaches the client, a dead proxy leader heals, 
   const w = watch(page);
   await page.goto("playground/flow/");
   await expect(page.locator("#app")).toBeVisible();
-  await expect(page.locator("#safe")).toHaveText(/^One value for each slot: holds/);
-  const client = page.locator('#lanes .lane[data-lane="client"]');
+  await expect(page.locator("#safe")).toHaveText("✓ One value for each slot");
 
   // One write: the batcher holds it until its beat, then every message lands.
+  await cardOf(page, "client");
   await page.fill("#value", "first");
-  await page.click("#write button");
+  await page.click("#card button[type=submit]");
   await page.click("#next");
   await expect(page.locator("#said")).toContainText("Batcher 0 holds the write");
   await page.click("#tick");
+  await openFold(page, "In flight");
   await expect(page.locator(".wire-list li").first()).toBeVisible();
   await expect(page.locator("#net .msg")).toHaveCount(await page.locator(".wire-list li").count());
-  await page.click("#settle");
-  await expect(client).toContainText("The client hears: written at position 0");
-  await expect(page.locator("#log-body tr")).toHaveCount(1);
-  await expect(page.locator("#log-body")).toContainText("first");
-  await expect(page.locator("#wire-count")).toHaveText("Nothing is in flight.");
+  await settle(page);
+  await expect(await cardOf(page, "client")).toContainText("The client hears: written at position 0");
+  await expect(page.locator("#log .slot")).toHaveCount(1);
+  await expect(page.locator("#log")).toContainText("first");
+  await expect(page.locator("#wire-count")).toHaveText("nothing in flight");
 
   // A crashed acceptor keeps its disk.
-  await page.locator('#lanes .lane[data-lane="n1"]').getByRole("button", { name: "Crash" }).click();
-  await page.locator('#lanes .lane[data-lane="n1"]').getByRole("button", { name: "Restart" }).click();
+  await (await cardOf(page, "n1")).getByRole("button", { name: "Crash" }).click();
+  await (await cardOf(page, "n1")).getByRole("button", { name: "Restart" }).click();
   await expect(page.locator("#said")).toContainText("Acceptor 1 starts again, from its disk.");
   // Acceptor 1 starts as a follower: the clocks elect a leader again.
-  for (let i = 0; i < 40 && (await page.locator("#lanes .lane.leads").count()) === 0; i++) {
+  for (let i = 0; i < 40 && (await page.locator("#net .role.leads").count()) === 0; i++) {
     await page.click("#tick");
-    if (await page.locator("#settle").isEnabled()) await page.click("#settle");
+    if (await page.locator("#settle").isEnabled()) await settle(page);
   }
-  await expect(page.locator("#lanes .lane.leads")).toHaveCount(1);
+  await expect(page.locator("#net .role.leads")).toHaveCount(1);
 
   // The proxy leader that gets the next slot dies before it sends the
   // Accepts; the leader's open round starts again at its next ballot.
+  await cardOf(page, "client");
   await page.fill("#value", "second");
-  await page.click("#write button");
+  await page.click("#card button[type=submit]");
   await page.click("#next");
   await page.click("#tick");
   let proxy = null;
@@ -1915,18 +1936,18 @@ test("/playground/flow/: a write reaches the client, a dead proxy leader heals, 
     proxy = /hands the slot to proxy leader (\d)/.exec(await page.locator("#said").textContent())?.[1] ?? null;
   }
   expect(proxy, "the leader hands the slot to a proxy leader").not.toBeNull();
-  await page.locator(`#lanes .lane[data-lane="p${proxy}"]`).getByRole("button", { name: "Crash" }).click();
-  await page.click("#settle");
-  await expect(client).not.toContainText("position 1");
-  for (let i = 0; i < 40 && !(await client.textContent()).includes("position 1"); i++) {
+  await (await cardOf(page, `p${proxy}`)).getByRole("button", { name: "Crash" }).click();
+  await settle(page);
+  await expect(await cardOf(page, "client")).not.toContainText("position 1");
+  for (let i = 0; i < 40 && !(await (await cardOf(page, "client")).textContent()).includes("position 1"); i++) {
     await page.click("#tick");
-    if (await page.locator("#settle").isEnabled()) await page.click("#settle");
+    if (await page.locator("#settle").isEnabled()) await settle(page);
   }
-  await expect(client).toContainText("The client hears: written at position 1");
-  await expect(page.locator("#safe")).toHaveText(/^One value for each slot: holds/);
+  await expect(await cardOf(page, "client")).toContainText("The client hears: written at position 1");
+  await expect(page.locator("#safe")).toHaveText("✓ One value for each slot");
 
   // A reload plays the same moves again.
-  const shown = async () => Promise.all(["#count", "#log-body", "#lanes", "#wire-count"].map((id) => page.locator(id).textContent()));
+  const shown = async () => Promise.all(["#count", "#log", "#net-roles", "#wire-count"].map((id) => page.locator(id).textContent()));
   const before = await shown();
   expect(page.url()).toContain("#moves=");
   await page.reload();
@@ -1934,7 +1955,7 @@ test("/playground/flow/: a write reaches the client, a dead proxy leader heals, 
   expect(await shown()).toEqual(before);
 
   // A role name opens its course page.
-  await expect(page.locator('#lanes .lane[data-lane="p2"] a.course')).toHaveAttribute("href", /compartmentalized\/proxy-leaders\/$/);
+  await expect((await cardOf(page, "p2")).locator("a.course")).toHaveAttribute("href", /compartmentalized\/proxy-leaders\/$/);
   w.check();
 });
 
@@ -1950,22 +1971,25 @@ test("/playground/flow/: refuse, drop, a mark, undo, campaign, replace, and a lo
 
   // A refused move: the leader has no Campaign button, and a replica that
   // is down cannot be picked for a read.
-  await expect(page.locator('#lanes .lane[data-lane="n1"]').getByRole("button", { name: /^Campaign/ })).toHaveCount(0);
-  await page.locator('#lanes .lane[data-lane="r1"]').getByRole("button", { name: /^Crash/ }).click();
+  await expect((await cardOf(page, "n1")).getByRole("button", { name: /^Campaign/ })).toHaveCount(0);
+  await (await cardOf(page, "r1")).getByRole("button", { name: /^Crash/ }).click();
+  await cardOf(page, "client");
   await expect(page.locator('#replica option[value="1"]')).toHaveAttribute("disabled", "");
 
   // A long value with no space does not make the page scroll sideways.
   const long = "x".repeat(32);
+  await cardOf(page, "client");
   await page.fill("#value", long);
-  await page.click("#write button");
+  await page.click("#card button[type=submit]");
   await page.click("#next");
   await page.click("#tick");
-  await page.click("#settle");
-  await expect(page.locator("#log-body")).toContainText(long);
+  await settle(page);
+  await expect(page.locator("#log")).toContainText(long);
   const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(wide, "no sideways scroll").toBeLessThanOrEqual(0);
 
   // A drop takes the message off the wire; a click on its mark delivers the next.
+  await openFold(page, "In flight");
   await page.click("#tick");
   const before = await page.locator(".wire-list li").count();
   expect(before).toBeGreaterThan(1);
@@ -1975,7 +1999,7 @@ test("/playground/flow/: refuse, drop, a mark, undo, campaign, replace, and a lo
   const id = await page.locator("#net .msg").first().getAttribute("data-id");
   await page.locator("#net .msg").first().dispatchEvent("click");
   await expect(page.locator(`.wire-list li[data-id="${id}"]`)).toHaveCount(0);
-  await page.click("#settle");
+  await settle(page);
 
   // Undo takes back the last move.
   const moves = await count.textContent();
@@ -1984,23 +2008,24 @@ test("/playground/flow/: refuse, drop, a mark, undo, campaign, replace, and a lo
   await expect(count).toHaveText(moves);
 
   // Acceptor 2 campaigns, then wins at a higher ballot.
-  await page.locator('#lanes .lane[data-lane="n2"]').getByRole("button", { name: /^Campaign/ }).click();
+  await (await cardOf(page, "n2")).getByRole("button", { name: /^Campaign/ }).click();
   await expect(page.locator("#said")).toContainText("Acceptor 2 campaigns");
-  await expect(page.locator('#lanes .lane[data-lane="n2"]').getByRole("button", { name: /^Campaign/ })).toHaveCount(0);
-  await page.click("#settle");
-  await expect(page.locator('#lanes .lane.leads')).toHaveAttribute("data-lane", "n2");
+  await expect((await cardOf(page, "n2")).getByRole("button", { name: /^Campaign/ })).toHaveCount(0);
+  await settle(page);
+  await expect(page.locator('#net .role.leads')).toHaveAttribute("data-lane", "n2");
 
   // The leader replaces acceptor 3 with the spare.
-  await page.locator('#lanes .lane[data-lane="n3"]').getByRole("button", { name: /^Replace/ }).click();
+  await (await cardOf(page, "n3")).getByRole("button", { name: /^Replace/ }).click();
   await expect(page.locator("#said")).toContainText("acceptor 5 comes in and acceptor 3 goes out");
-  for (let i = 0; i < 10 && (await page.locator("#settle").isEnabled()); i++) await page.click("#settle");
-  await expect(page.locator('#lanes .lane[data-lane="n3"]')).toHaveClass(/spare/);
-  await expect(page.locator('#lanes .lane[data-lane="n5"]')).not.toHaveClass(/spare/);
-  await expect(page.locator("#safe")).toHaveText(/^One value for each slot: holds/);
+  for (let i = 0; i < 10 && (await page.locator("#settle").isEnabled()); i++) await settle(page);
+  await expect((await cardOf(page, "n3"))).toHaveClass(/spare/);
+  await expect((await cardOf(page, "n5"))).not.toHaveClass(/spare/);
+  await expect(page.locator("#safe")).toHaveText("✓ One value for each slot");
 
   // Odd values come back the same from the address.
+  await cardOf(page, "client");
   await page.fill("#value", "a.b%41");
-  await page.click("#write button");
+  await page.click("#card button[type=submit]");
   await page.reload();
   await expect(page.locator("#app")).toBeVisible();
   await expect(page.locator(".wire-list")).toContainText("a.b%41");
@@ -2015,7 +2040,8 @@ test("/playground/flow/: the clocks run by themselves, a card, a cut, and the sp
   const w = watch(page);
   await page.goto("playground/flow/");
   await expect(page.locator("#app")).toBeVisible();
-  await expect(page.locator("#net .role")).toHaveCount(await page.locator("#lanes .lane").count());
+  // A circle for each role: the client, 3 batchers, 5 acceptors, 3 matchmakers, 3 proxy leaders, 3 replicas, 3 unbatchers.
+  await expect(page.locator("#net .role")).toHaveCount(21);
 
   // A click on a circle opens its card; the card cuts the role.
   // Replica 1 does not answer slot 0 (the replier of a slot is its number
@@ -2030,13 +2056,13 @@ test("/playground/flow/: the clocks run by themselves, a card, a cut, and the sp
   await page.dispatchEvent("#scale", "input");
   await page.check("#auto-deliver");
   await page.check("#auto-timers");
+  await cardOf(page, "client");
   await page.fill("#value", "alone");
-  await page.click("#write button");
-  const client = page.locator('#lanes .lane[data-lane="client"]');
-  await expect(client).toContainText("The client hears: written at position 0", { timeout: 30_000 });
-  await expect(page.locator("#log-body")).toContainText("alone");
+  await page.click("#card button[type=submit]");
+  await expect(await cardOf(page, "client")).toContainText("The client hears: written at position 0", { timeout: 30_000 });
+  await expect(page.locator("#log")).toContainText("alone");
   // The cut replica learned nothing; the others did.
-  const learned = page.locator("#log-body tr").first().locator("td").nth(2);
+  const learned = page.locator("#log .slot").first().locator(".by");
   await expect(learned).toContainText("replica 0");
   await expect(learned).not.toContainText("replica 1");
   await page.uncheck("#auto-deliver");
@@ -2048,9 +2074,9 @@ test("/playground/flow/: the clocks run by themselves, a card, a cut, and the sp
   // Where the spare stands in the picture, in the picture's own units.
   const standsAt = () => spare.evaluate((g) => Number(/translate\([^,]+, ([\d.]+)px\)/.exec(g.style.transform)[1]));
   const before = await standsAt();
-  await page.locator('#lanes .lane[data-lane="n3"]').getByRole("button", { name: /^Crash/ }).click();
-  await page.locator('#lanes .lane[data-lane="n3"]').getByRole("button", { name: /^Replace/ }).click();
-  for (let i = 0; i < 10 && (await page.locator("#settle").isEnabled()); i++) await page.click("#settle");
+  await (await cardOf(page, "n3")).getByRole("button", { name: /^Crash/ }).click();
+  await (await cardOf(page, "n3")).getByRole("button", { name: /^Replace/ }).click();
+  for (let i = 0; i < 10 && (await page.locator("#settle").isEnabled()); i++) await settle(page);
   await expect(page.locator("#grids-body")).toContainText("the leader moves to a new grid");
   await expect(page.locator("#grids-body tr").first()).toContainText("acceptor 5");
   await expect(page.locator("#grids-body tr").first()).not.toContainText("acceptor 3");
@@ -2059,7 +2085,7 @@ test("/playground/flow/: the clocks run by themselves, a card, a cut, and the sp
   const now = await standsAt();
   expect(now, "the spare stands inside the frame of the grid").toBeGreaterThan(top);
   expect(now).toBeLessThan(top + tall);
-  await expect(page.locator("#safe")).toHaveText(/^One value for each slot: holds/);
+  await expect(page.locator("#safe")).toHaveText("✓ One value for each slot");
   w.check();
 });
 
@@ -2089,7 +2115,8 @@ test("/playground/flow/: every scene plays to its end and shows what it says", a
   await expect(page.locator("#scene-say")).toHaveText(said);
   // A move of the visitor ends the scene.
   await page.click("#tick");
-  await expect(page.locator("#scene-box")).toBeHidden();
+  await expect(page.locator("#scene-next")).toBeHidden();
+  await expect(page.locator("#scene-line")).not.toHaveClass(/playing/);
   expect(page.url()).toContain("#moves=");
   w.check();
 });
@@ -2109,9 +2136,8 @@ test("the home page and each playground link both playgrounds", async ({ page })
     const tab = page.locator(`.play-tabs a[href$="/${there}"]`);
     await expect(tab).toBeInViewport();
     await expect(page.locator(`.play-tabs a[href$="/${here}"]`)).toHaveAttribute("aria-current", "page");
-    // The tabs come before the title.
-    const [top, title] = await Promise.all([tab.boundingBox(), page.locator("h1").boundingBox()]);
-    expect(top.y).toBeLessThan(title.y);
+    // The tabs stand in the head of the page, beside the title.
+    await expect(page.locator(".play-head h1 + .play-tabs")).toHaveCount(1);
   }
   w.check();
 });

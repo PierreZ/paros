@@ -1,15 +1,19 @@
 ---
-// The two playgrounds: the flow of one journal, and a cell of parosd.
+// The head of each playground: its title, and a tab for each of the two
+// playgrounds (the flow of one journal, and a cell of parosd).
 import { url } from "../nav";
-interface Props { here: string }
-const { here } = Astro.props;
+interface Props { here: string; title: string }
+const { here, title } = Astro.props;
 const TABS = [
-  { path: "playground/", name: "A cell", desc: "machines, journals, placement, healing" },
-  { path: "playground/flow/", name: "The flow of one journal", desc: "every role, one message at a time" },
+  { path: "playground/", name: "A cell", desc: "Machines, journals, placement, healing" },
+  { path: "playground/flow/", name: "One journal", desc: "Every role, one message at a time" },
 ];
 ---
-<nav class="play-tabs" aria-label="The playgrounds">
-  {TABS.map((tab) => (
-    <a href={url(tab.path)} aria-current={tab.path === here ? "page" : undefined}><span class="name">{tab.name}</span><span class="desc">{tab.desc}</span></a>
-  ))}
-</nav>
+<header class="play-head">
+  <h1>{title}</h1>
+  <nav class="play-tabs" aria-label="The playgrounds">
+    {TABS.map((tab) => (
+      <a href={url(tab.path)} title={tab.desc} aria-current={tab.path === here ? "page" : undefined}>{tab.name}</a>
+    ))}
+  </nav>
+</header>

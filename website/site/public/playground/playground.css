@@ -141,12 +141,10 @@
 
 /* ---- the two playgrounds ---- */
 
-.play-tabs { display: flex; flex-wrap: wrap; gap: 0; margin: 0 0 16px; border-bottom: 1px solid var(--rule-strong); }
-.play-tabs a { display: flex; flex-direction: column; flex: 1 1 200px; padding: 10px 14px; border: 1px solid var(--rule); border-bottom: 0; color: var(--accent); text-decoration: none; }
-.play-tabs a .name { font-weight: 700; text-decoration: underline; }
-.play-tabs a:hover .desc { color: inherit; }
-.play-tabs a[aria-current="page"] .name { text-decoration: none; }
-.play-tabs a .desc { color: var(--muted); font-size: 12px; }
+.play-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 8px 16px; margin: 0 0 14px; border-bottom: 1px solid var(--rule-strong); }
+.play-head h1 { margin: 0 0 8px; padding-left: 12px; border-left: 4px solid var(--accent); font-size: clamp(20px, 3vw, 26px); }
+.play-tabs { display: flex; }
+.play-tabs a { padding: 6px 14px; border: 1px solid transparent; border-bottom: 0; color: var(--accent); font: 13px var(--font-mono); text-decoration: underline; }
 .play-tabs a[aria-current="page"] { border-color: var(--rule-strong); background: var(--panel); box-shadow: inset 0 3px 0 var(--accent); color: var(--fg); text-decoration: none; }
 
 /* ---- the flow of one journal (flow.js): the picture is the centre ---- */
@@ -166,6 +164,7 @@
   .stage-main { border-right: 0; border-bottom: 1px solid var(--rule); }
 }
 .net-controls { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; }
+.net-controls input { accent-color: var(--fg); }
 .net-controls label { display: inline-flex; align-items: center; gap: 6px; }
 .net-controls .speed { margin-left: auto; }
 .net-wrap { padding: 4px 6px; }
@@ -235,4 +234,3 @@
 .wire-list .btn.small { min-height: 28px; padding: 0 8px; font-size: 12px; }
 .log-table { width: 100%; border-collapse: collapse; table-layout: fixed; font: 13px var(--font-mono); }
 .log-table th, .log-table td { padding: 3px 6px; border: 1px solid var(--rule); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-.play-title { margin: 0 0 12px; }

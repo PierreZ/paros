@@ -98,7 +98,8 @@ function play(move) {
 function refocus(key) {
   if (!key) return;
   const same = document.querySelector(`[data-focus="${CSS.escape(key)}"]`);
-  const next = same ?? (key.startsWith("msg:") || key.startsWith("card:") ? document.querySelector("#card .card-wire button") : null);
+  const near = key.startsWith("msg:") ? ".wire-list button" : key.startsWith("card:") ? "#card .card-wire button" : null;
+  const next = same ?? (near ? document.querySelector(near) : null);
   (next ?? $("card")).focus();
 }
 
@@ -190,7 +191,7 @@ function laneCard(lane) {
   const card = el("div", `lane ${lane.kind}${lane.up ? "" : " down"}${lane.leads ? " leads" : ""}${lane.spare ? " spare" : ""}${lane.partitioned ? " cut" : ""}`);
   card.dataset.lane = lane.id;
   const head = el("div", "lane-head");
-  head.append(el("h2", "", lane.name));
+  head.append(el("h2", "", lane.name[0].toUpperCase() + lane.name.slice(1)));
   if (lane.leads) head.append(el("span", "chip-status accent", "leader"));
   if (lane.spare) head.append(el("span", "chip-status", "spare"));
   if (!lane.up) head.append(el("span", "chip-status gap", "down"));
