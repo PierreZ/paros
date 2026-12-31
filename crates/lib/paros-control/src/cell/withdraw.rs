@@ -9,7 +9,7 @@
 //!
 //! The fold cannot see a retirement, because the journal and its matchmakers hold it. So
 //! the controller of the cell is the one that waits for the report. The fold refuses
-//! the record only when the node still has its seat.
+//! the record only when the node still has its seat, or runs on another machine.
 //!
 //! A node whose store is lost never retires: it stays in the booking.
 

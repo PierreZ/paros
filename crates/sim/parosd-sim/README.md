@@ -178,7 +178,7 @@ that a file grows past 1 MiB, which no small store writes.
 - **Whole again**: after the faults stop, a machine does not run a task that is
   booked on it and that keeps nothing on disk, or a replica. A task that ended
   does not run. Or a replica that lost its store does not hold again what it
-  reported. Or a node that another one replaced keeps its store on a machine that runs, although
+  reported. Or a node that another one replaced is still booked with its store on a machine that runs, although
   enough other nodes and matchmakers can go on. A machine that the harness holds down is judged from the time that it
   is back.
 - **Report**: a watermark that a node or a replica writes to its store, or that

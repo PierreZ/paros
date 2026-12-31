@@ -264,7 +264,8 @@ needs its votes, and the machine may stop (§3.5 of the paper).
    The machine says so in its health report (`TaskHealth::Retired`).
 3. **The cell withdraws it** in one record (`Command::Withdraw`), once the report came. The
    write needs a write quorum of the control journal, as each record of the cell. The state
-   refuses it only when the node still has its seat: the state cannot see a retirement,
+   refuses it only when the node still has its seat, or runs on another machine than the record
+   says: the state cannot see a retirement,
    so the controller waits for the report.
 4. **The machine deletes the store.** It stops the node, waits until the task ended, deletes the
    store, and then writes in its manifest that the node left (`Entry::Left`). Each of the two
