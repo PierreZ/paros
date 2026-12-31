@@ -585,3 +585,59 @@ fn every_write_is_answered_when_a_later_write_is_chosen_first() {
         .count();
     assert_eq!(answers, 4, "{:?}", flow.view().heard);
 }
+
+#[test]
+fn a_cut_role_loses_each_message_and_heals() {
+    let mut flow = Flow::new();
+    act(&mut flow, &Move::Partition { who: "r0".into() });
+    assert!(
+        flow.view()
+            .lanes
+            .iter()
+            .any(|l| l.id == "r0" && l.partitioned)
+    );
+    assert!(flow.act(Move::Partition { who: "r0".into() }).is_err());
+    write(&mut flow, "a");
+    let view = flow.view();
+    // The other replicas learn the write; the cut one learns nothing.
+    let slot = view
+        .log
+        .iter()
+        .find(|s| !s.values.is_empty())
+        .expect("chosen");
+    let lanes = &slot.values[0].1;
+    assert!(lanes.contains(&"r1".to_string()) && !lanes.contains(&"r0".to_string()));
+    assert!(
+        view.said
+            .iter()
+            .any(|line| line.contains("the network cuts replica 0"))
+    );
+    act(&mut flow, &Move::Heal { who: "r0".into() });
+    assert!(!flow.view().lanes.iter().any(|l| l.partitioned));
+    // After the cut, replica 0 learns again.
+    write(&mut flow, "b");
+    let learned = flow.view().log.iter().any(|slot| {
+        slot.values
+            .iter()
+            .any(|(value, lanes)| value.contains('b') && lanes.contains(&"r0".to_string()))
+    });
+    assert!(learned, "replica 0 learns a write after its cut ends");
+}
+
+#[test]
+fn the_matchmakers_show_the_grid_of_each_ballot() {
+    let mut flow = Flow::new();
+    write(&mut flow, "a");
+    let before = flow.view().grids.len();
+    assert!(before >= 1, "the first leader registers its grid");
+    act(&mut flow, &Move::Crash { who: "n3".into() });
+    act(&mut flow, &Move::Replace { dead: "n3".into() });
+    act(&mut flow, &Move::Settle);
+    let grids = flow.view().grids;
+    assert!(grids.len() > before, "the move registers a new grid");
+    let newest = &grids[0];
+    assert_eq!(newest.kind, "reconfiguration");
+    let members: Vec<&String> = newest.rows.iter().flatten().collect();
+    assert!(members.contains(&&"n5".to_string()) && !members.contains(&&"n3".to_string()));
+    assert_eq!(newest.at.len(), 3, "every matchmaker holds it");
+}

@@ -5,7 +5,7 @@
 // Addresses: `#moves=<words>` plays the moves of a visitor again
 // (flow-view.js `encode`), and `#scene=<id>&step=<n>` plays the first n steps
 // of a scene (flow-scenes.js).
-import { COURSE, columns, encode, grouped, laneName, logLines, movesOf } from "./flow-view.js";
+import { COURSE, encode, gridRows, laneName, layout, logLines, movesOf } from "./flow-view.js";
 import { SCENES, sceneOf } from "./flow-scenes.js";
 
 const ROOT = new URL("../", import.meta.url);
@@ -51,6 +51,16 @@ let refused = "";
 // visitor moves alone.
 let scene = null;
 let step = 0;
+// The role whose card is open, by its lane id.
+let picked = "client";
+// When each message in flight left its sender, by id, for its dot.
+const born = new Map();
+// The clocks of the page: whether messages land and roles tick by
+// themselves, and how fast.
+const auto = { deliver: false, timers: false, scale: 1, lastTick: 0 };
+// The time of a message in flight, and of a beat of the clocks, at scale 1.
+const TRAVEL_MS = 900;
+const BEAT_MS = 1600;
 
 function act(move, keep = true) {
   const answer = JSON.parse(flow.act(JSON.stringify(move)));
@@ -88,14 +98,18 @@ function play(move) {
 function refocus(key) {
   if (!key) return;
   const same = document.querySelector(`[data-focus="${CSS.escape(key)}"]`);
-  const next = same ?? (key.startsWith("msg:") ? document.querySelector(".wire-list button") : null);
-  (next ?? $("wire-count")).focus();
+  const near = key.startsWith("msg:") ? ".wire-list button" : key.startsWith("card:") ? "#card .card-wire button" : key.startsWith("lane:") ? "#card .lane-hands button" : null;
+  const next = same ?? (near ? document.querySelector(near) : null);
+  (next ?? $("card")).focus();
 }
 
 function reset(list) {
   if (flow?.free) flow.free();
   flow = new engine.Flow();
   view = JSON.parse(flow.view());
+  // A new journal numbers its messages from the start again.
+  born.clear();
+  $("net-dots").replaceChildren();
   moves = [];
   for (const move of list) act(move);
   refused = "";
@@ -128,10 +142,19 @@ function startScene(id, steps) {
 }
 
 function drawScene() {
-  const box = $("scene-box");
-  box.hidden = !scene;
   $("scene").value = scene?.id ?? "";
-  if (!scene) return;
+  $("scene-line").classList.toggle("playing", Boolean(scene));
+  for (const id of ["auto-deliver", "auto-timers"]) {
+    $(id).disabled = Boolean(scene);
+    $(id).parentElement.title = scene ? "A scene stops the clocks of the page: its steps move the journal" : "";
+  }
+  if (!scene) {
+    $("scene-count").textContent = "";
+    $("scene-say").textContent = "Pick a scene, or move the journal yourself.";
+    $("scene-next").hidden = true;
+    $("scene-check").hidden = true;
+    return;
+  }
   const done = step >= scene.steps.length;
   $("scene-count").textContent = done ? "The end" : `Step ${step + 1} of ${scene.steps.length}`;
   $("scene-say").textContent = done ? `What it shows: ${scene.shows}.` : scene.steps[step].say;
@@ -150,27 +173,41 @@ function drawScene() {
 
 // ---- drawing ------------------------------------------------------------------
 
+// The picture stands in columns on a wide screen, and in rows on a phone,
+// so that a circle stays large enough to read and to click.
+const tall = () => $("net").parentElement.clientWidth < 620;
+
 function drawSafe() {
   const safe = $("safe");
-  safe.className = `safe ${view.safe ? "holds" : "broken"}`;
+  safe.className = `safe chip-status ${view.safe ? "done" : "gap"}`;
   // Only a broken rule is announced.
   if (view.safe) safe.removeAttribute("role");
   else safe.setAttribute("role", "alert");
-  safe.textContent = view.safe
-    ? `One value for each slot: holds. ${view.log.length} slot(s) chosen.`
-    : "One value for each slot: BROKEN. Two roles learned two values at one slot.";
+  safe.textContent = view.safe ? "✓ One value for each slot" : "✗ One slot has two values";
+  safe.title = view.safe
+    ? `Each slot that a role learned has one value. ${view.log.length} slot(s) chosen.`
+    : "Two roles learned two values at one slot: the safety rule of consensus is broken.";
 }
 
+// The card of a role: what it holds, and what can happen to it. The card of
+// the client holds the write and the read.
 function laneCard(lane) {
-  const card = el("div", `lane ${lane.kind}${lane.up ? "" : " down"}${lane.leads ? " leads" : ""}${lane.spare ? " spare" : ""}`);
+  const card = el("div", `lane ${lane.kind}${lane.up ? "" : " down"}${lane.leads ? " leads" : ""}${lane.spare ? " spare" : ""}${lane.partitioned ? " cut" : ""}`);
   card.dataset.lane = lane.id;
   const head = el("div", "lane-head");
-  head.append(course(lane.kind, lane.name));
+  head.append(el("h2", "", lane.name[0].toUpperCase() + lane.name.slice(1)));
   if (lane.leads) head.append(el("span", "chip-status accent", "leader"));
-  if (lane.grid) head.append(el("span", "aside", `row ${lane.grid[0] + 1}, column ${lane.grid[1] + 1}`));
+  if (lane.spare) head.append(el("span", "chip-status", "spare"));
+  if (!lane.up) head.append(el("span", "chip-status gap", "down"));
+  if (lane.partitioned) head.append(el("span", "chip-status shared", "cut off"));
   card.append(head);
+  const about = el("div", "aside");
+  if (lane.grid) about.append(`Row ${lane.grid[0] + 1}, column ${lane.grid[1] + 1} of the grid · `);
+  about.append(course(lane.kind, `what ${article(lane.kind)} does`));
+  card.append(about);
   for (const line of lane.lines) card.append(el("div", "lane-line", line));
   if (lane.kind === "client") {
+    card.append(clientHands());
     for (const line of view.heard) card.append(el("div", "heard", line));
     return card;
   }
@@ -178,6 +215,8 @@ function laneCard(lane) {
   const hand = (text, title, move) => hands.append(button(text, `${text} ${lane.name}`, title, () => play(move), `lane:${lane.id}:${text}`));
   if (lane.up) hand("Crash", `${lane.name} stops`, { do: "crash", who: lane.id });
   else hand("Restart", `${lane.name} starts again`, { do: "restart", who: lane.id });
+  if (lane.partitioned) hand("Heal", `The network carries the messages of ${lane.name} again`, { do: "heal", who: lane.id });
+  else hand("Cut", `The network cuts ${lane.name} from every other role`, { do: "partition", who: lane.id });
   if (lane.can_campaign) hand("Campaign", `${lane.name} asks to lead at a higher ballot`, { do: "campaign", who: lane.id });
   const spareLeft = view.lanes.some((one) => one.kind === "acceptor" && one.spare);
   if (lane.kind === "acceptor" && !lane.spare && view.leader && spareLeft) {
@@ -187,59 +226,272 @@ function laneCard(lane) {
   return card;
 }
 
-function drawLanes() {
-  const box = $("lanes");
-  box.replaceChildren();
-  for (const group of grouped(view)) {
-    const g = el("section", `group ${group.kind}`);
-    const title = el("h3", "label");
-    title.append(course(group.kind, group.title));
-    g.append(title);
-    const list = el("div", group.kind === "acceptor" ? "lanes grid" : "lanes");
-    for (const lane of group.lanes) list.append(laneCard(lane));
-    g.append(list);
-    box.append(g);
+const ARTICLE = { client: "the client", batcher: "a batcher", acceptor: "an acceptor", matchmaker: "a matchmaker", proxy: "a proxy leader", replica: "a replica", unbatcher: "an unbatcher" };
+const article = (kind) => ARTICLE[kind] ?? kind;
+
+// The write and the read of the client.
+function clientHands() {
+  const box = el("div", "client-hands");
+  const form = el("form", "inline");
+  const input = el("input");
+  Object.assign(input, { id: "value", type: "text", maxLength: 32, value: lastValue, autocomplete: "off" });
+  input.setAttribute("aria-label", "The value to write");
+  input.oninput = () => { lastValue = input.value; };
+  const write = el("button", "btn", "✎ Write");
+  write.type = "submit";
+  write.dataset.focus = "client:write";
+  form.append(input, write);
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    play({ do: "write", value: input.value.trim() || "x" });
+  };
+  const read = el("div", "inline");
+  const select = el("select");
+  select.id = "replica";
+  select.setAttribute("aria-label", "The replica that reads");
+  const replicas = view.lanes.filter((lane) => lane.kind === "replica");
+  select.append(...replicas.map((lane) => {
+    const option = el("option", "", lane.up ? `at ${lane.name}` : `at ${lane.name} (down)`);
+    option.value = lane.id.slice(1);
+    option.disabled = !lane.up;
+    return option;
+  }));
+  const up = [...select.options].find((o) => o.value === lastReplica && !o.disabled) ?? [...select.options].find((o) => !o.disabled);
+  if (up) select.value = up.value;
+  select.onchange = () => { lastReplica = select.value; };
+  const go = el("button", "btn", "Read");
+  go.type = "button";
+  go.id = "read";
+  go.dataset.focus = "client:read";
+  go.disabled = !up;
+  go.onclick = () => play({ do: "read", replica: Number(select.value) });
+  const how = course("read", "how a read works");
+  read.append(select, go, how);
+  box.append(form, read);
+  return box;
+}
+let lastValue = "hello";
+let lastReplica = "0";
+
+// The roles as circles, in the order of a write, and each message in
+// flight as a dot on its way from its sender to its receiver. The circles
+// stay from one draw to the next, so a role that changes its place in the
+// grid moves there. A click on a circle opens its card; a click on a dot
+// makes the message land.
+function drawNet() {
+  const vertical = tall();
+  const { at, wide, high, heads } = layout(view, vertical);
+  const picture = $("net");
+  picture.classList.toggle("vertical", vertical);
+  picture.setAttribute("viewBox", `0 0 ${wide} ${high}`);
+  $("net-heads").replaceChildren(...heads.map((head) => {
+    const t = svg("text", { x: head.x, y: head.y, class: `group-label${vertical ? " start" : ""}` });
+    t.textContent = head.title;
+    return t;
+  }));
+  // A frame around the acceptors of the grid: a replacement moves the
+  // spare into it.
+  const inGrid = view.lanes.filter((lane) => lane.grid).map((lane) => at.get(lane.id));
+  const outline = $("net-grid");
+  if (inGrid.length) {
+    const xs = inGrid.map((p) => p.x);
+    const ys = inGrid.map((p) => p.y);
+    const pad = 28;
+    outline.setAttribute("x", Math.min(...xs) - pad);
+    outline.setAttribute("y", Math.min(...ys) - pad);
+    outline.setAttribute("width", Math.max(...xs) - Math.min(...xs) + 2 * pad);
+    outline.setAttribute("height", Math.max(...ys) - Math.min(...ys) + 2 * pad + 10);
+  }
+  outline.style.display = inGrid.length ? "" : "none";
+  const roles = $("net-roles");
+  const kept = new Set();
+  for (const lane of view.lanes) {
+    const p = at.get(lane.id);
+    kept.add(lane.id);
+    let g = roles.querySelector(`[data-lane="${lane.id}"]`);
+    if (!g) {
+      g = svg("g", { "data-lane": lane.id, tabindex: "0", role: "button" });
+      g.append(svg("circle", { r: 20 }), svg("text", { class: "id", dy: "0.35em", "aria-hidden": "true" }), svg("text", { class: "name", y: 34, "aria-hidden": "true" }), svg("title", {}));
+      const open = () => pick(lane.id);
+      g.addEventListener("click", open);
+      g.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        open();
+      });
+      roles.append(g);
+    }
+    g.setAttribute("class", `role ${lane.kind}${lane.up ? "" : " down"}${lane.leads ? " leads" : ""}${lane.spare ? " spare" : ""}${lane.partitioned ? " cut" : ""}${picked === lane.id ? " picked" : ""}`);
+    g.style.transform = `translate(${p.x}px, ${p.y}px)`;
+    g.children[1].textContent = !lane.up ? "✕" : lane.kind === "client" ? "C" : lane.id;
+    g.children[2].textContent = lane.leads ? "leads" : lane.spare ? "spare" : lane.partitioned ? "cut" : "";
+    g.children[3].textContent = `${lane.name}: open its card`;
+    g.setAttribute("aria-label", `${lane.name}${lane.leads ? ", leads" : ""}${lane.spare ? ", spare" : ""}${lane.up ? "" : ", down"}${lane.partitioned ? ", cut off" : ""}: open its card`);
+    g.setAttribute("aria-pressed", String(picked === lane.id));
+  }
+  for (const g of [...roles.children]) if (!kept.has(g.dataset.lane)) g.remove();
+  // A dotted line for the way of each message, and its kind once for each way.
+  const ways = new Map();
+  for (const message of view.wire) {
+    const key = `${message.from}>${message.to}`;
+    const one = ways.get(key) ?? { from: message.from, to: message.to, kinds: new Map() };
+    one.kinds.set(message.kind, (one.kinds.get(message.kind) ?? 0) + 1);
+    ways.set(key, one);
+  }
+  $("net-ways").replaceChildren(...[...ways.values()].flatMap((way) => {
+    const a = at.get(way.from);
+    const b = at.get(way.to);
+    if (!a || !b) return [];
+    const line = svg("line", { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: "way" });
+    if (ways.size > 6) return [line];
+    const label = svg("text", { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 8, class: "way-label" });
+    label.textContent = [...way.kinds].map(([kind, n]) => (n > 1 ? `${kind} ×${n}` : kind)).join(", ");
+    return [line, label];
+  }));
+  // A dot for each message; the frame loop moves them.
+  const dots = $("net-dots");
+  const live = new Set(view.wire.map((m) => m.id));
+  for (const id of [...born.keys()]) if (!live.has(id)) born.delete(id);
+  for (const c of [...dots.children]) if (!live.has(Number(c.dataset.id))) c.remove();
+  const now = performance.now();
+  for (const message of view.wire) {
+    if (!born.has(message.id)) born.set(message.id, now);
+    if (dots.querySelector(`[data-id="${message.id}"]`)) continue;
+    const dot = svg("circle", { r: 6, class: "msg", "data-id": message.id });
+    const title = svg("title", {});
+    title.textContent = `${message.kind}: ${laneName(view, message.from)} to ${laneName(view, message.to)}. Click: it lands.`;
+    dot.append(title);
+    dot.addEventListener("click", () => play({ do: "deliver", id: message.id }));
+    dots.append(dot);
+  }
+  placed = at;
+  moveDots(now);
+}
+let placed = new Map();
+
+// Opens the card of a role. When the card stands under the picture (a
+// phone), the page shows it.
+function pick(id) {
+  picked = id;
+  drawCard();
+  drawNet();
+  const card = $("card");
+  if (card.getBoundingClientRect().top > window.innerHeight * 0.6) card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+// Each dot stands on the way from its sender to its receiver. A dot waits
+// half way unless messages land by themselves.
+function moveDots(now) {
+  const travel = TRAVEL_MS / auto.scale;
+  view.wire.forEach((message, i) => {
+    const dot = $("net-dots").querySelector(`[data-id="${message.id}"]`);
+    const from = placed.get(message.from);
+    const to = placed.get(message.to);
+    if (!dot || !from || !to) return;
+    const end = auto.deliver ? 1 : 0.5;
+    const t = Math.min(end, (now - (born.get(message.id) ?? now)) / travel);
+    // A dot goes from the rim of one circle to the rim of the other, and
+    // messages on the same way do not hide each other.
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const length = Math.hypot(dx, dy) || 1;
+    const rim = 27 / length;
+    const along = rim + (1 - 2 * rim) * t;
+    const off = ((i % 5) - 2) * 3;
+    dot.setAttribute("cx", from.x + dx * along - (dy / length) * off);
+    dot.setAttribute("cy", from.y + dy * along + (dx / length) * off);
+  });
+}
+
+// The clocks of the page. With "messages land by themselves", the oldest
+// dot that reached its receiver lands; with "clocks run by themselves",
+// every role ticks at each beat. A scene stops both: its steps move the
+// journal.
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (view && !scene) {
+    const travel = TRAVEL_MS / auto.scale;
+    const ready = auto.deliver && view.wire.find((m) => now - (born.get(m.id) ?? now) >= travel);
+    if (ready) step1({ do: "deliver", id: ready.id });
+    else if (auto.timers && now - auto.lastTick >= BEAT_MS / auto.scale) {
+      auto.lastTick = now;
+      step1({ do: "tick" });
+    }
+    moveDots(now);
   }
 }
 
-// The messages in flight: a column for each lane, a row for each message, a
-// mark at its sender and an arrow to its receiver.
-function drawWire() {
-  const col = columns(view);
-  const wide = 34;
-  const tall = 22;
-  const top = 64;
-  const rows = view.wire.length;
-  const picture = svg("svg", {
-    viewBox: `0 0 ${col.size * wide} ${top + Math.max(rows, 1) * tall + 6}`,
-    class: "wire-picture",
-    // The list under the picture says the same, with buttons.
-    "aria-hidden": "true",
-  });
-  for (const [id, x] of col) {
-    const cx = x * wide + wide / 2;
-    picture.append(svg("line", { x1: cx, y1: top - 6, x2: cx, y2: top + Math.max(rows, 1) * tall, class: "lane-rule" }));
-    const label = svg("text", { x: cx, y: top - 10, class: "lane-label", transform: `rotate(-60 ${cx} ${top - 10})` });
-    label.textContent = id;
-    picture.append(label);
+// A move of the clocks of the page: kept like a move of the visitor, drawn
+// without moving the focus.
+function step1(move) {
+  const focus = document.activeElement?.dataset?.focus ?? null;
+  act(move);
+  rememberSoon();
+  draw();
+  refocus(focus);
+}
+
+// The address of the clocks of the page: at most once a second, because a
+// browser refuses many changes of the address in a short time.
+let written = 0;
+let later = null;
+function rememberSoon() {
+  const wait = 1000 - (performance.now() - written);
+  if (wait <= 0) {
+    written = performance.now();
+    remember();
+  } else if (!later) {
+    later = setTimeout(() => { later = null; written = performance.now(); remember(); }, wait);
   }
-  view.wire.forEach((message, i) => {
-    const y = top + i * tall + tall / 2;
-    const from = col.get(message.from) * wide + wide / 2;
-    const to = col.get(message.to) * wide + wide / 2;
-    const g = svg("g", { class: "mark", "data-id": message.id });
-    g.append(svg("line", { x1: from, y1: y, x2: to, y2: y, class: "flight" }));
-    const dir = to >= from ? 1 : -1;
-    g.append(svg("path", { d: `M${to} ${y} l${-6 * dir} -4 l0 8 z`, class: "head" }));
-    g.append(svg("circle", { cx: from, cy: y, r: 5, class: "dot" }));
-    const title = svg("title", {});
-    title.textContent = `${message.kind}: ${laneName(view, message.from)} to ${laneName(view, message.to)}`;
-    g.append(title);
-    g.addEventListener("click", () => play({ do: "deliver", id: message.id }));
-    picture.append(g);
-  });
-  const list = el("ol", "wire-list");
-  for (const message of view.wire) {
+}
+
+// The card of the picked role: what it holds, its buttons, and the
+// messages that go to it or come from it.
+function drawCard() {
+  const lane = view.lanes.find((one) => one.id === picked) ?? view.lanes[0];
+  const box = $("card");
+  const active = document.activeElement;
+  // A visitor who types in the card keeps the field: the clocks of the page
+  // draw again often.
+  if (box.contains(active) && (active.tagName === "INPUT" || active.tagName === "SELECT")) return;
+  const card = laneCard(lane);
+  const mine = view.wire.filter((m) => m.to === lane.id || m.from === lane.id);
+  const list = el("ul", "card-wire");
+  for (const message of mine) {
+    const li = el("li");
+    const way = message.to === lane.id ? `from ${laneName(view, message.from)}` : `to ${laneName(view, message.to)}`;
+    const text = el("div", "what");
+    text.append(el("b", "", message.kind), ` ${way}`);
+    li.append(text, el("div", "aside summary", message.summary));
+    const what = `${message.kind} ${way}`;
+    const hands = el("div", "lane-hands");
+    hands.append(button("Deliver", `Deliver ${what}`, "It lands now", () => play({ do: "deliver", id: message.id }), `card:${message.id}:Deliver`));
+    hands.append(button("Drop", `Drop ${what}`, "The network loses it", () => play({ do: "drop", id: message.id }), `card:${message.id}:Drop`));
+    li.append(hands);
+    list.append(li);
+  }
+  const note = el("div", "label", `Messages · ${mine.length}`);
+  box.replaceChildren(card, note, list);
+}
+
+// The grids that the matchmakers hold, newest ballot first: what a new
+// leader learns before its phase 1.
+function drawGrids() {
+  const grids = gridRows(view);
+  $("grids-body").replaceChildren(...grids.map((grid) => {
+    const tr = el("tr");
+    const rows = el("td");
+    for (const row of grid.rows) rows.append(el("div", "", row.join(" · ")));
+    tr.append(el("td", "", grid.ballot), rows, el("td", "", grid.kind === "reconfiguration" ? "the leader moves to a new grid" : "a candidate registers the grid it stores"), el("td", "aside", grid.at.join(", ")));
+    return tr;
+  }));
+  $("fold-grids").textContent = `· ${grids.length} grid(s)`;
+}
+
+// The messages in flight, oldest first, with buttons.
+function drawWire() {
+  const list = $("wire");
+  list.replaceChildren(...view.wire.map((message) => {
     const li = el("li");
     li.dataset.id = message.id;
     li.append(el("span", "kind", message.kind));
@@ -250,59 +502,38 @@ function drawWire() {
     const what = `${message.kind} from ${laneName(view, message.from)} to ${laneName(view, message.to)}`;
     li.append(button("Deliver", `Deliver ${what}`, "It lands now", () => play({ do: "deliver", id: message.id }), `msg:${message.id}:Deliver`));
     li.append(button("Drop", `Drop ${what}`, "The network loses it", () => play({ do: "drop", id: message.id }), `msg:${message.id}:Drop`));
-    list.append(li);
-  }
-  $("wire-count").textContent = view.wire.length ? `${view.wire.length} message(s) in flight. Click a mark, or Deliver, to make it land.` : "Nothing is in flight.";
-  $("wire").replaceChildren(picture, list);
+    return li;
+  }));
+  const n = view.wire.length;
+  $("wire-count").textContent = n ? `${n} in flight` : "nothing in flight";
+  $("fold-wire").textContent = `· ${n} message(s), oldest first`;
 }
 
+// The log, one chip for each slot: its value, and who learned it.
 function drawLog() {
-  const body = $("log-body");
-  body.replaceChildren();
-  for (const line of logLines(view)) {
-    const tr = el("tr", line.two ? "two" : "");
-    tr.append(el("td", "", String(line.slot)));
-    const values = el("td");
-    const by = el("td");
-    for (const v of line.values) {
-      values.append(el("div", "", v.value));
-      by.append(el("div", "aside", v.by.join(", ")));
-    }
-    tr.append(values, by);
-    body.append(tr);
-  }
-  $("log-empty").hidden = view.log.length > 0;
+  const lines = logLines(view);
+  $("log").replaceChildren(...(lines.length ? lines.map((line) => {
+    const chip = el("span", `slot${line.two ? " two" : ""}`);
+    chip.append(el("b", "", String(line.slot)));
+    for (const v of line.values) chip.append(el("span", "value", v.value), el("span", "by", v.by.join(", ")));
+    return chip;
+  }) : [el("span", "aside", "No slot is chosen yet.")]));
 }
 
 function drawSaid() {
-  const said = $("said");
-  said.replaceChildren(...view.said.map((line) => el("li", "", line)));
+  $("said").replaceChildren(...view.said.map((line) => el("li", "", line)));
+  $("last").textContent = view.said.at(-1) ?? "";
+  $("fold-said").textContent = `· ${view.said.length} line(s) of the last move`;
   $("refused").textContent = refused ? `Refused: ${refused}.` : "";
   $("count").textContent = `${moves.length} move(s)`;
 }
 
-// What the journal holds, counted from the lanes of the engine.
-function drawShape() {
-  const count = (kind, pick = () => true) => view.lanes.filter((lane) => lane.kind === kind && pick(lane)).length;
-  $("shape").textContent = `This journal: ${count("acceptor", (l) => !l.spare)} acceptors in a grid and ${count("acceptor", (l) => l.spare)} spare, ${count("matchmaker")} matchmakers, ${count("batcher")} batchers, ${count("proxy")} proxy leaders, ${count("replica")} replicas and ${count("unbatcher")} unbatchers.`;
-  const select = $("replica");
-  const chosen = select.value;
-  select.replaceChildren(...view.lanes.filter((lane) => lane.kind === "replica").map((lane) => {
-    const option = el("option", "", lane.up ? lane.name : `${lane.name} (down)`);
-    option.value = lane.id.slice(1);
-    option.disabled = !lane.up;
-    return option;
-  }));
-  const up = [...select.options].find((o) => o.value === chosen && !o.disabled) ?? [...select.options].find((o) => !o.disabled);
-  if (up) select.value = up.value;
-  $("read").disabled = !up;
-}
-
 function draw() {
   drawScene();
-  drawShape();
   drawSafe();
-  drawLanes();
+  drawNet();
+  drawCard();
+  drawGrids();
   drawWire();
   drawLog();
   drawSaid();
@@ -314,12 +545,6 @@ function draw() {
 // ---- the page -----------------------------------------------------------------
 
 function wire() {
-  $("write").onsubmit = (event) => {
-    event.preventDefault();
-    const value = $("value").value.trim() || "x";
-    play({ do: "write", value });
-  };
-  $("read").onclick = () => play({ do: "read", replica: Number($("replica").value) });
   $("next").onclick = () => play({ do: "next" });
   $("settle").onclick = () => play({ do: "settle" });
   $("tick").onclick = () => play({ do: "tick" });
@@ -348,6 +573,12 @@ function wire() {
     draw();
     ($("scene-next").hidden ? $("scene-check") : $("scene-next")).focus();
   };
+  $("auto-deliver").onchange = () => { auto.deliver = $("auto-deliver").checked; };
+  $("auto-timers").onchange = () => { auto.timers = $("auto-timers").checked; auto.lastTick = performance.now(); };
+  $("scale").oninput = () => {
+    auto.scale = Number($("scale").value);
+    $("scale-out").textContent = `${auto.scale}×`;
+  };
   $("reset").onclick = () => {
     scene = null;
     reset([]);
@@ -369,10 +600,13 @@ async function main() {
   const named = new URLSearchParams(location.hash.slice(1));
   if (sceneOf(named.get("scene"))) startScene(named.get("scene"), Number(named.get("step")) || 0);
   else reset(movesOf(location.hash));
-  $("read-course").href = new URL(COURSE.read, ROOT).href;
   $("app").hidden = false;
   wire();
   draw();
+  // The picture turns from columns to rows when the page gets narrow.
+  let wasTall = tall();
+  new ResizeObserver(() => { if (tall() !== wasTall) { wasTall = tall(); drawNet(); } }).observe($("net").parentElement);
+  requestAnimationFrame(frame);
 }
 
 main();
