@@ -12,7 +12,7 @@ const WAITS = "The clock is paused: it goes on with Resume.";
 const LIT = 15_000;
 // The most moves that the picture lists.
 const MOVES = 6;
-// "Go to the next change" runs the cell as fast as the browser can, and stops when a
+// "Next change" runs the cell as fast as the browser can, and stops when a
 // role moves, the health of the cell or of a journal changes, or this much
 // simulated time went by with no change.
 const RUSH = 1_000;
@@ -64,7 +64,9 @@ const fresh = () => ({
   commands: new Map(),
   // The node whose panel is open, by its number, or null.
   focus: null,
-  // While "Go to the next change" runs: when it began. Else null.
+  // The journals of the cell itself that the visitor opened on the board.
+  open: new Set(),
+  // While "Next change" runs: when it began. Else null.
   rush: null,
   // How many nodes the cell had at its start.
   startedWith: 0,
@@ -192,7 +194,7 @@ function look({ what, at, json }) {
   return 0;
 }
 
-/** Ends "Go to the next change", and says why in the terminal. */
+/** Ends "Next change", and says why in the terminal. */
 function settle(why) {
   if (state.rush === null) return;
   state.rush = null;
@@ -230,13 +232,23 @@ const log = () => $("log");
 // The command whose text came last: the text of another one says whose it is.
 let speaker = null;
 
+// The terminal shows its last lines; a click shows them all.
+const SHORT = 3;
+function drawAll() {
+  const box = log();
+  const n = box.childElementCount;
+  const all = $("all-lines");
+  all.hidden = n <= SHORT;
+  put(all, box.classList.contains("short") ? `All ${n} lines` : `The last ${SHORT} lines`);
+}
+
 function add(node) {
   const box = log();
   const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
   box.append(node);
   while (box.childElementCount > LINES) box.firstElementChild.remove();
   if (atEnd) box.scrollTop = box.scrollHeight;
-  put($("last"), node.textContent.trim().split("\n").at(-1));
+  drawAll();
   return node;
 }
 
@@ -429,7 +441,8 @@ function boardNow() {
   const at = state.step?.now_ms ?? 0;
   const lit = (journal, address, seats) => seats.some((seat) => at - (state.lit.get(`${journal}|${address}|${seat}`) ?? -LIT) < LIT);
   const gone = ghosts(state.moved, at, LIT, now);
-  const blocks = board(now, state.answers).map((block) => ({
+  // A cell that stopped holds no journal any more.
+  const blocks = (state.phase === "runs" ? board(now, state.answers) : []).map((block) => ({
     ...block,
     rows: block.rows.map((row) => ({
       ...row,
@@ -438,26 +451,42 @@ function boardNow() {
         : { gone: gone.get(`${block.journal}|${row.kind}|${now[n].address}`) ?? null })),
     })),
   }));
+  // The health of each journal comes from `cell status`. A journal whose
+  // roles nobody can say keeps its head row, with its health.
+  const told = new Map(journals().map((one) => [one.journal, one.state]));
+  for (const block of blocks) block.state = told.get(block.journal) ?? block.state;
+  for (const [journal, health] of told) {
+    if (blocks.some((block) => block.journal === journal)) continue;
+    const { title, short, rank } = partOf(journal);
+    const at = blocks.findIndex((block) => partOf(block.journal).rank > rank);
+    blocks.splice(at < 0 ? blocks.length : at, 0, { journal, part: title, short, state: health, rows: [] });
+  }
   const heads = Array.from({ length: count }, (_, n) => now[n] ?? null);
   return { heads, blocks, controllerNode, acts, known: Boolean(state.cell) };
 }
 
-function headOf(node, number, { acts, controllerNode }) {
+function headOf(node, number, { controllerNode }) {
   if (!node) return el("th", { className: "node off", scope: "col" }, el("b", {}, el("span", { className: "word", textContent: "Node " }), String(number)));
   const leads = controllerNode === node.node;
-  const pick = el("button", { type: "button", className: "pick", title: "See all that this node holds" }, el("b", {}, el("span", { className: "word", textContent: "Node " }), String(node.node)));
-  pick.setAttribute("aria-label", `Node ${node.node}: all that it holds`);
-  pick.setAttribute("aria-pressed", String(state.focus === node.node));
+  const pick = el("button", { type: "button", className: "pick", title: `${node.address}: all that this node holds, and its faults` },
+    el("span", { className: "word", textContent: "Node " }), el("b", { textContent: String(node.node) }), " ",
+    el("span", { className: `glyph ${node.state}`, textContent: GLYPH[node.state] ?? "◌" }));
+  pick.setAttribute("aria-label", `Node ${node.node}, ${node.state}${node.cut ? ", cut" : ""}: all that it holds`);
+  pick.setAttribute("aria-expanded", String(state.focus === node.node));
   pick.onclick = () => { state.focus = state.focus === node.node ? null : node.node; draw(); };
   if (leads) pick.append(" ", el("span", { className: "leads", textContent: "★", title: "The controller of the cell" }));
-  const head = el("div", { className: "node-head" }, pick, chip(...STATE[node.state]));
-  if (node.cut) head.append(chip("✕ cut", "shared"));
-  const about = el("div", { className: "about", textContent: node.address });
-  if (node.disks > 1) about.append(` · disk ${node.disks}`);
-  const th = el("th", { className: `node ${node.state}${node.cut ? " cut" : ""}${state.focus === node.node ? " focus" : ""}`, scope: "col" },
-    head, about, el("div", { className: "faults" }, ...faultsOf(node, acts)));
+  if (node.cut) pick.append(" ", el("span", { className: "cut", textContent: "✂", title: "Cut from the network" }));
+  const th = el("th", { className: `node ${node.state}${node.cut ? " cut" : ""}${state.focus === node.node ? " focus" : ""}`, scope: "col" }, pick);
   th.dataset.node = String(node.node);
   return th;
+}
+
+/** The next node that is off and that Start can add, or null. While the Start of
+ * one waits, the button waits too, so that a second click adds no other node. */
+function nextNode() {
+  const { acts } = view();
+  const first = world().find((node) => node.state === "off");
+  return first && acts.some((one) => one.fault === "start" && one.node === first.node) ? first : null;
 }
 
 const KIND_NAME = { "proxy leader": "proxy leader", controller: "journal controller" };
@@ -465,26 +494,50 @@ const KIND_NAME = { "proxy leader": "proxy leader", controller: "journal control
 function drawBoard() {
   const box = $("nodes");
   const now = boardNow();
-  redraw(box, [now, state.focus], () => {
-    const { heads, blocks, controllerNode, known } = now;
+  const next = nextNode();
+  const known = !view().old && !state.silent;
+  const waits = (journal) => (known ? (state.answers.get(journal)?.issues ?? []).map((issue) => issue.message) : []);
+  redraw(box, [now, state.focus, [...state.open], next?.node ?? null, known, now.blocks.map((block) => waits(block.journal))], () => {
+    const { heads, blocks } = now;
     const span = heads.length + 1;
-    const head = el("tr", {}, el("th", { className: "label", scope: "col", textContent: "" }), ...heads.map((node, n) => headOf(node, n + 1, now)));
-    const groups = [];
-    if (known) {
-      const ctl = heads.map((node) => {
-        const yes = node && node.node === controllerNode;
-        const td = el("td", { className: "ctl", textContent: yes ? "★" : "" });
-        if (yes) td.setAttribute("aria-label", `node ${node.node} runs the controller of the cell`);
-        return td;
-      });
-      groups.push(el("tbody", {}, el("tr", { className: "actor" }, el("th", { scope: "row", textContent: "★ controller of the cell" }), ...ctl)));
+    const add = el("th", { className: "add", scope: "col" });
+    if (next) {
+      const button = el("button", { type: "button", className: "add-node", textContent: `+${next.node}`, title: "Add a node: it joins the cell with an empty disk, as a new machine" });
+      button.setAttribute("aria-label", `Add node ${next.node}`);
+      button.onclick = () => act({ fault: "start", node: next.node });
+      add.append(button);
     }
+    const head = el("tr", {}, el("th", { className: "label", scope: "col", textContent: "" }), ...heads.map((node, n) => headOf(node, n + 1, now)), add);
+    const groups = [];
     for (const block of blocks) {
-      const title = el("tr", { className: "jhead" }, el("th", { colSpan: span, scope: "rowgroup" },
-        el("span", { className: "part", textContent: block.part }), " ", el("span", { className: "name", textContent: block.short, title: block.journal }),
-        " ", chip(block.state, HEALTH[block.state])));
+      // A journal of the cell itself is one closed row until it is opened.
+      const open = !ofParos(block.journal) || state.open.has(block.journal);
+      const name = el("button", { type: "button", className: "jname", title: block.journal },
+        ofParos(block.journal) ? (open ? "▾ " : "▸ ") : "", el("span", { className: "part", textContent: block.part }), " ", el("span", { className: "name", textContent: block.short }));
+      name.setAttribute("aria-expanded", String(open));
+      name.onclick = () => {
+        if (!ofParos(block.journal)) return;
+        if (state.open.has(block.journal)) state.open.delete(block.journal);
+        else state.open.add(block.journal);
+        draw();
+      };
+      const says = known ? chip(block.state, HEALTH[block.state]) : chip("not known now");
+      // A closed row keeps what its controllers wait for in its title.
+      const titleCell = el("th", { scope: "rowgroup" }, name, " ", says, ...(open ? waits(block.journal).map((why) => el("span", { className: "waits", textContent: why })) : []));
+      if (!open && waits(block.journal).length) name.title = `${block.journal}: ${waits(block.journal).join(" ")}`;
+      const title = el("tr", { className: `jhead${open ? "" : " closed"}` }, titleCell);
+      if (open) titleCell.colSpan = span;
+      else {
+        // One mark for each node: whether it holds a role of the journal.
+        title.append(...heads.map((node, n) => {
+          const here = block.rows.map((row) => row.places[n]).filter((place) => place?.mark);
+          const td = el("td", { className: here.length ? `place ${stateClass(here[0].state)}` : "" , textContent: here.length ? (here[0].state === "up" ? "●" : here[0].state === "down" ? "✕" : "?") : "" });
+          if (here.length) td.title = `node ${node.node} holds ${here.length} kind(s) of role of ${block.journal}`;
+          return td;
+        }), el("td"));
+      }
       title.dataset.journal = block.journal;
-      const rows = block.rows.map((row) => {
+      const rows = (open ? block.rows : []).map((row) => {
         const name = KIND_NAME[row.kind] ?? row.kind;
         const tr = el("tr", {}, el("th", { scope: "row", textContent: name }),
           ...row.places.map((place, n) => {
@@ -509,7 +562,7 @@ function drawBoard() {
             td.setAttribute("aria-label", said);
             td.dataset.node = String(node);
             return td;
-          }));
+          }), el("td"));
         Object.assign(tr.dataset, { journal: block.journal, role: row.kind });
         return tr;
       });
@@ -531,7 +584,7 @@ function drawPanel() {
   const seen = node ? [node, parts, controllerNode === node.node, acts.filter((one) => one.node === node.node), state.moved.filter((one) => one.took.includes(node.address))] : null;
   redraw(box, [seen, state.phase], () => {
     if (state.phase !== "runs") return [];
-    if (!node) return [el("p", { className: "aside", textContent: "Click a node in the head of the board to see all that it holds." })];
+    if (!node) return [];
     const count = parts.reduce((all, part) => all + part.journals.reduce((sum, one) => sum + one.roles.length, 0), 0);
     const journalCount = parts.reduce((all, part) => all + part.journals.length, 0);
     const title = el("h3", { className: "label", textContent: `Node ${node.node} · ${node.address}${node.disks > 1 ? ` · disk ${node.disks}` : ""}` });
@@ -546,24 +599,13 @@ function drawPanel() {
             el("td", { className: role.state, textContent: `${GLYPH[role.state] ?? "?"} ${role.state}` }),
             el("td", { className: "aside", textContent: cameText(moved, where, moved && time(moved.at)) }));
         }))))));
-    return [title, sum, el("div", { className: "faults panel-faults" }, ...faultsOf(node, acts, "act")), ...tables];
+    return [title, sum, el("div", { className: "faults" }, ...faultsOf(node, acts, "act")), ...tables];
   });
 }
 
 function drawPicture() {
   drawBoard();
   drawPanel();
-  const box = $("add-node");
-  const { acts } = view();
-  // The next node that is off and that Start can add. While the Start of one waits,
-  // the button waits too, so that a second click adds no other node.
-  const first = world().find((node) => node.state === "off");
-  const next = first && acts.some((one) => one.fault === "start" && one.node === first.node) ? first : null;
-  box.hidden = !next;
-  if (next) {
-    put(box, `+ Add node ${next.node}`);
-    box.onclick = () => act({ fault: "start", node: next.node });
-  }
   const now = nodes();
   const { cell, silent, full } = state;
   const { old } = view();
@@ -575,16 +617,9 @@ function drawPicture() {
     if (old) return [chip("asking again"), el("span", { textContent: "You changed a node, and the cell did not answer since." })];
     return [chip(cell.state, HEALTH[cell.state]), el("span", { textContent: cell.issues.map((issue) => issue.message).join(" ") })];
   });
-  // The state of a journal from before a fault says nothing of it now.
-  const known = !old && !silent;
-  redraw($("journals"), [journals(), known, [...state.answers.values()].map((one) => one.issues)], () => journals().map((one) => {
-    const says = known ? chip(one.state, HEALTH[one.state]) : chip("not known now");
-    // What its controllers wait for, as `journal status` says it.
-    const waits = known ? (state.answers.get(one.journal)?.issues ?? []).map((issue) => issue.message) : [];
-    return el("span", { className: "journal" }, one.journal, " ", says, ...waits.map((why) => el("span", { className: "waits", textContent: why })));
-  }));
   const where = (addresses) => addresses.map((address) => `node ${numberOf(address, now) ?? address}`).join(", ");
   const shown = listed(state.moved, MOVES);
+  put($("moves-count"), `${state.moved.length} move${state.moved.length === 1 ? "" : "s"}`);
   redraw($("moves"), [shown], () => shown.map((one) => el("li", {},
     el("span", { className: "at", textContent: time(one.at) }), " ",
     `${ofParos(one.journal) ? partOf(one.journal).short : one.journal}: ${moveText(one, where)}`)));
@@ -699,7 +734,7 @@ function drawBar() {
   const slow = rate !== null && rate < wanted * 0.8;
   const rushing = state.rush !== null;
   put($("rate"), phase === "loading" ? "loading" : paused ? "paused" : rushing ? "to the next change" : slow ? `${rate.toFixed(1)}× at most` : "");
-  put($("rush"), rushing ? "■ Stop" : "⏭ Go to the next change");
+  put($("rush"), rushing ? "■ Stop" : "⏭ Next change");
   $("rush").disabled = phase !== "runs" || !state.cell;
   put($("pause"), paused ? "▶ Resume" : "❚❚ Pause");
   $("pause").disabled = phase !== "runs";
@@ -723,11 +758,32 @@ function draw() {
     drawTour();
     drawPicture();
     for (const one of mounted) drawBlock(one);
+    // Once the cell is formed, the prompt offers a write rather than the init.
+    if (state.cell && $("command").value === "init") choose("write");
   });
+}
+
+// The words of a block, for the list of commands: "journal write ‹Journal› ‹Record›".
+const labelOf = (spec) => spec.parts.map((part) => (typeof part === "string" ? part.replaceAll("/", "").trim() : `‹${part.label}›`)).filter(Boolean).join(" ");
+const LINE = "line";
+
+/** Shows the block of the chosen command, or the free line. */
+function choose(id) {
+  $("command").value = id;
+  for (const one of mounted) one.block.hidden = one.spec.id !== id;
+  $("terminal").hidden = id !== LINE;
 }
 
 function mount() {
   $("blocks").replaceChildren(...mounted.map((one) => one.block));
+  $("command").replaceChildren(...mounted.map((one) => el("option", { value: one.spec.id, textContent: labelOf(one.spec) })),
+    el("option", { value: LINE, textContent: "type a line…" }));
+  $("command").onchange = () => {
+    choose($("command").value);
+    (($("command").value === LINE ? $("line") : mounted.find((one) => !one.block.hidden)?.block.querySelector(".field, .go")))?.focus();
+  };
+  choose("init");
+  $("all-lines").onclick = () => { log().classList.toggle("short"); drawAll(); };
   $("start").onclick = start;
   $("pause").onclick = () => { paused = !paused; clock(); draw(); };
   $("rush").onclick = rush;

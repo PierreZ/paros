@@ -9,7 +9,7 @@ import Base from "../../../layouts/Base.astro";
 import PlayTabs from "../../../components/PlayTabs.astro";
 import { url } from "../../../nav";
 ---
-<Base title="Playground: the flow of one journal" section="playground/" wide description="One journal of paros, every role of Compartmentalized Paxos, one message at a time: write, read, lose a message, crash a role, and see who sends what to whom.">
+<Base title="Playground: the flow of one journal" section="playground/flow/" wide description="One journal of paros, every role of Compartmentalized Paxos, one message at a time: write, read, lose a message, crash a role, and see who sends what to whom.">
   <link slot="head" rel="stylesheet" href={url("playground/playground.css")} />
   <div class="play flow">
     <PlayTabs here="playground/flow/" title="Follow one write through every role" />
