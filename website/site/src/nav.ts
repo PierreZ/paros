@@ -1,7 +1,8 @@
 // The sections of the site, in the order of the top bar.
 export const NAV = [
   { name: "Learn", path: "paxos/" },
-  { name: "Play", path: "playground/" },
+  { name: "Journal playground", path: "playground/flow/" },
+  { name: "Cell playground", path: "playground/" },
   { name: "The service", path: "service/" },
   { name: "The code", path: "code/" },
   { name: "The checks", path: "checks/" },
