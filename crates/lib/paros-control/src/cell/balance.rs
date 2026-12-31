@@ -56,7 +56,8 @@ pub struct JournalLoad {
     pub tasks: Vec<(Role, MachineId)>,
     /// Whether each task runs at its place. A journal that heals is not whole.
     pub whole: bool,
-    /// The machines of its nodes now: the ones that vote, and the spares.
+    /// The machines of its nodes now: the ones that vote, and the spares. A heal can put a
+    /// replica or a matchmaker on another machine.
     pub team: Team,
     /// The team that it goes to, while a [`Move::Journal`] is not at its end.
     pub target: Option<Team>,
@@ -106,6 +107,8 @@ struct Helpers {
 struct Journals {
     count: usize,
     whole: BTreeSet<JournalKey>,
+    /// The ones that are whole and have a store on a machine outside the team.
+    strays: BTreeSet<JournalKey>,
 }
 
 /// What a balancer sees of a cell: plain numbers at one time.
@@ -169,6 +172,9 @@ impl Snapshot {
             journals.count += 1;
             if one.whole {
                 journals.whole.insert(one.journal);
+            }
+            if one.whole && one.strays() {
+                journals.strays.insert(one.journal);
             }
             cell.targets += usize::from(one.target.is_some());
         }

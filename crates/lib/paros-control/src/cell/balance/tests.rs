@@ -18,7 +18,8 @@ const SILENT: &str = "the machine that gives is silent";
 const NOT_STEADY: &str = "the new machine is silent, or not steady yet";
 const SAME_ROLE: &str = "the new machine has a task of the same role";
 const COMES_BACK: &str = "a task comes back to a machine that it left";
-const BAD_AGAIN: &str = "a journal leaves a bad team a second time";
+const BAD_AGAIN: &str = "a journal goes home a second time";
+const NOT_LESS: &str = "the sum of the squares of the counts of stores is not smaller";
 const NOT_PURE: &str = "the same snapshot gives another move";
 
 /// The four roles of the helpers.
@@ -220,13 +221,17 @@ struct Run {
     again: usize,
 }
 
+/// The sum of the squares of the counts of stores.
+fn squares(cell: &Snapshot) -> usize {
+    cell.stores.values().map(|count| count * count).sum()
+}
+
 /// Runs `balancer` on `cell` until it has no move. The error is the first rule that a
 /// move breaks. A run ends:
 ///
 /// - No helper comes back to a machine that it left.
-/// - A journal leaves a bad team one time at most. Each other move of a journal makes the sum
-///   of the squares of the counts smaller, because two machines end closer
-///   ([`Described::journal_breaks`]).
+/// - A journal goes home one time at most ([`Described::at_home`]). Each other move of a
+///   journal makes the sum of the squares of the counts of stores smaller.
 fn run_to_rest(balancer: &impl Balancer, cell: &mut Described) -> Result<Run, &'static str> {
     let mut seen = cell.snapshot();
     let (mut run, mut left) = (Run::default(), BTreeMap::new());
@@ -262,13 +267,17 @@ fn run_to_rest(balancer: &impl Balancer, cell: &mut Described) -> Result<Run, &'
                 run.of_one_task = run.of_one_task.max(left.len());
             }
             Move::Journal { journal, .. } => {
-                let good = cell.good(&seen, &cell.journals[journal].team);
-                let before = if good { &mut evened } else { &mut mended };
-                let first = before.insert(*journal);
-                if !good && !first {
+                if cell.at_home(&seen, &cell.journals[journal]) {
+                    run.again += usize::from(!evened.insert(*journal));
+                    let before = squares(&seen);
+                    let mut after = seen.clone();
+                    after.after(&one);
+                    if squares(&after) >= before {
+                        return Err(NOT_LESS);
+                    }
+                } else if !mended.insert(*journal) {
                     return Err(BAD_AGAIN);
                 }
-                run.again += usize::from(!first);
             }
         }
         seen.after(&one);

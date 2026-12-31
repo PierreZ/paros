@@ -10,7 +10,7 @@ use crate::cell::team::{Loads, Now, TEAMS_PER_MACHINE, open};
 const TWO_AT_A_TIME: &str = "another journal has a target";
 const SPARES: &str = "the new team has too many or too few spares";
 const SCATTERS: &str = "a team of the cell has the same members and other spares";
-const TOO_MANY: &str = "the cell wants no new team";
+const TOO_MANY: &str = "the cell wants no new team, or another one";
 const KEEPS_NOT: &str = "a machine of both teams loses a store";
 const PLACES: &str = "the stores do not fill the new team";
 const UNEVEN: &str = "the machine that gives and the one that takes do not end closer";
@@ -38,7 +38,7 @@ impl Described {
 
     /// Whether a journal can stay on `team`: each machine is steady, it has the right count of
     /// spares, and it is the first team with its members.
-    pub(super) fn good(&self, seen: &Snapshot, team: &Team) -> bool {
+    fn good(&self, seen: &Snapshot, team: &Team) -> bool {
         let whole = |team: &Team| {
             team.machines().all(|on| self.steady(on))
                 && team.spares().len() == self.spares(team.members().len())
@@ -46,6 +46,13 @@ impl Described {
         let mut same = seen.teams.keys();
         let first = same.find(|one| one.members() == team.members() && whole(one));
         whole(team) && first.is_none_or(|first| first == team)
+    }
+
+    /// Whether `journal` can stay where it is: its team is good, and has each store of it.
+    pub(super) fn at_home(&self, seen: &Snapshot, journal: &JournalLoad) -> bool {
+        let on = |on| journal.team.machines().any(|one| one == on);
+        let mut tasks = journal.tasks.iter();
+        self.good(seen, &journal.team) && tasks.all(|(role, at)| is_helper(*role) || on(*at))
     }
 
     /// Whether the cell wants a team of `members` members more, at the most: the copysets
@@ -79,7 +86,11 @@ impl Described {
             Some(TWO_AT_A_TIME)
         } else if !journal.whole {
             Some(HEALS)
-        } else if !from.machines().all(|on| self.answers(on)) {
+        } else if !journal
+            .tasks
+            .iter()
+            .all(|(role, on)| is_helper(*role) || self.answers(*on))
+        {
             Some(SILENT)
         } else if !to.machines().all(|on| self.steady(on)) {
             Some(NOT_STEADY)
@@ -89,7 +100,7 @@ impl Described {
             Some(SCATTERS)
         } else if from.members() != to.members()
             && !known.any(|team| team == to)
-            && !self.wants_a_team(seen, members)
+            && !(self.wants_a_team(seen, members) && self.targets(seen).contains(to))
         {
             Some(TOO_MANY)
         } else {
@@ -143,8 +154,8 @@ impl Described {
         {
             return Some(PLACES);
         }
-        // A journal on a bad team moves, also when the cell is then less even.
-        if !self.good(seen, &journal.team) {
+        // A journal that is not at home moves, also when the cell is then less even.
+        if !self.at_home(seen, journal) {
             return None;
         }
         let ends = |on: &MachineId| {
@@ -171,33 +182,41 @@ impl Described {
         let loads = Loads::of_stores(machines);
         let teams: BTreeSet<Team> = seen.teams.keys().cloned().collect();
         let new = [3, 4].map(|members| open(&loads, teams.clone(), members).new);
-        teams.into_iter().chain(new.into_iter().flatten()).collect()
+        let new = new.into_iter().flatten();
+        let new = new.map(|team| Team::new(team.members().to_vec(), team.spares().to_vec()));
+        teams.into_iter().chain(new).collect()
     }
 
-    /// Whether one move that the rules allow makes the cell more even, or puts a journal of a
-    /// bad team on a good one.
+    /// Whether one move that the rules allow makes the cell more even, or brings a journal home.
     fn one_journal_helps(&self) -> bool {
         let seen = self.snapshot();
         let targets = self.targets(&seen);
         self.journals.values().any(|journal| {
-            let steady = journal.team.machines().all(|on| self.steady(on));
+            let steady = self.on_steady(journal);
             let mut to = targets.iter();
             let allowed = |to: &Team| self.breaks(&seen, &to_team(journal.journal, to)).is_none();
             steady && to.any(allowed)
         })
     }
 
-    /// How many journals are on a bad team and can leave it: they are whole, their machines
+    /// Whether each machine of the team of `journal`, and each one with a store of it, is
+    /// steady.
+    fn on_steady(&self, journal: &JournalLoad) -> bool {
+        let mut stores = journal.tasks.iter().filter(|(role, _)| !is_helper(*role));
+        journal.team.machines().all(|on| self.steady(on)) && stores.all(|(_, on)| self.steady(*on))
+    }
+
+    /// How many journals are not at home and can go there: they are whole, their machines
     /// are steady, and the cell has enough such machines for their spares.
-    fn on_bad_teams(&self) -> usize {
+    fn not_at_home(&self) -> usize {
         let seen = self.snapshot();
         let steady = self.machines.keys().filter(|on| self.steady(**on)).count();
         let bad = self.journals.values().filter(|journal| {
             let members = journal.team.members().len();
             journal.whole
-                && journal.team.machines().all(|on| self.steady(on))
+                && self.on_steady(journal)
                 && steady >= members + self.spares(members)
-                && !self.good(&seen, &journal.team)
+                && !self.at_home(&seen, journal)
         });
         bad.count()
     }
@@ -309,6 +328,21 @@ fn random_stores(seed: u64, faults: bool) -> Described {
         }
         let journal = cell.journals.get_mut(&key(n)).expect("a journal");
         journal.whole = draw.below(4) > 0;
+        // A heal can put a replica or a matchmaker on a machine that has no node.
+        if draw.below(6) == 0 {
+            let index = draw.below(journal.tasks.len());
+            let has = |on| {
+                journal
+                    .tasks
+                    .iter()
+                    .any(|(role, at)| at == on && !is_helper(*role))
+            };
+            let on = machine(1 + draw.below(count));
+            let (role, _) = journal.tasks[index];
+            if !has(&on) && matches!(role, Role::Replica(_) | Role::Matchmaker(_)) {
+                journal.tasks[index].1 = on;
+            }
+        }
     }
     if draw.below(2) == 0 {
         let since = NOW.checked_sub(STEADY / 2);
@@ -338,19 +372,19 @@ fn every_placed_cell_ends_when_no_journal_makes_it_more_even() {
 }
 
 #[test]
-fn a_cell_with_faults_ends_with_each_journal_on_a_good_team() {
+fn a_cell_with_faults_ends_with_each_journal_at_home() {
     let mut mended = 0;
     for seed in STORE_SEEDS {
         let mut cell = random_stores(seed, true);
-        mended += cell.on_bad_teams();
+        mended += cell.not_at_home();
         let run = rest(&mut cell).unwrap_or_else(|rule| panic!("seed {seed}: {rule}"));
         let mut moves = run.moves.iter();
         let journals = moves.all(|one| matches!(one, Move::Journal { .. }));
         assert!(journals, "seed {seed}");
-        assert_eq!(cell.on_bad_teams(), 0, "seed {seed}: {cell:?}");
+        assert_eq!(cell.not_at_home(), 0, "seed {seed}: {cell:?}");
         assert!(!cell.one_journal_helps(), "seed {seed}: {cell:?}");
     }
-    assert!(mended > 500, "{mended} journals on a bad team");
+    assert!(mended > 500, "{mended} journals not at home");
 }
 
 /// A big cell: the rules of the cell place one journal for each team, then each team gets
@@ -366,6 +400,23 @@ fn big(machines: usize, journals: usize) -> Described {
             .insert(journal, JournalLoad { journal, ..same });
     }
     cell
+}
+
+#[test]
+fn a_store_outside_the_team_goes_home_first() {
+    let mut cell = uneven();
+    let journal = cell.journals.get_mut(&key(5)).expect("a journal");
+    let team = journal.team.clone();
+    let mut tasks = journal.tasks.iter_mut();
+    let replica = tasks.find(|(role, _)| *role == Role::Replica(0));
+    replica.expect("a replica").1 = machine(9);
+    assert_eq!(next(&cell), Some((key(5), team.clone())));
+    let mut seen = cell.snapshot();
+    seen.after(&to_team(key(5), &team));
+    assert!(Described::from(&seen).at_home(&seen, &seen.journals[&key(5)]));
+    // The balancer does not move it while that machine is not steady.
+    cell.join([9], None);
+    assert!(next(&cell).is_none_or(|(journal, _)| journal != key(5)));
 }
 
 #[test]

@@ -20,6 +20,20 @@ pub(super) struct Pair {
     pub(super) stores: usize,
 }
 
+impl JournalLoad {
+    /// Each task that has a store, with its machine.
+    pub(super) fn stores(&self) -> impl Iterator<Item = (Role, MachineId)> + '_ {
+        let tasks = self.tasks.iter().copied();
+        tasks.filter(|(role, _)| !is_helper(*role))
+    }
+
+    /// Whether a store is on a machine outside the team.
+    pub(super) fn strays(&self) -> bool {
+        let on_team = |on| self.team.machines().any(|one| one == on);
+        self.stores().any(|(_, on)| !on_team(on))
+    }
+}
+
 impl Snapshot {
     /// The machines of the cell, the silent ones too.
     pub(super) fn machines(&self) -> impl Iterator<Item = MachineId> + '_ {
@@ -41,8 +55,20 @@ impl Snapshot {
     /// The journals of `team` that are whole, the lowest id first.
     pub fn whole_of(&self, team: &Team) -> impl Iterator<Item = &JournalLoad> + '_ {
         let journals = self.teams.get(team).into_iter();
-        let whole = journals.flat_map(|journals| &journals.whole);
-        whole.map(|key| {
+        self.loads_of(journals.flat_map(|journals| &journals.whole))
+    }
+
+    /// The ones that have a store on a machine outside the team.
+    pub fn strays_of(&self, team: &Team) -> impl Iterator<Item = &JournalLoad> + '_ {
+        let journals = self.teams.get(team).into_iter();
+        self.loads_of(journals.flat_map(|journals| &journals.strays))
+    }
+
+    fn loads_of<'a>(
+        &'a self,
+        keys: impl Iterator<Item = &'a JournalKey> + 'a,
+    ) -> impl Iterator<Item = &'a JournalLoad> + 'a {
+        keys.map(|key| {
             self.looks_at_one();
             &self.journals[key]
         })
@@ -58,7 +84,7 @@ impl Snapshot {
     /// its stores. The one that is the lightest without these stores is with the lightest that
     /// joins: when some pairs all end closer than before, these do.
     pub(super) fn pairs(&self, journal: &JournalLoad, to: &Team) -> Vec<Pair> {
-        let has: Vec<MachineId> = stores(&journal.tasks).map(|(_, on)| on).collect();
+        let has: Vec<MachineId> = journal.stores().map(|(_, on)| on).collect();
         let next: BTreeSet<MachineId> = to.machines().collect();
         let of = |on: MachineId| has.iter().filter(|other| **other == on).count();
         let leave: BTreeSet<MachineId> = has.iter().copied().collect();
@@ -142,10 +168,10 @@ impl Snapshot {
         let before = self.journals.get_mut(&key).expect("it is there");
         std::mem::swap(before, &mut next);
         let (before, now) = (next, &self.journals[&key]);
-        for (_, on) in stores(&now.tasks) {
+        for (_, on) in now.stores() {
             *self.stores.entry(on).or_default() += 1;
         }
-        for (_, on) in stores(&before.tasks) {
+        for (_, on) in before.stores() {
             let count = self.stores.get_mut(&on).expect("it has a store");
             *count -= 1;
             if *count == 0 {
@@ -155,6 +181,7 @@ impl Snapshot {
         let old = self.teams.get_mut(&before.team).expect("it has a journal");
         old.count -= 1;
         old.whole.remove(&key);
+        old.strays.remove(&key);
         if old.count == 0 {
             self.teams.remove(&before.team);
         }
@@ -165,9 +192,4 @@ impl Snapshot {
         }
         self.targets -= usize::from(before.target.is_some());
     }
-}
-
-/// The tasks of `tasks` that have a store.
-fn stores(tasks: &[(Role, MachineId)]) -> impl Iterator<Item = (Role, MachineId)> + '_ {
-    tasks.iter().copied().filter(|(role, _)| !is_helper(*role))
 }

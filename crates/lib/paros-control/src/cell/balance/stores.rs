@@ -19,10 +19,11 @@ use crate::cell::team::{Loads, Open, open};
 /// - The targets are the teams that exist, and the one that the cell builds for a new
 ///   journal now. The module `team` gives both, as for a new journal: two rules would undo
 ///   each other.
-/// - A journal on a team that is no target goes first. The heals make such a team: it has
-///   too many or too few spares, or other spares than a team with the same members. The
-///   journal goes to the team with its members, or to one whose machines all carry
-///   it, or its own team gets the spares that it needs.
+/// - A journal that is not at home goes first. The heals put it on a team that is no target:
+///   one with too many or too few spares, or with other spares than a team with the same
+///   members. The journal goes to the team with its members, or to one whose machines are all
+///   in its own team, or its own team gets the spares that it needs. Or the heals put a
+///   replica or a matchmaker on a machine outside the team: this store comes back.
 /// - Then the heaviest team gives a journal to the lightest one. When it has none that can
 ///   go, the next one takes, then the next one gives. The weight of a team is the sum of
 ///   the stores of its machines.
@@ -31,9 +32,9 @@ use crate::cell::team::{Loads, Open, open};
 /// - Only a journal that is whole moves, and each machine of both teams is steady.
 /// - A tie goes to the lowest team in the order of its ids, then to the lowest journal.
 ///
-/// The bounds that follow: a move of the first kind leaves one journal less on a bad
-/// team, and one of the second kind makes the sum of the squares of the counts
-/// smaller and no team bad, so the moves end. They end when no single move that the
+/// The bounds that follow: a move of the first kind leaves one journal less that is not at
+/// home, and one of the second kind makes the sum of the squares of the counts
+/// smaller and takes no journal from its home, so the moves end. They end when no single move that the
 /// rules allow makes the cell more even. The counts can then differ by more than 1, because the
 /// stores of a journal move together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,10 +69,8 @@ impl Balancer for EvenStores {
         let sizes: Vec<Targets> = sizes
             .map(|members| Targets::of(cell, &loads, &teams, members))
             .collect();
-        let bad = || teams.iter().filter(|team| all_steady(&loads, team));
-        let mend = sizes
-            .iter()
-            .find_map(|one| bad().find_map(|team| one.mend(team)));
+        let mut steady = teams.iter().filter(|team| all_steady(&loads, team));
+        let mend = steady.find_map(|team| sizes.iter().find_map(|one| one.mend(team)));
         mend.or_else(|| sizes.iter().find_map(Targets::even))
     }
 }
@@ -114,20 +113,32 @@ impl<'a> Targets<'a> {
         self.loads.tasks(machine)
     }
 
-    /// The move of the first whole journal of `team`, when `team` is no target.
+    /// The move that brings a journal of `team` home. A journal is at home on a team that is
+    /// a target and has each store of it.
     fn mend(&self, team: &Team) -> Option<Move> {
-        if team.members().len() != self.members || self.teams.contains(team) {
+        if team.members().len() != self.members {
             return None;
         }
-        let journal = self.cell.whole_of(team).next()?;
+        let steady = |one: &&JournalLoad| one.stores().all(|(_, on)| !self.loads.silent(on));
+        let (journal, to) = if self.teams.contains(team) {
+            (self.cell.strays_of(team).find(steady)?, team.clone())
+        } else {
+            let home = self.home(team)?;
+            (self.cell.whole_of(team).find(steady)?, home)
+        };
+        Some(Move::Journal {
+            journal: journal.journal,
+            to,
+        })
+    }
+
+    /// Where the journals of `team` go when it is no target.
+    fn home(&self, team: &Team) -> Option<Team> {
         let on: BTreeSet<MachineId> = team.machines().collect();
         let mut teams = self.teams.iter();
         let same = teams.clone().find(|one| one.members() == team.members());
         let same = same.or_else(|| teams.find(|one| one.machines().all(|one| on.contains(&one))));
-        Some(Move::Journal {
-            journal: journal.journal,
-            to: same.cloned().or_else(|| self.made_whole(team))?,
-        })
+        same.cloned().or_else(|| self.made_whole(team))
     }
 
     /// The members of `team`, with as many spares as the cell gives: its own ones first,
@@ -156,7 +167,7 @@ impl<'a> Targets<'a> {
                 if !self.can_give(from, to) {
                     return None;
                 }
-                let mut whole = self.cell.whole_of(from);
+                let mut whole = self.cell.whole_of(from).filter(|one| !one.strays());
                 let journal = whole.find(|journal| self.evens_out(journal, to))?;
                 Some(Move::Journal {
                     journal: journal.journal,

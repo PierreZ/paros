@@ -253,7 +253,8 @@ helpers: the batchers, the unbatchers, the proxy leaders and the controllers of 
 nothing on disk. `crates/lib/paros-control/src/cell/balance.rs` has the rules that
 even them out, #2445 (a pure balancer), and the ones for the tasks with a store, #2449 (a
 pure balancer for the stores). **No cell uses them yet**: #2446 (the cell controller
-writes the moves) does that.
+writes the moves) does that for the helpers, and #2453 (the controller carries a journal to
+its target) for the stores.
 
 - **A policy behind a trait.** `Balancer::next` gets a `Snapshot`, which is only numbers and
   the time, and gives one move or nothing. So a test describes a cell of 1 PB with no
@@ -276,8 +277,9 @@ included, by the count of stores on each machine:
 - **The targets are the teams that exist, and the one that the cell builds for a new journal
   now.** The rules of "Copysets" give both. With a rule of its own, the balancer and the
   placement would undo each other for ever.
-- **A journal on a bad team goes first**: a team with too many or too few spares, or with other
-  spares than a team with the same members. So a journal gets the spares that its cell
+- **A journal that is not at home goes first**: its team has too many or too few spares, or other
+  spares than a team with the same members, or a heal put one of its stores on a machine
+  outside its team. So a journal gets the spares that its cell
   could not give at its birth, and the journals that the heals scattered share one team again.
 - **Then the heaviest team gives a journal to the lightest one.** Each machine that gives and the
   one that takes end closer to each other than before: 6 and 1 stores can become 3 and 4.
@@ -409,7 +411,7 @@ et al., USENIX ATC 2013).
 - A new team starts from the machine that is in the fewest teams, then takes
   the three machines that overlap the least with the other teams. FoundationDB tries
   random teams and keeps the best one. `paros-control` has no random value, so it
-  looks at every group of three.
+  finds the best of all the groups.
 - When the cell has its teams, a new journal takes the team with the least
   load. A machine that is in fewer than two teams gets a new team first.
 - A team is the set of the addresses of the nodes: the replacement of a lost machine is in the
