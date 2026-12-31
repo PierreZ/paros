@@ -1,7 +1,7 @@
 // The live cell of the home page: one journal on the nodes of a cell, and one
 // button on each node that kills it, then starts it. The cell is the one of the
 // cell playground: its worker (playground/worker.js) and its reading of the answers
-// (playground/cell.js). Nothing loads before the first click.
+// (playground/cell.js). Nothing of the cell loads before the first click.
 import { KINDS, TOUR, ghosts, heard, keep, listed, moveText, moves, numberOf, rolesOn, shown, time } from "./playground/cell.js";
 
 const $ = (id) => document.getElementById(id);
@@ -27,9 +27,11 @@ const fresh = () => ({
   step: null,
   cell: null,
   silent: null,
-  // When the cell answered last, and when the last fault came.
+  // When the cell answered last, when the last fault came, and whether the engine
+  // did not take the fault of the last click yet.
   cellAt: 0,
   faultAt: -1,
+  breaking: false,
   // The last answer of `journal status`, and the roles that moved since.
   journal: null,
   moved: [],
@@ -47,7 +49,7 @@ function put(node, text) {
 
 const nodes = () => (state.step?.nodes ?? []).filter((node) => node.state !== "off");
 /** Whether the cell answered since the last fault. */
-const known = () => Boolean(state.cell) && !state.silent && state.cellAt > state.faultAt;
+const known = () => Boolean(state.cell) && !state.breaking && !state.silent && state.cellAt > state.faultAt;
 
 // ---- the worker ----
 
@@ -90,6 +92,9 @@ function receive(data) {
     state.phase = "forming";
     setup();
   } else if (data.type === "reply") {
+    // The step of the page can be older than the worker at the click, never at the reply.
+    if (state.breaking && data.reply.reply !== "refused") state.faultAt = state.step.now_ms;
+    state.breaking = false;
     if (data.reply.reply === "refused") {
       if (state.phase === "forming") return failed(data.reply.why);
       say(`Error: ${data.reply.why}`);
@@ -134,7 +139,7 @@ function say(text) {
 }
 
 function act(fault, node) {
-  state.faultAt = state.step.now_ms;
+  state.breaking = true;
   ask({ ask: "break", fault, node });
   draw();
 }
@@ -154,7 +159,7 @@ function words() {
   // journals of paros itself, which this page does not show.
   const others = cell.issues.filter((issue) => !issue.journals);
   const issues = (others.length ? others : cell.issues).map((issue) => issue.message).join(" ");
-  return [`${glyph} ${cell.state}`, kind, issues || (cell.available ? "The cell is available." : "")];
+  return [`${glyph} ${cell.state.replaceAll("_", " ")}`, kind, issues || (cell.available ? "The cell is available." : "")];
 }
 
 /** The journal has controllers of its own: the ★ is the one of the cell. */
@@ -179,7 +184,7 @@ function drawNode(card) {
   for (const [place, to] of ghosts(moved, now, LIT, nodes())) {
     const [, kind, address] = place.split("|");
     // A member that left a node can still be a spare there.
-    if (address === node.address && !rolesOn(node, journal).some((role) => role.seat.endsWith(kind))) roles.push({ text: `${named(kind)} ${to}`, kind: "gone" });
+    if (address === node.address && !rolesOn(node, journal).some((role) => role.seat.replace("spare ", "") === kind)) roles.push({ text: `${named(kind)} ${to}`, kind: "gone" });
   }
   const list = card.querySelector(".roles");
   const seen = JSON.stringify(roles);
@@ -196,7 +201,7 @@ function drawNode(card) {
   // Without the roles of the journal before the fault, the page would miss the moves.
   const calm = known() && journal && cell.state === "healthy" && nodes().every((one) => one.state === "up");
   put(button, fault === "start" ? `▶ Start node ${number}` : `✕ Kill node ${number}`);
-  button.setAttribute("aria-disabled", String(!(state.phase === "runs" && possible && (fault === "start" || calm))));
+  button.setAttribute("aria-disabled", String(!(state.phase === "runs" && !state.breaking && possible && (fault === "start" || calm))));
   button.dataset.fault = fault;
 }
 

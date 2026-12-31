@@ -34,7 +34,7 @@ const BREAKS = [
 const INSIDE = [
   { part: "parosd, the cell", says: pageAt("service/cell/").desc, links: [["The service", "service/"]] },
   { part: "The journal", says: pageAt("code/journal/").desc, links: [["The code", "code/journal/"], ["Its promise", "service/journal/"]] },
-  { part: "The Paxos flavors", says: "Single decree, Multi-Paxos, matchmakers, grid quorums, proxy leaders and replicas, each a sans-IO state machine.", links: [["Learn", "paxos/"], ["Journal playground", "playground/flow/"]] },
+  { part: "The Paxos flavors", says: "Pure state machines with no I/O, from single-decree Paxos to Compartmentalized Paxos.", links: [["Learn", "paxos/"], ["Journal playground", "playground/flow/"]] },
   { part: "The checks", says: pageAt("checks/simulation/").desc, links: [["The checks", "checks/"]] },
 ];
 ---
@@ -47,8 +47,8 @@ const INSIDE = [
         <p class="pitch">parosd is a distributed, multi-tenant journal service, built to be robust and to
           scale, and developed in deterministic simulation from the ground up.</p>
         <p class="lede">Its design follows academic papers. <a href={url("paxos/papers/#compartmentalized")}>Compartmentalized
-          Paxos</a> lets each role of a journal scale alone, <a href={url("paxos/papers/#matchmaker")}>Matchmaker Paxos</a> replaces
-          its machines with no stop, and <a href={url("paxos/papers/#ctrl")}>protocol-aware recovery (CTRL)</a> repairs
+          Paxos</a> lets each role of a journal scale alone, <a href={url("paxos/papers/#matchmaker")}>Matchmaker Paxos</a> changes
+          its acceptors with no stop, and <a href={url("paxos/papers/#ctrl")}>protocol-aware recovery (CTRL)</a> repairs
           damaged records from the other copies.</p>
         <p class="aside">Start <code>parosd</code> on five machines and form a cell. When a machine dies, the
           cell moves its work to other machines, and no record is lost.</p>

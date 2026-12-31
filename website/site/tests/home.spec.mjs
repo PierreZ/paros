@@ -41,6 +41,8 @@ for (const width of [1280, 390]) {
     await button.click();
     await expect(card.locator(".state")).toHaveText("✕ down", waits);
     await expect(health).not.toHaveText("● healthy");
+    // The cell itself says that the node does not answer.
+    await expect(page.locator("#cell-say")).toContainText("10.0.1.2:4500", waits);
     // One fault at a time.
     await expect(page.locator('.cell-node button[aria-disabled="false"]')).toHaveCount(1, waits);
     await expect(health).toHaveText("● healthy", waits);
@@ -59,6 +61,7 @@ for (const width of [1280, 390]) {
 
 test("the home page: a cell that does not load says so, and a new start works", async ({ page }) => {
   test.setTimeout(200_000);
+  // The aborted request is a problem that this test makes, so nothing watches the page.
   let broken = true;
   await page.route("**/paros_cell_bg.wasm", (route) => (broken ? route.abort() : route.continue()));
   await page.goto("./");
@@ -70,8 +73,10 @@ test("the home page: a cell that does not load says so, and a new start works", 
 });
 
 test("the home page links both playgrounds", async ({ page }) => {
+  const check = watch(page);
   await page.goto("./");
   for (const path of ["playground/", "playground/flow/"]) {
     await expect(page.locator(`#content a[href$="/paros/${path}"]`).first()).toBeVisible();
   }
+  check();
 });
