@@ -10,8 +10,8 @@ use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::health::{Heard, TaskHealth};
 use paros_control::cell::{
     Booking, Cell, CellId, CellIds, Command, Description, Done, Entry, Load, MachineId, Manifest,
-    Move, Plan, Refusal, Report, Start, Task, TenantId, UniverseId, View, WriteLimits, lost, stops,
-    work,
+    Move, Open, Plan, Refusal, Report, Start, Task, TenantId, UniverseId, View, WriteLimits, lost,
+    open, stops, work,
 };
 use paros_journal::config::Role;
 use paros_replicated_state_machine::StateMachine;
@@ -218,6 +218,28 @@ fn a_machine_stops_the_node_and_deletes_its_store() {
         ..task
     };
     assert_eq!(work(&manifest, Some(&cell))[&new].start, Start::First);
+}
+
+/// A node that retired is open work of its machine until its store is deleted.
+#[test]
+fn a_machine_says_that_a_node_leaves() {
+    let mut cell = Cell::formed(&plan());
+    let (node, on) = cell.control().nodes.all().next().expect("a node");
+    let mut manifest = started(on);
+    let to = free(&cell);
+    moves(&mut cell, on, to);
+    let tasks = work(&manifest, Some(&cell)).into_keys();
+    let mut tasks: BTreeMap<_, _> = tasks.map(|task| (task, TaskHealth::Runs)).collect();
+    assert_eq!(open(&manifest, Some(&cell), &tasks), None);
+    let leaves = Some(Open::Leaves(vec![task(node)]));
+    tasks.insert(task(node), TaskHealth::Retired);
+    assert_eq!(open(&manifest, Some(&cell), &tasks), leaves);
+    withdraws(&mut cell, takes_out(node, on));
+    assert_eq!(open(&manifest, Some(&cell), &tasks), leaves);
+    tasks.remove(&task(node));
+    assert_eq!(open(&manifest, Some(&cell), &tasks), leaves);
+    assert!(manifest.left(&task(node)));
+    assert_eq!(open(&manifest, Some(&cell), &tasks), None);
 }
 
 /// A machine that lost its disk answers for the node of the machine before it, until

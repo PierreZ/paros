@@ -722,6 +722,56 @@ pub struct ReportReply {
     /// How busy the machine is.
     #[prost(message, optional, tag = "5")]
     pub load: Option<LoadReport>,
+    /// Whether the machine has open work: its `Health` of moonpool. A machine that
+    /// does not say it is not settled.
+    #[prost(message, optional, tag = "7")]
+    pub state: Option<StateReport>,
+}
+
+/// The state of one part of a machine, as its `Health` gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
+#[repr(i32)]
+pub enum PartState {
+    /// A value that the reader does not know. It is not settled.
+    Unknown = 0,
+    /// Nothing to repair, nothing in flight, nothing planned.
+    Settled = 1,
+    /// Open work that the part does alone, now or later.
+    Working = 2,
+    /// Open work that the part cannot close alone.
+    Stuck = 3,
+}
+
+/// What a machine says of its open work, in a [`ReportReply`].
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct StateReport {
+    /// The worst state of all the parts of the machine.
+    #[prost(enumeration = "PartState", tag = "1")]
+    pub state: i32,
+    /// One item for each part that is not settled, in the order of the paths.
+    #[prost(message, repeated, tag = "2")]
+    pub open: Vec<OpenPart>,
+    /// Goes up at each change. Two reports of one process with the same version
+    /// say the same, with no change between them.
+    #[prost(uint64, tag = "3")]
+    pub version: u64,
+}
+
+/// One part of a machine that is not settled.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct OpenPart {
+    /// The names from the machine to the part, joined with `/`.
+    #[prost(string, tag = "1")]
+    pub path: String,
+    /// `Working` or `Stuck`.
+    #[prost(enumeration = "PartState", tag = "2")]
+    pub state: i32,
+    /// The kind of the open work, a name that does not change.
+    #[prost(string, tag = "3")]
+    pub what: String,
+    /// The details for a person.
+    #[prost(string, tag = "4")]
+    pub detail: String,
 }
 
 /// How busy a machine is, over its last seconds. A number that the machine does

@@ -31,8 +31,9 @@ use paros_protocol::{
     CatalogRef, CatalogRequest, CellControllerRef, CellControllerRequest, CreateNamespaceRequest,
     CreateReply, CreateRequest, CreateTenantRequest, FormationRef, Health, HealthReply,
     ListNamespacesRequest, ListReply, ListRequest, ListTenantsRequest, Listed, MachineHealth,
-    MachineOf, MachinesReply, MapReply, OpenReply, OpenRequest, PlanReply, RegisterReply,
-    RegisterRequest, ReportReply, Status, TaskReport, ToCell, WhereReply,
+    MachineOf, MachinesReply, MapReply, OpenPart, OpenReply, OpenRequest, PartState, PlanReply,
+    RegisterReply, RegisterRequest, ReportReply, StateReport, Status, TaskReport, ToCell,
+    WhereReply,
 };
 
 use crate::metrics::Caller;
@@ -192,7 +193,8 @@ pub fn map(newest: Option<&Map>) -> MapReply {
 
 /// The answer to `report` of `machine`, whose copy of the control journal reads
 /// `position` next, with its `tasks`, what the controllers of
-/// journals among them `decided`, what its replicas `copied`, and its `load`.
+/// journals among them `decided`, what its replicas `copied`, its `load`, and what
+/// its health says (`state`).
 #[must_use]
 pub fn report(
     machine: MachineId,
@@ -201,6 +203,7 @@ pub fn report(
     decided: &BTreeMap<Task, Decided>,
     copied: &BTreeMap<Task, Slot>,
     load: &Load,
+    state: &moonpool_health::Report,
 ) -> ReportReply {
     let tasks = tasks.iter().map(|(task, health)| TaskReport {
         decision: decided.get(task).map(decided::to_wire),
@@ -215,6 +218,28 @@ pub fn report(
         tasks,
         status: Status::Done.into(),
         load: Some(load::to_wire(load)),
+        state: Some(state_of(state)),
+    }
+}
+
+/// The wire form of the report of a [`moonpool_health::Health`].
+#[must_use]
+pub fn state_of(report: &moonpool_health::Report) -> StateReport {
+    let state = |state: moonpool_health::State| match state {
+        moonpool_health::State::Settled => PartState::Settled,
+        moonpool_health::State::Working => PartState::Working,
+        moonpool_health::State::Stuck => PartState::Stuck,
+    };
+    let open = report.open.iter().map(|open| OpenPart {
+        path: open.path.clone(),
+        state: state(open.state).into(),
+        what: open.what.to_owned(),
+        detail: open.detail.clone(),
+    });
+    StateReport {
+        state: state(report.state).into(),
+        open: open.collect(),
+        version: report.version,
     }
 }
 

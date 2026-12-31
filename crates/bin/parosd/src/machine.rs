@@ -61,7 +61,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::io;
 use std::mem;
 use std::net::SocketAddr;
@@ -75,14 +75,15 @@ use futures::future::{AbortHandle, Fuse, pending};
 use futures::stream::{FuturesUnordered, StreamExt};
 use moonpool_buggify::{buggify_named, hint};
 use moonpool_core::{LocalStorageProvider, LocalTimeProvider, RandomProvider};
+use moonpool_health::Health;
 use moonpool_rpc::{IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcHandle, RpcProviders};
 use paros_client::election::{self, Leader};
 use paros_client::{CallError, Calls, Patience, forming, rpc_config};
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::reign::Rules;
 use paros_control::cell::{
-    Cell, CellId, Description, IndexSeat, News, Plan, Start, Task, Work, WriteLimits, lost, stops,
-    work,
+    Cell, CellId, Description, IndexSeat, Manifest, News, Open, Plan, Start, Task, Work,
+    WriteLimits, lost, open, stops, work,
 };
 use paros_journal::config::{Role, Tunables};
 use paros_journal::task::{Policy, TaskError};
@@ -315,7 +316,7 @@ async fn life<P: RpcProviders, W: Watch>(
     let journals = JournalRpc::register(&rpc, &config)?;
     let ((jobs, started), (tell_ended, ended_tasks)) = (unbounded(), unbounded());
     let (decisions, copied, helpers) = <(Decisions, Copied, Helpers)>::default();
-    let (window, shown) = <(Window, Shown)>::default();
+    let (window, shown, health) = (Window::default(), Shown::default(), machine_health(&at));
     let runner = Runner {
         providers: providers.clone(),
         journals: journals.clone(),
@@ -331,8 +332,7 @@ async fn life<P: RpcProviders, W: Watch>(
         helpers: &helpers,
         ended: tell_ended,
     };
-    let calls = calls(&providers, &rpc, settings);
-    let (lead, leaders) = unbounded();
+    let (calls, (lead, leaders)) = (calls(&providers, &rpc, settings), unbounded());
     let (doors, formation) = Doors::open(&rpc, leaders)?;
     let sources = Sources {
         machine: disk.manifest().machine(),
@@ -340,6 +340,7 @@ async fn life<P: RpcProviders, W: Watch>(
         decisions: &decisions,
         copied: &copied,
         load: &window,
+        health: &health,
     };
     let machine = Machine {
         disk,
@@ -347,6 +348,7 @@ async fn life<P: RpcProviders, W: Watch>(
         decisions: &decisions,
         copied: &copied,
         settings,
+        health: &health,
         cell: None,
         jobs,
         running: BTreeMap::new(),
@@ -365,8 +367,7 @@ async fn life<P: RpcProviders, W: Watch>(
         settings,
         watch,
     };
-    let (begin, formed) = oneshot::channel();
-    let (others, catalog) = unbounded();
+    let ((begin, formed), (others, catalog)) = (oneshot::channel(), unbounded());
     let inputs = Inputs {
         ended_tasks,
         begin,
@@ -453,6 +454,8 @@ struct Machine<'a, S: LocalStorageProvider> {
     /// The replicas fill it.
     copied: &'a Copied,
     settings: &'a Settings,
+    /// The top of the health of the machine: what the machine itself still has to do.
+    health: &'a Health,
     /// The state of the cell at the last whole read of the control journal.
     cell: Option<Cell>,
     jobs: UnboundedSender<Job>,
@@ -503,9 +506,11 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         let mut waits_for_plan = Some((requests, begin));
         let mut following = Fuse::terminated();
         let mut parked = Parked::new();
+        // The last turn only answered a request: the state of the machine is the same.
+        let mut answered = false;
         loop {
             BEATS.add(numbers, [], 1);
-            self.show();
+            self.show(!mem::take(&mut answered));
             let manifest = self.disk.manifest();
             if waits_for_plan.is_some()
                 && let (Some(plan), Some(journals)) = (manifest.plan(), manifest.cell_journals())
@@ -539,9 +544,11 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                     } else {
                         self.answer(asked, on.maps, &ask);
                     }
+                    answered = true;
                 }
                 asked = parked.over().fuse() => {
                     self.answer(asked, on.maps, &ask);
+                    answered = true;
                 }
                 (ticket, known) = learning.select_next_some() => match known {
                     Ok(known) => self.join(ticket, known, on).await?,
@@ -566,14 +573,53 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         }
     }
 
-    /// Shows the state of the machine to the calls that do not wait for this loop.
-    fn show(&self) {
+    /// Shows the state of the machine to the calls that do not wait for this loop, and
+    /// says in its health what it still has to do, when it `may_change`: [`open`] reads
+    /// every journal of the cell, and an answer to a request changes nothing.
+    fn show(&self, may_change: bool) {
         let tasks = self.running.iter();
+        let tasks: BTreeMap<_, _> = tasks.map(|(task, one)| (*task, one.health)).collect();
+        let manifest = self.disk.manifest();
+        let cell = self.cell.as_ref();
+        if may_change {
+            self.tell(manifest, cell, &tasks);
+        }
         self.shown.show(State {
             cell: self.cell_id(),
-            position: self.cell.as_ref().map(Cell::position),
-            tasks: tasks.map(|(task, one)| (*task, one.health)).collect(),
+            position: cell.map(Cell::position),
+            tasks,
         });
+    }
+
+    /// Says in the health of the machine what it still has to do, when it runs `tasks`.
+    fn tell(&self, manifest: &Manifest, cell: Option<&Cell>, tasks: &BTreeMap<Task, TaskHealth>) {
+        match open(manifest, cell, tasks) {
+            None => self.health.settled(),
+            Some(Open::NoPlan) => self
+                .health
+                .working("waits for a plan", "no cell took it yet"),
+            Some(Open::NotRead) => {
+                let detail = "its first whole read did not end yet";
+                self.health.working("reads the control journal", detail);
+            }
+            Some(Open::NotTaken) => {
+                let detail = "the controller did not take this machine yet";
+                self.health.working("joins the cell", detail);
+            }
+            Some(Open::Stopped(stopped)) => {
+                let detail = listed(manifest, cell, &stopped);
+                self.health.working("a booked task does not run", detail);
+            }
+            Some(Open::Leaves(nodes)) => {
+                let detail = listed(manifest, cell, &nodes);
+                self.health.working("a retired node leaves", detail);
+            }
+            Some(Open::HandsOver(formers)) => {
+                let detail = listed(manifest, cell, &formers);
+                self.health
+                    .working("a replica hands over its place", detail);
+            }
+        }
     }
 
     /// `task` of this machine ended, because of `why`.
@@ -969,7 +1015,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         for (task, work) in ready.into_iter().chain(first) {
             // A helper can run already when the manifest gets it.
             if work.start == Start::First {
-                self.show();
+                self.show(true);
                 assert!(
                     !self.running.contains_key(&task) || !has_store(task.role),
                     "a store is formatted while its task runs"
@@ -1025,6 +1071,29 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             stop: stopped,
         });
     }
+}
+
+/// `tasks` of the machine of `manifest`, each with the name of its journal in `cell`, for
+/// a person: the first ones and how many more.
+fn listed(manifest: &Manifest, cell: Option<&Cell>, tasks: &[Task]) -> String {
+    let named = tasks.iter().take(LISTED).map(|task| {
+        let journal = events::journal(manifest, cell, *task);
+        let journal = journal.unwrap_or_else(|| "a journal whose name it did not read yet".into());
+        format!("the {} of {journal}", task.role.name())
+    });
+    let mut text = named.collect::<Vec<_>>().join(", ");
+    if tasks.len() > LISTED {
+        let _ = write!(text, " and {} more", tasks.len() - LISTED);
+    }
+    text
+}
+
+/// How many tasks the health of a machine names in one detail.
+const LISTED: usize = 3;
+
+/// The top of the health of the machine at `socket`.
+fn machine_health(socket: &str) -> Health {
+    Health::new(format!("machine {socket}"))
 }
 
 /// Whether a task of `role` keeps a store on the disk of its machine.
