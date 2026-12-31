@@ -5,10 +5,11 @@ use paros_consensus::Message;
 use paros_consensus::NodeId;
 use paros_consensus::contract::reply::Reply;
 use paros_consensus::journal::{Command, Outcome};
-use paros_consensus::matchmaker::ToMatchmaker;
+use paros_consensus::matchmaker::{RegistrationKind, ToMatchmaker};
 use paros_consensus::membership::{MatchmakerId, ProxyId};
 use paros_consensus::node::ProposeResult;
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 use super::parts::{self, Who};
 use super::wire::Carried;
@@ -32,6 +33,22 @@ pub struct FlowView {
     pub said: Vec<String>,
     /// The acceptor that leads, if one does.
     pub leader: Option<String>,
+    /// The grids that the matchmakers hold, by ballot: what a new leader
+    /// learns before its phase 1.
+    pub grids: Vec<GridView>,
+}
+
+/// One grid that a matchmaker registered at one ballot.
+#[derive(Clone, Debug, Serialize)]
+pub struct GridView {
+    pub ballot: String,
+    /// The rows of the grid: its members by id, laid out row by row.
+    pub rows: Vec<Vec<String>>,
+    /// `belief` (a candidate restates the grid it stores) or
+    /// `reconfiguration` (a leader moves to a new grid).
+    pub kind: &'static str,
+    /// The matchmakers that run and hold it.
+    pub at: Vec<String>,
 }
 
 /// One lane: one party, and its state in a few lines.
@@ -53,6 +70,8 @@ pub struct LaneView {
     /// An acceptor that runs, does not lead and waits for no matchmaker:
     /// the campaign move takes it.
     pub can_campaign: bool,
+    /// The network cuts it from the others.
+    pub partitioned: bool,
     /// The row and the column of an acceptor in the grid in force.
     pub grid: Option<(usize, usize)>,
     pub lines: Vec<String>,
@@ -136,7 +155,36 @@ pub(super) fn of(flow: &Flow) -> FlowView {
         heard: flow.heard.iter().rev().take(8).rev().cloned().collect(),
         said: flow.said.clone(),
         leader: leader.map(|id| parts::lane(Who::of(id))),
+        grids: grids(flow),
     }
+}
+
+/// The grids of every matchmaker that runs, newest ballot first.
+fn grids(flow: &Flow) -> Vec<GridView> {
+    let mut by: BTreeMap<paros_consensus::Ballot, GridView> = BTreeMap::new();
+    for (id, registry) in &flow.registries {
+        let Some(matchmaker) = registry.matchmaker.as_ref() else {
+            continue;
+        };
+        for (ballot, registration) in matchmaker.registry() {
+            let grid = by.entry(*ballot).or_insert_with(|| GridView {
+                ballot: ballot.to_string(),
+                rows: registration
+                    .config
+                    .members()
+                    .chunks(GRID_COLS)
+                    .map(|row| row.iter().map(|m| parts::lane(Who::of(*m))).collect())
+                    .collect(),
+                kind: match registration.kind {
+                    RegistrationKind::Belief => "belief",
+                    RegistrationKind::Reconfiguration => "reconfiguration",
+                },
+                at: Vec::new(),
+            });
+            grid.at.push(parts::lane(Who::Matchmaker(id.0)));
+        }
+    }
+    by.into_values().rev().collect()
 }
 
 fn lane(flow: &Flow, who: Who, members: &[NodeId]) -> LaneView {
@@ -220,6 +268,7 @@ fn lane(flow: &Flow, who: Who, members: &[NodeId]) -> LaneView {
         leads,
         spare,
         can_campaign,
+        partitioned: flow.partitioned.contains(&parts::lane(who)),
         grid,
         lines,
     }

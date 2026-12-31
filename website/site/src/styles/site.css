@@ -9,7 +9,8 @@
 /* ---- layout: one reading column; the playground is wide ---- */
 
 .main { min-width: 0; padding: 32px 24px 72px; }
-.page, .home { max-width: calc(var(--measure) + 8ch); margin: 0 auto; }
+.page { max-width: calc(var(--measure) + 8ch); margin: 0 auto; }
+.home { max-width: 1120px; margin: 0 auto; }
 body.wide .main { padding: 0 0 48px; }
 
 /* ---- title block ---- */
@@ -154,16 +155,54 @@ pre {
 
 /* ---- the home page ---- */
 
-.home-block { margin: 0 0 48px; }
-.home-block > h2 { margin: 0 0 12px; }
 .aside { color: var(--muted); font-size: 13px; }
-.hero h1 { font-size: 1.9rem; }
-.hero .lede { color: var(--fg); font-size: 1.05rem; }
+.home > * { margin: 0 0 48px; }
+.home h2 { margin: 0 0 12px; font-size: 1.25rem; font-weight: 600; }
+.home h2::before { content: "## "; color: var(--muted); }
+.home .anchor { scroll-margin-top: calc(var(--bar) + 16px); }
+.home .anchor .panel { margin: 0; }
+.home table { margin: 0 0 10px; }
+.home aside ul { margin: 0; padding-left: 20px; }
+
+/* The first screen: the words, and a session of parosctl beside them. */
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px 40px; align-items: start; padding-bottom: 40px; border-bottom: 1px solid var(--rule); }
+.hero .kicker { color: var(--accent); }
+.hero h1 { margin: 8px 0 16px; padding-left: 14px; border-left: 4px solid var(--accent); font-size: 1.9rem; font-weight: 600; line-height: 1.2; }
+.hero p { margin: 0 0 12px; }
+.hero .pitch { font-weight: 600; }
 .hero .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
-.caps { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule); }
-.caps li { display: grid; grid-template-columns: 18ch 1fr; gap: 0 16px; padding: 9px 0; border-bottom: 1px solid var(--rule); }
-.caps b { font-weight: 600; }
-.caps span { color: var(--muted); }
+.session { margin: 0; border-color: var(--fg); box-shadow: 4px 4px 0 var(--shadow); }
+.session pre { line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.session .run { font-weight: 600; }
+
+/* The live cell (public/home-cell.js): one card for each node. */
+.cell-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-height: 40px; margin: 0 0 14px; font-size: 13px; }
+.cell-line [role="status"] { flex: 1 1 320px; }
+.cell-clock .time { color: var(--time); font-variant-numeric: tabular-nums; }
+.cell-nodes { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.cell-node { display: flex; flex-direction: column; border: 1px solid var(--rule-strong); }
+.cell-node-head { display: flex; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--rule-strong); color: var(--fg); font-weight: 600; }
+.cell-node.down { border-color: var(--fail); background: var(--fail-tint); }
+.cell-node.down .cell-node-head { border-color: var(--fail); color: var(--fail); }
+.cell-node .roles { flex: 1; min-height: 150px; margin: 0; padding: 8px 10px; list-style: none; font-size: 12px; line-height: 1.7; }
+.cell-node .roles .lit { background: var(--pass-tint); color: var(--pass); font-weight: 600; }
+.cell-node .roles .down { color: var(--fail); }
+.cell-node .roles .gone { color: var(--muted); }
+.cell-node .btn { margin: 0 10px 10px; padding: 4px; box-shadow: none; }
+.cell-node .btn[aria-disabled="true"] { opacity: 0.5; cursor: default; }
+.cell-moves { display: flex; flex-wrap: wrap; gap: 4px 16px; min-height: 7em; margin: 14px 0 0; font-size: 12px; }
+.cell-moves ul { flex: 1 1 320px; margin: 0; padding: 0; list-style: none; }
+.cell-moves ul:empty::before { content: "none"; color: var(--muted); }
+.cell-log { min-height: 6.5em; margin: 8px 0 14px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.inside { margin: 0 0 14px; border: 1px solid var(--rule-strong); }
+.inside-row { display: grid; grid-template-columns: 200px minmax(0, 1fr) 190px; gap: 4px 20px; padding: 12px 14px; }
+.inside-row + .inside-row { border-top: 1px solid var(--rule); }
+.inside-row h3, .inside-row p { margin: 0; font-size: inherit; }
+.inside-row nav { display: flex; flex-direction: column; font-size: 13px; }
+.home .breaks { display: table; width: 100%; }
+.breaks th[scope="row"] { font-weight: 600; white-space: nowrap; }
+.breaks td:nth-child(2) { white-space: nowrap; }
 
 /* Box drawings: single lines for a box, a double line for the cell, a dot
    pattern as the only shadow. Used by the home page and the Paxos pages. */
@@ -339,8 +378,18 @@ pre {
 @media (max-width: 900px) {
   .main { padding: 20px 16px 48px; }
   .titleblock h1 { font-size: 1.35rem; }
+  .home .anchor .panel-head { flex-wrap: wrap; gap: 0 10px; padding: 6px 12px; }
+  .home .anchor .panel-head .meta { flex-basis: 100%; margin: 0; }
+  .hero { grid-template-columns: minmax(0, 1fr); }
   .hero h1 { font-size: 1.5rem; }
-  .caps li { grid-template-columns: 1fr; }
+  .cell-nodes { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .cell-node .roles { min-height: 0; }
+  /* Each step is a block, so the table fits a phone. */
+  .breaks thead { display: none; }
+  .home .breaks, .breaks tbody, .breaks tr, .breaks td, .breaks th { display: block; }
+  .breaks tr { padding: 6px 0; border-bottom: 1px solid var(--rule); }
+  .home .breaks td, .home .breaks th { padding: 2px 0; border: 0; }
+  .inside-row { grid-template-columns: minmax(0, 1fr); }
   .arch .row.three .box { min-width: 0; }
   .hero .actions .btn { width: 100%; justify-content: center; }
   .panel-body { padding: 12px 10px; }
@@ -831,4 +880,13 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
   .paper-controls .btn { flex: 1 1 0; min-width: 0; padding: 4px 6px; }
   .paper-next { flex: 1.5 1 0; min-width: 0; }
   .paper-next a.btn { padding: 4px 2px; white-space: nowrap; }
+}
+
+/* Six sections in the top bar: one line each, and closer on a narrow screen. */
+@media (min-width: 901px) {
+  .topnav a { white-space: nowrap; }
+}
+@media (min-width: 901px) and (max-width: 1100px) {
+  .topnav a, .topbar .tool { padding: 0 7px; }
+  .topnav { margin-left: 0; }
 }

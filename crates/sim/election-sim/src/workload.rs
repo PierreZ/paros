@@ -119,7 +119,7 @@ impl ElectionWorkload {
             journal,
             calls: 0,
         };
-        let mut below = Journal::new(ctx, &self.journal, journal, &mut one, below_judges());
+        let mut below = Journal::new(ctx, &self.journal, journal, &mut one);
         let steps = async {
             let left = Left::new(ctx, &budget);
             let mut end = End::new(ctx, &mut below, &budget);

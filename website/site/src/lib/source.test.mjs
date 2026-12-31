@@ -202,6 +202,26 @@ test("demoSteps reads the first command of each step, and examples the first sen
   assert.ok(examples().every((e) => e.says.endsWith(".") && !/cargo run/.test(e.says)));
 });
 
+test("demoSession splits a command from what it prints, and drops no line", async () => {
+  const { demoSession } = await import("./source.mjs");
+  const demo = (...lines) => `# D\n\n\`\`\`sh\nup\n\`\`\`\n\n## Write and read a journal\n\n\`\`\`sh\n${lines.join("\n")}\n\`\`\`\n`;
+  const [a, b] = ["parosctl tenant create acme   # Tenant acme created", "parosctl cell status # its health"];
+  assert.deepEqual(demoSession(["tenant create"], ["cell status"], demo(a, b)),
+    [{ run: "up", prints: null }, { run: "parosctl tenant create acme", prints: "Tenant acme created" }]);
+  assert.throws(() => demoSession(["tenant create"], [], demo(a, b)), /neither shows nor leaves out/);
+  assert.throws(() => demoSession(["tenant create", "cell status"], [], demo(a)), /has no cell status/);
+  assert.throws(() => demoSession(["tenant create"], [], demo("parosctl tenant create acme")), /no output/);
+});
+
+test("demoBreak reads the command that breaks the cell, in a block or in the text", async () => {
+  const { demoBreak } = await import("./source.mjs");
+  assert.deepEqual(demoBreak("Kill one node"), { step: "Kill one node", id: "kill-one-node", run: "docker compose kill parosd2" });
+  assert.equal(demoBreak("Kill the controller").run, "docker compose kill parosdN");
+  assert.equal(demoBreak("Lose a disk").run, "nix run .#compose -- wipe 4");
+  assert.equal(demoBreak("Kill all five").run, "docker compose kill");
+  assert.throws(() => demoBreak("Write and read a journal"), /breaks nothing/);
+});
+
 test("judgesOf names every judge of a list, also several in one item, and fails on an item with no name", async () => {
   const { judgesOf } = await import("./source.mjs");
   const text = "# x\n\n## Red\n\n- **settle**, the quiet tail: all settles.\n- **Votes**, **stores** and **agreement** (journal-sim): one value (#12 (y)).\n";

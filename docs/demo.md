@@ -103,7 +103,7 @@ needs a few seconds when a node is down, and 10 at most. Just after the stop, th
 show `no answer yet`. Then the
 journal can be `SHORT`: a replica, a proxy leader, a batcher or an unbatcher was on
 that node. After about 15 seconds the cell gives the last three to other nodes. A replica
-waits for its node. While a replica is down, about every
+holds data, so it moves only when its node is dead for 60 seconds. While a replica is down, about every
 second `parosctl journal write` takes half a second more, or one second, and none is
 lost ([#2090](https://github.com/PierreZ/paros/issues/2090)).
 `docker compose start parosd2` brings the node back, and `cell status` says
@@ -125,7 +125,8 @@ journal can stop until one is back, and it loses no record.
 
 ## Kill the controller
 
-`parosctl cell status` names it. Kill its container, then:
+`parosctl cell status` names it. Kill its container with `docker compose kill parosdN`, where
+`N` is the number of its node, then:
 
 ```sh
 parosctl journal create acme/default/bills # Journal acme/default/bills created

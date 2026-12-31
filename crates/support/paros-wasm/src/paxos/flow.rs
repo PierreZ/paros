@@ -23,7 +23,7 @@ mod parts;
 mod view;
 mod wire;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::paxos::view::value_text;
 use paros_consensus::batcher::{BatchLimits, Batcher};
@@ -108,6 +108,11 @@ pub enum Move {
     /// The leader moves the journal to a grid where the spare takes the
     /// place of the acceptor `dead`.
     Replace { dead: String },
+    /// The network cuts the role `who` from every other: each message to or
+    /// from it is lost. The role runs on.
+    Partition { who: String },
+    /// The cut of `who` ends.
+    Heal { who: String },
 }
 
 /// Why a move cannot run. The page offers only the moves that can, so this
@@ -157,6 +162,9 @@ pub struct Flow {
     /// The value chosen at each slot, as each role learned it: the safety
     /// line of the page checks that each slot has one value.
     chosen: BTreeMap<Slot, BTreeMap<String, String>>,
+    /// The lanes that the network cuts from the others. A reader shares the
+    /// lane of its replica, so it is cut with it.
+    partitioned: BTreeSet<String>,
 }
 
 impl Default for Flow {
@@ -193,6 +201,7 @@ impl Flow {
             heard: Vec::new(),
             said: Vec::new(),
             chosen: BTreeMap::new(),
+            partitioned: BTreeSet::new(),
         };
         for id in MEMBERS.iter().copied().chain([SPARE]) {
             let id = NodeId(id);
@@ -285,6 +294,8 @@ impl Flow {
             Move::Restart { who } => self.restart(Who::parse(&who)?),
             Move::Campaign { who } => self.campaign(Who::parse(&who)?),
             Move::Replace { dead } => self.replace(Who::parse(&dead)?),
+            Move::Partition { who } => self.partition(Who::parse(&who)?, true),
+            Move::Heal { who } => self.partition(Who::parse(&who)?, false),
         }
     }
 
@@ -565,18 +576,38 @@ impl Flow {
         Ok(())
     }
 
-    /// One packet at its receiver: step it, then drain the receiver.
-    fn carry(&mut self, packet: Packet, fate: Fate) {
-        let Packet {
-            from, to, carried, ..
-        } = packet;
-        let what = carried.kind();
+    /// Whether the network loses the packet: by `fate`, or by a cut.
+    fn lost(&mut self, from: Who, to: Who, what: &str, fate: Fate) -> bool {
         if fate == Fate::Lose {
             self.say(format!(
                 "The network loses the {what} from {} to {}.",
                 parts::name(from),
                 parts::name(to)
             ));
+            return true;
+        }
+        if let Some(cut) = [from, to]
+            .into_iter()
+            .find(|who| self.partitioned.contains(&parts::lane(*who)))
+        {
+            self.say(format!(
+                "The {what} from {} to {} is lost: the network cuts {}.",
+                parts::name(from),
+                parts::name(to),
+                parts::name(cut)
+            ));
+            return true;
+        }
+        false
+    }
+
+    /// One packet at its receiver: step it, then drain the receiver.
+    fn carry(&mut self, packet: Packet, fate: Fate) {
+        let Packet {
+            from, to, carried, ..
+        } = packet;
+        let what = carried.kind();
+        if self.lost(from, to, &what, fate) {
             return;
         }
         if !self.runs(to) {
@@ -982,6 +1013,26 @@ impl Flow {
              answer with the configurations of older ballots, so it knows whom Phase 1 must reach."
         ));
         self.pump_node(NodeId(id));
+        Ok(())
+    }
+
+    /// The network cuts `who` from the others (`cut`), or ends its cut.
+    fn partition(&mut self, who: Who, cut: bool) -> Result<(), Refused> {
+        let lane = parts::lane(who);
+        if cut == self.partitioned.contains(&lane) {
+            let state = if cut { "is cut already" } else { "is not cut" };
+            return Err(Refused(format!("{} {state}", parts::name(who))));
+        }
+        if cut {
+            self.partitioned.insert(lane);
+            self.say(format!(
+                "The network cuts {} from every other role. It runs on, but each message to or from it is lost.",
+                parts::name(who)
+            ));
+        } else {
+            self.partitioned.remove(&lane);
+            self.say(format!("The cut of {} ends.", parts::name(who)));
+        }
         Ok(())
     }
 
