@@ -79,11 +79,12 @@ pub enum Move {
         to: MachineId,
     },
     /// The stores of a journal go to another team. A machine of both teams keeps its
-    /// tasks, and the helpers of the journal stay where they are.
+    /// tasks, and the helpers of the journal stay where they are. The team can be the one
+    /// that the journal has: then only its stores on machines outside the team move.
     Journal {
         /// The journal.
         journal: JournalKey,
-        /// Its next team.
+        /// Its next team, or the one that it has.
         to: Team,
     },
 }

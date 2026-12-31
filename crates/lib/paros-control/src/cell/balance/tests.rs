@@ -231,7 +231,9 @@ fn squares(cell: &Snapshot) -> usize {
 ///
 /// - No helper comes back to a machine that it left.
 /// - A journal goes home one time at most ([`Described::at_home`]). Each other move of a
-///   journal makes the sum of the squares of the counts of stores smaller.
+///   journal makes the sum of the squares of the counts of stores smaller. Both follow from
+///   the rules of [`Described::journal_breaks`], so no balancer that keeps these rules
+///   breaks them.
 fn run_to_rest(balancer: &impl Balancer, cell: &mut Described) -> Result<Run, &'static str> {
     let mut seen = cell.snapshot();
     let (mut run, mut left) = (Run::default(), BTreeMap::new());

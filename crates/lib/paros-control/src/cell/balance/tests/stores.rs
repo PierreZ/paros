@@ -414,9 +414,14 @@ fn a_store_outside_the_team_goes_home_first() {
     let mut seen = cell.snapshot();
     seen.after(&to_team(key(5), &team));
     assert!(Described::from(&seen).at_home(&seen, &seen.journals[&key(5)]));
-    // The balancer does not move it while that machine is not steady.
+    // The balancer moves no such journal while that machine is not steady.
+    for journal in cell.journals.values_mut() {
+        let mut tasks = journal.tasks.iter_mut();
+        let replica = tasks.find(|(role, _)| *role == Role::Replica(0));
+        replica.expect("a replica").1 = machine(9);
+    }
     cell.join([9], None);
-    assert!(next(&cell).is_none_or(|(journal, _)| journal != key(5)));
+    assert_eq!(next(&cell), None);
 }
 
 #[test]
