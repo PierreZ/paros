@@ -832,3 +832,12 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
   .paper-next { flex: 1.5 1 0; min-width: 0; }
   .paper-next a.btn { padding: 4px 2px; white-space: nowrap; }
 }
+
+/* Six sections in the top bar: one line each, and closer on a narrow screen. */
+@media (min-width: 901px) {
+  .topnav a { white-space: nowrap; }
+}
+@media (min-width: 901px) and (max-width: 1100px) {
+  .topnav a, .topbar .tool { padding: 0 7px; }
+  .topnav { margin-left: 0; }
+}
