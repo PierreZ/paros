@@ -38,10 +38,11 @@ impl Cell {
                 let health = report.and_then(|report| report.tasks.get(&task.name()));
                 booking.nodes.left.contains(id) && health == Some(&TaskHealth::Retired)
             });
-            retired.map(|(node, _)| Command::Withdraw {
+            retired.map(|(node, on)| Command::Withdraw {
                 tenant: booking.tenant,
                 journal: booking.journal,
                 node,
+                on,
             })
         })
     }

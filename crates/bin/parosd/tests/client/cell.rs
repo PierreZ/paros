@@ -15,8 +15,8 @@ use clap::Parser;
 use futures::future::{Either, select};
 use moonpool_rpc::RpcHandle;
 use moonpool_sim::{
-    FaultContext, FaultInjector, Process, SimContext, SimProviders, SimTimeProvider,
-    SimulationBuilder, SimulationError, SimulationResult, TimeProvider,
+    FaultContext, FaultInjector, LocalStorageProvider, Process, SimContext, SimProviders,
+    SimTimeProvider, SimulationBuilder, SimulationError, SimulationResult, TimeProvider,
 };
 use paros_client::election::Registers;
 use paros_client::election::command::Command as Asks;
@@ -52,6 +52,9 @@ pub const HEALS: Duration = Duration::from_mins(2);
 
 /// The time between two looks at the cuts that a test asks for.
 const CUT: Duration = Duration::from_millis(1);
+
+/// The time between two looks of a machine at its disk.
+const LOOK: Duration = Duration::from_secs(1);
 
 /// How long the machine of `trusts_silence` waits for a read: less than the
 /// time after which it calls a read slow.
@@ -116,6 +119,9 @@ pub struct Faults {
     pub stale: Option<String>,
     /// The machine of each step that asked for the control journal, in order.
     pub led: Vec<String>,
+    /// The stores of nodes that hold files on the disk of each machine, by the names of
+    /// their tasks, as the machine saw them last.
+    pub nodes: BTreeMap<String, BTreeSet<String>>,
     /// The numbers of each machine.
     metrics: BTreeMap<String, Arc<MemoryMetrics>>,
 }
@@ -238,6 +244,25 @@ impl FaultInjector for Cuts {
     }
 }
 
+/// Tells [`Faults::nodes`] of the machine of `ctx`, again and again.
+async fn looks_at_its_disk(ctx: &SimContext, machines: &Machines) -> SimulationResult<()> {
+    let (storage, tasks) = (ctx.storage(), "parosd/tasks");
+    loop {
+        ctx.time().sleep(LOOK).await.map_err(failed)?;
+        if !storage.exists(tasks).await.map_err(failed)? {
+            continue;
+        }
+        let mut nodes = BTreeSet::new();
+        for store in storage.list_dir(tasks).await.map_err(failed)? {
+            let files = storage.list_dir(&format!("{tasks}/{store}")).await;
+            if store.contains("-node-") && !files.map_err(failed)?.is_empty() {
+                nodes.insert(store);
+            }
+        }
+        machines.lock().nodes.insert(ctx.my_ip().to_owned(), nodes);
+    }
+}
+
 /// One machine: [`parosd::run`], while the test does not hold it down.
 struct Machine(Machines);
 
@@ -269,6 +294,11 @@ impl Process for Machine {
                     Either::Left((error, _)) => return Err(failed(error)),
                     Either::Right((killed, _)) => killed?,
                 }
+            }
+        };
+        let lives = async {
+            match select(pin!(lives), pin!(looks_at_its_disk(ctx, &self.0))).await {
+                Either::Left((ended, _)) | Either::Right((ended, _)) => ended,
             }
         };
         match select(pin!(lives), pin!(ctx.shutdown().cancelled())).await {

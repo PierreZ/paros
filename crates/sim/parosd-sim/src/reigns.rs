@@ -997,11 +997,13 @@ pub fn takes_out_at_once(at: Seq, record: &[u8], cell: &Cell) -> Option<Vec<u8>>
     let mut cell = cell.clone();
     cell.apply(at, command).ok()?;
     let early = cell.bookings().find_map(|booking| {
-        let node = *booking.nodes.left.first()?;
+        let mut nodes = booking.nodes.all();
+        let (node, on) = nodes.find(|(id, _)| booking.nodes.left.contains(id))?;
         Some(Command::Withdraw {
             tenant: booking.tenant,
             journal: booking.journal,
             node,
+            on,
         })
     });
     Some(encoded(&early?))

@@ -116,6 +116,8 @@ pub enum Command {
         journal: JournalId,
         /// The node. The fold refuses the record when no other machine has its seat.
         node: NodeId,
+        /// The machine that runs it. The fold refuses the record when it is another one.
+        on: MachineId,
     },
 }
 
@@ -334,11 +336,13 @@ impl Command {
                 tenant,
                 journal,
                 node,
+                on,
             } => {
                 out.u8(WITHDRAW);
                 out.u64(tenant.0);
                 out.u64(journal.0);
                 out.u64(node.0);
+                out.u64(on.0);
             }
         }
         out.finish()
@@ -396,6 +400,7 @@ impl Command {
                 tenant: TenantId(input.u64()?),
                 journal: JournalId(input.u64()?),
                 node: NodeId(input.u64()?),
+                on: MachineId(input.u64()?),
             },
             _ => return None,
         };

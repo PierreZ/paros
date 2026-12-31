@@ -77,6 +77,10 @@ pub(crate) const TAKEN_OUT: &str = "cell took a node out";
 /// The count of the stores of nodes that a machine deleted after the cell took them out.
 pub(crate) const FORMER_NODE: &str = "store of a node taken out deleted";
 
+/// The count of these stores that a machine deleted again, because it stopped before its
+/// manifest named the delete.
+pub(crate) const FORMER_NODE_AGAIN: &str = "store of a node taken out deleted again";
+
 /// The machine of a replica of a journal was down until the cell moved the replica, and
 /// came back.
 pub(crate) const ONE_REPLICA: &str = "machine of a replica that moved came back";
@@ -1271,7 +1275,10 @@ impl Record {
             if let Some(machine) = inner.machines.get_mut(ctx.my_ip()) {
                 machine.stores.remove(&task);
             }
-            inner.deleted.insert(task);
+            if !inner.deleted.insert(task) {
+                // It stopped before its manifest named the delete.
+                *inner.counts.entry(FORMER_NODE_AGAIN).or_default() += 1;
+            }
             *inner.counts.entry(FORMER_NODE).or_default() += 1;
         } else {
             self.deletes(task, ctx.my_ip());
@@ -1608,8 +1615,9 @@ impl Record {
         let left = |all: Vec<(Role, MachineId)>, needs: usize| {
             let stays = |(role, at): &(Role, MachineId)| self.stays(booking, *role, *at, gone);
             let left: Vec<_> = all.into_iter().filter(stays).collect();
-            // One that must leave can retire at any time.
-            let kept = left.iter().filter(|(role, _)| !booking.was_left(*role));
+            // A node that must leave can retire at any time.
+            let goes = |role| matches!(role, Role::Node(_)) && booking.was_left(role);
+            let kept = left.iter().filter(|(role, _)| !goes(*role));
             if kept.count() > needs {
                 left
             } else {
@@ -1742,13 +1750,12 @@ impl Record {
 
     /// The machine of `ctx` finds no store of `task`, which its manifest
     /// calls formatted. Only a store that is lost can be gone, or the one of a replica
-    /// that moved or of a node that the cell took out, when the machine stopped between the delete and its manifest.
+    /// that moved, when the machine stopped between the delete and its manifest.
     pub fn finds_no_store(&self, task: Task, ctx: &SimContext) {
         let ip = ctx.my_ip();
         let mut inner = self.lock();
         let left = inner.replicas.get(&task);
-        let left = left.is_some_and(|copies| copies.left.contains(ip));
-        if left || inner.deleted.contains(&task) {
+        if left.is_some_and(|copies| copies.left.contains(ip)) {
             let what = "machine deleted a former store again";
             *inner.counts.entry(what).or_default() += 1;
         } else if inner.is_lost(&task, Some(ip)) {

@@ -147,6 +147,8 @@ enum Case {
         /// No record that gives a node or a matchmaker to another machine lands.
         no_new_spare: bool,
     },
+    /// `a_machine_that_comes_back_deletes_the_stores_of_its_old_nodes`
+    NodesLeave,
     /// `an_open_journal_goes_on_when_each_batcher_moved`
     BatchersMove {
         /// The handle never hears of a new place.
@@ -202,6 +204,12 @@ impl Workload for Program {
                     machines.lock().stays = keeps_registers.then_some(Stays::Registers);
                     let losses = if keeps_registers { 2 } else { 3 };
                     machines_die(ctx, machines, client, losses).await
+                }
+                Case::NodesLeave => {
+                    machines_die(ctx, machines, client, 1).await?;
+                    refilled(ctx, machines, client, 7).await?;
+                    nodes_leave(ctx, machines, client).await?;
+                    whole(ctx, machines, client).await
                 }
                 Case::SparesDie { no_new_spare } => {
                     machines.lock().stays = no_new_spare.then_some(Stays::Spares);
@@ -1289,6 +1297,49 @@ async fn machines_die(
     Ok(())
 }
 
+/// The machine that is down comes back, although other machines have the seats of its nodes.
+/// Waits until the cell took these nodes out, and until the machine holds the store of no node
+/// but the ones that the cell booked on it since.
+async fn nodes_leave(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+) -> SimulationResult<()> {
+    let back = machines.lock().down.pop_first().expect("a dead machine");
+    let stores = |machines: &Machines| machines.lock().nodes[&back].clone();
+    let old = stores(machines);
+    assert!(!old.is_empty(), "it has a node of each journal, or of some");
+    let end = ctx.time().now() + HEALS;
+    loop {
+        let journals = every_journal(ctx, client).await?;
+        let mut booked = BTreeSet::new();
+        let mut left = 0;
+        for one in &journals {
+            let booking = one.booking();
+            left += booking.nodes.left.len();
+            let here = booking.nodes.all();
+            let here = here.filter(|(_, on)| ip(one.machines()[on]) == back);
+            booked.extend(here.map(|(id, _)| {
+                let task = Task {
+                    tenant: booking.tenant,
+                    journal: booking.journal,
+                    role: Role::Node(id),
+                };
+                task.name()
+            }));
+        }
+        let now = stores(machines);
+        if left == 0 && now.is_disjoint(&old) && now.is_subset(&booked) {
+            return Ok(());
+        }
+        if ctx.time().now() >= end {
+            let why = format!("old nodes: {left} are booked, and {back} holds {now:?}");
+            return Err(failed(why));
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+}
+
 /// Waits until `up` machines are enough for each journal, or carry as many seats of its
 /// nodes, and of its matchmakers, as it had at its birth.
 async fn refilled(
@@ -1482,7 +1533,7 @@ fn red(case: Case) -> Option<(u64, String)> {
     let program = Program(machines.clone(), case);
     let count = match case {
         Case::MachinesDie { .. } => 6,
-        Case::SparesDie { .. } => 8,
+        Case::SparesDie { .. } | Case::NodesLeave => 8,
         _ => MACHINES,
     };
     cell::red_with(count, &machines, |simulation| simulation.workload(program))
@@ -1636,6 +1687,11 @@ fn a_cell_of_eight_goes_on_when_four_machines_die_one_after_the_other() {
     holds(Case::SparesDie {
         no_new_spare: false,
     });
+}
+
+#[test]
+fn a_machine_that_comes_back_deletes_the_stores_of_its_old_nodes() {
+    holds(Case::NodesLeave);
 }
 
 #[test]

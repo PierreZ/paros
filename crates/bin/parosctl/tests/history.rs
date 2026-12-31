@@ -73,6 +73,12 @@ fn the_history_says_each_move_and_its_reason() {
             places: BTreeSet::new(),
         }),
         Value::from(&b"of a newer version"[..]),
+        record(&Command::Withdraw {
+            tenant: TenantId(3),
+            journal: JournalId(7),
+            node: NodeId(1),
+            on: MachineId(1),
+        }),
     ];
     let commands = commands(Seq(4), &records);
     let mut names = Names {
@@ -90,6 +96,7 @@ POSITION  DECISION
 7         Node 10.0.1.1:4500 joins with an empty disk, in place of the old one
 8         Journal unknown: 10.0.1.1:4500 gets the roles that it lost with its disk: spare acceptor
 9         This version of parosctl does not know this decision
+10        Journal acme/default/orders: the old acceptor on 10.0.1.1:4500 is gone, because another node has its place
 
 The cell keeps no decision before position 4: a checkpoint has their result.
 ";
@@ -105,7 +112,7 @@ The cell keeps no decision before position 4: a checkpoint has their result.
         "to": "10.0.1.2:4500",
     });
     let decisions = answer.json["decisions"].as_array().expect("a list");
-    assert_eq!(decisions.len(), 6);
+    assert_eq!(decisions.len(), 7);
     assert_eq!(decisions[1], moved);
     assert_eq!(
         decisions[4]["journal"],
@@ -121,6 +128,7 @@ fn the_history_names_what_its_records_create() {
         members: BTreeMap::from([(NodeId(1), MachineId(1))]),
         spares: BTreeMap::new(),
         left: BTreeSet::new(),
+        withdrawn: BTreeSet::new(),
     };
     let booking = Booking {
         tenant: TenantId(3),
@@ -131,9 +139,11 @@ fn the_history_names_what_its_records_create() {
             members: BTreeMap::new(),
             spares: BTreeMap::new(),
             left: BTreeSet::new(),
+            withdrawn: BTreeSet::new(),
         },
         controllers: BTreeMap::from([(NodeId(20), MachineId(2))]),
         places: BTreeMap::new(),
+        withdrawals: 0,
     };
     let billing = NamespaceName::new("billing").expect("a name");
     let records = [

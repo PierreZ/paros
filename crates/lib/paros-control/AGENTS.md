@@ -52,7 +52,7 @@ paros-journal for `JournalConfig` and its types, never for a task.
   builds a `JournalConfig`.
 - `src/cell/plan.rs` → `Plan`, `CellIds`, `WriteLimits`. The plan holds the
   bookings of the control journal and of the journal of the election. `src/cell/id.rs` → the names
-  and the ids. `src/cell/bytes.rs` → the bytes, version 4, by hand: a pure
+  and the ids. `src/cell/bytes.rs` → the bytes, version 5, by hand: a pure
   crate has no serde. A reader is total.
 - `src/universe.rs` → `Map`, `Bucket`, `Reason`: which cell has a namespace. The hash of a
   bucket never changes.

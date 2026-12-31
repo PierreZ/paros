@@ -755,15 +755,18 @@ impl Cell {
         Ok(())
     }
 
-    /// Takes `node` out of the booking of `journal` of `tenant`.
+    /// Takes `node`, which the machine `on` runs, out of the booking of `journal` of
+    /// `tenant`.
     fn take_out(
         &mut self,
         (tenant, journal): (TenantId, JournalId),
         node: NodeId,
+        on: MachineId,
     ) -> Result<Done, Refusal> {
         let booking = self.booking_mut(tenant, journal);
         let booking = booking.ok_or(Refusal::UnknownJournal)?;
-        let is_out = booking.withdraw(node);
+        let runs = booking.nodes.all().any(|one| one == (node, on));
+        let is_out = runs && booking.withdraw(node);
         is_out.then_some(Done::Withdrawn).ok_or(Refusal::Stale)
     }
 
@@ -930,7 +933,8 @@ impl StateMachine for Cell {
                 tenant,
                 journal,
                 node,
-            } => self.take_out((tenant, journal), node),
+                on,
+            } => self.take_out((tenant, journal), node, on),
         }?;
         self.last = Some(at);
         Ok(done)

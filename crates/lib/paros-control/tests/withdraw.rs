@@ -44,11 +44,12 @@ fn task(node: NodeId) -> Task {
 }
 
 /// The record that takes `node` out of the control journal.
-fn takes_out(node: NodeId) -> Command {
+fn takes_out(node: NodeId, on: MachineId) -> Command {
     Command::Withdraw {
         tenant: CELL,
         journal: CONTROL,
         node,
+        on,
     }
 }
 
@@ -123,7 +124,7 @@ fn only_a_node_that_retired_and_lost_its_seat_leaves() {
     let next = |cell: &Cell, health| cell.withdraw(&sees(cell, on, node, health));
     assert_eq!(next(&cell, TaskHealth::Retired), None, "it has its seat");
     assert_eq!(
-        cell.clone().apply(Seq(0), takes_out(node)),
+        cell.clone().apply(Seq(0), takes_out(node, on)),
         Err(Refusal::Stale)
     );
     let to = free(&cell);
@@ -131,12 +132,14 @@ fn only_a_node_that_retired_and_lost_its_seat_leaves() {
     assert_eq!(cell.withdraw(&View::new(&cell)), None, "nobody said it");
     assert_eq!(next(&cell, TaskHealth::Runs), None);
     assert_eq!(next(&cell, TaskHealth::Lost), None);
-    assert_eq!(next(&cell, TaskHealth::Retired), Some(takes_out(node)));
-    withdraws(&mut cell, takes_out(node));
+    assert_eq!(next(&cell, TaskHealth::Retired), Some(takes_out(node, on)));
+    let elsewhere = cell.clone().apply(Seq(1), takes_out(node, to));
+    assert_eq!(elsewhere, Err(Refusal::Stale), "another machine");
+    withdraws(&mut cell, takes_out(node, on));
     assert_eq!(next(&cell, TaskHealth::Retired), None, "one time");
-    for again in [node, new, NodeId(7777)] {
+    for (again, on) in [(node, on), (new, to), (NodeId(7777), on)] {
         let before = cell.clone();
-        let refused = cell.apply(Seq(2), takes_out(again));
+        let refused = cell.apply(Seq(2), takes_out(again, on));
         assert_eq!((refused, &cell), (Err(Refusal::Stale), &before));
     }
 }
@@ -150,7 +153,7 @@ fn the_configuration_keeps_the_first_members_and_loses_the_others() {
     let to = free(&cell);
     let second = moves(&mut cell, on, to);
     assert_eq!(config(&cell).leaving(), [first].into());
-    withdraws(&mut cell, takes_out(first));
+    withdraws(&mut cell, takes_out(first, on));
     let now = config(&cell);
     assert_eq!(now.members, members);
     assert!(
@@ -164,7 +167,7 @@ fn the_configuration_keeps_the_first_members_and_loses_the_others() {
     // The machine is free: it can take a seat again. The second node then goes, and
     // nothing keeps its name.
     let third = moves(&mut cell, to, on);
-    withdraws(&mut cell, takes_out(second));
+    withdraws(&mut cell, takes_out(second, to));
     assert!(!config(&cell).nodes.contains_key(&second));
     assert!(has(cell.control(), third));
     assert_eq!(cell.control().withdrawals, 2);
@@ -189,7 +192,7 @@ fn a_machine_stops_the_node_and_deletes_its_store() {
     // It can still be a member.
     assert_eq!(goes(&manifest, &cell), (false, vec![]));
     let old = cell.clone();
-    withdraws(&mut cell, takes_out(node));
+    withdraws(&mut cell, takes_out(node, on));
     assert_eq!(goes(&manifest, &cell), (true, vec![task]));
     // An older state of the cell brings it back only while the disk does not know.
     assert_eq!(goes(&manifest, &old), (false, vec![]));
@@ -234,7 +237,7 @@ fn a_machine_answers_for_a_lost_node_that_is_booked() {
         stops(&runs, &lost, &task(node), 1)
     };
     assert!(!goes(&cell));
-    withdraws(&mut cell, takes_out(node));
+    withdraws(&mut cell, takes_out(node, on));
     assert!(goes(&cell));
     assert_eq!(manifest.withdrawn(Some(&cell)), []);
 }

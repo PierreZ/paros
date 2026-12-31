@@ -64,8 +64,6 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
         let (Some(command), Step::Serve) = (self.move_of(), self.step()) else {
             return Ok(true);
         };
-        // The state after the record does not name the machine any more.
-        let left = self.cell().and_then(|cell| events::left(cell, &command));
         let written = self.member.propose(&command).await;
         hint!("parosd: the cell controller moved tasks and stops", 0.5).await;
         if self.ended(&written).await? != Answer::Done {
@@ -89,8 +87,9 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
                 Ok(true)
             }
             Ok(Ok(Done::Withdrawn)) => {
-                if let Some(left) = left {
-                    events::withdrew(&left);
+                if let (Command::Withdraw { journal, on, .. }, Some(cell)) = (command, self.cell())
+                {
+                    events::withdrew(cell, journal, on);
                 }
                 Ok(true)
             }
