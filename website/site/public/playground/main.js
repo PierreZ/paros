@@ -2,7 +2,7 @@
 // picture, the blocks that write `parosctl` lines, and a terminal. Each click
 // prints the line that it runs. The cell itself is the libraries of parosd and
 // parosctl (crates/support/paros-wasm, "The live cell").
-import { FAULTS, TOUR, board, cameFrom, free, ghosts, heard, keep, moves, stateClass, numberOf, ofParos, partOf, partsOn, record, shown, time, word, listed, moveText, cameText } from "./cell.js";
+import { FAULTS, TOUR, board, cameFrom, free, ghosts, heard, keep, moves, stateClass, numberOf, ofParos, partOf, partsOn, record, shown, time, word, listed, moveText, cameText, whyMoved, whyText } from "./cell.js";
 
 const $ = (id) => document.getElementById(id);
 // The most lines of the terminal: an old line goes when a new one comes.
@@ -54,7 +54,8 @@ const fresh = () => ({
   full: false,
   // The last answer of `journal status` for each journal, by name.
   answers: new Map(),
-  // The roles that moved, the last one first: { at, journal, seat, left, took }.
+  // The roles that moved, the last one first: { at, journal, seat, left, took }, and
+  // `why` once an answer of `cell history` came after it.
   moved: [],
   // When each role came to a node: "journal|address|seat" to the time.
   lit: new Map(),
@@ -118,7 +119,7 @@ function start() {
     if (state.worker === worker) failed(event.message || "the worker does not start");
   };
   worker.postMessage({ type: "speed", value: Number($("speed").value) });
-  worker.postMessage({ type: "start", seed, nodes: count });
+  worker.postMessage({ type: "start", seed, nodes: count, history: true });
   clock();
   draw();
 }
@@ -183,6 +184,9 @@ function look({ what, at, json }) {
       const named = new Set(json.journals.map((one) => one.journal));
       for (const name of state.answers.keys()) if (!named.has(name)) state.answers.delete(name);
     }
+  }
+  if (what === "decided" && json.decisions) {
+    for (const one of state.moved) if (one.why === undefined) one.why = whyMoved(one, json.decisions);
   }
   if (what === "journal" && !json.error && json.journal) {
     const moved = moves(state.answers.get(json.journal), json);
@@ -629,9 +633,10 @@ function drawPicture() {
   const where = (addresses) => addresses.map((address) => `node ${numberOf(address, now) ?? address}`).join(", ");
   const shown = listed(state.moved, MOVES);
   put($("moves-count"), `${state.moved.length} move${state.moved.length === 1 ? "" : "s"}`);
-  redraw($("moves"), [shown], () => shown.map((one) => el("li", {},
+  const why = shown.map((one) => whyText(one.why, where));
+  redraw($("moves"), [shown, why], () => shown.map((one, n) => el("li", {},
     el("span", { className: "at", textContent: time(one.at) }), " ",
-    `${ofParos(one.journal) ? partOf(one.journal).short : one.journal}: ${moveText(one, where)}`)));
+    `${ofParos(one.journal) ? partOf(one.journal).short : one.journal}: ${moveText(one, where)}${why[n] && `, ${why[n]}`}`)));
 }
 
 // ---- the blocks ----

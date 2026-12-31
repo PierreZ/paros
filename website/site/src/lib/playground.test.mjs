@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { repoFile } from "./source.mjs";
-import { FAULTS, TOUR, board, cameFrom, cameText, listed, moveText, free, ghosts, keep, mark, stateClass, heard, moves, numberOf, partOf, partsOn, record, rolesOn, shown, time, word } from "../../public/playground/cell.js";
+import { FAULTS, TOUR, board, cameFrom, cameText, listed, moveText, whyMoved, whyText, free, ghosts, keep, mark, stateClass, heard, moves, numberOf, partOf, partsOn, record, rolesOn, shown, time, word } from "../../public/playground/cell.js";
 
 test("a word is quoted when parosctl would cut it", () => {
   assert.equal(word("acme/default/orders"), "acme/default/orders");
@@ -183,6 +183,36 @@ test("a member and its spare that change nodes are one swap", () => {
   assert.deepEqual(moved.map((one) => [one.seat, one.swap]), [["matchmaker", true], ["spare matchmaker", true]]);
   const other = { journal: "j", roles: [{ role: "matchmaker", node: "n3", spare: false }, { role: "matchmaker", node: "n4", spare: true }] };
   assert.ok(moves(before, other).every((one) => !one.swap), "a spare that goes to a third node is no swap");
+});
+
+test("a move says why the cell decided it", () => {
+  const where = (nodes) => nodes.map((n) => `node ${n}`).join(", ");
+  const decided = (reason, from, to) => ({ what: "role_moved", reason, journal: "j", role: "batcher", from, to });
+  const decisions = [{ what: "node_joined", node: "4" }, decided("node_lost", "3", "4")];
+  const one = { journal: "j", seat: "batcher", left: ["3"], took: ["4"] };
+  const why = (move, all = decisions) => whyText(whyMoved(move, all), where);
+  assert.equal(why(one), "because node 3 was lost");
+  // A decision that brought another batcher to the same node is of another move.
+  assert.equal(why(one, [...decisions, decided("node_lost", "5", "4")]), "because node 3 was lost");
+  assert.equal(why(one, [decided("node_lost", "5", "4")]), "");
+  // Two nodes that are lost at once are one line.
+  assert.equal(why({ ...one, left: ["3", "6"], took: ["4", "5"] }, [decided("node_lost", "3", "4"), decided("node_lost", "6", "5")]), "because node 3, node 6 were lost");
+  // The new spare is there for a member, so no spare left the lost node.
+  assert.equal(why({ ...one, seat: "spare acceptor", left: [] }, [{ ...decided("node_lost", "3", "4"), role: "spare acceptor" }]), "because node 3 was lost");
+  // A node that lost its disk gets its spare again: the older heal is not the reason.
+  const spare = { ...one, seat: "spare acceptor", left: [] };
+  const healed = { ...decided("node_lost", "3", "4"), role: "spare acceptor" };
+  const back = { what: "roles_given_back", journal: "j", node: "4", roles: ["batcher", "spare acceptor"] };
+  assert.equal(why(spare, [healed, back]), "because node 4 lost its disk");
+  assert.equal(why(spare, [back, healed]), "because node 3 was lost");
+  // A journal with no name in the answer: the page asks again.
+  assert.equal(whyMoved(one, [{ ...decided("node_lost", "3", "4"), journal: null }]), undefined);
+  assert.equal(whyMoved(one, []), null);
+  // Two reasons in one line are no reason, and so is a move that the cell did not decide.
+  assert.equal(why({ ...spare, took: ["4", "5"] }, [back, { ...healed, to: "5" }]), "");
+  assert.equal(why({ ...one, journal: "k" }), "");
+  assert.equal(why({ ...one, swap: true }), "");
+  assert.equal(why({ ...one, took: [] }), "");
 });
 
 test("a swap is one line of Last moves, with true words, and the panel says it", () => {

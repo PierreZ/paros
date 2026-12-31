@@ -77,7 +77,7 @@ const LIMITS = [
             <dt>●</dt><dd>runs</dd><dt>r1 r2</dt><dd>acceptor, its row of the grid</dd><dt>100%</dt><dd>replica, its part of the log</dd><dt>○</dt><dd>spare</dd><dt>r1 ○</dt><dd>a member and a spare on one node</dd><dt>✕</dt><dd>its node is down</dd><dt>?</dt><dd>not known, or its store is lost</dd><dt class="key-lit">●</dt><dd>came a short time ago</dd><dt>→3</dt><dd>left for node 3</dd><dt>★</dt><dd>controller of the cell</dd>
           </dl>
           <dl class="kv" data-from="docs/demo.md">{ROLES.map((one) => <><dt>{one.role}</dt><dd>{one.does}</dd></>)}</dl>
-          <p class="aside">The board asks <code>parosctl tenant list</code>, <code>cell status</code> and <code>journal status</code> with <code>--json</code> again one second of the cell after its last answers.</p>
+          <p class="aside">The board asks <code>parosctl tenant list</code>, <code>cell status</code>, <code>journal status</code> and <code>cell history</code> with <code>--json</code> again one second of the cell after its last answers.</p>
         </details>
       </section>
 
