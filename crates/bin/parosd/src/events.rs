@@ -52,7 +52,7 @@ impl fmt::Display for Ended {
 /// The name of the journal of `task`. The disk of a machine keeps no name, so
 /// a machine that did not read the control journal yet knows only the two
 /// journals of the cell.
-fn journal(manifest: &Manifest, cell: Option<&Cell>, task: Task) -> Option<String> {
+pub(crate) fn journal(manifest: &Manifest, cell: Option<&Cell>, task: Task) -> Option<String> {
     let is = |booking: &Booking| booking.tenant == task.tenant && booking.journal == task.journal;
     if let Some(plan) = manifest.plan() {
         if is(plan.control()) {

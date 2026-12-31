@@ -31,6 +31,8 @@ paros-journal for `JournalConfig` and its types, never for a task.
   journal. A team is read back from the bookings by address, never stored.
 - `src/cell/machine.rs` → `Manifest`, `Task`, `Work`, `work`. `work` never
   leaves out a task of the manifest that has a store. `stops` says which task stops.
+  `open` says what a machine still has to do itself (`Open`); a task that the cell
+  replaces is the work of the cell.
 - `src/cell/replace.rs` → `Cell::replace`, which tasks leave a silent machine, and
   `Free::take`, the one place that chooses the machine that gets one.
 - `src/cell/balance.rs` → `Snapshot`, `Move`, the trait `Balancer`, and two

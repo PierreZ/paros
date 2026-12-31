@@ -65,7 +65,7 @@ pub use id::{
     TenantName, UniverseId,
 };
 pub use load::{Load, Room};
-pub use machine::{Entry, Manifest, News, Start, Task, Work, lost, stops, work};
+pub use machine::{Entry, Manifest, News, Open, Start, Task, Work, lost, open, stops, work};
 pub use placement::{Booking, Seats};
 pub use plan::{CellIds, Plan, WriteLimits};
 pub use reign::{Answer, Reign, Step, Turn};

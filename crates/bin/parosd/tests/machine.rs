@@ -39,8 +39,8 @@ use paros_protocol::{
     Beat, BeatReply, BeatRequest, CatalogClient, CellControllerClient, CreateNamespaceRequest,
     CreateRequest, CreateTenantRequest, FormRequest, FormationClient, HealthRequest,
     ListNamespacesRequest, ListRequest, ListTenantsRequest, MachinesRequest, OpenRequest,
-    PlanRequest, REGISTER, RegisterRequest, ReportRequest, SessionBeat, Status, WHERE_IS, WhereIs,
-    WhereReply, WhereRequest,
+    PartState, PlanRequest, REGISTER, RegisterRequest, ReportRequest, SessionBeat, StateReport,
+    Status, WHERE_IS, WhereIs, WhereReply, WhereRequest,
 };
 use parosctl::Cli;
 use parosctl::terminal::Terminal;
@@ -371,6 +371,9 @@ enum Case {
     NoMajority,
     /// Machines and calls name another cell.
     OtherCell,
+    /// Each machine says in its health that it has nothing left to do, before the plan
+    /// and after a new disk.
+    Settles,
 }
 
 struct Operator(Machines, Case);
@@ -410,6 +413,9 @@ impl Workload for Operator {
         };
         let hasty = Calls::new(providers.clone(), rpc.clone(), machines, hasty);
         let case = async {
+            if matches!(self.1, Case::Settles) {
+                waits_for_a_plan(ctx, &rpc).await?;
+            }
             self.init(ctx).await?;
             let plan = join::plan(&calls).await.map_err(failed)?;
             match self.1 {
@@ -431,6 +437,7 @@ impl Workload for Operator {
                 }
                 Case::Register => register(ctx, &self.0, &rpc, &plan).await,
                 Case::NoMajority => no_majority(ctx, &self.0, &providers, &rpc, &plan).await,
+                Case::Settles => settles(ctx, &self.0, &rpc, &plan).await,
             }
         };
         match select(pin!(case), pin!(driver.run())).await {
@@ -1266,6 +1273,81 @@ async fn other_cell(
     Ok(())
 }
 
+/// What the health of `machine` of `cell` says in its report.
+async fn state(
+    ctx: &SimContext,
+    rpc: &RpcHandle<SimProviders>,
+    machine: SocketAddr,
+    cell: u64,
+) -> SimulationResult<Option<StateReport>> {
+    let end = ctx.time().now() + NEVER;
+    loop {
+        let said = where_is(ctx, rpc, machine, |said| said.catalog.is_some()).await?;
+        let at = said.catalog.expect("the loop waits for it");
+        let catalog = CatalogClient::bind(&at, rpc).map_err(failed)?;
+        let (service, request) = (catalog.report(), ReportRequest { cell });
+        match service.try_get_reply(&request).await {
+            Ok(reply) if reply.status() == Status::Done => return Ok(reply.state),
+            said => {
+                let why = || format!("{machine} never reports: {said:?}");
+                wait_until(ctx, end, why).await?;
+            }
+        }
+    }
+}
+
+/// A machine with no plan says that it waits for one: it has work left.
+async fn waits_for_a_plan(ctx: &SimContext, rpc: &RpcHandle<SimProviders>) -> SimulationResult<()> {
+    let said = state(ctx, rpc, socket(3), 0).await?;
+    let said = said.expect("a machine says its state");
+    assert_eq!(said.state(), PartState::Working, "{said:?}");
+    let what: Vec<_> = said.open.iter().map(|open| open.what.as_str()).collect();
+    assert_eq!(what, ["waits for a plan"], "{said:?}");
+    Ok(())
+}
+
+/// Each machine of the cell of `plan` says that it is settled, and again after one
+/// of them got a new disk.
+async fn settles(
+    ctx: &SimContext,
+    machines: &Machines,
+    rpc: &RpcHandle<SimProviders>,
+    plan: &Plan,
+) -> SimulationResult<()> {
+    let cell = plan.cell().0;
+    let all_settle = async || {
+        for machine in (1..=MACHINES).map(socket) {
+            let said = state(ctx, rpc, machine, cell).await;
+            let said = match said {
+                Ok(said) => said,
+                Err(error) => return Some(format!("{error:?}")),
+            };
+            let is_settled = said
+                .as_ref()
+                .is_some_and(|one| one.state() == PartState::Settled);
+            if !is_settled {
+                return Some(format!("{machine} says {said:?}"));
+            }
+        }
+        None
+    };
+    converges(ctx, all_settle).await?;
+    let one = plan.machines()[plan
+        .control()
+        .nodes
+        .members
+        .values()
+        .next()
+        .expect("a node")];
+    let new_disk = Life {
+        dir: "second",
+        ..FIRST
+    };
+    machines.start(ctx, one, new_disk).await?;
+    machines.found(ctx, one).await?;
+    converges(ctx, all_settle).await
+}
+
 /// What `machine` says of its services, once that `is_enough`.
 async fn where_is(
     ctx: &SimContext,
@@ -1716,4 +1798,9 @@ fn a_machine_and_a_call_for_another_cell_are_refused() {
 #[test]
 fn a_register_says_that_it_started_again() {
     run(Case::Register);
+}
+
+#[test]
+fn each_machine_says_when_it_has_nothing_left_to_do() {
+    run(Case::Settles);
 }
