@@ -2040,6 +2040,7 @@ test("/playground/flow/: every scene plays to its end and shows what it says", a
 
 // Each playground is one click from the home page and from the other playground.
 test("the home page and each playground link both playgrounds", async ({ page }) => {
+  const w = watch(page);
   await page.goto("./");
   for (const path of ["playground/", "playground/flow/"]) {
     // A button at the top, and a line of "Learn and play".
@@ -2051,5 +2052,10 @@ test("the home page and each playground link both playgrounds", async ({ page })
     await page.goto(here);
     const tab = page.locator(`.play-tabs a[href$="/${there}"]`);
     await expect(tab).toBeInViewport();
+    await expect(page.locator(`.play-tabs a[href$="/${here}"]`)).toHaveAttribute("aria-current", "page");
+    // The tabs come before the title.
+    const [top, title] = await Promise.all([tab.boundingBox(), page.locator("h1").boundingBox()]);
+    expect(top.y).toBeLessThan(title.y);
   }
+  w.check();
 });
