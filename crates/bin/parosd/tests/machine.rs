@@ -1801,6 +1801,6 @@ fn a_register_says_that_it_started_again() {
 }
 
 #[test]
-fn each_machine_says_when_it_has_nothing_left_to_do() {
+fn each_machine_says_that_it_is_settled_once_its_tasks_run() {
     run(Case::Settles);
 }

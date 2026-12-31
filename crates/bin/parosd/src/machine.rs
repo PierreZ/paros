@@ -506,9 +506,11 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         let mut waits_for_plan = Some((requests, begin));
         let mut following = Fuse::terminated();
         let mut parked = Parked::new();
+        // The last turn only answered a request: the state of the machine is the same.
+        let mut answered = false;
         loop {
             BEATS.add(numbers, [], 1);
-            self.show();
+            self.show(!mem::take(&mut answered));
             let manifest = self.disk.manifest();
             if waits_for_plan.is_some()
                 && let (Some(plan), Some(journals)) = (manifest.plan(), manifest.cell_journals())
@@ -542,9 +544,11 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                     } else {
                         self.answer(asked, on.maps, &ask);
                     }
+                    answered = true;
                 }
                 asked = parked.over().fuse() => {
                     self.answer(asked, on.maps, &ask);
+                    answered = true;
                 }
                 (ticket, known) = learning.select_next_some() => match known {
                     Ok(known) => self.join(ticket, known, on.calls).await?,
@@ -570,18 +574,34 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
     }
 
     /// Shows the state of the machine to the calls that do not wait for this loop, and
-    /// says in its health what it still has to do.
-    fn show(&self) {
+    /// says in its health what it still has to do, when it `may_change`: [`open`] reads
+    /// every journal of the cell, and an answer to a request changes nothing.
+    fn show(&self, may_change: bool) {
         let tasks = self.running.iter();
         let tasks: BTreeMap<_, _> = tasks.map(|(task, one)| (*task, one.health)).collect();
         let manifest = self.disk.manifest();
         let cell = self.cell.as_ref();
-        match open(manifest, cell, &tasks) {
+        if may_change {
+            self.tell(manifest, cell, &tasks);
+        }
+        self.shown.show(State {
+            cell: self.cell_id(),
+            position: cell.map(Cell::position),
+            tasks,
+        });
+    }
+
+    /// Says in the health of the machine what it still has to do, when it runs `tasks`.
+    fn tell(&self, manifest: &Manifest, cell: Option<&Cell>, tasks: &BTreeMap<Task, TaskHealth>) {
+        match open(manifest, cell, tasks) {
             None => self.health.settled(),
             Some(Open::NoPlan) => self
                 .health
                 .working("waits for a plan", "no cell took it yet"),
-            Some(Open::NotRead) => self.health.working("reads the control journal", ""),
+            Some(Open::NotRead) => {
+                let detail = "its first whole read did not end yet";
+                self.health.working("reads the control journal", detail);
+            }
             Some(Open::NotTaken) => {
                 let detail = "the controller did not take this machine yet";
                 self.health.working("joins the cell", detail);
@@ -596,11 +616,6 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                     .working("a replica hands over its place", detail);
             }
         }
-        self.shown.show(State {
-            cell: self.cell_id(),
-            position: cell.map(Cell::position),
-            tasks,
-        });
     }
 
     /// `task` of this machine ended, because of `why`.
@@ -950,7 +965,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         for (task, work) in ready.into_iter().chain(first) {
             // A helper can run already when the manifest gets it.
             if work.start == Start::First {
-                self.show();
+                self.show(true);
                 assert!(
                     !self.running.contains_key(&task) || !has_store(task.role),
                     "a store is formatted while its task runs"

@@ -524,8 +524,11 @@ pub fn work(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Work> {
     work
 }
 
-/// What a machine still has to do itself, from its own facts. A task that the journals
-/// of the cell replace is the work of the cell, not of this machine.
+/// What a machine still has to do itself, from its own facts. A task that the cell
+/// books on the machine and that does not run is open here, also when only the cell can
+/// heal it, because only the machine knows it. A task that the cell books on another
+/// machine, such as a lost node of an earlier disk at this address, is the work of the
+/// cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Open {
     /// It has no plan: no cell took it yet.
