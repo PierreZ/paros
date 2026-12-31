@@ -16,7 +16,8 @@
 //! - **True health**: the controller, `status` and the numbers of the machines say the truth.
 //!
 //! A look first reads what the harness knows itself, and this takes no time. Only when nothing
-//! is open there does it ask the machines, for some seconds. Once the budget is spent, it does
+//! is open there, and the numbers of the machines are true, does it ask the machines, for some
+//! seconds. Once the budget is spent, it does
 //! both, so that the error names each open condition.
 //!
 //! "Healthy" changes with the machines that the harness keeps away ([`Kept`]): each stop and
@@ -118,7 +119,7 @@ impl<'a> Whole<'a> {
         if !open.is_empty() && !is_late {
             return open;
         }
-        match asks(self.of, &self.plan, &cell).await {
+        match asks(self.of, &self.plan, &cell, is_late).await {
             Ok(said) => open.extend(said),
             Err(red) => {
                 let red = match red {
@@ -231,9 +232,19 @@ impl<'a> Whole<'a> {
 }
 
 /// What the machines of `cell` say to `of`, against the truth. The cell was formed with `plan`.
-async fn asks(of: &Runtime, plan: &Plan, cell: &Cell) -> SimulationResult<Vec<Open>> {
+/// With false numbers the look is open already, and it asks nothing more, but for the look that
+/// `is_late`: that one names each open condition.
+async fn asks(
+    of: &Runtime,
+    plan: &Plan,
+    cell: &Cell,
+    is_late: bool,
+) -> SimulationResult<Vec<Open>> {
     // Before the first question: a call that waits is a number too.
     let numbers = of.untrue_numbers().await?;
+    if let Some(why) = numbers.clone().filter(|_| !is_late) {
+        return Ok(vec![Open::new(Part::Health.line(), why)]);
+    }
     let truth = &states_of(&of.health(cell));
     let up = of.up().into_iter();
     let machines = future::try_join_all(up.map(|at| Box::pin(asks_one(of, plan, cell, at))));
