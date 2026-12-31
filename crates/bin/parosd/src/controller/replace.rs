@@ -25,8 +25,9 @@ use crate::machine::MachineError;
 use crate::watch::Watch;
 
 impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
-    /// The next record that moves tasks, or that takes a retired node out. It looks at every journal, so when there is
-    /// none, it looks again only after the next record or [`Settings::health`] later.
+    /// The next record that moves tasks, or that takes a retired node out. It looks at every
+    /// journal, so when there is none, it looks again only after the next record or
+    /// [`Settings::health`] later.
     ///
     /// [`Settings::health`]: crate::machine::Settings::health
     pub(super) fn move_of(&mut self) -> Option<Command> {
@@ -49,8 +50,9 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
         command
     }
 
-    /// Writes the record of [`Reigning::move_of`]. `false` when there is none. After `true`, also when it could not write, the step can be another
-    /// one: ask for it again before the next write.
+    /// Writes the record of [`Reigning::move_of`]. `false` when there is none. After `true`,
+    /// also when it could not write, the step can be another one: ask for it again before
+    /// the next write.
     pub(super) async fn replace(&mut self) -> Result<bool, MachineError> {
         if self.move_of().is_none() {
             return Ok(false);
@@ -62,6 +64,8 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
         let (Some(command), Step::Serve) = (self.move_of(), self.step()) else {
             return Ok(true);
         };
+        // The state after the record does not name the machine any more.
+        let left = self.cell().and_then(|cell| events::left(cell, &command));
         let written = self.member.propose(&command).await;
         hint!("parosd: the cell controller moved tasks and stops", 0.5).await;
         if self.ended(&written).await? != Answer::Done {
@@ -85,10 +89,8 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
                 Ok(true)
             }
             Ok(Ok(Done::Withdrawn)) => {
-                if let (Command::Withdraw { journal, node, .. }, Some(cell)) =
-                    (command, self.cell())
-                {
-                    events::withdrew(cell, journal, node);
+                if let Some(left) = left {
+                    events::withdrew(&left);
                 }
                 Ok(true)
             }

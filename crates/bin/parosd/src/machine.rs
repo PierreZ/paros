@@ -932,6 +932,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             // No copy of a shard is there any more.
             copies::lost(task, &self.disk.manifest().tasks()[&task], &here);
             watch.leaves(task);
+            events::deletes(self.disk.manifest(), self.cell.as_ref(), task);
             self.disk.leave(task).await?;
             hint!("parosd: a machine deleted the store of a withdrawn node").await;
         }

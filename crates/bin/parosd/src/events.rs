@@ -6,9 +6,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
 
-use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, Seq};
-use paros_control::cell::{Booking, Cell, MachineId, Manifest, Task};
+use paros_control::cell::{Booking, Cell, Command, MachineId, Manifest, Task};
 
 /// Why a task ended while its machine goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +35,7 @@ impl fmt::Display for Ended {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Retired => "the journal replaced it",
-            Self::Withdrawn => "the cell withdrew it, so its old store is deleted",
+            Self::Withdrawn => "the cell took it out of the journal",
             Self::Moved => "the cell gave it a new place",
             Self::Lost => "its store is lost",
             Self::Damaged => "its store is damaged",
@@ -172,12 +171,33 @@ pub(crate) fn moved(cell: &Cell, journal: JournalId, gone: MachineId, roles: &[&
     tracing::info!("the machine{gone} is silent: other machines run its tasks for {name}: {roles}");
 }
 
-/// This controller took the acceptor `node` of `journal` out: another machine has its
-/// seat, and no leader needs its votes any more.
-pub(crate) fn withdrew(cell: &Cell, journal: JournalId, node: NodeId) {
-    let name = named(cell, |booking| booking.journal == journal);
-    let name = name.unwrap_or_else(|| "a journal with no name".to_owned());
-    tracing::info!("the acceptor {node} of {name} left the journal: its machine is free again");
+/// The name of the journal that `command` takes a node out of, and the address of the
+/// machine of the node. `None` for another record. `cell` is the state before it.
+pub(crate) fn left(cell: &Cell, command: &Command) -> Option<(String, SocketAddr)> {
+    let Command::Withdraw { journal, node, .. } = command else {
+        return None;
+    };
+    let mut bookings = cell.bookings();
+    let booking = bookings.find(|one| one.journal == *journal)?;
+    let mut nodes = booking.nodes.all();
+    let (_, on) = nodes.find(|(id, _)| id == node)?;
+    let socket = cell.machines().get(&on)?.socket;
+    Some((named(cell, |one| one.journal == *journal)?, socket))
+}
+
+/// This controller took a node out: another machine has its seat, and no leader needs its
+/// votes any more ([`left`]).
+pub(crate) fn withdrew((name, on): &(String, SocketAddr)) {
+    tracing::info!(
+        "the old node of {name} at {on} left the journal: the machine can take a new one"
+    );
+}
+
+/// This machine deletes the store of the node `task`, which the cell withdrew.
+pub(crate) fn deletes(manifest: &Manifest, cell: Option<&Cell>, task: Task) {
+    let name = journal(manifest, cell, task);
+    let name = name.unwrap_or_else(|| "a journal whose name it did not read yet".to_owned());
+    tracing::info!("the old store of the node of {name} goes: no leader needs it");
 }
 
 /// This controller truncated the control journal to its last checkpoint, at
