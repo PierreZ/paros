@@ -3066,7 +3066,7 @@ impl Runtime {
             });
             here.map(|(one, (role, _))| name(one, role)).collect()
         };
-        let calls = self.calls(self.up());
+        let calls = self.calls(self.machines());
         let request = HealthRequest::default();
         let asked = calls.controller(|at| at.health(), &request);
         // Longer than the patience of the call, which ends with an error that no time heals.
