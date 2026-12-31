@@ -1869,8 +1869,8 @@ impl Runtime {
                 continue;
             };
             let records = newer::records(random, view.next_seq);
-            for record in &records {
-                ledger.sends(record.as_bytes());
+            for (at, record) in (view.next_seq.0..).zip(&records) {
+                ledger.sends_to(at, record.as_bytes());
             }
             let last = records.last().expect("a record");
             self.record.newer(|newer| newer.sends(last));
