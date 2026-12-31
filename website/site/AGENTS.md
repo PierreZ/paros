@@ -211,10 +211,11 @@ test holds each command of the tour to `docs/demo.md` and the faults to the engi
 `/playground/flow/` runs the roles of `paros-consensus` for one journal: the class `Flow` of the
 bundle `paros_paxos` (`crates/support/paros-wasm/src/paxos/flow.rs`). The engine says what each
 role holds and what is in flight; the page only draws it and sends moves. A message lands, is
-lost, or a role is cut only on a click, or by the two boxes "by themselves", which deliver the
+lost, or a role is cut only on a click, by a scene, or by the two boxes "by themselves", which deliver the
 oldest message that reached its receiver and tick each role. A scene is one animation that plays
 by itself and plays again with Replay (Pierre's rule for this page; the cell page has no replay):
-its steps make the moves that a click would make, and it stops the two boxes.
+its steps make the moves that a click would make, and it stops the two boxes. Stop keeps the
+scene, so Replay stays. With reduced motion a message of a scene lands at once.
 
 | Concern | File of `public/playground/` |
 |---|---|

@@ -2179,14 +2179,28 @@ test("/playground/flow/: every scene plays by itself to its end, and plays again
   expect(page.url()).toMatch(/#scene=read$/);
   await page.reload();
   await expect(page.locator("#scene-count")).toHaveText(/^Step 1 of \d+$/);
-  // Stop ends the scene; a move of the visitor too.
+  // Stop keeps the scene and offers Replay, with the focus on it.
   await page.click("#scene-next");
-  await expect(page.locator("#scene-line")).not.toHaveClass(/playing/);
+  await expect(page.locator("#scene-count")).toHaveText(/^Stopped at step 1 of \d+$/);
+  await expect(page.locator("#scene-next")).toHaveText("↻ Replay");
+  await expect(page.locator("#scene-next")).toBeFocused();
+  expect(page.url()).toMatch(/#scene=read$/);
+  // A move of the visitor ends the scene.
   await page.selectOption("#scene", "write");
   await page.click("#tick");
   await expect(page.locator("#scene-next")).toBeHidden();
   await expect(page.locator("#scene-line")).not.toHaveClass(/playing/);
   expect(page.url()).toContain("#moves=");
+  // With motion, each message flies as a dot before it lands, and the scene still ends.
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  // Only the hash changes: a reload loads the page again, with motion.
+  await page.goto("playground/flow/#scene=write");
+  await page.reload();
+  await page.locator("#scale").fill("4");
+  await expect(page.locator("#scene-count")).toHaveText(/^Step 1 of \d+$/);
+  await expect(page.locator("#net-dots circle").first()).toBeAttached({ timeout: 15_000 });
+  await expect(page.locator("#scene-count")).toHaveText("The end", { timeout: 60_000 });
+  await expect(page.locator("#scene-check")).toHaveText(/^✓/);
   w.check();
 });
 
