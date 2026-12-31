@@ -321,8 +321,9 @@ impl JournalWorkload {
             let mut end = End::new(ctx, &mut journal, budget);
             let ended = self.steps(&mut end, budget, gate, &last, &mut reader).await;
             if ended.is_err() {
-                // The run is red. The judge of the chain still reads each block that the
-                // journal gives, so that it names only the ones that are missing.
+                // The run is red. After a stall, the judge of the chain still reads each
+                // block that the journal gives, so that it names only the ones that are
+                // missing. After a red judge it names none ([`Event::Stopped`]).
                 let _ = reader.read_up_to(Seq(u64::MAX), Reads::WhileAnswered).await;
             }
             ended

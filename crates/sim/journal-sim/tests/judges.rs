@@ -4847,20 +4847,25 @@ fn a_look_names_a_journal_that_unsettled_since_the_last_one() {
 fn a_red_judge_is_seen_at_the_next_look() {
     let registry = Registry::of(&StateHandle::new(), JournalRef(1));
     let mut stream = Stream::new(registry.clone(), judge::all());
+    let stops = |registry: &Registry| {
+        let events = registry.since(0);
+        events
+            .iter()
+            .filter(|stamped| stamped.event == Event::Stopped)
+            .map(|stamped| stamped.time_ms)
+            .collect::<Vec<_>>()
+    };
     stream.look(1, During::Wait);
     assert_eq!(stream.red(), None);
+    assert_eq!(stops(&registry), Vec::<u64>::new(), "no judge is red yet");
     for value in [1, 2] {
         registry.record(2, vote(1, 0, FIFTH, value));
     }
     stream.look(3, During::Read);
     assert!(stream.red().is_some_and(|red| red.starts_with("judge ")));
-    // The end of the run stops at that look, and the stream says so once.
+    // The end of the run stops at that look, and the stream says so once, there.
     stream.look(4, During::Read);
-    let stops = registry.since(0);
-    let stops = stops
-        .iter()
-        .filter(|stamped| stamped.event == Event::Stopped);
-    assert_eq!(stops.count(), 1);
+    assert_eq!(stops(&registry), vec![3]);
 }
 
 /// A run whose end stopped at a red judge ([`Event::Stopped`]) got no time to end its

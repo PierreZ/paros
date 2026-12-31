@@ -538,7 +538,7 @@ pub enum Event {
     /// The quiet tail looked at the journal beside its last writes or its last reads. It is a
     /// [`Event::Poll`], but what it finds open excuses no read from an answer.
     Look,
-    /// A judge was red at a look of the quiet tail, and the end of the run stopped there
+    /// A judge was red at a look of the quiet tail or of a quiet gap, and the wait stopped there
     /// ([`crate::end`]): the journal got no time to end its work. The judges of what the end
     /// leaves open (the quiet tail, the last reads, the answers) do not judge the end of
     /// such a run. Its first red is the finding.
