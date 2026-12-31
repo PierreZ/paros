@@ -233,9 +233,8 @@ check does the rest.
 
   So a hard disk may take minutes, a journal that stops answering is red, and a journal that
   changes for ever is red too.
-- **A red judge** ends the check at the next look. The last reads of the journal, or of the new
-  member in `replicated-state-machine-sim`, still go on for the judges that need them. The run
-  stays red.
+- **A red judge** does not end the check. The end runs to its real end, as for a healthy run,
+  and the simulation then runs every judge on the whole run. The run stays red.
 - **The red message** names how the budget was spent, each open condition, how many looks in a
   row were settled, and the work that is left.
 

@@ -357,6 +357,48 @@ export function demoSteps(text = repoFile("docs/demo.md")) {
 }
 
 /**
+ * A session of `docs/demo.md` as a terminal shows it: the command that starts the
+ * cell (the first `sh` block of the file), then the commands `shows` of the first
+ * block of "Write and read a journal", each with what it prints (the comment of
+ * its line). `leaves` names the commands whose comment is no output. A command of
+ * the block in neither list fails, and so does a name with no command.
+ * @returns {{ run: string, prints: string | null }[]}
+ */
+export function demoSession(shows, leaves, text = repoFile("docs/demo.md")) {
+  const block = (part, where) => {
+    const m = /```sh\n([\s\S]*?)\n```/.exec(part);
+    if (!m) throw new Error(`docs/demo.md: no command in ${where}`);
+    return m[1];
+  };
+  const start = block(text.split(/\n(?=## )/)[0], "the opening");
+  const left = new Set([...shows, ...leaves]);
+  const out = [];
+  for (const line of block(sectionOf(text, "Write and read a journal"), "the session").split("\n")) {
+    const name = [...left].find((one) => line.startsWith(`parosctl ${one} `));
+    if (!name) throw new Error(`docs/demo.md: the home page neither shows nor leaves out ${line}`);
+    left.delete(name);
+    if (leaves.includes(name)) continue;
+    const m = /^(.*?\S)\s+# (.+)$/.exec(line);
+    if (!m) throw new Error(`docs/demo.md: a command with no output: ${line}`);
+    out.push({ run: m[1], prints: m[2] });
+  }
+  if (left.size) throw new Error(`docs/demo.md: the session has no ${[...left].join(", ")}`);
+  return [{ run: start, prints: null }, ...out];
+}
+
+/**
+ * The command that breaks the cell in the step `step` of `docs/demo.md`: the first
+ * one that kills a container or wipes a disk, in a block or in the text.
+ * @returns {{ step: string, id: string, run: string }}
+ */
+export function demoBreak(step, text = repoFile("docs/demo.md")) {
+  const run = /(?:^|`)((?:docker compose kill|nix run \.#compose -- wipe)\b[^`\n]*)/m.exec(sectionOf(text, step));
+  if (!run) throw new Error(`docs/demo.md: the step "${step}" breaks nothing`);
+  const { id } = demoSteps(text).find((one) => one.step === step);
+  return { step, id, run: run[1] };
+}
+
+/**
  * The judges of a simulation, read from the section `heading` of its README:
  * the rows of its tables (judge, rule), or the bold names of a list
  * (`- **name** (where): rule`; only the first sentence of the rule).

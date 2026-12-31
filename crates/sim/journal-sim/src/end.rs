@@ -12,8 +12,9 @@
 //!   goes on while it runs.
 //!
 //! A run that ends its last step with [`End::settle`] is settled at its very end. When the
-//! budget is spent, the error names each thing that is open. A judge that is red
-//! ([`Settled::broken`]) ends the wait at once.
+//! budget is spent, the error names each thing that is open. A judge that is red does not
+//! end the wait: the run goes to its real end, and the simulation then runs every judge on
+//! all of it.
 
 pub mod journals;
 
@@ -82,13 +83,6 @@ pub trait Settled: Send {
     fn speaks_of(&self, now: Duration) -> Duration {
         now
     }
-
-    /// Why a judge is red after the last look. It is never tried again.
-    ///
-    /// # Errors
-    ///
-    /// A judge is red.
-    fn broken(&self) -> Result<(), String>;
 
     /// The time between two looks that count: the time after which the system of this run
     /// acts on a silent member. The failure detector of a machine can take longer
@@ -386,10 +380,10 @@ impl<'a> End<'a> {
     ///
     /// # Errors
     ///
-    /// A judge is red, or the budget is spent. The error names each open condition.
+    /// The budget is spent. The error names each open condition.
     pub async fn settle(&mut self) -> SimulationResult<()> {
         loop {
-            self.look(During::Wait)?;
+            self.look(During::Wait);
             // A look after the end proves nothing: the run was not settled in time.
             if self.budget.is_spent(self.ctx) {
                 return Err(self.stall());
@@ -410,7 +404,7 @@ impl<'a> End<'a> {
     ///
     /// # Errors
     ///
-    /// `work` failed, a judge is red, or the budget is spent. The error then names what is
+    /// `work` failed, or the budget is spent. The error then names what is
     /// left of the work and each open condition.
     pub async fn writes(
         &mut self,
@@ -448,9 +442,7 @@ impl<'a> End<'a> {
             loop {
                 let rest = self.next_look();
                 self.what.rest(ctx, rest, during).await;
-                if let Err(red) = self.look(during) {
-                    return red;
-                }
+                self.look(during);
             }
         };
         // Each advance of the work moves the end.
@@ -465,7 +457,7 @@ impl<'a> End<'a> {
         let ended = moonpool_sim::select! {
             biased;
             ended = work => Some(ended),
-            red = looks => Some(Err(red)),
+            () = looks => None,
             () = spent => None,
         };
         if let Some(ended) = ended
@@ -473,7 +465,7 @@ impl<'a> End<'a> {
         {
             return ended;
         }
-        self.look(during)?;
+        self.look(during);
         Err(SimulationError::InvalidState(format!(
             "liveness: the last work of the run did not end {}: {}; open: {}",
             budget.spent(ctx.time().now()),
@@ -490,15 +482,14 @@ impl<'a> End<'a> {
     }
 
     /// Looks now, and counts the look.
-    fn look(&mut self, during: During) -> SimulationResult<()> {
+    fn look(&mut self, during: During) {
         self.open = self.what.look(self.ctx, during);
-        self.what.broken().map_err(SimulationError::InvalidState)?;
         let now = self.ctx.time().now();
         if !self.open.is_empty() {
             self.series = None;
             self.budget.looked(now, false);
             self.missed = Some((now, self.open.clone()));
-            return Ok(());
+            return;
         }
         let last = (now, self.what.speaks_of(now));
         let pace = self.what.pace();
@@ -516,7 +507,6 @@ impl<'a> End<'a> {
         if seen >= LOOKS {
             self.budget.looked(now, true);
         }
-        Ok(())
     }
 
     /// The time until the next look: a look that would not count yet is of no use.

@@ -15,7 +15,7 @@ date, an issue number in parentheses, a plan or an old version in the text of an
 
 | Path | Source | Job |
 |---|---|---|
-| `/` | `src/pages/index.astro` | what paros is: the five sections with their pages, and where to see each part (`src/where.ts`, `src/components/WhereToSee.astro`) |
+| `/` | `src/pages/index.astro` | what parosd is: a `parosctl` session of `docs/demo.md`, a live cell where a click kills a node (`public/home-cell.js`), what the cell does when it breaks, what is inside, and where to see each part (`src/where.ts`, `src/components/WhereToSee.astro`) |
 | `/paxos/` | `src/pages/paxos/*.md`, `index.astro` | Learn: the course map (`src/course.ts`), the map of the flavors and the words; one page per flavor: the problem, a story and a step-through diagram, the rule, where in paros |
 | `/paxos/concepts/` | `src/pages/paxos/concepts.astro` | one entry per verified card of `docs/knowledge/concepts/`, built from the card at build time: a new card needs its page in `SHOWN`, or the build fails |
 | `/paxos/papers/` | `src/papers.ts`, `src/papers/`, `src/pages/paxos/papers/` + `public/paper.js` | the papers behind the flavors, as one course of five parts: one page per topic, in paper order, with prose and one or two scripted drawings (see "The paper walkthroughs") |
@@ -88,6 +88,8 @@ build fails:
 - `sectionOf()`, `tablesIn()`, `pointsOf()`, `tableAfter()`, `readingOrder()`, `journalCalls()`,
   `demoSteps()`: a section, its tables, its bold points or its numbered list of a Markdown file
   of the repository (the pages of `/service/` and `/code/journal/`).
+- `demoSession()`, `demoBreak()`: the first session of `docs/demo.md`, each command with what it
+  prints, and the command that breaks the cell in a step (the home page).
 - `lineWith(text, needle)`, `repoFile(path)`, `spelled(n)` (a count in words).
 
 ### Each item of a list of the code has its entry
@@ -205,14 +207,21 @@ rules are Pierre's.
 | what the page reads and writes, and the steps of the tour, with no DOM (`src/lib/playground.test.mjs`) | `cell.js` |
 | the page: the blocks, the picture, the terminal | `main.js` |
 
+The home page runs the same cell for one journal: `public/home-cell.js` imports `worker.js` and
+`cell.js`, forms the cell with the first steps of `TOUR` at the first click, and has one button on
+each node. A change of these two files runs `tests/home.spec.mjs` too.
+
 A new command in `docs/demo.md` can become a block (`BLOCKS`) or a step of the tour (`TOUR`). A
 test holds each command of the tour to `docs/demo.md` and the faults to the engine.
 
 `/playground/flow/` runs the roles of `paros-consensus` for one journal: the class `Flow` of the
 bundle `paros_paxos` (`crates/support/paros-wasm/src/paxos/flow.rs`). The engine says what each
 role holds and what is in flight; the page only draws it and sends moves. A message lands, is
-lost, or a role is cut only on a click, or by the two boxes "by themselves", which deliver the
-oldest message that reached its receiver and tick each role. A scene stops them.
+lost, or a role is cut only on a click, by a scene, or by the two boxes "by themselves", which deliver the
+oldest message that reached its receiver and tick each role. A scene is one animation that plays
+by itself and plays again with Replay (Pierre's rule for this page; the cell page has no replay):
+its steps make the moves that a click would make, and it stops the two boxes. Stop keeps the
+scene, so Replay stays. With reduced motion a message of a scene lands at once.
 
 | Concern | File of `public/playground/` |
 |---|---|
@@ -331,7 +340,7 @@ Both run on the built site, so build the wasm and the site first.
   and its anchor on a Markdown file names a heading there, as GitHub writes the anchor
   (`§J4.2 The journal's sans-IO contract` is `#j42-the-journals-sans-io-contract`). Links to
   other sites are not fetched. A broken link is fixed; there is no list of links to skip.
-- **Browser smoke test**, `npm test` (`tests/smoke.spec.mjs`, Playwright, Chromium only, in
+- **Browser smoke test**, `npm test` (`tests/*.spec.mjs`, Playwright, Chromium only, in
   `nix develop .#site`: the flake gives the browser of nixpkgs's `playwright-driver`, and
   `@playwright/test` in `package.json` has its exact version; bump both together).
   `scripts/serve.mjs` serves `dist/` at `/paros/`. The test fails on a console error or
@@ -349,5 +358,6 @@ Both run on the built site, so build the wasm and the site first.
   scene to its last step at 390 px, and so do the scenes of `tests/paper-scenes.mjs`, which use
   every op. The arrow keys, a swipe, the bar of a phone, the short path and the word count of the pages have
   their tests too. With `SMOKE_PORT=<port>`, two checkouts can run the test at the same time. The quorum picker,
-  the `quorums` widget and the `Ready` widget must answer. The tour of the playground goes to its end at 1280 px and at 390 px. A new live part gets its test in
+  the `quorums` widget and the `Ready` widget must answer. The tour of the playground goes to its end at 1280 px and at 390 px.
+  `tests/home.spec.mjs` kills a node of the home page, waits until the cell is healthy, and starts the node again. A new live part gets its test in
   the same pull request. No test is skipped, and a red run is not run again (`AGENTS.md`).
