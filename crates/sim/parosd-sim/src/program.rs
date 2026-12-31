@@ -2940,6 +2940,31 @@ impl Runtime {
         }
     }
 
+    /// The machine at `at` stopped. `status` shows it, and then the health check and `status`
+    /// say the truth of a cell whose journals are short of its tasks. The looks of a settled
+    /// cell come only after these healed.
+    async fn shows_the_silent(&self, at: SocketAddr, budget: &Budget) -> SimulationResult<()> {
+        Part::Health
+            .piece(async {
+                self.look_until_silent(at, budget.end()).await?;
+                loop {
+                    let truth = states_of(&self.health(&self.cell()));
+                    let why = match self.untrue_health().await? {
+                        None => self.untrue_status(&truth).await?,
+                        why => why,
+                    };
+                    let Some(why) = why else {
+                        return Ok(());
+                    };
+                    if budget.is_spent(&self.ctx) {
+                        return Err(failed(why));
+                    }
+                    self.sleep_up_to(POLL).await?;
+                }
+            })
+            .await
+    }
+
     /// The health of each machine of `cell` in service: one that the harness holds down, or
     /// that is gone for good, does not answer.
     fn health(&self, cell: &Cell) -> BTreeMap<u64, Health> {
@@ -2990,9 +3015,7 @@ impl Runtime {
         while let Some(at) = held {
             let ip = at.ip().to_string();
             budget = self.stops(what, &[ip], &budget).await?;
-            // Now, while the journals are short of its tasks: the looks of a settled cell come
-            // only after they healed.
-            self.look_until_silent(at, budget.end()).await?;
+            self.shows_the_silent(at, &budget).await?;
             let cell = self.cell();
             let gone = self.gone(&cell);
             let short: BTreeSet<JournalId> = (cell.bookings())
