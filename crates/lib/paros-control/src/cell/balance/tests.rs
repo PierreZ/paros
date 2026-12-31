@@ -1,7 +1,8 @@
 //! One harness for every [`Balancer`]: a [`Described`] cell is only numbers, and
-//! [`run_to_rest`] judges each move on them, with rules of its own.
+//! [`run_to_rest`] judges each move on them, with rules of its own. Here are the tests of
+//! [`EvenHelpers`], and in `stores` the rules and the tests of [`EvenStores`].
 
-use std::collections::BTreeSet;
+mod stores;
 
 use paros_consensus::NodeId;
 use paros_consensus::membership::MatchmakerId;
@@ -17,6 +18,8 @@ const SILENT: &str = "the machine that gives is silent";
 const NOT_STEADY: &str = "the new machine is silent, or not steady yet";
 const SAME_ROLE: &str = "the new machine has a task of the same role";
 const COMES_BACK: &str = "a task comes back to a machine that it left";
+const BAD_AGAIN: &str = "a journal goes home a second time";
+const NOT_LESS: &str = "the sum of the squares of the counts of stores is not smaller";
 const NOT_PURE: &str = "the same snapshot gives another move";
 
 /// The four roles of the helpers.
@@ -62,6 +65,8 @@ impl Described {
             journal: key(n),
             tasks: tasks.collect(),
             whole,
+            team: Team::new(Vec::new(), Vec::new()),
+            target: None,
         };
         self.journals.insert(load.journal, load);
     }
@@ -107,25 +112,46 @@ impl Described {
         gives.map(|(count, end)| count.saturating_sub(end)).sum()
     }
 
-    /// The rule of every balancer that `one` breaks.
-    fn breaks(&self, one: &Move) -> Option<&'static str> {
-        let since = |id| self.machines.get(id).and_then(|load| load.answers_since);
-        let journal = &self.journals[&one.journal];
-        let mut on_to = journal.tasks.iter().filter(|(_, on)| *on == one.to);
+    /// The rule of every balancer that `one` breaks. `seen` is the snapshot of this cell.
+    fn breaks(&self, seen: &Snapshot, one: &Move) -> Option<&'static str> {
+        let (key, role, from, to) = match one {
+            Move::Task {
+                journal,
+                role,
+                from,
+                to,
+            } => (journal, role, from, to),
+            Move::Journal { journal, to } => return self.journal_breaks(seen, *journal, to),
+        };
+        let journal = &self.journals[key];
+        let mut on_to = journal.tasks.iter().filter(|(_, on)| on == to);
         if !journal.whole {
             Some(HEALS)
-        } else if since(&one.from).is_none() {
+        } else if !self.answers(*from) {
             Some(SILENT)
-        } else if since(&one.to).is_none_or(|since| since + STEADY > NOW) {
+        } else if !self.steady(*to) {
             Some(NOT_STEADY)
-        } else if on_to.any(|(role, _)| role.name() == one.role.name()) {
+        } else if on_to.any(|(other, _)| other.name() == role.name()) {
             Some(SAME_ROLE)
         } else {
             None
         }
     }
 
-    /// Each move of a helper to a machine with at least `gap` helpers less, whatever rule it breaks. It looks at everything.
+    fn since(&self, on: MachineId) -> Option<Duration> {
+        self.machines.get(&on).and_then(|load| load.answers_since)
+    }
+
+    fn answers(&self, on: MachineId) -> bool {
+        self.since(on).is_some()
+    }
+
+    fn steady(&self, on: MachineId) -> bool {
+        self.since(on).is_some_and(|since| since + STEADY <= NOW)
+    }
+
+    /// Each move of a helper to a machine with at least `gap` helpers less, whatever rule it
+    /// breaks. It looks at everything.
     fn moves(&self, gap: usize) -> impl Iterator<Item = Move> + '_ {
         let counts = self.all_counts();
         let tasks = self.journals.values().flat_map(|one| {
@@ -135,7 +161,7 @@ impl Described {
         tasks.flat_map(move |(journal, role, from)| {
             let lighter = |to: &&MachineId| counts[&from] >= counts[*to] + gap;
             let less: Vec<MachineId> = self.machines.keys().filter(lighter).copied().collect();
-            less.into_iter().map(move |to| Move {
+            less.into_iter().map(move |to| Move::Task {
                 journal,
                 role,
                 from,
@@ -146,14 +172,39 @@ impl Described {
 
     /// Whether one move that the rules allow makes the cell more even.
     fn one_move_helps(&self) -> bool {
-        self.moves(2).any(|one| self.breaks(&one).is_none())
+        let seen = self.snapshot();
+        self.moves(2).any(|one| self.breaks(&seen, &one).is_none())
     }
 
-    fn take(&mut self, one: &Move) {
-        let journal = self.journals.get_mut(&one.journal).expect("a journal");
-        let mut tasks = journal.tasks.iter_mut();
-        let task = tasks.find(|task| **task == (one.role, one.from));
-        task.expect("the task is there").1 = one.to;
+    /// Does `one`, which gives `after`.
+    fn take(&mut self, one: &Move, after: &Snapshot) {
+        match one {
+            Move::Task {
+                journal,
+                role,
+                from,
+                to,
+            } => {
+                let journal = self.journals.get_mut(journal).expect("a journal");
+                let mut tasks = journal.tasks.iter_mut();
+                let task = tasks.find(|task| **task == (*role, *from));
+                task.expect("the task is there").1 = *to;
+            }
+            // `journal_breaks` judged its places.
+            Move::Journal { journal, .. } => {
+                let next = after.journals[journal].clone();
+                self.journals.insert(*journal, next);
+            }
+        }
+    }
+}
+
+impl From<&Snapshot> for Described {
+    fn from(seen: &Snapshot) -> Self {
+        Self {
+            machines: seen.machines.clone(),
+            journals: seen.journals.clone(),
+        }
     }
 }
 
@@ -165,13 +216,28 @@ struct Run {
     of_one_task: usize,
     /// The most machines and tasks that one call looked at.
     looks: usize,
+    /// The moves of a journal that made the cell more even, without the first one of each
+    /// journal.
+    again: usize,
+}
+
+/// The sum of the squares of the counts of stores.
+fn squares(cell: &Snapshot) -> usize {
+    cell.stores.values().map(|count| count * count).sum()
 }
 
 /// Runs `balancer` on `cell` until it has no move. The error is the first rule that a
-/// move breaks. No task comes back to a machine that it left, so a run ends.
+/// move breaks. A run ends:
+///
+/// - No helper comes back to a machine that it left.
+/// - A journal goes home one time at most ([`Described::at_home`]). Each other move of a
+///   journal makes the sum of the squares of the counts of stores smaller. Both follow from
+///   the rules of [`Described::journal_breaks`], so no balancer that keeps these rules
+///   breaks them.
 fn run_to_rest(balancer: &impl Balancer, cell: &mut Described) -> Result<Run, &'static str> {
     let mut seen = cell.snapshot();
-    let (mut run, mut moved) = (Run::default(), BTreeMap::new());
+    let (mut run, mut left) = (Run::default(), BTreeMap::new());
+    let (mut evened, mut mended) = (BTreeSet::new(), BTreeSet::new());
     loop {
         seen.looks.set(0);
         let next = balancer.next(&seen);
@@ -185,17 +251,39 @@ fn run_to_rest(balancer: &impl Balancer, cell: &mut Described) -> Result<Run, &'
             assert_eq!(seen, cell.snapshot());
             return Ok(run);
         };
-        if let Some(rule) = cell.breaks(&one) {
+        if let Some(rule) = cell.breaks(&seen, &one) {
             return Err(rule);
         }
-        let left: &mut BTreeSet<MachineId> = moved.entry((one.journal, one.role)).or_default();
-        if left.contains(&one.to) {
-            return Err(COMES_BACK);
+        match &one {
+            Move::Task {
+                journal,
+                role,
+                from,
+                to,
+            } => {
+                let left: &mut BTreeSet<MachineId> = left.entry((*journal, *role)).or_default();
+                if left.contains(to) {
+                    return Err(COMES_BACK);
+                }
+                left.insert(*from);
+                run.of_one_task = run.of_one_task.max(left.len());
+            }
+            Move::Journal { journal, .. } => {
+                if cell.at_home(&seen, &cell.journals[journal]) {
+                    run.again += usize::from(!evened.insert(*journal));
+                    let before = squares(&seen);
+                    let mut after = seen.clone();
+                    after.after(&one);
+                    if squares(&after) >= before {
+                        return Err(NOT_LESS);
+                    }
+                } else if !mended.insert(*journal) {
+                    return Err(BAD_AGAIN);
+                }
+            }
         }
-        left.insert(one.from);
-        run.of_one_task = run.of_one_task.max(left.len());
         seen.after(&one);
-        cell.take(&one);
+        cell.take(&one, &seen);
         run.moves.push(one);
     }
 }
@@ -306,7 +394,7 @@ fn the_cell_of_the_playground_ends_even() {
 
     let run = run_to_rest(&EvenHelpers::default(), &mut cell).expect("no rule broken");
 
-    let first = Move {
+    let first = Move::Task {
         journal: key(1),
         role: Role::Controller(NodeId(1)),
         from: machine(4),
@@ -330,16 +418,17 @@ fn every_whole_cell_ends_even_with_the_fewest_moves() {
     }
 }
 
+fn is_of_a_helper(one: &Move) -> bool {
+    matches!(one, Move::Task { role, .. } if is_helper(*role))
+}
+
 #[test]
 fn a_cell_with_faults_ends_when_no_move_makes_it_more_even() {
     for seed in SEEDS {
         let mut cell = random_cell(seed, true);
         let run = run_to_rest(&EvenHelpers::default(), &mut cell);
         let run = run.unwrap_or_else(|rule| panic!("seed {seed}: {rule}"));
-        assert!(
-            run.moves.iter().all(|one| is_helper(one.role)),
-            "seed {seed}"
-        );
+        assert!(run.moves.iter().all(is_of_a_helper), "seed {seed}");
         assert!(!cell.one_move_helps(), "seed {seed}: {cell:?}");
     }
 }
@@ -355,7 +444,10 @@ fn small(whole: [bool; 2]) -> Described {
 
 fn next(cell: &Described) -> Option<(JournalKey, MachineId)> {
     let next = EvenHelpers::default().next(&cell.snapshot());
-    next.map(|one| (one.journal, one.to))
+    next.map(|one| match one {
+        Move::Task { journal, to, .. } => (journal, to),
+        Move::Journal { .. } => panic!("not a helper: {one:?}"),
+    })
 }
 
 #[test]
@@ -429,13 +521,10 @@ struct Broken {
 }
 
 impl Balancer for Broken {
-    fn next(&self, cell: &Snapshot) -> Option<Move> {
-        let cell = Described {
-            machines: cell.machines.clone(),
-            journals: cell.journals.clone(),
-        };
+    fn next(&self, seen: &Snapshot) -> Option<Move> {
+        let cell = Described::from(seen);
         let good = |one: &Move| {
-            cell.breaks(one)
+            cell.breaks(seen, one)
                 .is_none_or(|rule| Some(rule) == self.ignores)
         };
         cell.moves(self.gap).find(good)

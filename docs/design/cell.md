@@ -251,8 +251,10 @@ The judges are "whole again" and "seats" of parosd-sim, red with the control
 A new machine is empty, and a machine that was silent and comes back has none of its
 helpers: the batchers, the unbatchers, the proxy leaders and the controllers of journals, which keep
 nothing on disk. `crates/lib/paros-control/src/cell/balance.rs` has the rules that
-even them out, #2445 (a pure balancer). **No cell uses them yet**: #2446 (the cell controller
-writes the moves) does that.
+even them out, #2445 (a pure balancer), and the ones for the tasks with a store, #2449 (a
+pure balancer for the stores). **No cell uses them yet**: #2446 (the cell controller
+writes the moves) does that for the helpers, and #2453 (the controller carries a journal to
+its target) for the stores.
 
 - **A policy behind a trait.** `Balancer::next` gets a `Snapshot`, which is only numbers and
   the time, and gives one move or nothing. So a test describes a cell of 1 PB with no
@@ -264,7 +266,30 @@ writes the moves) does that.
   can take a helper, also one that does not carry the journal. No machine gets two tasks
   of one role of a journal.
 - **A journal that heals keeps its places.** Its helpers still count.
-- **The tasks with a store do not move**: they need a balancer of their own.
+
+The nodes, the matchmakers and the replicas have a store. `EvenStores` evens them out, spares
+included, by the count of stores on each machine:
+
+- **A whole journal goes to another team**, as a shard of FoundationDB goes from one server
+  team to another. The machines of both teams keep their tasks. A task with a store never moves
+  alone: each journal would then have a team of its own, and the cell too many copysets.
+- **One journal moves at a time**, because a replica copies its whole log.
+- **The targets are the teams that exist, and the one that the cell builds for a new journal
+  now.** The rules of "Copysets" give both. With a rule of its own, the balancer and the
+  placement would undo each other for ever.
+- **A journal that is not at home goes first**: its team has too many or too few spares, or other
+  spares than a team with the same members, or a heal put one of its stores on a machine
+  outside its team. So a journal gets the spares that its cell
+  could not give at its birth, and the journals that the heals scattered share one team again.
+- **Then the heaviest team gives a journal to the lightest one.** Each machine that gives and the
+  one that takes end closer to each other than before: 6 and 1 stores can become 3 and 4.
+- **A journal that heals does not move**, and a team is a target only when each of its machines
+  answers for 60 seconds.
+
+The stores of a journal move together, so the counts can end more than 1 apart. In the
+test of a cell of 1 PB with 10 new machines, each machine ends within 10 % of the mean. The two
+journals of a cell of five, with two new machines, end at 4, 4, 6, 3, 3, 4 and 4
+stores. A journal seldom moves two times: a team that it went to can become a heavy one.
 
 ## Decisions
 
@@ -386,7 +411,7 @@ et al., USENIX ATC 2013).
 - A new team starts from the machine that is in the fewest teams, then takes
   the three machines that overlap the least with the other teams. FoundationDB tries
   random teams and keeps the best one. `paros-control` has no random value, so it
-  looks at every group of three.
+  finds the best of all the groups.
 - When the cell has its teams, a new journal takes the team with the least
   load. A machine that is in fewer than two teams gets a new team first.
 - A team is the set of the addresses of the nodes: the replacement of a lost machine is in the

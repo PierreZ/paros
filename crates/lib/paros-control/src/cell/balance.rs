@@ -3,7 +3,8 @@
 //! A cell becomes uneven when a machine joins it, and when a machine that was silent
 //! comes back: its helpers left it ([`replace`](super::replace)). A **helper** is a task
 //! that keeps nothing on disk: a batcher, an unbatcher, a proxy leader or a controller of
-//! a journal.
+//! a journal. A task with a **store** (a node, a matchmaker or a replica) does not move
+//! alone: its journal goes to another [`Team`], so that the cell keeps few copysets.
 //!
 //! ```text
 //! Snapshot -- Balancer::next --> Some(Move) -- Snapshot::after --> Snapshot -- next --> ... None
@@ -13,9 +14,12 @@
 //!   numbers, so a test describes a cell of any size with no data.
 //! - The papers leave the policy open: Matchmaker Paxos lets a leader take any set of
 //!   acceptors at any time, and the tasks of a helper role hold no state.
-//! - [`EvenHelpers`] is the first one. Nothing calls it yet.
+//! - [`EvenHelpers`] moves the helpers, and [`EvenStores`] the journals. Nothing calls
+//!   them yet.
 
+mod carry;
 mod even;
+mod stores;
 #[cfg(test)]
 mod tests;
 
@@ -28,7 +32,9 @@ use paros_journal::config::Role;
 use super::id::{MachineId, TenantId};
 use super::shape::IndexSeat;
 
+pub use super::team::Team;
 pub use even::EvenHelpers;
+pub use stores::EvenStores;
 
 /// The key of a journal in a cell.
 pub type JournalKey = (TenantId, JournalId);
@@ -50,20 +56,37 @@ pub struct JournalLoad {
     pub tasks: Vec<(Role, MachineId)>,
     /// Whether each task runs at its place. A journal that heals is not whole.
     pub whole: bool,
+    /// The machines of its nodes now: the ones that vote, and the spares. A heal can put a
+    /// replica or a matchmaker on another machine.
+    pub team: Team,
+    /// The team that it goes to, while a [`Move::Journal`] is not at its end.
+    pub target: Option<Team>,
 }
 
-/// One task of one journal goes from one machine to another. Both answer: the tasks of
-/// a silent machine move with [`Command::Replace`](super::Command::Replace).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Move {
-    /// The journal.
-    pub journal: JournalKey,
-    /// The task.
-    pub role: Role,
-    /// The machine that has the task.
-    pub from: MachineId,
-    /// The machine that gets it.
-    pub to: MachineId,
+/// One step that makes a cell more even. Each machine of it answers: the tasks of a silent
+/// machine move with [`Command::Replace`](super::Command::Replace).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Move {
+    /// One helper goes from one machine to another.
+    Task {
+        /// The journal.
+        journal: JournalKey,
+        /// The task.
+        role: Role,
+        /// The machine that has the task.
+        from: MachineId,
+        /// The machine that gets it.
+        to: MachineId,
+    },
+    /// The stores of a journal go to another team. A machine of both teams keeps its
+    /// tasks, and the helpers of the journal stay where they are. The team can be the one
+    /// that the journal has: then only its stores on machines outside the team move.
+    Journal {
+        /// The journal.
+        journal: JournalKey,
+        /// Its next team, or the one that it has.
+        to: Team,
+    },
 }
 
 /// A policy that evens out a cell. It is pure: the same snapshot gives the same answer.
@@ -80,10 +103,20 @@ struct Helpers {
     movable: BTreeSet<(JournalKey, Role)>,
 }
 
+/// The journals of one team.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Journals {
+    count: usize,
+    whole: BTreeSet<JournalKey>,
+    /// The ones that are whole and have a store on a machine outside the team.
+    strays: BTreeSet<JournalKey>,
+}
+
 /// What a balancer sees of a cell: plain numbers at one time.
 ///
 /// It keeps the machines in the order of their helpers, and finds the helpers of a machine
-/// without a look at every journal, because a balancer asks again for each move.
+/// and the journals of a team without a look at every journal, because a balancer asks
+/// again for each move.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     now: Duration,
@@ -93,6 +126,12 @@ pub struct Snapshot {
     helpers: BTreeMap<MachineId, Helpers>,
     /// The machines that answer, by the count of their helpers.
     by_count: BTreeMap<usize, BTreeSet<MachineId>>,
+    /// The count of the stores of each machine that has one. Made from `journals`.
+    stores: BTreeMap<MachineId, usize>,
+    /// The teams that carry a journal. Made from `journals`.
+    teams: BTreeMap<Team, Journals>,
+    /// The journals that have a target.
+    targets: usize,
     /// How many machines and tasks the methods of the snapshot looked at.
     #[cfg(test)]
     looks: std::cell::Cell<usize>,
@@ -113,6 +152,9 @@ impl Snapshot {
             journals: journals.collect(),
             helpers: BTreeMap::new(),
             by_count: BTreeMap::new(),
+            stores: BTreeMap::new(),
+            teams: BTreeMap::new(),
+            targets: 0,
             #[cfg(test)]
             looks: std::cell::Cell::default(),
         };
@@ -124,6 +166,18 @@ impl Snapshot {
                     helpers.movable.insert((one.journal, *role));
                 }
             }
+            for (_, on) in one.tasks.iter().filter(|(role, _)| !is_helper(*role)) {
+                *cell.stores.entry(*on).or_default() += 1;
+            }
+            let journals = cell.teams.entry(one.team.clone()).or_default();
+            journals.count += 1;
+            if one.whole {
+                journals.whole.insert(one.journal);
+            }
+            if one.whole && one.strays() {
+                journals.strays.insert(one.journal);
+            }
+            cell.targets += usize::from(one.target.is_some());
         }
         let machines = cell.machines.iter();
         for (id, _) in machines.filter(|(_, load)| load.answers_since.is_some()) {
@@ -175,28 +229,40 @@ impl Snapshot {
         })
     }
 
-    /// The cell after `one`.
+    /// The cell after `one`: a [`Move::Journal`] is at its end.
     ///
     /// # Panics
     ///
-    /// When the task is not on `from`. The snapshot that gave the move has it there.
+    /// When the cell has no such journal, or the task is not on `from`. The snapshot that
+    /// gave the move has them.
     pub fn after(&mut self, one: &Move) {
-        let journal = self.journals.get_mut(&one.journal);
-        let tasks = journal.map(|journal| &mut journal.tasks);
-        let mut tasks = tasks.into_iter().flatten();
-        let task = tasks
-            .find(|task| **task == (one.role, one.from))
-            .expect("a move takes a task from the machine that has it");
-        task.1 = one.to;
-        if !is_helper(one.role) {
-            return;
+        match one {
+            Move::Task {
+                journal,
+                role,
+                from,
+                to,
+            } => self.after_task((*journal, *role), *from, *to),
+            Move::Journal { journal, to } => self.after_journal(*journal, to),
         }
-        let task = (one.journal, one.role);
-        let movable = self.recount(one.from, |helpers| {
+    }
+
+    fn after_task(&mut self, task: (JournalKey, Role), from: MachineId, to: MachineId) {
+        assert!(
+            is_helper(task.1),
+            "a task with a store moves with its journal"
+        );
+        let journal = self.journals.get_mut(&task.0);
+        let mut tasks = journal.into_iter().flat_map(|one| &mut one.tasks);
+        let place = tasks
+            .find(|place| **place == (task.1, from))
+            .expect("a move takes a task from the machine that has it");
+        place.1 = to;
+        let movable = self.recount(from, |helpers| {
             helpers.count -= 1;
             helpers.movable.remove(&task)
         });
-        self.recount(one.to, |helpers| {
+        self.recount(to, |helpers| {
             helpers.count += 1;
             movable && helpers.movable.insert(task)
         });
