@@ -443,10 +443,10 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     The next run of the owner keeps that booking for each target of which a quorum took the
     bootstrap, because the old set can still choose it, and for each one known as chosen.
     Every controller declares the set in force once each of its members serves it, and then
-    ends the bookings and the set shards below it. It ends each such booking that stands,
-    whoever booked it: a controller that was replaced never ends its own, and no
-    configuration names it any more. When a decree adopted the vote of another owner, no owner knows the holders until
-    the set is published. A shard per generation means that a controller with an old view only
+    ends the bookings and the set shards below it: when a decree adopted the vote of another
+    owner, no owner knows the holders until the set is published. It ends each such booking
+    that stands, whoever booked it: a controller that was replaced never ends its own, and no
+    configuration names it any more. A shard per generation means that a controller with an old view only
     adds a shard, and never replaces the shard of a later set. The owner also declares the
     matchmaker pool: every matchmaker keeps at least as many clean copies as the chosen set has
     members, so a lost member always has a spare. An operator's handle books a handover in the

@@ -833,7 +833,7 @@ impl<N: Network> Controller<'_, N> {
         if !whole {
             return;
         }
-        shard::end_owner_bookings_below(self.config, in_force);
+        let ended = shard::end_owner_bookings_below(self.config, in_force);
         let mut generation = self.bookings_passed;
         while generation < in_force {
             shard::end_matchmakers(self.config, generation);
@@ -848,7 +848,9 @@ impl<N: Network> Controller<'_, N> {
         // ended ends again (`reported`, filled at each beat). Such a run can
         // also learn the set in force as its successor and declare it as a
         // move from the replaced set (#1841 (a later owner cannot bootstrap a
-        // chosen set again)), so the whole set in force is declared again too.
+        // chosen set again)). Its booking, which it makes in the same step,
+        // then keeps what that declaration leaves out. So the whole set in
+        // force is declared again too, also when only a booking ended.
         let again: Vec<MatchmakerGeneration> = self
             .reported
             .iter_mut()
@@ -858,7 +860,7 @@ impl<N: Network> Controller<'_, N> {
                 *generation
             })
             .collect();
-        if again.is_empty() {
+        if again.is_empty() && !ended {
             return;
         }
         for generation in again {

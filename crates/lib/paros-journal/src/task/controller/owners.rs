@@ -1544,6 +1544,37 @@ fn the_booking_of_a_controller_that_was_replaced_ends() {
     }
 }
 
+/// A late controller runs the handover of the first set again, and goes down
+/// at any step of it. It can declare the set in force with only the members
+/// that it knows as holders, and its booking then keeps the others. The
+/// controller that runs hears no member of the first set, and declares the
+/// whole set again when it ends that booking.
+#[test]
+fn the_set_in_force_is_whole_again_once_a_late_booking_ends() {
+    for cut in 0..=steps_of_one_handover() {
+        let config = journal();
+        let mut world = World::recorded(&config);
+        world.boot(100, 1);
+        world.run(100, &first_set(), [2, 3, 4]);
+        world.settle(0);
+        world.stop(100);
+        let first_only = [0, 1].map(MatchmakerId).to_vec();
+        world.down.clone_from(&first_only);
+        world.boot(101, 1_000);
+        world.settle(0);
+        let chosen = world.chosen();
+        world.assert_shards_settled(&chosen);
+        world.down.clear();
+        world.boot(100, 2_000);
+        world.run(100, &first_set(), [0, 1, 3]);
+        world.deliver_some(cut, 0);
+        world.stop(100);
+        world.down = first_only;
+        world.settle(0);
+        world.assert_shards_settled(&chosen);
+    }
+}
+
 /// A controller with an old view books a handover of the first set after
 /// every booking of that set ended, when no matchmaker reports that set any
 /// more, and goes down for good. The booking ends at the next beat of

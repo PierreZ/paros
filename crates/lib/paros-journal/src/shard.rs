@@ -2201,12 +2201,17 @@ pub(crate) fn end_matchmaker_owner_booking(
 /// Ends the booking of every owner for the handovers from a set below the
 /// one of `in_force`, whether the owner is still a controller of the journal
 /// or was replaced: each such set was replaced, so its handover ended or
-/// never chooses.
-pub(crate) fn end_owner_bookings_below(config: &JournalConfig, in_force: MatchmakerGeneration) {
+/// never chooses. Returns whether a booking stood.
+pub(crate) fn end_owner_bookings_below(
+    config: &JournalConfig,
+    in_force: MatchmakerGeneration,
+) -> bool {
     let below = with_ledger(config.journal, |ledger| ledger.owners_below(in_force));
-    for (by, generation) in below.unwrap_or_default() {
-        end_matchmaker_owner_booking(config, &by, generation);
+    let below = below.unwrap_or_default();
+    for (by, generation) in &below {
+        end_matchmaker_owner_booking(config, by, *generation);
     }
+    !below.is_empty()
 }
 
 /// The prefixes of the names of the shards of `journal` that hold no
