@@ -33,6 +33,11 @@ paros-journal for `JournalConfig` and its types, never for a task.
   leaves out a task of the manifest that has a store. `stops` says which task stops.
 - `src/cell/replace.rs` → `Cell::replace`, which tasks leave a silent machine, and
   `Free::take`, the one place that chooses the machine that gets one.
+- `src/cell/balance.rs` → `Snapshot`, `Move`, the trait `Balancer`, and in
+  `src/cell/balance/even.rs` the first one, `EvenHelpers`. Nothing calls it yet. A new
+  balancer runs in the harness of `src/cell/balance/tests.rs` (`run_to_rest`). It finds the
+  tasks of a machine through the methods of `Snapshot`, which count what they look at, and
+  never goes through every journal.
 - `src/cell/reign.rs` → `Reign`, `Step`, `Answer`, `Rules`: the rules R1 to R4
   of the controller. The loop of `parosd` does each `Step` and decides nothing.
   Time comes in as a value.
