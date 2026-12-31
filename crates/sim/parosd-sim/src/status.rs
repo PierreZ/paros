@@ -264,7 +264,8 @@ impl Looker {
             Ok((answer, _)) => answer,
             Err(error) => return Err(format!("{name}: {error}")),
         };
-        let why = journal.false_wait(cell, states, &answer.json, self.ctx.time().now());
+        let clock = |at: &SocketAddr| self.record.time_at(&at.ip().to_string());
+        let why = journal.false_wait(cell, states, &answer.json, clock);
         let issue = answer.text.contains("\nThe repair waits ");
         let why = why.or_else(|| {
             let is_true = issue == journal.wait(states).is_some();
@@ -915,14 +916,14 @@ impl InForce {
 
     /// Why `said`, the JSON of a `status` of the journal, does not say what each of its
     /// controllers in `cell` decides. A controller waits for the first of the members
-    /// that no spare can replace, and else it has nothing to do. `now` is the time
-    /// since the start of the run: no wait is longer.
-    fn false_wait(
+    /// that no spare can replace, and else it has nothing to do. `clock` gives the time now on
+    /// the clock of a machine, which began when the machine started: no wait there is longer.
+    pub(crate) fn false_wait(
         &self,
         cell: &Cell,
         states: &BTreeMap<MachineId, MachineState>,
         said: &Json,
-        now: Duration,
+        clock: impl Fn(&SocketAddr) -> Option<Duration>,
     ) -> Option<String> {
         let socket = |on: &MachineId| cell.machines()[on].socket;
         let out = |members: &[MachineId], lost: &BTreeSet<MachineId>| -> Vec<Json> {
@@ -950,13 +951,13 @@ impl InForce {
         said.iter().zip(there).find_map(|(said, (at, on))| {
             let answers = states.get(on) == Some(&MachineState::Answers);
             let is_true = if answers {
-                let seconds = said["seconds"].as_u64();
+                let seconds = said["seconds"].as_u64().map(Duration::from_secs);
                 said["state"] == "up"
                     && said["decision"] == wait.unwrap_or(Kind::Steady).name()
                     && said["waits"] == wait.is_some()
                     && acceptors.contains(&said["acceptors"])
                     && matchmakers.contains(&said["matchmakers"])
-                    && seconds.is_some_and(|seconds| seconds <= now.as_secs())
+                    && seconds.zip(clock(&at)).is_some_and(|(lasts, now)| lasts <= now)
             } else {
                 said["state"] == "down" && said["decision"].is_null()
             };

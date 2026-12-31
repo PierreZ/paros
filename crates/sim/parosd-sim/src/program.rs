@@ -4029,6 +4029,50 @@ mod tests {
         assert_eq!(registers_without(&cell, &registers, &gone), without);
     }
 
+    /// The clock of a machine can run faster than the one of the harness.
+    #[test]
+    fn the_time_of_a_decision_is_judged_on_the_clock_of_its_machine() {
+        let (_, cell) = five_machines();
+        let all = [1, 2].map(MachineId);
+        let journal = InForce {
+            name: "a journal".to_owned(),
+            nodes: all.to_vec(),
+            matchmakers: all.to_vec(),
+            spare_nodes: Vec::new(),
+            spare_matchmakers: Vec::new(),
+            lost_nodes: BTreeSet::new(),
+            lost_matchmakers: BTreeSet::new(),
+            index: Vec::new(),
+            controllers: all.to_vec(),
+            leader: None,
+        };
+        let states = all.map(|on| (on, MachineState::Answers)).into();
+        let clocks = [460, 463].map(Duration::from_secs);
+        let clock = |at: &SocketAddr| {
+            let on = all.iter().position(|on| cell.machines()[on].socket == *at);
+            on.map(|on| clocks[on])
+        };
+        let why = |seconds: [u64; 2]| {
+            let one = |(on, seconds): (&MachineId, u64)| {
+                serde_json::json!({
+                    "node": cell.machines()[on].socket.to_string(),
+                    "state": "up",
+                    "decision": "steady",
+                    "waits": false,
+                    "acceptors": [],
+                    "matchmakers": [],
+                    "seconds": seconds,
+                })
+            };
+            let said: Vec<_> = all.iter().zip(seconds).map(one).collect();
+            let said = serde_json::json!({ "controllers": said });
+            journal.false_wait(&cell, &states, &said, clock)
+        };
+        assert_eq!(why([460, 463]), None);
+        assert!(why([461, 0]).is_some_and(|why| why.starts_with("10.0.0.1:4500")));
+        assert!(why([0, 464]).is_some_and(|why| why.starts_with("10.0.0.2:4500")));
+    }
+
     #[test]
     fn a_matchmaker_is_down_while_its_machine_is_kept_off() {
         let (_, cell) = five_machines();

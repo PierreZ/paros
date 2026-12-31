@@ -202,6 +202,7 @@ impl Process for Machine {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let record = Record::of(ctx);
+        record.has_clock(ctx);
         // A machine that is held down runs no parosd until it comes back.
         if record.is_held(ctx.my_ip()) {
             moonpool_sim::select! {

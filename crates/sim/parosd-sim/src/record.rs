@@ -35,8 +35,8 @@ use journal_sim::runner::{Recorder, disk_failed};
 use journal_sim::topology::TaskId;
 use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_sim::{
-    RandomProvider, SimContext, SimFaultEvent, SimFaultRecord, StateHandle, TimeProvider,
-    current_sim_seed, in_chaos,
+    RandomProvider, SimContext, SimFaultEvent, SimFaultRecord, SimTimeProvider, StateHandle,
+    TimeProvider, current_sim_seed, in_chaos,
 };
 use paros_consensus::journal::{JournalId, Seq};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
@@ -146,6 +146,9 @@ struct Inner {
     first_machines: FirstMachines,
     /// The machine that is gone for good ([`crate::departure`]).
     left: Option<String>,
+    /// The clock of each machine that started. It can run up to 5 % faster or slower than
+    /// the one of the harness.
+    clocks: BTreeMap<String, SimTimeProvider>,
     /// The machines that the quiet tail holds down.
     held: BTreeSet<String>,
     /// The task whose store the disk of a machine loses before its next start.
@@ -853,6 +856,19 @@ impl Record {
     #[must_use]
     pub fn lost_one_for_good(&self) -> bool {
         self.lock().left.is_some()
+    }
+
+    /// The machine of `ctx` starts, and it has this clock.
+    pub(crate) fn has_clock(&self, ctx: &SimContext) {
+        let clock = ctx.time().clone();
+        self.lock().clocks.insert(ctx.my_ip().to_owned(), clock);
+    }
+
+    /// The time now on the clock of the machine at `ip`. It began again when the machine last
+    /// started, so no time that the machine measured is longer.
+    pub(crate) fn time_at(&self, ip: &str) -> Option<Duration> {
+        let clock = self.lock().clocks.get(ip).cloned();
+        clock.map(|clock| clock.timer())
     }
 
     /// Stops the machine at `ip` until [`Record::give_back`].
