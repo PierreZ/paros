@@ -218,7 +218,9 @@ check does the rest.
   only waits for another one is not silent.
 - **The steps**: the journals settle, the last writes run, the journals settle, the last reads
   run, the journals settle. A journal that changed since the reads started is read again. The
-  looks go on beside the writes and the reads.
+  looks go on beside the writes and the reads. A simulation can start the last work at the first
+  settled look (`End::reaches`): only the three looks in a row at the end then decide, and the
+  clock runs until they are seen. `parosd-sim` does so after it stops or brings back a machine.
 - **One budget** of 120 s (180 s for a cell) covers all of it. "Settled" is asked only of a journal that the last
   work does not write to:
   - While the last writes run, the replicas follow them, so an open condition is not charged.

@@ -51,6 +51,8 @@ struct Odd {
     readers: u32,
     /// The first reader gets no answer.
     starves: bool,
+    /// The last work starts at the first settled look.
+    once: bool,
 }
 
 #[async_trait]
@@ -149,8 +151,15 @@ impl Workload for Ends {
                 }
                 std::future::pending::<()>().await;
             };
+            let settled = async {
+                if self.odd.once {
+                    end.reaches().await
+                } else {
+                    end.settle().await
+                }
+            };
             moonpool_sim::select! {
-                settled = end.settle() => settled?,
+                settled = settled => settled?,
                 () = early => unreachable!("the answers end no run"),
             }
             left.done("an early call");
@@ -393,6 +402,39 @@ fn a_condition_that_opens_and_closes_during_the_last_work_starts_the_count_again
     assert!(went.took >= secs(22) + PACE * 2, "{went:?}");
     let steady = ends(|_, _| Vec::new(), Some(work));
     assert!(steady.took < secs(24) + PACE, "{steady:?}");
+}
+
+/// The work that starts at the first settled look: the three looks in a row decide after it, and
+/// the clock runs until then.
+#[test]
+fn a_run_that_starts_its_last_work_at_one_look_must_settle_after_it() {
+    let work = |pause| Work {
+        passes: 1,
+        writes: false,
+        steps: 1,
+        pause,
+        ends: true,
+    };
+    let once = Odd {
+        once: true,
+        ..Odd::default()
+    };
+    let steady = odd_ends(|_, _| Vec::new(), Some(work(AGAIN)), once);
+    assert_eq!((steady.red.as_deref(), steady.looks), (None, LOOKS + 1));
+    assert!(steady.took >= PACE * 2, "{steady:?}");
+
+    // Settled at the first look, and not at the end of the work.
+    let late: Look = |now, _| {
+        if now > secs(1) {
+            vec![open("copies")]
+        } else {
+            Vec::new()
+        }
+    };
+    let went = odd_ends(late, Some(work(secs(3))), once);
+    let red = went.red();
+    assert!(red.contains("within 120s after the last fault"), "{red}");
+    assert!(red.contains("copies: the copies is late"), "{red}");
 }
 
 /// The world changes on its own, and only a look that reads it again sees it.

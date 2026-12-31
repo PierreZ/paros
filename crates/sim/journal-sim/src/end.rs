@@ -8,6 +8,8 @@
 //!
 //! - [`End::settle`] waits until [`LOOKS`] looks in a row, one [`Settled::pace`] apart, find
 //!   nothing open. One look that finds something open starts the count again.
+//! - [`End::reaches`] waits until one look finds nothing open. It proves nothing: a run that
+//!   starts its last work there needs [`End::settle`] after it.
 //! - [`End::writes`] and [`End::reads`] run the last work, and look beside it, so the count
 //!   goes on while it runs.
 //!
@@ -407,13 +409,29 @@ impl<'a> End<'a> {
     ///
     /// The budget is spent. The error names each open condition.
     pub async fn settle(&mut self) -> SimulationResult<()> {
+        self.sees(LOOKS).await
+    }
+
+    /// Waits until one look finds the run settled, so that the last work can start. That look
+    /// is the first one of a count that goes on beside the work. Only [`Self::settle`] says
+    /// that the run stays settled, and only then does the [`Budget`] stop the clock.
+    ///
+    /// # Errors
+    ///
+    /// The budget is spent. The error names each open condition.
+    pub async fn reaches(&mut self) -> SimulationResult<()> {
+        self.sees(1).await
+    }
+
+    /// Waits until `looks` looks in a row found the run settled.
+    async fn sees(&mut self, looks: u32) -> SimulationResult<()> {
         loop {
             self.look(During::Wait).await;
             // A look after the end proves nothing: the run was not settled in time.
             if self.budget.is_spent(self.ctx) {
                 return Err(self.stall());
             }
-            if self.series.is_some_and(|series| series.seen >= LOOKS) {
+            if self.series.is_some_and(|series| series.seen >= looks) {
                 return Ok(());
             }
             if !self.open.is_empty() {

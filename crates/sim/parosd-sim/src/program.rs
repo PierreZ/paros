@@ -625,28 +625,45 @@ async fn beside<T>(
     }
 }
 
-/// Runs the last work of a settled cell: `writes`, then `reads`. The cell must then be settled
-/// again. When `wins`, the number of controllers so far, changed since the writes began, the
-/// controller did not stay, and the work comes again. The time of a new round is spent for
-/// good, so the controller can not change for ever.
+/// What the wait before the last work asks of the cell.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Start {
+    /// It is settled at three looks in a row: the faults stopped.
+    Stays,
+    /// It is settled at one look: the harness stopped a machine, or brought one back. That look
+    /// can be the first of the three that decide, and the last one comes after the work.
+    Once,
+}
+
+/// Runs the last work of a cell: `writes`, then `reads`. It waits first until the cell is
+/// settled as `start` asks, and gives the time at which it was. After the work the cell must be
+/// settled at three looks in a row, and this decides. When `wins`, the number of controllers so
+/// far, changed since the writes began, the controller did not stay, and the work comes again.
+/// The time of a new round is spent for good, so the controller can not change for ever.
 async fn last_work<W, R>(
-    looks: &mut End<'_>,
+    (ctx, looks): (&SimContext, &mut End<'_>),
+    start: Start,
     left: &Left<'_>,
     wins: impl Fn() -> usize,
     writes: impl Fn() -> W,
     reads: impl Fn() -> R,
-) -> SimulationResult<()>
+) -> SimulationResult<Duration>
 where
     W: Future<Output = SimulationResult<()>>,
     R: Future<Output = SimulationResult<()>>,
 {
+    match start {
+        Start::Stays => looks.settle().await?,
+        Start::Once => looks.reaches().await?,
+    }
+    let settled = ctx.time().now();
     loop {
         let before = wins();
         looks.writes(left, writes()).await?;
         looks.reads(left, reads()).await?;
         looks.settle().await?;
         if wins() == before {
-            return Ok(());
+            return Ok(settled);
         }
     }
 }
@@ -2018,7 +2035,7 @@ impl Runtime {
         let shorter = Box::pin(self.gets_shorter(&control, creator, end));
         self.step(Journals, "the control journal gets shorter", shorter)
             .await?;
-        let settled = Box::pin(self.holds(budget, Kept::default(), false)).await?;
+        let settled = Box::pin(self.holds(budget, Start::Stays, Kept::default(), false)).await?;
         self.record.count(load::IDLE);
         for part in [Controller, Journals, Creation] {
             self.record.count(part.line());
@@ -2062,17 +2079,19 @@ impl Runtime {
     /// The cell without the machines that are down is settled, and works, within `budget`:
     ///
     /// 1. Each journal takes a write. The cell can still heal, and the clock runs.
-    /// 2. The cell is settled at three looks in a row ([`Whole`]), also after that write.
+    /// 2. The cell is settled ([`Whole`]), also after that write: at three looks in a row after
+    ///    the faults, and at one look after an act of the harness ([`Start`]).
     /// 3. Each settled journal takes one more write. With `too_few`, too few machines
     ///    answer for a new journal, and the cell creates none.
     /// 4. Each journal gives every record that a client got an answer for.
-    /// 5. The cell is settled again, and the controller is the one from before step 3. Else
-    ///    steps 3 to 5 come again.
+    /// 5. The cell is settled at three looks in a row, and the controller is the one from
+    ///    before step 3. Else steps 3 to 5 come again.
     ///
-    /// It gives the time at which the cell was settled first.
+    /// It gives the time at which step 2 ended.
     async fn holds(
         &self,
         budget: &Budget,
+        start: Start,
         kept: Kept,
         too_few: bool,
     ) -> SimulationResult<Duration> {
@@ -2098,13 +2117,12 @@ impl Runtime {
         }
         let mut whole = Whole::new(self, budget, kept);
         let mut looks = End::new(&self.ctx, &mut whole, budget);
-        looks.settle().await?;
-        let settled = self.ctx.time().now();
         let left = &Left::new(&self.ctx, budget);
-        let cell = &self.cell();
         let name = |booking: &Booking| format!("journal {:x}", booking.journal.0);
         let reigns = self.record.reigns();
+        // Tasks move while the cell settles, so each round reads the cell.
         let writes = || async {
+            let cell = &self.cell();
             let writes = cell.bookings().map(|booking| async move {
                 let part = self.writer_of(booking).line();
                 let what = format!("{part}: liveness: a settled journal did not take a write");
@@ -2127,6 +2145,7 @@ impl Runtime {
             writes.await.map(|_| ())
         };
         let reads = || async {
+            let cell = &self.cell();
             let reads = cell.bookings().map(|booking| async move {
                 let what = "whole: every record: liveness: it did not answer the last read";
                 left.says(name(booking), what);
@@ -2138,7 +2157,8 @@ impl Runtime {
             });
             future::try_join_all(reads.map(Box::pin)).await.map(|_| ())
         };
-        last_work(&mut looks, left, || reigns.wins(), writes, reads).await?;
+        let looks = (&self.ctx, &mut looks);
+        let settled = last_work(looks, start, left, || reigns.wins(), writes, reads).await?;
         for _ in &short {
             self.record.count("journal went on short of a node");
         }
@@ -2420,7 +2440,8 @@ impl Runtime {
         ];
         let budget = self.stops_and_starts(what, at, id, &budget, || {}).await?;
         self.record.count("machine started again in the quiet tail");
-        self.holds(&budget, Kept::default(), false).await?;
+        self.holds(&budget, Start::Once, Kept::default(), false)
+            .await?;
         Ok(budget)
     }
 
@@ -3044,7 +3065,7 @@ impl Runtime {
                 short: short.clone(),
                 back: back.clone(),
             };
-            self.holds(&budget, kept, too_few).await?;
+            self.holds(&budget, Start::Once, kept, too_few).await?;
             self.counts_who_is_down();
             if !short.is_empty() {
                 budget = self.come_back(&budget, &cell, &back, too_few).await?;
@@ -3079,7 +3100,8 @@ impl Runtime {
         if too_few && self.has_enough_machines() {
             self.places_again(budget.end()).await?;
         }
-        self.holds(&budget, Kept::default(), false).await?;
+        self.holds(&budget, Start::Once, Kept::default(), false)
+            .await?;
         self.record.count("cell settled with its machine back");
         Ok(budget)
     }
@@ -3234,7 +3256,8 @@ impl Runtime {
         ];
         let budget = self.stops_and_starts(what, at, on, &budget, doom).await?;
         // Before another machine stops: a replica is a copy again only then.
-        self.holds(&budget, Kept::default(), false).await?;
+        self.holds(&budget, Start::Once, Kept::default(), false)
+            .await?;
         self.record.count(match task.role {
             Role::Node(_) => "machine came back without the store of a node",
             Role::Replica(_) => "machine came back without the store of a replica",
@@ -3253,7 +3276,9 @@ impl Runtime {
         let budget = self
             .stops("after a stop: two members of one journal", &[], &budget)
             .await?;
-        let ended = self.holds(&budget, Kept::default(), false).await;
+        let ended = self
+            .holds(&budget, Start::Once, Kept::default(), false)
+            .await;
         ended.map_err(|error| past_the_edge(&error, booking.journal, &cause))?;
         Ok(budget)
     }
@@ -3409,7 +3434,8 @@ impl Runtime {
             .count("journal took a write while two machines with its proxy leaders were away");
         let what = "after a return: two machines of proxy leaders";
         let budget = self.returns(what, &two, &budget);
-        self.holds(&budget, Kept::default(), false).await?;
+        self.holds(&budget, Start::Once, Kept::default(), false)
+            .await?;
         Ok(budget)
     }
 
@@ -3493,7 +3519,8 @@ impl Runtime {
             1 => ONE_REPLICA,
             _ => TWO_REPLICAS,
         });
-        self.holds(&budget, Kept::default(), false).await?;
+        self.holds(&budget, Start::Once, Kept::default(), false)
+            .await?;
         Ok(budget)
     }
 
@@ -3887,16 +3914,18 @@ mod tests {
         assert!(!other.contains("no quorum"), "{other}");
     }
 
-    /// A made-up cell that is settled until `reads` reads ended.
-    struct UntilRead<'a> {
+    /// A made-up cell that is settled until `reads` reads ended, and never after `late`.
+    struct Until<'a> {
         ended: &'a AtomicUsize,
         reads: usize,
+        late: Duration,
     }
 
     #[async_trait]
-    impl Settled for UntilRead<'_> {
-        async fn look(&mut self, _ctx: &SimContext, _during: During) -> Vec<Open> {
-            let is_open = self.ended.load(Ordering::Relaxed) >= self.reads;
+    impl Settled for Until<'_> {
+        async fn look(&mut self, ctx: &SimContext, _during: During) -> Vec<Open> {
+            let is_late = ctx.time().now() > self.late;
+            let is_open = is_late || self.ended.load(Ordering::Relaxed) >= self.reads;
             is_open
                 .then(|| Open::new("copies", "late"))
                 .into_iter()
@@ -3908,19 +3937,21 @@ mod tests {
         }
     }
 
-    /// The last work on a cell that opens a condition after `reads` reads. The controller
-    /// changes in each of the first `changes` rounds. It gives the end, and how many rounds
-    /// ran.
+    /// The last work on a cell that opens a condition after `reads` reads, or after the time
+    /// `late` from now. The controller changes in each of the first `changes` rounds. It gives
+    /// the end, and how many rounds ran.
     async fn works(
         ctx: &SimContext,
-        reads: usize,
+        start: Start,
+        (reads, late): (usize, Duration),
         changes: usize,
     ) -> (SimulationResult<()>, usize) {
         let (wrote, ended) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let budget = Budget::new(Duration::from_secs(60), ctx.time().now());
-        let mut cell = UntilRead {
+        let mut cell = Until {
             ended: &ended,
             reads,
+            late: ctx.time().now().saturating_add(late),
         };
         let mut looks = End::new(ctx, &mut cell, &budget);
         let left = Left::new(ctx, &budget);
@@ -3929,8 +3960,9 @@ mod tests {
             let _: usize = AtomicUsize::fetch_add(count, 1, Ordering::Relaxed);
             Ok(())
         };
-        let work = last_work(&mut looks, &left, wins, || does(&wrote), || does(&ended));
-        let red = work.await;
+        let looks = (ctx, &mut looks);
+        let work = last_work(looks, start, &left, wins, || does(&wrote), || does(&ended));
+        let red = work.await.map(|_| ());
         (red, ended.load(Ordering::Relaxed))
     }
 
@@ -3938,9 +3970,28 @@ mod tests {
     fn a_condition_that_opens_after_the_last_work_is_red() {
         in_a_run(|ctx| {
             Box::pin(async move {
-                let (ended, _) = works(&ctx, 1, 0).await;
-                let red = ended.expect_err("the cell is not settled").to_string();
-                assert!(red.contains("copies: late"), "{red}");
+                for start in [Start::Stays, Start::Once] {
+                    let (ended, rounds) = works(&ctx, start, (1, NEVER), 0).await;
+                    let red = ended.expect_err("the cell is not settled").to_string();
+                    assert!(red.contains("copies: late"), "{red}");
+                    // The cell was settled before the work: the look after it is red.
+                    assert_eq!(rounds, 1);
+                }
+                Ok(())
+            })
+        });
+    }
+
+    #[test]
+    fn one_settled_look_after_the_last_work_is_not_enough() {
+        in_a_run(|ctx| {
+            Box::pin(async move {
+                // The looks are at 0, 1 and 2 seconds, and the work takes no time.
+                let late = Duration::from_millis(1500);
+                let (ended, rounds) = works(&ctx, Start::Once, (usize::MAX, late), 0).await;
+                let red = ended.expect_err("the cell does not stay").to_string();
+                assert!(red.contains("seen settled 2 of 3 times"), "{red}");
+                assert_eq!(rounds, 1);
                 Ok(())
             })
         });
@@ -3950,9 +4001,12 @@ mod tests {
     fn a_controller_that_changes_during_the_last_work_starts_it_again() {
         in_a_run(|ctx| {
             Box::pin(async move {
-                let (ended, rounds) = works(&ctx, usize::MAX, 2).await;
-                assert_eq!(rounds, 3);
-                ended
+                for start in [Start::Stays, Start::Once] {
+                    let (ended, rounds) = works(&ctx, start, (usize::MAX, NEVER), 2).await;
+                    assert_eq!(rounds, 3);
+                    ended?;
+                }
+                Ok(())
             })
         });
     }

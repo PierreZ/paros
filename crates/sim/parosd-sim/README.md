@@ -369,7 +369,12 @@ does not end the wait: the run goes to its real end, and every judge then sees i
 takes a write, the cell settles, and each journal takes one more write and gives every record. The
 README of journal-sim says what is charged. Each act of the harness on a machine after that, a stop
 or a return, starts a new budget of the same size, and the same check runs again, for the cell
-without the machines that stay away. A return changes the cell as a stop does: the election takes
+without the machines that stay away. There the last work starts at the first look that finds the
+cell settled, and the three looks in a row at the end of the work decide. The clock runs until
+then. The look before the work is the first of the three when no look after it finds something
+open. After the faults, the cell also proves three looks in a row before the last work, so there an
+idle cell must still take a write.
+A return changes the cell as a stop does: the election takes
 the register of the machine back, and that ends the term. A step in which the harness does nothing
 to a machine gets no new budget.
 So the cell can be slow, and the run is red only when it does not settle or is silent.
