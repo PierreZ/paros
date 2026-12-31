@@ -120,11 +120,11 @@
 //!   `301b57d:specs/tla/handover-rebuild/`). When the owner restarts, its
 //!   next run keeps each target of the last one that the old set can still
 //!   choose (`book_owner`). Once every member of a
-//!   later set serves it, every controller ends the bookings of the
-//!   generations below, and ends them again for each replaced generation
-//!   that a matchmaker reported since: a controller that restarted with a
-//!   view of only old members can book a handover of a replaced set, which
-//!   chooses no new set, and go down.
+//!   later set serves it, every controller ends each booking of the
+//!   generations below that stands, on each beat, whoever booked it: a
+//!   controller with a view of only old members can book a handover of a
+//!   replaced set late, which chooses no new set, and go down, and a
+//!   controller that was replaced never runs again.
 //!
 //! A matchmaker store counts for every shard of its journal's matchmakers
 //! ([`matchmaker_family`]), so a wipe or damage of it costs each one. A
@@ -1089,6 +1089,14 @@ impl Ledger {
             self.booked.remove(booked);
         }
         passed
+    }
+
+    /// Returns the owner and the generation of each owner booking of a
+    /// generation below `in_force`.
+    fn owners_below(&self, in_force: MatchmakerGeneration) -> Vec<(Address, MatchmakerGeneration)> {
+        let owners = self.owners.keys();
+        let below = owners.filter(|(_, generation)| *generation < in_force);
+        below.cloned().collect()
     }
 
     /// The highest leader declared the configurations `sets` (oldest
@@ -2188,6 +2196,17 @@ pub(crate) fn end_matchmaker_owner_booking(
         config,
         &matchmaker_owner_holders(config.journal, by, generation),
     );
+}
+
+/// Ends the booking of every owner for the handovers from a set below the
+/// one of `in_force`, whether the owner is still a controller of the journal
+/// or was replaced: each such set was replaced, so its handover ended or
+/// never chooses.
+pub(crate) fn end_owner_bookings_below(config: &JournalConfig, in_force: MatchmakerGeneration) {
+    let below = with_ledger(config.journal, |ledger| ledger.owners_below(in_force));
+    for (by, generation) in below.unwrap_or_default() {
+        end_matchmaker_owner_booking(config, &by, generation);
+    }
 }
 
 /// The prefixes of the names of the shards of `journal` that hold no
