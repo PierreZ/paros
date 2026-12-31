@@ -524,7 +524,9 @@ impl Seats {
             of_role.push(placed(seat.task(), on));
         }
         let set = now.matchmakers.members();
-        if !now.pool.iter().all(|id| nodes.contains_key(id)) {
+        // The leader never forgets a node that the cell withdrew. A newer id shows that
+        // the booking is an old one.
+        if !now.pool.iter().all(|id| booking.nodes.gave(*id)) {
             return None;
         }
         // The pool can miss a node that the cell booked, until the leader learns of

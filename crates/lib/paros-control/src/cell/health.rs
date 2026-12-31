@@ -59,6 +59,10 @@ pub enum TaskHealth {
     Runs,
     /// Its store is gone: the machine answers for it that it is lost.
     Lost,
+    /// It is a node that retired: it was outside every configuration in force, and
+    /// every matchmaker agreed that no later one names it. That is true for ever, so an
+    /// old report still says it.
+    Retired,
 }
 
 /// The last decision of one controller of a journal.

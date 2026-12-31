@@ -118,6 +118,10 @@
 //!     that it applied, and it applies them in order. So a tier that still
 //!     copies its state gives no answer, although the leader chooses each write.
 //!
+//! 11. Each node that must leave although it works ([`Event::Leaves`]) is out of the
+//!     configuration in force, and retired. It stays a member only while no spare can
+//!     take its place: each live node outside is lost, held retired, or must go too.
+//!
 //! **Steady.** Settled at one moment is not a stable state: a journal that
 //! keeps electing new leaders is settled whenever two polls land in calm
 //! moments. So the journal must stay settled, with the same leader, the
@@ -176,11 +180,13 @@ pub struct Settle {
     down_matchmakers: BTreeSet<MatchmakerRef>,
     /// The nodes whose disk was wiped, or whose store refused on damage.
     wiped: BTreeSet<AcceptorId>,
-    /// The nodes that retired.
+    /// The nodes that retired, or that the cell took out.
     retired: BTreeSet<AcceptorId>,
     /// The nodes that the operator asked to retire
     /// ([`Event::Decommissioned`]).
     decommissioned: BTreeSet<AcceptorId>,
+    /// The nodes that must leave although they work ([`Event::Leaves`]).
+    leaving: BTreeSet<AcceptorId>,
     /// The nodes that a leader named in a configuration in force, or that
     /// sent a vote.
     used: BTreeSet<AcceptorId>,
@@ -440,7 +446,7 @@ impl Settle {
         !self.retired.is_empty()
     }
 
-    /// Why the journal is not settled now, empty when it is (rules 1 to 10
+    /// Why the journal is not settled now, empty when it is (rules 1 to 11
     /// of the module). The quiet tail waits until it is empty.
     #[must_use]
     pub fn unsettled(&self) -> Vec<String> {
@@ -485,8 +491,29 @@ impl Settle {
                      did not retire"
                 ));
             }
+            self.judge_leaves(&members, &mut why);
         }
         why
+    }
+
+    /// Rule 11: each node that must leave is out and retired, unless no spare can
+    /// take its place.
+    fn judge_leaves(&self, members: &[AcceptorId], why: &mut Vec<String>) {
+        let live = self.leaving.iter().filter(|node| self.live(**node));
+        let (stay, out): (Vec<&AcceptorId>, Vec<&AcceptorId>) =
+            live.partition(|node| members.contains(node));
+        let goes =
+            |node: &AcceptorId| self.leaving.contains(node) || self.decommissioned.contains(node);
+        let mut spares = self.spares(members);
+        spares.retain(|node| !goes(&AcceptorId(*node)));
+        if !stay.is_empty() && !spares.is_empty() {
+            why.push(format!(
+                "members {stay:?} must leave, and spares {spares:?} can take their place"
+            ));
+        }
+        if !out.is_empty() {
+            why.push(format!("nodes {out:?} had to leave, and did not retire"));
+        }
     }
 
     /// Rules 1 to 4 for the leader `leader`.
@@ -814,7 +841,7 @@ impl Settle {
 
     /// The nodes that left: live, named once by a leader, not a member of
     /// the configuration in force, held retired by no matchmaker, and not
-    /// asked to retire by the operator. Each
+    /// asked to retire or to leave. Each
     /// is a spare again, whether it voted or not (departure M3), and the
     /// quiet tail books it once to prove it usable.
     #[must_use]
@@ -827,6 +854,7 @@ impl Settle {
             .iter()
             .filter(|node| self.live(**node) && !leader.members.contains(node))
             .filter(|node| !held.contains(node) && !self.decommissioned.contains(node))
+            .filter(|node| !self.leaving.contains(node))
             .copied()
             .collect()
     }
@@ -887,7 +915,10 @@ impl Judge for Settle {
             Event::Decommissioned { acceptor } => {
                 self.decommissioned.insert(*acceptor);
             }
-            Event::Retired { acceptor } => {
+            Event::Leaves { acceptor } => {
+                self.leaving.insert(*acceptor);
+            }
+            Event::Retired { acceptor } | Event::TakenOut { acceptor } => {
                 self.retired.insert(*acceptor);
             }
             Event::VoteSent { acceptor, .. } => {

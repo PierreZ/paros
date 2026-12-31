@@ -28,6 +28,7 @@
 //! - [`health`]: which machines answer, [`View`].
 //! - [`load`]: how busy a machine is, [`Load`].
 //! - [`replace`]: where the tasks of a silent machine go, [`Cell::replace`].
+//! - [`withdraw`]: when a node leaves its journal for good, [`Cell::withdraw`].
 //! - [`balance`]: which task goes to another machine so that the machines carry the
 //!   same, [`Balancer`](balance::Balancer).
 //! - [`reign`]: when the controller may write, [`Reign`].
@@ -56,6 +57,7 @@ pub mod team;
 pub mod tenant;
 #[cfg(test)]
 mod tests;
+pub mod withdraw;
 
 pub use command::{Command, Created, Done, Move, Refusal};
 pub use description::Description;

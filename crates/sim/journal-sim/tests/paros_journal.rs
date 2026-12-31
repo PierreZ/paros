@@ -826,6 +826,35 @@ fn a_retirement_that_never_ends_turns_red() {
     a_change_that_never_ends_turns_red(Break::EndlessCheck, "asked to retire, and did not retire");
 }
 
+/// The planted break of a controller that ignores the ask to leave: the member that
+/// must leave stays, although a spare can take its place.
+#[test]
+fn a_member_that_never_leaves_turns_red() {
+    a_change_that_never_ends_turns_red(Break::DeafToLeaves, "must leave, and spares");
+}
+
+/// The seeds of a controller that hears silent nodes, at most: 3 of 60 seeds were red
+/// when measured, so 240 seeds miss it about once in 200 000 runs.
+const HEARS_SEEDS: usize = 240;
+
+/// The planted break of a controller that takes a silent node for one that answers: it
+/// replaces a member that works while another one is silent. Every seed has five
+/// members and three spares, so that a member can leave.
+#[test]
+fn a_member_that_leaves_while_another_is_silent_turns_red() {
+    let cause = "gives up a member that works only while";
+    let red = red_until(
+        ParosJournal::planted(Break::HearsTheSilent).of_five(Aim::SlowLeaver),
+        Level::Cuts,
+        (HEARS_SEEDS, BATCH),
+        cause,
+    );
+    assert!(
+        red.iter().any(|red| red.cause.contains(cause)),
+        "no seed turned red for {cause:?}: {red:?}"
+    );
+}
+
 /// The planted break of a handover left half done: the decree of the
 /// successor never reaches a matchmaker, so the set stays stopped with no
 /// successor.

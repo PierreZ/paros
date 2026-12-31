@@ -612,6 +612,17 @@ fn a_request_with_two_records_turns_red() {
 }
 
 #[test]
+fn a_node_that_is_taken_out_too_early_turns_red() {
+    // With five machines, no machine is free for a new node.
+    turns_red_with(
+        8,
+        Level::Calm,
+        Break::TakesOutTooEarly,
+        &["names it in a configuration in force"],
+    );
+}
+
+#[test]
 fn a_name_with_two_journals_turns_red() {
     turns_red(
         Level::Calm,

@@ -168,15 +168,11 @@ impl<S: LocalStorageProvider> Disk<S> {
         Ok(())
     }
 
-    /// Deletes the store of the replica `task`, which has another machine now, then
-    /// writes that in the manifest.
-    pub(crate) async fn leave(&mut self, task: Task, index: usize) -> Result<(), MachineError> {
+    /// Deletes the store of `task`, a replica that has another machine now or a node that
+    /// the cell withdrew, then writes that in the manifest.
+    pub(crate) async fn leave(&mut self, task: Task) -> Result<(), MachineError> {
         storage::clear(&self.storage, &store_dir(&self.dir, task)).await?;
-        let entry = Entry::Left {
-            tenant: task.tenant,
-            journal: task.journal,
-            replica: u32::try_from(index).expect("a booking counts its replicas in 32 bits"),
-        };
+        let entry = Entry::Left(task);
         self.list.append(entry.to_bytes()).await?;
         assert!(self.manifest.left(&task), "the manifest names each store");
         Ok(())

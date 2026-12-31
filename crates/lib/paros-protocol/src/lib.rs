@@ -661,6 +661,9 @@ pub struct TaskReport {
     /// started. Only [`ReportReply`] has it.
     #[prost(uint64, optional, tag = "4")]
     pub holds: Option<u64>,
+    /// Whether the task is a node that retired: no leader needs its votes any more.
+    #[prost(bool, tag = "5")]
+    pub retired: bool,
 }
 
 /// What a controller of a journal does now, or what it waits for.

@@ -56,6 +56,8 @@ pub use self::kind::Kind;
 pub use self::rules::{evaluate, matchmakers_in_force};
 pub use self::view::View;
 
+use std::collections::BTreeSet;
+
 use paros_consensus::contract::Bound;
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
@@ -96,8 +98,14 @@ pub struct Spares {
     /// The other spares of the caller: nodes that may not replace a member
     /// yet: a node whose store a scrub has not read whole
     /// (departure M12), or one whose machine holds a member. Rule 6 never retires them, as it never retires a
-    /// node of `nodes`.
+    /// node of `nodes`, except a node of `leaving`.
     pub waiting: Vec<NodeId>,
+    /// The nodes that the caller wants out of the journal, members or spares,
+    /// although they work. Rule 15 replaces such a member with a spare that
+    /// stays, and rule 6 retires such a node once it is outside the
+    /// configuration. Until then a leaving node of `nodes` still replaces a
+    /// silent member, after every other spare: a repair goes before a leave.
+    pub leaving: BTreeSet<NodeId>,
     /// The matchmakers that may replace a stuck member of the matchmaker
     /// set in force (the matchmaker rule), in the caller's order. The rule takes the
     /// first one outside the set that answers and whose store is not lost
@@ -105,6 +113,14 @@ pub struct Spares {
     /// earlier set may come back: a handover gives it the state of the set
     /// it joins whole, as it gives a fresh one.
     pub matchmakers: Vec<MatchmakerId>,
+}
+
+impl Spares {
+    /// The nodes of [`Spares::nodes`] that leave, and those that stay.
+    fn leave_and_stay(&self) -> (Vec<NodeId>, Vec<NodeId>) {
+        let nodes = self.nodes.iter().copied();
+        nodes.partition(|id| self.leaving.contains(id))
+    }
 }
 
 /// What [`evaluate`] decides.

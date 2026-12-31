@@ -29,7 +29,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use journal_sim::event::{Event, JournalRef, Registry};
+use journal_sim::event::{AcceptorId, Event, JournalRef, Registry};
 use journal_sim::longest::Longest;
 use journal_sim::runner::{Recorder, disk_failed};
 use journal_sim::topology::TaskId;
@@ -70,6 +70,12 @@ pub(crate) const MOVED: &str = "machine ran a task that another machine has now"
 
 /// A machine deleted the store of a replica that moved, once the new one held as much.
 pub(crate) const FORMER_STORE: &str = "former store of a replica deleted";
+
+/// The count of the nodes that the cell took out.
+pub(crate) const TAKEN_OUT: &str = "cell took a node out";
+
+/// The count of the stores of nodes that a machine deleted after the cell took them out.
+pub(crate) const FORMER_NODE: &str = "store of a node taken out deleted";
 
 /// The machine of a replica of a journal was down until the cell moved the replica, and
 /// came back.
@@ -125,6 +131,8 @@ struct Inner {
     machines: BTreeMap<String, Machine>,
     /// The nodes and the matchmakers whose store is lost.
     lost: BTreeSet<Task>,
+    /// The nodes that the cell took out, whose machine deletes the store.
+    deleted: BTreeSet<Task>,
     /// The stores of each replica.
     replicas: BTreeMap<Task, Copies>,
     /// The tasks that a machine lost with its whole disk.
@@ -1248,11 +1256,36 @@ impl Record {
         }
     }
 
-    /// The machine of `ctx` deletes its store of the replica `task`, because another
-    /// machine has the place.
+    /// The machine of `ctx` deletes its store of `task`: a replica whose place another
+    /// machine has, or a node that the cell took out.
     pub(crate) fn leaves_store(&self, task: Task, ctx: &SimContext) {
         self.note(ctx, format_args!("deletes the store of {}", task.name()));
-        self.deletes(task, ctx.my_ip());
+        if matches!(task.role, Role::Node(_)) {
+            if self.reigns().books_node(task) {
+                self.red(format!(
+                    "withdraw: the machine deletes the store of {}, and the cell did not take it out",
+                    task.name()
+                ));
+            }
+            let mut inner = self.lock();
+            if let Some(machine) = inner.machines.get_mut(ctx.my_ip()) {
+                machine.stores.remove(&task);
+            }
+            inner.deleted.insert(task);
+            *inner.counts.entry(FORMER_NODE).or_default() += 1;
+        } else {
+            self.deletes(task, ctx.my_ip());
+        }
+    }
+
+    /// The journals of the nodes that the cell took out hear it.
+    pub(crate) fn hears_taken_out(&self, ctx: &SimContext) {
+        for (journal, node) in self.reigns().taken_out() {
+            let acceptor = AcceptorId(node_task(node).0.into());
+            let event = Event::TakenOut { acceptor };
+            self.journal(journal, ctx).record(now_ms(ctx), event);
+            self.count(TAKEN_OUT);
+        }
     }
 
     /// The replica `task` on the machine at `ip` says to the former one that it holds
@@ -1669,12 +1702,13 @@ impl Record {
 
     /// The machine of `ctx` finds no store of `task`, which its manifest
     /// calls formatted. Only a store that is lost can be gone, or the one of a replica
-    /// that moved, when the machine stopped between the delete and its manifest.
+    /// that moved or of a node that the cell took out, when the machine stopped between the delete and its manifest.
     pub fn finds_no_store(&self, task: Task, ctx: &SimContext) {
         let ip = ctx.my_ip();
         let mut inner = self.lock();
         let left = inner.replicas.get(&task);
-        if left.is_some_and(|copies| copies.left.contains(ip)) {
+        let left = left.is_some_and(|copies| copies.left.contains(ip));
+        if left || inner.deleted.contains(&task) {
             let what = "machine deleted a former store again";
             *inner.counts.entry(what).or_default() += 1;
         } else if inner.is_lost(&task, Some(ip)) {

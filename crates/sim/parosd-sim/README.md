@@ -159,8 +159,12 @@ that a file grows past 1 MiB, which no small store writes.
   ran a proxy leader, a batcher or an unbatcher that the machine before it had in
   one of the two journals of the cell. The judge reads the records itself, and does not ask the rule of
   the controller.
-- **Spares**: a node of a cell gets the call to retire. Nobody asks for it, the
-  matchmakers refuse the node for ever, and its machine gets no other one.
+- **Spares**: a node that has its seat gets the call to retire. The matchmakers refuse the
+  node for ever, and its machine gets no other one. Only the node that another one replaced
+  may leave.
+- **Withdraw**: a machine deletes the store of a node that the cell did not take out.
+- **Taken out** (`judge/taken_out.rs` of journal-sim, on each journal of the cell): a
+  configuration in force names a node that the cell took out, at that time or later.
 - **Whole** (`src/whole.rs`): after the faults stop, the cell is whole on the
   machines that run. It has six parts: one controller serves and stays; every
   journal has its members on machines that run, and takes a write; the cell creates
@@ -375,7 +379,8 @@ after its lease ran out, in a step that it began before. `LeadsWithNoBeat` goes 
 when no register took a beat of it, and only its reads get an answer. `StopsOnRefusal` is a
 controller that keeps its turn after a refusal and does nothing more.
 `NewIdOnRepeat` writes another request id than the one of the client, and
-`TwoRecords` writes the id of an older request. `NeverResigns` keeps its turn
+`TwoRecords` writes the id of an older request. `TakesOutTooEarly` takes a node out in the
+write that gives its place to another machine, before the matchmakers agreed. `NeverResigns` keeps its turn
 while the control journal does not answer. In six breaks the harness does the wrong step itself, so
 they show only that the judge sees it: `TakesAgainAtOnce` (after a refusal),
 `NeverSettles` (serves while a write has no answer), `SharesNames` (a second client gets the

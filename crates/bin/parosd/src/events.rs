@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
 
+use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::{Booking, Cell, MachineId, Manifest, Task};
 
@@ -14,6 +15,9 @@ use paros_control::cell::{Booking, Cell, MachineId, Manifest, Task};
 pub(crate) enum Ended {
     /// Its journal replaced it.
     Retired,
+    /// It is a node that retired, and the cell withdrew it. The machine deletes its
+    /// store.
+    Withdrawn,
     /// Another machine has its place. When this machine has it under a new
     /// generation, the task starts again.
     Moved,
@@ -32,6 +36,7 @@ impl fmt::Display for Ended {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Retired => "the journal replaced it",
+            Self::Withdrawn => "the cell withdrew it, so its old store is deleted",
             Self::Moved => "the cell gave it a new place",
             Self::Lost => "its store is lost",
             Self::Damaged => "its store is damaged",
@@ -120,7 +125,7 @@ pub(crate) fn ended(manifest: &Manifest, cell: Option<&Cell>, task: Task, why: E
     let name = name.unwrap_or_else(|| "a journal whose name it did not read yet".to_owned());
     let role = task.role.name();
     match why {
-        Ended::Retired | Ended::Moved | Ended::Left { lost: false } => {
+        Ended::Retired | Ended::Withdrawn | Ended::Moved | Ended::Left { lost: false } => {
             tracing::info!("the {role} of {name} ended: {why}");
         }
         Ended::Lost | Ended::Damaged | Ended::StartsEmpty { .. } | Ended::Left { lost: true } => {
@@ -165,6 +170,14 @@ pub(crate) fn moved(cell: &Cell, journal: JournalId, gone: MachineId, roles: &[&
     let name = name.unwrap_or_else(|| "a journal with no name".to_owned());
     let roles = roles.join(", ");
     tracing::info!("the machine{gone} is silent: other machines run its tasks for {name}: {roles}");
+}
+
+/// This controller took the acceptor `node` of `journal` out: another machine has its
+/// seat, and no leader needs its votes any more.
+pub(crate) fn withdrew(cell: &Cell, journal: JournalId, node: NodeId) {
+    let name = named(cell, |booking| booking.journal == journal);
+    let name = name.unwrap_or_else(|| "a journal with no name".to_owned());
+    tracing::info!("the acceptor {node} of {name} left the journal: its machine is free again");
 }
 
 /// This controller truncated the control journal to its last checkpoint, at

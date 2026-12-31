@@ -513,9 +513,11 @@ impl<N: Network> Running<N> {
             matches!(packet, Packet::Call { call: asked, .. } if *asked == call)
         };
         // From the first check on, the matchmakers refuse the node for ever.
-        if matches!(self.task.role, Role::Node(_)) && asks(&packet) {
+        // So a node hears it only once another one has its seat.
+        let is_node = matches!(self.task.role, Role::Node(_));
+        if is_node && asks(&packet) && self.record.reigns().has_seat(self.task) {
             self.record.red(format!(
-                "spares: {} was asked to retire, and its machine gets no other node",
+                "spares: {} was asked to retire, and no other node has its seat",
                 self.task.name()
             ));
         }

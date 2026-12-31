@@ -585,6 +585,8 @@ node).
 | mark | `journal-sim: every writer of the quiet tail is answered` | many writers write at once after the faults stop, and each one sees its writes acknowledged |
 | mark | `journal-sim: the journal healed after a wipe` | the controller heals a wiped member onto a spare |
 | mark | `journal-sim: no spare is left after a wipe` | a wiped seed uses its last spare, and the journal still serves |
+| mark | `journal-sim: a member that works must leave` | a program asks a member that works to leave the journal, while no member is lost and two spares stay |
+| mark | `journal-sim: a controller replaces a member that works` | rule 15: every member answers, and a spare takes the place of the member that must leave |
 | mark | `journal-sim: the operator retires a spare` | an operator takes a spare out of the journal, while no member is lost and another spare stays |
 | mark | `journal-sim: a node retired` | a node that the operator retires stops for good |
 | mark | `journal-sim: a node that left is booked again` | a node that left is a spare again, voted or not (departure M3) |

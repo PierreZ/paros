@@ -526,7 +526,7 @@ struct Pool {
 
 /// A node and its host, as [`crate::ports::Network::host`] names it. The
 /// host is first, so that a list of them is in the order of the hosts.
-pub(crate) type Placed = (String, NodeId);
+pub type Placed = (String, NodeId);
 
 /// A declaration of the node pool: the hosts of the pool, the hosts that
 /// stay after every move that may start, and how many clean copies each
@@ -1285,10 +1285,10 @@ pub(crate) fn retiring(config: &JournalConfig, node: Placed) {
     }
 }
 
-/// A caller asks `node` of `config` to retire: the
-/// node pool never counts it as a spare again
-/// ([`Ledger::asked_to_retire`]).
-pub(crate) fn asked_to_retire(config: &JournalConfig, node: Placed) {
+/// A caller asks `node` of `config`, on its host, to retire, or a program wants it
+/// out of the journal ([`JournalConfig::leave_node`]): the node pool ([`node_pool`])
+/// never counts it as a spare again. It does nothing outside a simulation.
+pub fn asked_to_retire(config: &JournalConfig, node: Placed) {
     if with_ledger(config.journal, |ledger| ledger.asked_to_retire(node)).is_some() {
         declare_node_pool(config);
     }

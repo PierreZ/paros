@@ -112,8 +112,13 @@ impl Writer {
     fn kind<I: TaskId>(&mut self, seats: &Seats<I>) {
         self.seats(&seats.members);
         self.seats(&seats.spares);
-        self.count(seats.left.len());
-        for id in &seats.left {
+        self.ids(&seats.left);
+        self.ids(&seats.withdrawn);
+    }
+
+    fn ids<I: TaskId>(&mut self, ids: &BTreeSet<I>) {
+        self.count(ids.len());
+        for id in ids {
             self.u64(id.raw());
         }
     }
@@ -140,6 +145,7 @@ impl Writer {
                 self.u64(machine.0);
             }
         }
+        self.u64(booking.withdrawals);
     }
 
     fn shape(&mut self, shape: &Shape) {
@@ -313,12 +319,18 @@ impl<'a> Reader<'a> {
 
     fn kind<I: TaskId>(&mut self) -> Option<Seats<I>> {
         let (members, spares) = (self.seats()?, self.seats()?);
-        let left = self.map(|input| Some((I::from_raw(input.u64()?), ())))?;
+        let (left, withdrawn) = (self.ids()?, self.ids()?);
         Some(Seats {
             members,
             spares,
-            left: left.into_keys().collect(),
+            left,
+            withdrawn,
         })
+    }
+
+    fn ids<I: TaskId>(&mut self) -> Option<BTreeSet<I>> {
+        let ids = self.map(|input| Some((I::from_raw(input.u64()?), ())))?;
+        Some(ids.into_keys().collect())
     }
 
     /// The id and the machine of a new task, or none.
@@ -342,6 +354,7 @@ impl<'a> Reader<'a> {
             matchmakers: self.kind()?,
             controllers: self.seats()?,
             places: self.places()?,
+            withdrawals: self.u64()?,
         })
     }
 

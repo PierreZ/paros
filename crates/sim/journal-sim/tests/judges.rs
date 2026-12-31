@@ -18,6 +18,7 @@ use journal_sim::event::{
     MatchmakerRef, MatchmakerReport, NodeReport, Registry, Stamped, VoteRecord,
 };
 use journal_sim::judge::settle::{STEADY_WINDOWS, Settle};
+use journal_sim::judge::taken_out::TakenOut;
 use journal_sim::judge::{self, Verdict};
 use journal_sim::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, Digest, LeaderUuid, Operation, Seq, View,
@@ -2464,6 +2465,70 @@ impl Journal {
     }
 }
 
+/// What the judge of the nodes that a cell took out says of `events`.
+fn taken_out(events: impl IntoIterator<Item = Event>) -> Verdict {
+    let mut h = History::default();
+    for event in events {
+        h.push(event);
+    }
+    let verdicts = judge::judge(vec![Box::new(TakenOut::default())], &h.events);
+    let (_, verdict) = verdicts.into_iter().next().expect("one judge");
+    verdict
+}
+
+/// Node 1 reports `report`.
+fn says(report: NodeReport) -> Event {
+    Event::NodeReport {
+        acceptor: AcceptorId(1),
+        report,
+    }
+}
+
+/// The report `report` of a leader that needs the configuration `prior` too.
+fn with_prior(mut report: NodeReport, prior: &[u64]) -> NodeReport {
+    let lead = report.leading.as_mut().expect("a leader");
+    lead.prior = vec![nodes(prior)];
+    report
+}
+
+/// The cell takes node 3 out.
+const OUT: Event = Event::TakenOut {
+    acceptor: AcceptorId(3),
+};
+
+#[test]
+fn a_node_that_no_configuration_names_may_be_taken_out() {
+    let healed = leads(&[1, 2, 4]);
+    let later = NodeReport {
+        ballot: Ballot {
+            round: LEADS.round + 1,
+            ..LEADS
+        },
+        ..healed.clone()
+    };
+    // The leader before it still believes in the configuration with node 3.
+    let old = leads(&[1, 2, 3]);
+    let events = [says(healed), OUT, says(later), says(old)];
+    assert_eq!(taken_out(events), Verdict::Green);
+}
+
+#[test]
+fn a_node_that_is_taken_out_of_a_configuration_in_force_is_red() {
+    let is_red = |events: [Event; 2], at: u64| {
+        let verdict = taken_out(events);
+        assert!(
+            matches!(verdict, Verdict::Red { at: seen, .. } if seen == at),
+            "{verdict:?}"
+        );
+    };
+    // The leader names it when the cell takes it out, or later.
+    is_red([says(leads(&[1, 2, 3])), OUT], 1);
+    is_red([OUT, says(leads(&[1, 2, 3]))], 1);
+    // The garbage collection of the old configuration is not effective.
+    let moved = with_prior(leads(&[1, 2, 4]), &[1, 2, 3]);
+    is_red([says(moved), OUT], 1);
+}
+
 /// The block after `b3` in the chain.
 fn fourth(b3: Block) -> Block {
     Block {
@@ -3236,6 +3301,46 @@ fn a_node_that_the_operator_asked_to_retire_must_retire() {
         h.push(Event::Retired {
             acceptor: AcceptorId(5),
         });
+    });
+    assert_eq!(h.verdict("settle"), Verdict::Green);
+}
+
+/// Rule 11: node 3 must leave although it works, and node 4 is a spare.
+#[test]
+fn a_node_that_must_leave_goes_when_a_spare_can_take_its_place() {
+    let leaves = |id: u64| Event::Leaves {
+        acceptor: AcceptorId(id),
+    };
+    let retired = |id: u64| Event::Retired {
+        acceptor: AcceptorId(id),
+    };
+    // It is still a member.
+    let member = Journal::new().node(4, follows(&[1, 2, 3]));
+    let h = quiet(&member, &member, |h| {
+        h.push(leaves(3));
+    });
+    h.assert_unsettled("members [AcceptorId(3)] must leave, and spares [4] can take their place");
+    // No spare can take its place: the only one must go too, or retired.
+    let h = quiet(&member, &member, |h| {
+        h.push(leaves(3));
+        h.push(leaves(4));
+    });
+    h.assert_unsettled("nodes [AcceptorId(4)] had to leave, and did not retire");
+    let h = quiet(&member, &member, |h| {
+        h.push(leaves(3));
+        h.push(retired(4));
+    });
+    assert_eq!(h.verdict("settle"), Verdict::Green);
+    // It left, and is no spare again: only its retirement settles the journal.
+    let left = Journal::new().node(5, follows(&[1, 2, 3]));
+    let h = quiet(&left, &left, |h| {
+        h.push(leaves(5));
+    });
+    assert_eq!(Settle::of(&h.events).spares_again(), Vec::new());
+    h.assert_unsettled("nodes [AcceptorId(5)] had to leave, and did not retire");
+    let h = quiet(&left, &left, |h| {
+        h.push(leaves(5));
+        h.push(retired(5));
     });
     assert_eq!(h.verdict("settle"), Verdict::Green);
 }

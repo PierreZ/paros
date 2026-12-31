@@ -508,14 +508,16 @@ fn a_machine_that_comes_back_does_not_run_what_moved() {
     for journal in news {
         // Its controller never runs again, and nothing that moved runs on.
         assert_eq!(journal.left().count(), 1);
-        for (role, on) in journal.before.booking().tasks() {
+        let tasks = journal.before.booking().tasks();
+        for (role, _) in tasks.filter(|(_, on)| *on == gone) {
             let task = Task {
                 tenant: CELL,
                 journal: journal.now.booking().journal,
                 role,
             };
             let has_store = matches!(role, Role::Node(_) | Role::Matchmaker(_) | Role::Replica(_));
-            assert_eq!(stops(&must_run, &task, 1), !has_store, "{role:?} {on}");
+            let stops = stops(&must_run, &BTreeMap::new(), &task, 1);
+            assert_eq!(stops, !has_store, "{role:?}");
         }
         manifest.grew(journal.now);
     }

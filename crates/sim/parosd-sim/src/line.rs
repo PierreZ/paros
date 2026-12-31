@@ -55,7 +55,7 @@ use crate::planted::Break;
 use crate::record::Record;
 use crate::reigns::{
     Taking, creates_one, gives_a_spare_alone, instead_of_request, on_a_lost_machine, other_request,
-    registers, same_request, seats_one, without_new_spares, without_spares,
+    registers, same_request, seats_one, takes_out_at_once, without_new_spares, without_spares,
 };
 use crate::terms::{Heard, Tries};
 use crate::{neighbour, socket};
@@ -449,6 +449,30 @@ impl<J: Journal> Line<J> {
         }
     }
 
+    /// The record that the planted break adds to the control write `records` at `seq`.
+    fn early_record(&self, seq: Seq, records: &[Value]) -> Option<Value> {
+        if self.planted != Some(Break::TakesOutTooEarly) || !self.is_control() {
+            return None;
+        }
+        let cell = self.record.reigns().cell()?;
+        let mut early = records.iter();
+        let early = early.find_map(|one| takes_out_at_once(seq, one.as_bytes(), &cell));
+        early.map(Value::from)
+    }
+
+    /// Whether the planted break loses the control write `records`.
+    fn never_lands(&self, records: &[Value]) -> bool {
+        let stops = self.planted == Some(Break::StopsAfterTheFaults) && self.record.is_over();
+        let never = self.never_written();
+        stops || never.is_some_and(|never| records.iter().any(|one| never(one.as_bytes())))
+    }
+
+    /// The harness reads the control records `records`, which stand from `from`.
+    fn folds(&self, from: Seq, records: &[Value]) {
+        self.judge(self.record.control(from, records));
+        self.record.hears_taken_out(&self.ctx);
+    }
+
     async fn no_answer(&self) {
         // The sleep fails only when the process stops, which drops this
         // future.
@@ -478,16 +502,7 @@ impl<J: Journal> Line<J> {
             return Err(CallError::Unknown);
         }
         let reigns = self.record.reigns();
-        if let Some(never) = self.never_written()
-            && self.is_control()
-            && records.iter().any(|one| never(one.as_bytes()))
-        {
-            return Err(CallError::Unknown);
-        }
-        if self.planted == Some(Break::StopsAfterTheFaults)
-            && self.is_control()
-            && self.record.is_over()
-        {
+        if self.is_control() && self.never_lands(&records) {
             return Err(CallError::Unknown);
         }
         if self.is_control() && records.iter().any(|one| creates_one(one.as_bytes())) {
@@ -499,6 +514,7 @@ impl<J: Journal> Line<J> {
             )
             .await;
         }
+        records.extend(self.early_record(seq, &records));
         for (at, record) in (seq.0..).zip(&mut records) {
             if self.is_control()
                 && let Some(other) = self.planted_record(record.as_bytes())
@@ -527,7 +543,7 @@ impl<J: Journal> Line<J> {
                 }
                 if self.is_control() {
                     self.record.count("control write");
-                    self.judge(self.record.control(written.seq, &records));
+                    self.folds(written.seq, &records);
                     let last = (written.seq.0 + records.len() as u64).saturating_sub(1);
                     self.record.newer(|newer| newer.wrote(last));
                     for _ in records.iter().filter(|one| registers(one.as_bytes())) {
@@ -613,7 +629,7 @@ impl<J: Journal> Line<J> {
             self.judge(reigns.election(page.from, &page.records));
             return Ok(page);
         }
-        self.judge(self.record.control(page.from, &page.records));
+        self.folds(page.from, &page.records);
         self.judge(reigns.sees(&page.view));
         let newer = |newer: &mut Newer| newer.reads(self.ctx.my_ip(), page.from, &page.records);
         let newer = self.record.newer(newer);

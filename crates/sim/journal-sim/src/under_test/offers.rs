@@ -11,13 +11,35 @@
 //! newest report of each node that the run took, in the order of the asks, and
 //! compares each move that leaves with them. A node that took its report back
 //! (it knows of damage, its store is lost, or it says that it is a member) joins nothing.
+//!
+//! It also judges when the controller gives up a member that works. A move that
+//! replaces a silent member cannot wait, but one that replaces a member that works
+//! can. So the controller orders such a move only while every other member of the
+//! old and of the new configuration answers: its report is at most
+//! `Policy::max_age` beats old, the limit after which the controller itself calls a
+//! node silent. The judge counts the beats of the run, one for each decision
+//! ([`Offers::decides`]), and reads no clock.
 
-use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use moonpool_sim::assert_always;
+use moonpool_sim::{assert_always, assert_sometimes};
 use paros_consensus::{Ballot, NodeId};
+use paros_journal::task::{Decision, Order};
 use paros_journal::wire::{ClientCall, Feedback, Packet};
+
+/// The newest answer of a node to one run of a controller.
+#[derive(Clone, Copy, Debug)]
+struct Said {
+    /// The ask that it answers.
+    ask: u64,
+    /// The node said, as a spare, that its store is whole.
+    spare: bool,
+    /// The node runs: it reported, and did not say that its store is lost.
+    runs: bool,
+    /// How many beats the run had made.
+    beat: u64,
+}
 
 /// What one run of a controller heard.
 #[derive(Debug, Default)]
@@ -25,9 +47,10 @@ struct Heard {
     /// The first and the last ask that the run sent: the answer to an ask of
     /// an earlier run does not count.
     asks: Option<(u64, u64)>,
-    /// The ask that the newest report of each node answers, and whether the
-    /// node said in it, as a spare, that its store is whole.
-    newest: BTreeMap<NodeId, (u64, bool)>,
+    /// The newest answer of each node.
+    newest: BTreeMap<NodeId, Said>,
+    /// How many beats the run made.
+    beats: u64,
     /// The members of each configuration that a report names.
     configurations: BTreeMap<Ballot, Vec<NodeId>>,
 }
@@ -45,19 +68,26 @@ impl Heard {
             .is_some_and(|(first, last)| (first..=last).contains(&ask))
     }
 
-    /// Node `id` said in its answer to the ask `ask`, or did not say, that it is
-    /// a `spare` with a whole store.
-    fn says(&mut self, ask: u64, id: NodeId, spare: bool) {
-        let newest = self.newest.entry(id).or_insert((ask, spare));
-        if ask >= newest.0 {
-            *newest = (ask, spare);
+    /// Node `id` answered the ask `ask`: it `runs`, or it does not, and it said, or
+    /// did not say, that it is a `spare` with a whole store.
+    fn says(&mut self, ask: u64, id: NodeId, (runs, spare): (bool, bool)) {
+        let beat = self.beats;
+        let said = Said {
+            ask,
+            spare,
+            runs,
+            beat,
+        };
+        let newest = self.newest.entry(id).or_insert(said);
+        if ask >= newest.ask {
+            *newest = said;
         }
     }
 
     /// The store of node `id` is lost: its answer to the ask `ask`.
     fn loses(&mut self, ask: u64, id: NodeId) {
         if self.sent(ask) {
-            self.says(ask, id, false);
+            self.says(ask, id, (false, false));
         }
     }
 
@@ -74,7 +104,7 @@ impl Heard {
             return;
         }
         self.configurations.insert(since, members.to_vec());
-        self.says(ask, id, whole && !members.contains(&id));
+        self.says(ask, id, (true, whole && !members.contains(&id)));
     }
 
     /// The nodes that a move onto `members` adds to the configuration bound to
@@ -83,19 +113,57 @@ impl Heard {
     fn unproven(&self, since: Ballot, members: &[NodeId]) -> Vec<NodeId> {
         let replaced = self.configurations.get(&since);
         let stays = |id: &NodeId| replaced.is_some_and(|members| members.contains(id));
-        let proven = |id: &NodeId| self.newest.get(id).is_some_and(|(_, spare)| *spare);
+        let proven = |id: &NodeId| self.newest.get(id).is_some_and(|said| said.spare);
         let added = members.iter().filter(|id| !stays(id));
         added.filter(|id| !proven(id)).copied().collect()
+    }
+
+    /// The run made one more beat.
+    fn beats(&mut self) {
+        self.beats += 1;
+    }
+
+    /// When a move from the configuration bound to `since` onto `members` gives up a
+    /// member that works: that member, and each other member of the two that does not
+    /// answer. A node answers when its report is at most `max_age` beats old.
+    fn gives_up(
+        &self,
+        since: Ballot,
+        members: &[NodeId],
+        max_age: u64,
+    ) -> Option<(NodeId, Vec<NodeId>)> {
+        let answers = |id: &NodeId| {
+            let said = self.newest.get(id);
+            said.is_some_and(|said| said.runs && self.beats - said.beat <= max_age)
+        };
+        let replaced = self.configurations.get(&since)?;
+        let mut gone = replaced.iter().filter(|id| !members.contains(id));
+        let gone = *gone.find(|id| answers(id))?;
+        let both: BTreeSet<NodeId> = replaced.iter().chain(members).copied().collect();
+        let silent = both.into_iter().filter(|id| !answers(id));
+        Some((gone, silent.collect()))
     }
 }
 
 /// The judge of the moves of one run of a controller.
-#[derive(Debug, Default)]
-pub struct Offers(Mutex<Heard>);
+#[derive(Clone, Debug)]
+pub struct Offers {
+    heard: Arc<Mutex<Heard>>,
+    /// The `Policy::max_age` of the controller.
+    max_age: u64,
+}
 
 impl Offers {
+    /// The judge of a run whose policy has `max_age`.
+    pub fn new(max_age: u64) -> Self {
+        Self {
+            heard: Arc::default(),
+            max_age,
+        }
+    }
+
     fn heard(&self) -> std::sync::MutexGuard<'_, Heard> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.heard.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The controller received `packet`.
@@ -111,6 +179,38 @@ impl Offers {
             Feedback::Lost(node) => self.heard().loses(*ask, *node),
             _ => {}
         }
+    }
+
+    /// The controller decided `decision` at this beat.
+    ///
+    /// # Panics
+    ///
+    /// When it gives up a member that works while another member of the old or of the
+    /// new configuration does not answer.
+    pub fn decides(&self, decision: &Decision) {
+        let mut heard = self.heard();
+        heard.beats();
+        let Decision::Order(Order::Configure { since, config, .. }) = decision else {
+            return;
+        };
+        let given_up = heard.gives_up(*since, config.members(), self.max_age);
+        let Some((gone, silent)) = given_up else {
+            return;
+        };
+        assert_sometimes!(
+            true,
+            "journal-sim: a controller replaces a member that works"
+        );
+        assert_always!(
+            silent.is_empty(),
+            "a journal controller gives up a member that works only while every other member of the old and the new configuration answers",
+            {
+                "member" => format!("{gone:?}"),
+                "silent" => format!("{silent:?}"),
+                "move" => format!("{:?}", config.members()),
+                "since" => format!("{since:?}")
+            }
+        );
     }
 
     /// The controller sends `packet`.
@@ -198,6 +298,40 @@ mod tests {
         assert_eq!(red(&back), four, "it took its report back");
         let joined = [(10, NOW, true), (11, OLD, true)];
         assert_eq!(red(&joined), four, "a member since");
+    }
+
+    /// Whether the move from nodes 1, 2 and 3 onto 1, 2 and 4 is red, when each node
+    /// reported the given beats before the decision, and with a limit of 2 beats: the
+    /// nodes that do not answer, or `None` when the move gives up no node that works.
+    fn silent(ages: [Option<u64>; 4]) -> Option<Vec<NodeId>> {
+        let mut heard = Heard::default();
+        heard.asks(10);
+        for beat in (0..=3).rev() {
+            for (id, _) in (1..).zip(ages).filter(|(_, age)| *age == Some(beat)) {
+                heard.reports(10, NodeId(id), (NOW.0, &NOW.1.map(NodeId)), true);
+            }
+            if beat > 0 {
+                heard.beats();
+            }
+        }
+        let given_up = heard.gives_up(NOW.0, &[1, 2, 4].map(NodeId), 2);
+        given_up.map(|(gone, silent)| {
+            assert_eq!(gone, NodeId(3));
+            silent
+        })
+    }
+
+    #[test]
+    fn a_member_that_works_goes_only_while_the_others_answer() {
+        assert_eq!(silent([Some(1); 4]), Some(vec![]));
+        assert_eq!(silent([Some(2), Some(1), Some(1), Some(2)]), Some(vec![]));
+        let late = [Some(1), Some(3), Some(1), Some(1)];
+        assert_eq!(silent(late), Some(vec![NodeId(2)]));
+        let unknown = [Some(1), Some(1), Some(1), None];
+        assert_eq!(silent(unknown), Some(vec![NodeId(4)]));
+        // The move replaces a silent member: it waits for nobody.
+        let heals = [Some(1), Some(3), Some(3), Some(1)];
+        assert_eq!(silent(heals), None);
     }
 
     #[test]

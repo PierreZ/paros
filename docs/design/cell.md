@@ -232,10 +232,11 @@ machines, one after the other, while enough of them are left.
   like this: a process answered, and gave another id.
 - **A matchmaker or a node that lost its store says so**, as long as its machine
   runs (`run_lost` of `paros-journal`). Its journal then replaces it at once.
-- **The old seat is left, not withdrawn** (`Seats::left`). The old node can still be a member
-  in force, or hold a vote that a later election needs. So a machine that comes back
-  goes on with it. It announces itself to the journal and is then a spare more. The
-  machine takes no second node of that journal while it has this one.
+- **The old seat is left first** (`Seats::left`), and the cell withdraws the node later (the
+  next section). The old node can still be a member in force, or hold a vote that a later election
+  needs. So a machine that comes back goes on with it until then. The machine takes no second
+  node of that journal while it has this one. The old matchmaker stays for ever: #2451 (a
+  matchmaker that works can leave).
 - **The controllers of the journal learn it from the record too**
   (`JournalConfig::add_task`). A new node also announces itself, but its machine can die
   before that. A controller that never heard of the node would never call it silent, and the
@@ -245,6 +246,40 @@ machines, one after the other, while enough of them are left.
 
 The judges are "whole again" and "seats" of parosd-sim, red with the control
 `Break::GivesNoSpare`, and the test of a cell of eight machines that loses four.
+
+## An acceptor that works leaves
+
+An acceptor whose seat another machine has is one too many, also when its machine came back and
+works. Its journal gives it up, and then the cell takes it out. Matchmaker Paxos says when that
+is safe: when the garbage collection passed each configuration that names the node, no leader
+needs its votes, and the machine may stop (§3.5 of the paper).
+
+1. **The journal replaces it.** `Seats::left` tells the controllers of the journal which nodes must
+   leave (`JournalConfig::leave_node`). A controller moves the journal to a configuration
+   with a spare in the place of such a member, although the member works (rule 15 of
+   `docs/design/journal-controller.md`). Every member must answer then, and each repair goes
+   first. With no spare, the member stays.
+2. **The node retires.** The leader makes the floor of the garbage collection effective, every
+   matchmaker in force agrees and refuses each later configuration that names the node (rule 6).
+   The machine says so in its health report (`TaskHealth::Retired`).
+3. **The cell withdraws it** in one record (`Command::Withdraw`), once the report came. The
+   write needs a write quorum of the control journal, as each record of the cell. The state
+   refuses it only when the node still has its seat: the state cannot see a retirement,
+   so the controller waits for the report.
+4. **The machine deletes the store.** It stops the node, waits until the task ended, deletes the
+   store, and then writes in its manifest that the node left (`Entry::Left`). Each of the two
+   is a write of one machine, and needs no quorum. After a crash between the two, the machine
+   does it again. It can now take a new node of the journal.
+
+An id is never given again. A first member that is withdrawn keeps its line in the
+booking (`Seats::withdrawn`), because the first configuration of the journal names it for ever.
+A node on a machine that lost its disk never retires, so it stays in the booking.
+
+The judge "taken out" of parosd-sim is red when a configuration in force names a node that
+the cell took out, then or later (the control is `Break::TakesOutTooEarly`). In journal-sim the
+walk asks a member that works to leave: "settle" wants it out and stopped at the end
+(`Break::DeafToLeaves`), and the check of the offers wants every other member to answer when it
+goes (`Break::HearsTheSilent`).
 
 ## The balance of a cell
 

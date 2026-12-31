@@ -253,6 +253,13 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   `Configure` replaces every silent member at once (rule 12, #1868 (grids in the journal)): each
   column of a grid needs all its members, so a grid with two dead members would hold for ever
   with spares at hand.
+- **A member that works can leave** (rule 15, #2450 (an acceptor that works can leave)). The
+  caller names the nodes that must leave (`Spares::leaving`). When the journal is whole, every
+  member answers, and a spare that stays is there, the controller orders the same `Configure` as
+  for a silent member, for one member at a time. It never moves a journal that misses a
+  member: a repair goes first, and a leaving node stays the last spare for it. A leave
+  that cannot start is `Steady`, not a hold. Rule 6 then retires the node at the next
+  effective floor, although it is a spare, once no member is silent.
 - **No proof of the leadership in the core.** `ColocatedNode::reconfigure` takes a move as MMP
   §4.3 gives it: it asks no proof that the configurations in force still answer the leader
   ([`specs/tla/reconfig-guards/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reconfig-guards/), `paper`). The controller proves its side: rules 3 and 4 need

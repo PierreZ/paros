@@ -182,6 +182,9 @@ pub enum Break {
     NeverResigns,
     /// The record of a creation holds the request id of an older one.
     TwoRecords,
+    /// The cell takes a node out in the write that gives its place to another machine,
+    /// before the matchmakers of the journal agreed. The harness adds the record.
+    TakesOutTooEarly,
     /// The cell creates a journal while too few machines answer. The harness brings
     /// the machine back before it asks: it shows that the judge sees it.
     PlacesTooEarly,
@@ -360,6 +363,7 @@ impl Break {
             | Self::NeverSettles
             | Self::NeverResigns
             | Self::TwoRecords
+            | Self::TakesOutTooEarly
             | Self::SharesNames
             | Self::PlacesTooEarly
             | Self::LeavesDeclared

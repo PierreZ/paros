@@ -23,6 +23,7 @@ fn nodes(spares: &[NodeId]) -> Spares {
     Spares {
         nodes: spares.to_vec(),
         waiting: Vec::new(),
+        leaving: BTreeSet::new(),
         matchmakers: Vec::new(),
     }
 }
@@ -785,6 +786,7 @@ fn offer(nodes: &[u64], matchmakers: &[u64]) -> Spares {
     Spares {
         nodes: ids(nodes),
         waiting: Vec::new(),
+        leaving: BTreeSet::new(),
         matchmakers: matchmakers.iter().copied().map(MatchmakerId).collect(),
     }
 }
@@ -1455,6 +1457,7 @@ fn item_m1_orders_the_finish_of_a_stopped_set_toward_its_own_target() {
     let spares = Spares {
         nodes: Vec::new(),
         waiting: Vec::new(),
+        leaving: BTreeSet::new(),
         matchmakers: vec![MatchmakerId(4)],
     };
     assert_eq!(
@@ -2410,6 +2413,7 @@ fn rule_6_never_retires_a_spare_of_the_caller() {
     let waiting = Spares {
         nodes: Vec::new(),
         waiting: vec![spare(4)],
+        leaving: BTreeSet::new(),
         matchmakers: Vec::new(),
     };
     assert_eq!(
@@ -3273,5 +3277,150 @@ fn rule_1b_skips_a_candidate_that_changes_the_tier_of_the_node() {
         decide(&view),
         adopt(3, ballot(3, 2), majority(&[2, 3, 4])),
         "node 2 keeps a replica tier that the candidate drops, so node 3 adopts"
+    );
+}
+
+// ---- rule 15 ---------------------------------------------------------------
+
+/// The spares `nodes`, with the nodes `leaving` that the caller wants out.
+fn leaves(nodes: &[u64], leaving: &[u64]) -> Spares {
+    Spares {
+        leaving: ids(leaving).into_iter().collect(),
+        ..offer(nodes, &[])
+    }
+}
+
+/// `config` whole, with the fresh spares `spares`.
+fn whole_with(config: &AcceptorConfig, spares: &[u64]) -> View {
+    let mut view = view_of(config, &[], &[1, 2, 3, 4]);
+    for &id in spares {
+        view.observe_node(follower(id, config));
+    }
+    view
+}
+
+#[test]
+fn rule_15_replaces_a_member_that_works_and_leaves() {
+    let config = grid();
+    let view = whole_with(&config, &[5, 6]);
+    let next = |members: &[u64]| {
+        reconfigure_to(AcceptorConfig::new(ids(members), QuorumSystem::grid(2, 2)))
+    };
+    let decide = |spares: &Spares| evaluate(&view, spares, &POLICY);
+    assert_eq!(decide(&leaves(&[5, 6], &[])), Decision::Steady);
+    assert_eq!(decide(&leaves(&[5, 6], &[3])), next(&[1, 2, 4, 5]));
+    assert_eq!(
+        decide(&leaves(&[5, 6], &[4, 2])),
+        next(&[1, 3, 4, 5]),
+        "the lowest one first, one at a time"
+    );
+    assert_eq!(
+        decide(&leaves(&[5, 6], &[1])),
+        next(&[2, 3, 4, 5]),
+        "the leader leaves as any other member"
+    );
+    assert_eq!(
+        decide(&leaves(&[5, 6], &[3, 5])),
+        next(&[1, 2, 4, 6]),
+        "a spare that leaves too takes no place"
+    );
+}
+
+#[test]
+fn rule_15_waits_with_no_hold() {
+    let config = grid();
+    let view = whole_with(&config, &[5]);
+    let steady = |view: &View, spares: &Spares| {
+        assert_eq!(evaluate(view, spares, &POLICY), Decision::Steady);
+    };
+    // No spare stays.
+    steady(&view, &leaves(&[], &[3]));
+    steady(&view, &leaves(&[5], &[3, 5]));
+    // The spare does not answer.
+    steady(&view, &leaves(&[6], &[3]));
+    // One other member sent no fresh feedback, and nobody finds it silent yet.
+    let mut late = view_of(&config, &[], &[1, 2, 3]);
+    late.observe_node(follower(5, &config));
+    steady(&late, &leaves(&[5], &[3]));
+    // The member that leaves does not answer.
+    steady(&late, &leaves(&[5], &[4]));
+    // The leadership is not settled, or a prior configuration is in force.
+    for edit in [
+        (|leading| leading.settled = false) as fn(&mut LeaderFeedback),
+        |leading| leading.prior = vec![majority(&[1, 2, 3])],
+    ] {
+        let mut view = view.clone();
+        let mut leader = leader(&config, &[]);
+        edit(leader.leading.as_mut().expect("a leader"));
+        view.observe_node(leader);
+        steady(&view, &leaves(&[5], &[3]));
+    }
+}
+
+#[test]
+fn rule_15_yields_to_the_repair_of_a_silent_member() {
+    let (_, view) = silent_three(&[4]);
+    assert_eq!(
+        evaluate(&view, &leaves(&[4], &[2]), &POLICY),
+        reconfigure_to(majority(&[1, 2, 4])),
+        "the spare goes to the silent member"
+    );
+    let (_, view) = silent_three(&[]);
+    assert_eq!(
+        evaluate(&view, &leaves(&[], &[2]), &POLICY),
+        Decision::Hold(HoldReason::NoSpare { node: NodeId(3) }),
+        "nobody leaves while a member is silent"
+    );
+}
+
+#[test]
+fn a_repair_takes_a_spare_that_leaves_last() {
+    let (_, view) = silent_three(&[4, 5]);
+    assert_eq!(
+        evaluate(&view, &leaves(&[4, 5], &[4]), &POLICY),
+        reconfigure_to(majority(&[1, 2, 5]))
+    );
+    let (_, view) = silent_three(&[4]);
+    assert_eq!(
+        evaluate(&view, &leaves(&[4], &[4]), &POLICY),
+        reconfigure_to(majority(&[1, 2, 4])),
+        "no other spare is left"
+    );
+}
+
+#[test]
+fn rule_6_retires_a_node_that_left_before_the_next_one_leaves() {
+    let config = majority(&[1, 2, 3]);
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    with_floor(&mut view, &config, LEADS);
+    view.observe_node(outside(4, &config, Some(LEADS)));
+    view.observe_node(follower(5, &config));
+    let retire = Decision::Order(Order::Retire {
+        node: NodeId(4),
+        watermark: LEADS,
+    });
+    let decide = |view: &View, spares: &Spares| evaluate(view, spares, &POLICY);
+    assert_eq!(decide(&view, &leaves(&[4, 5], &[])), Decision::Steady);
+    assert_eq!(decide(&view, &leaves(&[4, 5], &[4, 3])), retire);
+    let waits = Spares {
+        waiting: ids(&[4]),
+        ..leaves(&[5], &[4])
+    };
+    assert_eq!(decide(&view, &waits), retire, "also one that waits");
+}
+
+#[test]
+fn rule_6_keeps_a_spare_that_leaves_while_a_member_is_silent() {
+    // The leadership is not settled, so the repair waits, and node 4 is the
+    // one spare that can end it.
+    let (config, mut view) = silent_three(&[]);
+    relead(&mut view, &config, |leading| {
+        leading.gc_effective = Some(LEADS);
+        leading.settled = false;
+    });
+    view.observe_node(outside(4, &config, Some(LEADS)));
+    assert_eq!(
+        evaluate(&view, &leaves(&[4], &[4]), &POLICY),
+        Decision::Hold(HoldReason::Unsettled)
     );
 }
