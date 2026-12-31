@@ -13,7 +13,7 @@ const FACTS = [
   "The network does what you click. The two boxes \"by themselves\" do it for you. A scene stops them.",
   "The disks are in memory. An acceptor, a replica or a matchmaker that crashes keeps its disk. A batcher, a proxy leader or an unbatcher holds nothing on disk.",
   "The elections of the acceptors have fixed clocks, so the same clicks give the same journal. A cell draws them at random.",
-  "The address keeps your moves, or the scene and its step. A move of yours ends a scene.",
+  "A scene plays by itself, at the speed of the slider, and plays again with Replay. The address keeps the scene, or your moves. A move of yours ends a scene.",
 ];
 ---
 <Base title="Playground: the flow of one journal" section="playground/flow/" wide description="One journal of paros, every role of Compartmentalized Paxos, one message at a time: write, read, lose a message, crash a role, and see who sends what to whom.">
@@ -30,7 +30,7 @@ const FACTS = [
         <select id="scene"></select>
         <span class="aside" id="scene-count"></span>
         <span class="scene-say" id="scene-say"></span>
-        <button class="btn primary" type="button" id="scene-next" hidden>▶ Play this step</button>
+        <button class="btn" type="button" id="scene-next" hidden>■ Stop</button>
         <span class="scene-check" id="scene-check" role="status" tabindex="-1" hidden></span>
       </div>
 

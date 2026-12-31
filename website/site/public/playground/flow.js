@@ -3,7 +3,7 @@
 // comes from the engine; this file only draws it and sends moves.
 //
 // Addresses: `#moves=<words>` plays the moves of a visitor again
-// (flow-view.js `encode`), and `#scene=<id>&step=<n>` plays the first n steps
+// (flow-view.js `encode`), and `#scene=<id>` plays a scene from its start
 // of a scene (flow-scenes.js).
 import { COURSE, encode, gridRows, laneName, layout, logLines, movesOf } from "./flow-view.js";
 import { SCENES, sceneOf } from "./flow-scenes.js";
@@ -76,7 +76,7 @@ function act(move, keep = true) {
 
 function remember() {
   if (scene) {
-    history.replaceState(null, "", `${location.pathname}${location.search}#scene=${scene.id}&step=${step}`);
+    history.replaceState(null, "", `${location.pathname}${location.search}#scene=${scene.id}`);
     return;
   }
   const hash = moves.length ? `#moves=${encode(moves)}` : "";
@@ -86,7 +86,7 @@ function remember() {
 function play(move) {
   const focus = document.activeElement?.dataset?.focus ?? null;
   // A move of the visitor ends the scene: from here the address keeps moves.
-  scene = null;
+  stopScene();
   act(move);
   remember();
   draw();
@@ -115,30 +115,103 @@ function reset(list) {
   refused = "";
 }
 
-// One step of the scene: its moves, made on the view of this time. The page
-// shows what every move of the step said, not only the last one.
-function runStep(one) {
-  const said = [];
-  const make = (move) => {
-    if (act(move)) said.push(...view.said);
-  };
-  const loop = one.moves;
-  if (loop.repeat) {
-    for (let i = 0; i < loop.max && !loop.done(view); i++) {
-      make({ do: "tick" });
-      if (view.wire.length) make({ do: "settle" });
-    }
-  } else {
-    for (const move of one.moves(view)) make(move);
-  }
-  view.said = said;
-}
+// ---- the scene player -------------------------------------------------------
+//
+// A scene plays by itself, as one animation. Each step shows its sentence,
+// then makes its moves on the engine. A move that carries a message makes
+// its dot fly to the receiver, then the message lands (or fades, when it is
+// lost). The moves are the ones a click would make, in the same order, so
+// the check of the scene holds.
 
-function startScene(id, steps) {
+// The time to read the sentence of a step, and the pause after a move, at speed 1.
+const READ_MS = 1800;
+const PAUSE_MS = 300;
+// Settle carries at most this many messages, as the engine does.
+const BUDGET = 4096;
+// The step that plays, and where it is: "read" (its sentence shows) or "run".
+let player = null;
+// The messages that fly now, by id: when they left, and whether they land.
+const flying = new Map();
+
+const carries = (move) => move.do === "deliver" || move.do === "drop" || move.do === "next";
+
+function startScene(id) {
   reset([]);
   scene = sceneOf(id);
   step = 0;
-  while (scene && step < Math.min(steps, scene.steps.length)) runStep(scene.steps[step++]);
+  flying.clear();
+  player = scene ? { phase: "read", wait: performance.now() + READ_MS / auto.scale, queue: [], loop: null, settle: 0, flight: null } : null;
+}
+
+function stopScene() {
+  scene = null;
+  player = null;
+  flying.clear();
+}
+
+// Dots of `moves` fly together; their messages land when the flight ends.
+function fly(moves, now) {
+  let next = 0;
+  const list = moves.map((move) => {
+    const id = move.do === "next" ? view.wire[next++]?.id : move.id;
+    return { id, move: move.do === "next" ? { do: "deliver", id } : move };
+  }).filter((one) => one.id !== undefined);
+  for (const one of list) flying.set(one.id, { start: now, lands: one.move.do === "deliver" });
+  player.flight = { list, start: now };
+}
+
+function playerTick(now) {
+  const p = player;
+  const speed = auto.scale;
+  if (now < p.wait) return;
+  const pause = () => { p.wait = now + PAUSE_MS / speed; draw(); };
+  if (p.flight) {
+    if (now - p.flight.start < TRAVEL_MS / speed) return;
+    for (const one of p.flight.list) { flying.delete(one.id); act(one.move); }
+    p.flight = null;
+    return pause();
+  }
+  if (p.settle > 0) {
+    if (!view.wire.length) { p.settle = 0; return; }
+    const all = view.wire.slice(0, p.settle).map((m) => ({ do: "deliver", id: m.id }));
+    p.settle -= all.length;
+    return fly(all, now);
+  }
+  if (p.loop) {
+    if (p.loop.count >= p.loop.max || p.loop.done(view)) { p.loop = null; return; }
+    p.loop.count += 1;
+    act({ do: "tick" });
+    if (view.wire.length) p.settle = BUDGET;
+    return pause();
+  }
+  if (p.phase === "read") {
+    const moves = scene.steps[step].moves;
+    if (moves.repeat) p.loop = { ...moves, count: 0 };
+    else p.queue = [...moves(view)];
+    p.phase = "run";
+    return;
+  }
+  if (p.queue.length) {
+    if (carries(p.queue[0])) {
+      const batch = [];
+      while (p.queue.length && carries(p.queue[0])) batch.push(p.queue.shift());
+      return fly(batch, now);
+    }
+    const move = p.queue.shift();
+    if (move.do === "settle") { p.settle = BUDGET; return; }
+    act(move);
+    return pause();
+  }
+  // The step is done: the next one, or the end.
+  step += 1;
+  if (step >= scene.steps.length) {
+    player = null;
+    draw();
+    return;
+  }
+  p.phase = "read";
+  p.wait = now + READ_MS / speed;
+  draw();
 }
 
 function drawScene() {
@@ -155,10 +228,12 @@ function drawScene() {
     $("scene-check").hidden = true;
     return;
   }
-  const done = step >= scene.steps.length;
+  const done = !player;
   $("scene-count").textContent = done ? "The end" : `Step ${step + 1} of ${scene.steps.length}`;
   $("scene-say").textContent = done ? `What it shows: ${scene.shows}.` : scene.steps[step].say;
-  $("scene-next").hidden = done;
+  $("scene-next").hidden = false;
+  $("scene-next").textContent = done ? "↻ Replay" : "■ Stop";
+  $("scene-next").classList.toggle("primary", done);
   const check = $("scene-check");
   check.hidden = !done;
   if (done) {
@@ -388,8 +463,14 @@ function moveDots(now) {
     const from = placed.get(message.from);
     const to = placed.get(message.to);
     if (!dot || !from || !to) return;
-    const end = auto.deliver ? 1 : 0.5;
-    const t = Math.min(end, (now - (born.get(message.id) ?? now)) / travel);
+    const flight = flying.get(message.id);
+    const waited = Math.min(0.5, (now - (born.get(message.id) ?? now)) / travel);
+    // A dot that flies in a scene goes on to its receiver, or stops half way
+    // and fades when it is lost; another one waits half way.
+    const t = flight
+      ? Math.min(flight.lands ? 1 : 0.5, Math.min(0.5, (flight.start - (born.get(message.id) ?? flight.start)) / travel) + (now - flight.start) / travel)
+      : auto.deliver && !scene ? Math.min(1, (now - (born.get(message.id) ?? now)) / travel) : waited;
+    dot.classList.toggle("lost", Boolean(flight && !flight.lands));
     // A dot goes from the rim of one circle to the rim of the other, and
     // messages on the same way do not hide each other.
     const dx = to.x - from.x;
@@ -409,7 +490,10 @@ function moveDots(now) {
 // journal.
 function frame(now) {
   requestAnimationFrame(frame);
-  if (view && !scene) {
+  if (view && scene && player) {
+    playerTick(now);
+    moveDots(now);
+  } else if (view && !scene) {
     const travel = TRAVEL_MS / auto.scale;
     const ready = auto.deliver && view.wire.find((m) => now - (born.get(m.id) ?? now) >= travel);
     if (ready) step1({ do: "deliver", id: ready.id });
@@ -549,7 +633,7 @@ function wire() {
   $("settle").onclick = () => play({ do: "settle" });
   $("tick").onclick = () => play({ do: "tick" });
   $("undo").onclick = () => {
-    scene = null;
+    stopScene();
     const kept = moves.slice(0, -1);
     reset(kept);
     remember();
@@ -562,16 +646,17 @@ function wire() {
   }));
   $("scene").options[0].value = "";
   $("scene").onchange = () => {
-    if ($("scene").value) startScene($("scene").value, 0);
-    else { scene = null; reset([]); }
+    if ($("scene").value) startScene($("scene").value);
+    else { stopScene(); reset([]); }
     remember();
     draw();
   };
+  // While a scene plays the button stops it; at its end it plays it again.
   $("scene-next").onclick = () => {
-    runStep(scene.steps[step++]);
+    if (player) stopScene();
+    else startScene(scene.id);
     remember();
     draw();
-    ($("scene-next").hidden ? $("scene-check") : $("scene-next")).focus();
   };
   $("auto-deliver").onchange = () => { auto.deliver = $("auto-deliver").checked; };
   $("auto-timers").onchange = () => { auto.timers = $("auto-timers").checked; auto.lastTick = performance.now(); };
@@ -580,7 +665,7 @@ function wire() {
     $("scale-out").textContent = `${auto.scale}×`;
   };
   $("reset").onclick = () => {
-    scene = null;
+    stopScene();
     reset([]);
     remember();
     draw();
@@ -598,7 +683,7 @@ async function main() {
     return;
   }
   const named = new URLSearchParams(location.hash.slice(1));
-  if (sceneOf(named.get("scene"))) startScene(named.get("scene"), Number(named.get("step")) || 0);
+  if (sceneOf(named.get("scene"))) startScene(named.get("scene"));
   else reset(movesOf(location.hash));
   $("app").hidden = false;
   wire();
