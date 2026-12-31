@@ -134,8 +134,11 @@ function saw({ what, at, json }) {
   }
 }
 
+/** Keeps the last lines. The time of a write is no measure of paros, and the text
+ * under the cell says that the world is simulated, so both marks go. */
 function say(text) {
-  state.lines = [...state.lines, ...text.trim().split("\n")].slice(-LINES);
+  const lines = text.trim().split("\n").map((line) => line.replace(/ \(\d+ ms\)$/, "").replace(/^# sim: /, ""));
+  state.lines = [...state.lines, ...lines].slice(-LINES);
 }
 
 function act(fault, node) {
@@ -146,20 +149,23 @@ function act(fault, node) {
 
 // ---- the picture ----
 
+/** `text` with the number of each node in place of its address, as the cards have it. */
+const numbered = (text) => nodes().reduce((now, one) => now.replaceAll(one.address, String(one.node)), text);
+
 /** The health chip and one sentence: what the cell says of itself. */
 function words() {
   const { phase, cell, silent, why } = state;
   if (phase === "failed") return ["✕ stopped", "gap", `The cell stopped: ${why}`];
   if (phase === "loading") return ["loading", "", "The browser loads the cell."];
   if (phase === "forming") return ["forming", "", TOUR[state.at].say];
-  if (silent) return ["no answer", "gap", silent];
+  if (silent) return ["no answer", "gap", numbered(silent)];
   if (!known()) return ["asking again", "", "You changed a node, and the cell did not answer since."];
   const [glyph, kind] = HEALTH[cell.state] ?? ["?", ""];
   // The chip says the health of the journals. The issues that name them also name the
   // journals of paros itself, which this page does not show.
   const others = cell.issues.filter((issue) => !issue.journals);
   const issues = (others.length ? others : cell.issues).map((issue) => issue.message).join(" ");
-  return [`${glyph} ${cell.state.replaceAll("_", " ")}`, kind, issues || (cell.available ? "The cell is available." : "")];
+  return [`${glyph} ${cell.state.replaceAll("_", " ")}`, kind, numbered(issues) || (cell.available ? "The cell is available." : "")];
 }
 
 /** The journal has controllers of its own: the ★ is the one of the cell. */

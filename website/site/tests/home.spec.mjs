@@ -42,7 +42,8 @@ for (const width of [1280, 390]) {
     await expect(card.locator(".state")).toHaveText("✕ down", waits);
     await expect(health).not.toHaveText("● healthy");
     // The cell itself says that the node does not answer.
-    await expect(page.locator("#cell-say")).toContainText("10.0.1.2:4500", waits);
+    await expect(page.locator("#cell-say")).toContainText("Node 2 ", waits);
+    await expect(page.locator("#cell-log")).toContainText("node 2 is killed");
     // One fault at a time.
     await expect(page.locator('.cell-node button[aria-disabled="false"]')).toHaveCount(1, waits);
     await expect(health).toHaveText("● healthy", waits);

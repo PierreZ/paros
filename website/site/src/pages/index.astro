@@ -29,7 +29,7 @@ const BREAKS = [
   { ...demoBreak("Kill one node"), cell: "Writes and reads go on. Its tasks move to other nodes." },
   { ...demoBreak("Kill the controller"), cell: "Another node takes its place. Writes and reads do not need the controller." },
   { ...demoBreak("Lose a disk"), cell: "The node joins again as a new node. Its journals move to their spares." },
-  { ...demoBreak("Kill all five"), cell: "Start the nodes again on the same disks: every record is there." },
+  { ...demoBreak("Kill all five"), cell: "It starts again on the same disks, with every record." },
 ];
 const INSIDE = [
   { part: "parosd, the cell", says: pageAt("service/cell/").desc, links: [["The service", "service/"]] },
