@@ -19,8 +19,8 @@
 //! is open there does it ask the machines, for some seconds. Once the budget is spent, it does
 //! both, so that the error names each open condition.
 //!
-//! "Healthy" changes with the machines that the harness keeps away ([`Kept`]): each stop has a
-//! `Whole` of its own.
+//! "Healthy" changes with the machines that the harness keeps away ([`Kept`]): each stop and
+//! each return has a `Whole` of its own.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;

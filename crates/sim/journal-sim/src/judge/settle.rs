@@ -231,8 +231,8 @@ pub struct Settle {
     /// outside a quiet gap ([`Event::Gap`]).
     learned_late_ms: u64,
     /// For each write first sent after the faults stopped, the time when it was
-    /// acknowledged and [`Self::highest`] then, from the one of
-    /// [`Self::learn_to`] on.
+    /// acknowledged and the higher one of [`Self::highest`] and [`Self::replied`] then,
+    /// from the one of [`Self::learn_to`] on.
     acknowledged: VecDeque<(u64, u64)>,
     /// The highest slot whose result left a task ([`Event::Reply`]): it is chosen, and a
     /// write is acknowledged only after its own one.
@@ -296,9 +296,10 @@ impl Settle {
     }
 
     /// The slot that each learner must hold on its disk now, for the writes
-    /// since the faults stopped. It is the highest chosen index at the last
-    /// acknowledged write that is at least `learned_late_ms` ([`Event::Gap`]) old. With
-    /// none, rule 9 asks nothing of a member.
+    /// since the faults stopped. At the last acknowledged write that is at least
+    /// `learned_late_ms` ([`Event::Gap`]) old, it is the highest slot that a node held as
+    /// chosen or whose result left a task: the write's own slot, or a later one. With none,
+    /// rule 9 asks nothing of a member.
     #[must_use]
     pub fn learn_to(&self) -> Option<u64> {
         let due = |(at, _): &&(u64, u64)| at.saturating_add(self.learned_late_ms) <= self.now;
