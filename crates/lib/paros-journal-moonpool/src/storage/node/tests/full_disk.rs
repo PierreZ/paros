@@ -93,7 +93,7 @@ fn a_header_that_a_full_disk_refuses_keeps_the_store_from_whole() {
         fill(&sim);
 
         let mut store = NodeStore::new(disk, DIR, ID, small(), &SharedDisk::default());
-        let image = on(&mut sim, store.load()).await;
+        let image = on(&mut sim, Box::pin(store.load())).await;
         image.expect("load on the full disk").expect("a mark");
         for pass in 0..3 {
             let found = verdict(&mut sim, &mut store).await;
@@ -155,7 +155,7 @@ fn restated_on_a_full_disk(scrubs: bool) {
         fill(&sim);
 
         let mut store = NodeStore::new(disk.clone(), DIR, ID, small(), &SharedDisk::default());
-        let image = on(&mut sim, store.load()).await;
+        let image = on(&mut sim, Box::pin(store.load())).await;
         image.expect("load on the full disk").expect("a mark");
         if scrubs {
             let refused = on(&mut sim, store.scrub(true)).await;
@@ -220,7 +220,7 @@ fn merges_on_a_full_disk(room: u64) -> bool {
         }
 
         let mut store = NodeStore::new(disk.clone(), DIR, ID, small(), &SharedDisk::default());
-        let image = on(&mut sim, store.load()).await;
+        let image = on(&mut sim, Box::pin(store.load())).await;
         image.expect("load on the full disk").expect("a mark");
         fill(&sim);
         let due = store.open.as_ref().expect("open").0.needs_merge();
