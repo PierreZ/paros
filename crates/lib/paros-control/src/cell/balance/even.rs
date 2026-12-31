@@ -54,7 +54,7 @@ impl Balancer for EvenHelpers {
             let mut takers = lighter.filter(|(to, _)| cell.steady(*to, self.steady));
             takers.find_map(|(to, _)| {
                 let (journal, role) = cell.movable(from, to)?;
-                Some(Move {
+                Some(Move::Task {
                     journal,
                     role,
                     from,
