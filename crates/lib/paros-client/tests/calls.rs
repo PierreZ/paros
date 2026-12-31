@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::future::{Either, join, select};
+use futures::future::{BoxFuture, Either, FutureExt as _, join, select};
+use futures::stream::{FuturesUnordered, StreamExt as _};
 use moonpool_core::LocalTimeProvider as _;
 use moonpool_rpc::{AccessClass, RpcConfig, RpcDriver, RpcHandle};
 use moonpool_sim::{
@@ -157,9 +158,28 @@ impl Process for Member {
         let catalog = CatalogServer::register(&rpc, AccessClass::Public);
         let mut catalog = catalog.map_err(failed)?;
         let here = catalog.interface_ref();
+        let late = if matches!(self.plays, Plays::IsSlow) {
+            LATE
+        } else {
+            Duration::ZERO
+        };
         let answers = async {
+            // A machine answers each question beside the others: a late answer holds up
+            // no other question.
+            let mut owed = FuturesUnordered::new();
             loop {
-                match select(pin!(asked.recv()), pin!(catalog.next())).await {
+                let question = pin!(asked.recv());
+                let request = pin!(catalog.next());
+                let next = select(question, request);
+                let next = if owed.is_empty() {
+                    next.await
+                } else {
+                    match select(next, owed.next()).await {
+                        Either::Left((next, _)) => next,
+                        Either::Right(_) => continue,
+                    }
+                };
+                match next {
                     Either::Left((Some(question), _)) => {
                         let _ = question.reply.send(&WhereReply {
                             catalog: Some(here.clone()),
@@ -169,35 +189,35 @@ impl Process for Member {
                     }
                     Either::Right((Some(CatalogRequest::ListTenants(asked)), _)) => {
                         let mine = *cell.get_or_insert(MINE.0);
-                        if matches!(self.plays, Plays::IsSlow) {
-                            let _ = ctx.time().sleep(LATE).await;
-                        }
                         let status = if asked.request.cell == mine {
                             Status::Done
                         } else {
                             Status::OtherCell
                         };
-                        let _ = asked.reply.send(&ListReply {
+                        let reply = ListReply {
                             status: status.into(),
                             ..ListReply::default()
-                        });
+                        };
+                        owed.push(answer(ctx, late, move || {
+                            let _ = asked.reply.send(&reply);
+                        }));
                     }
                     Either::Right((Some(CatalogRequest::Report(asked)), _)) => {
-                        if matches!(self.plays, Plays::IsSlow) {
-                            let _ = ctx.time().sleep(LATE).await;
-                        }
-                        let _ = asked.reply.send(&ReportReply {
-                            status: Status::Done.into(),
-                            ..ReportReply::default()
-                        });
+                        owed.push(answer(ctx, late, move || {
+                            let _ = asked.reply.send(&ReportReply {
+                                status: Status::Done.into(),
+                                ..ReportReply::default()
+                            });
+                        }));
                     }
                     Either::Right((Some(CatalogRequest::Open(asked)), _)) => {
                         self.kept.fetch_add(1, Ordering::Relaxed);
-                        let _ = ctx.time().sleep(NEWS).await;
-                        let _ = asked.reply.send(&OpenReply {
-                            status: Status::Done.into(),
-                            ..OpenReply::default()
-                        });
+                        owed.push(answer(ctx, NEWS, move || {
+                            let _ = asked.reply.send(&OpenReply {
+                                status: Status::Done.into(),
+                                ..OpenReply::default()
+                            });
+                        }));
                     }
                     _ => return,
                 }
@@ -207,6 +227,21 @@ impl Process for Member {
         select(pin!(ctx.shutdown().cancelled()), pin!(life)).await;
         Ok(())
     }
+}
+
+/// Waits for `after`, then calls `send`, which sends the answer.
+fn answer<'a>(
+    ctx: &'a SimContext,
+    after: Duration,
+    send: impl FnOnce() + Send + 'a,
+) -> BoxFuture<'a, ()> {
+    async move {
+        if !after.is_zero() {
+            let _ = ctx.time().sleep(after).await;
+        }
+        send();
+    }
+    .boxed()
 }
 
 /// Lists the tenants of a cell of two machines.
