@@ -7,9 +7,10 @@
 //!   position that the answer named, unless a writer truncated it;
 //! - each record is one that somebody sent, and not one of a write that ended
 //!   outside the journal;
-//! - no record is there two times. Only the journal of the election can hold
+//! - no record is there two times. Only the journals of the cell can hold
 //!   equal records of two writes: there, a record is not there more times
-//!   than it was sent.
+//!   than it was sent. The control journal counts one send for each
+//!   position, so a write that its one writer sends again is still one write.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -66,6 +67,8 @@ impl Drop for Taking {
 struct Inner {
     /// How many times each record may be there.
     sent: BTreeMap<Vec<u8>, usize>,
+    /// The positions that a writer of the control journal sent each record to ([`Ledger::sends_to`]).
+    sent_to: BTreeSet<(u64, Vec<u8>)>,
     /// Each acknowledged record, by its position.
     acknowledged: BTreeMap<u64, Vec<u8>>,
     /// The writes that nobody knows the end of.
@@ -137,6 +140,17 @@ impl Ledger {
     /// write.
     pub fn sends_one_more(&self, record: &[u8]) {
         *self.lock().sent.entry(record.to_vec()).or_default() += 1;
+    }
+
+    /// A writer of the control journal sends `record` now, for the position `at`. Another write
+    /// can hold an equal record at another position: the controller moves a
+    /// task back to a machine with the bytes of an older move. A write that it
+    /// sends again to the same position is still one write.
+    pub fn sends_to(&self, at: u64, record: &[u8]) {
+        let mut inner = self.lock();
+        if inner.sent_to.insert((at, record.to_vec())) {
+            *inner.sent.entry(record.to_vec()).or_default() += 1;
+        }
     }
 
     /// A writer asks the journal to truncate below `up_to`.
@@ -363,6 +377,20 @@ mod tests {
         assert!(ledger.judge(&before, 0, &twice).is_err());
         ledger.sends_one_more(&first);
         assert_eq!(ledger.judge(&before, 0, &twice), Ok(()));
+    }
+
+    #[test]
+    fn an_equal_record_at_another_position_is_another_write() {
+        let ledger = Ledger::default();
+        let [one, other] = [b"one".to_vec(), b"other".to_vec()];
+        ledger.sends_to(0, &one);
+        ledger.sends_to(1, &other);
+        // The writer sends the write at 0 again: it is still one write.
+        ledger.sends_to(0, &one);
+        let twice = [one.clone(), other.clone(), one.clone()];
+        assert!(ledger.judge(&BTreeMap::new(), 0, &twice).is_err());
+        ledger.sends_to(2, &one);
+        assert_eq!(ledger.judge(&BTreeMap::new(), 0, &twice), Ok(()));
     }
 
     #[test]

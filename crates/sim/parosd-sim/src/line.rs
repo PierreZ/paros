@@ -499,7 +499,7 @@ impl<J: Journal> Line<J> {
             )
             .await;
         }
-        for record in &mut records {
+        for (at, record) in (seq.0..).zip(&mut records) {
             if self.is_control()
                 && let Some(other) = self.planted_record(record.as_bytes())
             {
@@ -507,7 +507,7 @@ impl<J: Journal> Line<J> {
             }
             if self.is_control() {
                 self.judge(reigns.books(self.life, record.as_bytes()));
-                self.ledger.sends(record.as_bytes());
+                self.ledger.sends_to(at, record.as_bytes());
             } else {
                 self.ledger.sends_one_more(record.as_bytes());
                 reigns.joins(self.life, record.as_bytes(), self.ctx.time().now());
