@@ -702,8 +702,8 @@ fn is_whole(cell: &Cell) -> bool {
 ///
 /// # Errors
 ///
-/// Every other end of the call, and also one with no answer in the time of a person: no
-/// later look excuses it.
+/// Every other end of the call, and also one with no answer in the time of a person. The run
+/// is red then, whatever a later look finds.
 fn said_of_health(
     asked: Option<Result<HealthReply, CallsError>>,
 ) -> SimulationResult<Vec<MachineHealth>> {
@@ -2949,12 +2949,21 @@ impl Runtime {
                 self.look_until_silent(at, budget.end()).await?;
                 loop {
                     let truth = states_of(&self.health(&self.cell()));
-                    let why = match self.untrue_health().await? {
-                        None => self.untrue_status(&truth).await?,
-                        why => why,
+                    let asked = async {
+                        Ok(match self.untrue_health().await? {
+                            None => self.untrue_status(&truth).await?,
+                            why => why,
+                        })
                     };
-                    let Some(why) = why else {
-                        return Ok(());
+                    let why = match Part::Health.piece(asked).await {
+                        Ok(None) => return Ok(()),
+                        Ok(Some(why)) => why,
+                        // The run is red, and goes on to its real end.
+                        Err(SimulationError::InvalidState(why)) => {
+                            self.record.red(why.clone());
+                            why
+                        }
+                        Err(error) => return Err(error),
                     };
                     if budget.is_spent(&self.ctx) {
                         return Err(failed(why));
@@ -3857,7 +3866,7 @@ mod tests {
     }
 
     #[test]
-    fn a_question_for_the_health_with_no_answer_is_red_at_once() {
+    fn a_question_for_the_health_with_no_answer_is_red() {
         assert!(said_of_health(Some(Err(CallsError::NoAnswer))).is_err());
         // A controller that is not ready now can be ready at the next look.
         let later = said_of_health(Some(Err(CallsError::NotReady)));
@@ -3892,10 +3901,6 @@ mod tests {
                 .then(|| Open::new("copies", "late"))
                 .into_iter()
                 .collect()
-        }
-
-        fn broken(&self) -> Result<(), String> {
-            Ok(())
         }
 
         fn pace(&self) -> Duration {

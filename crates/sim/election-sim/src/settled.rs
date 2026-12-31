@@ -27,7 +27,6 @@ pub struct Elected<'a> {
     timeout: Duration,
     /// The leader at the last look, if one led.
     last: Option<Reign>,
-    red: Result<(), String>,
 }
 
 impl<'a> Elected<'a> {
@@ -39,7 +38,6 @@ impl<'a> Elected<'a> {
             registry,
             timeout,
             last: None,
-            red: Ok(()),
         }
     }
 }
@@ -84,18 +82,12 @@ impl Settled for Elected<'_> {
             open.extend(changed(self.last, now, silent, self.timeout));
         }
         self.last = now;
-        self.red = judge::broken(run);
         open
     }
 
     fn speaks_of(&self, now: Duration) -> Duration {
         self.last
             .map_or(now, |last| Duration::from_millis(last.until))
-    }
-
-    fn broken(&self) -> Result<(), String> {
-        self.journal.broken()?;
-        self.red.clone()
     }
 
     /// The timeout of a session, after which a candidate ends a silent leader, or the pace

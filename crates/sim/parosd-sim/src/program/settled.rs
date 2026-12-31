@@ -86,8 +86,6 @@ pub(super) struct Whole<'a> {
     last: Option<Served>,
     /// What the story of the run last said to be open.
     told: String,
-    /// The first broken rule that a look found: no time heals it.
-    red: Option<String>,
 }
 
 impl<'a> Whole<'a> {
@@ -101,7 +99,6 @@ impl<'a> Whole<'a> {
             journals: BTreeMap::new(),
             last: None,
             told: String::new(),
-            red: None,
         }
     }
 
@@ -126,12 +123,11 @@ impl<'a> Whole<'a> {
                     SimulationError::InvalidState(why) => why,
                     other => other.to_string(),
                 };
+                // In a cell that is not settled, the answer can be an old one.
                 if open.is_empty() {
-                    self.red.get_or_insert(red);
-                } else {
-                    // The cell is not settled, so the answer can be an old one.
-                    open.push(Open::new("an answer", red));
+                    self.of.record.red(red.clone());
                 }
+                open.push(Open::new("an answer", red));
             }
         }
         open
@@ -207,7 +203,7 @@ impl<'a> Whole<'a> {
         let (of, kept) = (self.of, &self.kept);
         let one = (self.journals.entry(booking.journal)).or_insert_with(|| {
             let registry = of.record.journal(booking.journal, &of.ctx);
-            let mut stream = Stream::new(registry.clone(), Vec::new());
+            let mut stream = Stream::new(registry.clone());
             // The judge takes them for a part of the story, and the record of the run does
             // not hold them.
             let away = away(booking, &kept.back);
@@ -327,10 +323,6 @@ impl Settled for Whole<'_> {
         open
     }
 
-    fn broken(&self) -> Result<(), String> {
-        self.red.clone().map_or(Ok(()), Err)
-    }
-
     /// The timeout of the election, after which another candidate takes the turn of a
     /// silent controller.
     fn pace(&self) -> Duration {
@@ -353,7 +345,7 @@ impl Settled for Whole<'_> {
             .into_iter()
             .map(|booking| Box::pin(of.writes_to(&cell, booking, soon)));
         if let Err(SimulationError::InvalidState(why)) = future::try_join_all(writes).await {
-            self.red.get_or_insert(why);
+            of.record.red(why);
         }
     }
 

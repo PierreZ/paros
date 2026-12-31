@@ -2150,45 +2150,63 @@ test("/playground/flow/: the clocks run by themselves, a card, a cut, and the sp
 
 // Each scene of the flow playground (public/playground/flow-scenes.js) plays
 // to its end, and the page's own check of what the scene shows holds.
-test("/playground/flow/: every scene plays to its end and shows what it says", async ({ page }) => {
+test("/playground/flow/: every scene plays by itself to its end, and plays again", async ({ page }) => {
+  test.setTimeout(240_000);
   const w = watch(page);
   await page.goto("playground/flow/");
   await expect(page.locator("#app")).toBeVisible();
+  await page.locator("#scale").fill("4");
   const ids = await page.locator("#scene option").evaluateAll((all) => all.map((one) => one.value).filter(Boolean));
   expect(ids.length).toBeGreaterThanOrEqual(8);
   for (const id of ids) {
     await page.selectOption("#scene", id);
+    // It plays with no click: the step count moves on by itself.
     await expect(page.locator("#scene-count")).toHaveText(/^Step 1 of \d+$/);
-    for (let i = 0; i < 20 && (await page.locator("#scene-next").isVisible()); i++) await page.click("#scene-next");
-    await expect(page.locator("#scene-count"), id).toHaveText("The end");
+    await expect(page.locator("#scene-next")).toHaveText("■ Stop");
+    await expect(page.locator("#scene-count"), id).toHaveText(/^Step [2-9]/, { timeout: 15_000 });
+    await expect(page.locator("#scene-count"), id).toHaveText("The end", { timeout: 60_000 });
     await expect(page.locator("#scene-check"), id).toHaveText(/^✓/);
-    await expect(page.locator("#scene-check")).toBeFocused();
+    await expect(page.locator("#scene-next")).toHaveText("↻ Replay");
   }
-  // The address keeps the scene and its step.
+  // Replay plays the same scene again from its start.
   await page.selectOption("#scene", "read");
+  await expect(page.locator("#scene-count")).toHaveText("The end", { timeout: 60_000 });
   await page.click("#scene-next");
-  await page.click("#scene-next");
-  expect(page.url()).toMatch(/#scene=read&step=2$/);
-  const said = await page.locator("#scene-say").textContent();
+  await expect(page.locator("#scene-count")).toHaveText(/^Step 1 of \d+$/);
+  await expect(page.locator("#scene-count")).toHaveText("The end", { timeout: 60_000 });
+  await expect(page.locator("#scene-check")).toHaveText(/^✓/);
+  // The address keeps the scene, and a reload plays it again.
+  expect(page.url()).toMatch(/#scene=read$/);
   await page.reload();
-  await expect(page.locator("#scene-say")).toHaveText(said);
+  await expect(page.locator("#scene-count")).toHaveText(/^Step 1 of \d+$/);
+  // Stop keeps the scene and offers Replay, with the focus on it.
+  await page.click("#scene-next");
+  await expect(page.locator("#scene-count")).toHaveText(/^Stopped at step 1 of \d+$/);
+  await expect(page.locator("#scene-next")).toHaveText("↻ Replay");
+  await expect(page.locator("#scene-next")).toBeFocused();
+  expect(page.url()).toMatch(/#scene=read$/);
   // A move of the visitor ends the scene.
+  await page.selectOption("#scene", "write");
   await page.click("#tick");
   await expect(page.locator("#scene-next")).toBeHidden();
   await expect(page.locator("#scene-line")).not.toHaveClass(/playing/);
   expect(page.url()).toContain("#moves=");
+  // With motion, each message flies as a dot before it lands, and the scene still ends.
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  // Only the hash changes: a reload loads the page again, with motion.
+  await page.goto("playground/flow/#scene=write");
+  await page.reload();
+  await page.locator("#scale").fill("4");
+  await expect(page.locator("#scene-count")).toHaveText(/^Step 1 of \d+$/);
+  await expect(page.locator("#net-dots circle").first()).toBeAttached({ timeout: 15_000 });
+  await expect(page.locator("#scene-count")).toHaveText("The end", { timeout: 60_000 });
+  await expect(page.locator("#scene-check")).toHaveText(/^✓/);
   w.check();
 });
 
-// Each playground is one click from the home page and from the other playground.
-test("the home page and each playground link both playgrounds", async ({ page }) => {
+// Each playground is one click from the other one (tests/home.spec.mjs: from the home page).
+test("each playground links the other one", async ({ page }) => {
   const w = watch(page);
-  await page.goto("./");
-  for (const path of ["playground/", "playground/flow/"]) {
-    // A button at the top, and a line of "Learn and play".
-    await expect(page.locator(`.actions a[href$="/${path}"]`)).toBeVisible();
-    await expect(page.locator(`.index-list a[href$="/${path}"]`)).toHaveCount(1);
-  }
   await page.setViewportSize({ width: 390, height: 844 });
   for (const [here, there] of [["playground/", "playground/flow/"], ["playground/flow/", "playground/"]]) {
     await page.goto(here);

@@ -362,7 +362,8 @@ true at three looks in a row, one timeout of the election apart:
 - The controller, `status` and the numbers say the truth of each machine.
 
 A look first reads what the harness knows itself. It asks the machines only when nothing is open
-there. A rule that no time heals (another plan, a value that nobody wrote) is red at once.
+there. A rule that no time heals (another plan, a value that nobody wrote) makes the run red. It
+does not end the wait: the run goes to its real end, and every judge then sees it.
 
 **One budget** of 180 seconds goes from the last fault. The cell ends its work in it, each journal
 takes a write, the cell settles, and each journal takes one more write and gives every record. The

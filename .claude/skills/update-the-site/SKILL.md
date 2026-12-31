@@ -11,7 +11,7 @@ flavors), Play (a cell of parosd in the browser), The service, The code and The 
 
 | Changed | Page (`website/site/src/pages/`) |
 |---|---|
-| what paros is, the five sections, where to see each part | `index.astro`, `src/where.ts` |
+| what parosd is, the live cell of the home page, where to see each part | `index.astro`, `public/home-cell.js`, `src/where.ts` |
 | parosd, the goals (`docs/design/goals.md`, "The goals") | `service/index.astro` |
 | a call of the journal (`docs/design/journal-calls.md`) | `service/journal.astro` |
 | how a cell works, its crates (`docs/design/cell.md`) | `service/cell.astro` |

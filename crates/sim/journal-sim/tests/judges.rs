@@ -4857,7 +4857,7 @@ fn a_look_names_a_journal_that_unsettled_since_the_last_one() {
     let state = StateHandle::new();
     let [mut one, mut two] = [JournalRef(1), JournalRef(2)].map(|journal| {
         let registry = Registry::of(&state, journal);
-        (Stream::new(registry.clone(), judge::all()), registry)
+        (Stream::new(registry.clone()), registry)
     });
     // Records `events` after what the journal did, and looks.
     let look = |(stream, registry): &mut (Stream, Registry), events: &[Stamped]| {
@@ -4907,20 +4907,6 @@ fn a_look_names_a_journal_that_unsettled_since_the_last_one() {
     let open = look(&mut one, &moving.events);
     assert!(open[0].starts_with("changed: "), "{open:?}");
     assert_eq!(look(&mut one, &[]), Vec::<String>::new());
-}
-
-/// A judge that turns red at an event ends the tail at the next look.
-#[test]
-fn a_red_judge_is_seen_at_the_next_look() {
-    let registry = Registry::of(&StateHandle::new(), JournalRef(1));
-    let mut stream = Stream::new(registry.clone(), judge::all());
-    stream.look(1, During::Wait);
-    assert_eq!(stream.red(), None);
-    for value in [1, 2] {
-        registry.record(2, vote(1, 0, FIFTH, value));
-    }
-    stream.look(3, During::Read);
-    assert!(stream.red().is_some_and(|red| red.starts_with("judge ")));
 }
 
 /// The quiet tail of a run of two journals: a journal that settled first
