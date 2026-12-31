@@ -30,13 +30,6 @@ export function grouped(view) {
     .filter((group) => group.lanes.length > 0);
 }
 
-/** The column of each lane id, in the order of the groups. */
-export function columns(view) {
-  const at = new Map();
-  for (const group of grouped(view)) for (const lane of group.lanes) at.set(lane.id, at.size);
-  return at;
-}
-
 /** A word of a lane id, as the page names it. */
 export function laneName(view, id) {
   return view.lanes.find((lane) => lane.id === id)?.name ?? id;
@@ -159,12 +152,9 @@ export function layout(view, vertical = false) {
 
 /** The grids of the matchmakers, with each member's name, row by row. */
 export function gridRows(view) {
-  return (view.grids ?? []).map((grid) => {
-    const rows = [];
-    grid.members.forEach((id, i) => {
-      if (i % 2 === 0) rows.push([]);
-      rows.at(-1).push(laneName(view, id));
-    });
-    return { ...grid, rows, at: grid.at.map((id) => laneName(view, id)) };
-  });
+  return (view.grids ?? []).map((grid) => ({
+    ...grid,
+    rows: grid.rows.map((row) => row.map((id) => laneName(view, id))),
+    at: grid.at.map((id) => laneName(view, id)),
+  }));
 }

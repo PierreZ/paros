@@ -49,8 +49,7 @@
 .board th.node.focus { box-shadow: inset 0 -3px 0 var(--accent); }
 .board .pick { width: 100%; min-height: 30px; padding: 0; border: 0; background: none; color: var(--fg); font: inherit; cursor: pointer; }
 .board .pick:hover b { text-decoration: underline; }
-.board .leads, .board .ctl { color: var(--accent); }
-.board .about { color: var(--muted); font-size: 11px; }
+.board .leads { color: var(--accent); }
 .board tbody th { font-weight: 400; color: var(--muted); }
 .board tr.jhead th { padding-top: 8px; color: var(--fg); background: var(--bg); }
 .board tr.jhead .part { color: var(--muted); font-weight: 600; text-transform: uppercase; font-size: 11px; letter-spacing: 0.04em; }
@@ -61,7 +60,6 @@
 /* A role that came to this place a short time ago, and the place that it left. */
 .board td.place.lit { outline: 1px solid var(--fg); outline-offset: -4px; font-weight: 700; }
 .board td.gone { color: var(--muted); outline: 1px dashed var(--muted); outline-offset: -3px; }
-.node-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .node-panel { margin: 8px 0; font-size: 13px; }
 .node-panel .part h4, .part h4 { margin: 8px 0 2px; color: var(--muted); font: 600 11px var(--font-mono); text-transform: uppercase; letter-spacing: 0.04em; }
 .holds { margin: 4px 0 8px; border-collapse: collapse; font: 12px var(--font-mono); }
@@ -134,11 +132,9 @@
 .running:not(:empty) { padding: 6px 0; }
 .running .stop { padding: 0 6px; border: 1px solid var(--rule-strong); background: var(--bg); color: var(--fg); font: 11px var(--font-mono); text-align: left; overflow-wrap: anywhere; min-height: 28px; cursor: pointer; }
 .terminal { display: flex; align-items: center; gap: 1ch; padding-top: 8px; border-top: 1px solid var(--rule); font-size: 13px; }
-.terminal label { white-space: nowrap; }
 .terminal input { flex: 1; min-width: 0; }
 
-.about-page dd::first-letter { text-transform: uppercase; }
-.about-page { max-width: 80ch; margin-top: 32px; }
+.key-fold dd::first-letter { text-transform: uppercase; }
 
 @media (max-width: 900px) {
   /* The step stays in sight, so it is low: Skip goes on the line of the count. */
@@ -147,8 +143,6 @@
   #tour-skip { order: -1; margin-left: auto; }
   #tour-say { flex-basis: 100%; }
   .play { padding: 16px 12px 48px; }
-  .nodes { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .node { min-height: 0; }
   .faults button { min-height: 38px; }
   .log { height: 320px; }
   .running .stop { min-height: 38px; }

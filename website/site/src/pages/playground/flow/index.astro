@@ -8,6 +8,13 @@
 import Base from "../../../layouts/Base.astro";
 import PlayTabs from "../../../components/PlayTabs.astro";
 import { url } from "../../../nav";
+const FACTS = [
+  "Each role is the code of <code>paros-consensus</code>, with no change. A driver in the page carries the messages, as <code>parosd</code> does over the network.",
+  "The network does what you click. The two boxes \"by themselves\" do it for you. A scene stops them.",
+  "The disks are in memory. An acceptor, a replica or a matchmaker that crashes keeps its disk. A batcher, a proxy leader or an unbatcher holds nothing on disk.",
+  "The elections of the acceptors have fixed clocks, so the same clicks give the same journal. A cell draws them at random.",
+  "The address keeps your moves, or the scene and its step. A move of yours ends a scene.",
+];
 ---
 <Base title="Playground: the flow of one journal" section="playground/flow/" wide description="One journal of paros, every role of Compartmentalized Paxos, one message at a time: write, read, lose a message, crash a role, and see who sends what to whom.">
   <link slot="head" rel="stylesheet" href={url("playground/playground.css")} />
@@ -34,14 +41,14 @@ import { url } from "../../../nav";
             <label><input type="checkbox" id="auto-timers" /> Clocks run by themselves</label>
             <label class="speed">Speed <input type="range" id="scale" min="0.25" max="4" step="0.25" value="1" /> <output id="scale-out">1×</output></label>
           </div>
-          <div class="net-wrap"><svg id="net" class="net" aria-hidden="true"><g id="net-heads"></g><rect id="net-grid" class="grid-frame" rx="10"></rect><g id="net-ways"></g><g id="net-roles"></g><g id="net-dots"></g></svg></div>
+          <div class="net-wrap"><svg id="net" class="net" role="group" aria-label="The roles of the journal"><g id="net-heads" aria-hidden="true"></g><rect id="net-grid" class="grid-frame" rx="10" aria-hidden="true"></rect><g id="net-ways" aria-hidden="true"></g><g id="net-roles"></g><g id="net-dots" aria-hidden="true"></g></svg></div>
           <div class="net-hands">
             <button class="btn" type="button" id="next" title="The oldest message lands">→ Next message</button>
             <button class="btn" type="button" id="tick" title="One beat of the clock on each role">⏱ Tick</button>
             <button class="btn" type="button" id="undo">↶ Undo</button>
             <details class="more">
               <summary>More</summary>
-              <button class="btn" type="button" id="settle" title="Every message lands, in order, until nothing is in flight">⇥ Settle</button>
+              <button class="btn" type="button" id="settle" title="Every message lands, in order, until nothing is in flight or a limit is reached">⇥ Settle</button>
               <button class="plain" type="button" id="reset">Start again</button>
               <span class="aside" id="count"></span>
             </details>
@@ -54,7 +61,7 @@ import { url } from "../../../nav";
           <p class="refused" id="refused" role="alert"></p>
           <div class="log-strip"><span class="label">Log</span><span id="log"></span></div>
         </div>
-        <aside class="card" id="card" aria-label="The card of the picked role"></aside>
+        <aside class="card" id="card" tabindex="-1" aria-label="The card of the picked role"></aside>
       </div>
 
       <details class="fold">
@@ -67,17 +74,13 @@ import { url } from "../../../nav";
       </details>
       <details class="fold">
         <summary>Grids by ballot <span class="aside" id="fold-grids"></span></summary>
-        <p class="aside">A candidate registers its grid with a quorum of matchmakers. They answer with the grids of lower ballots, and the candidate runs phase 1 on each one before it proposes.</p>
-        <table class="log-table"><thead><tr><th>Ballot</th><th>Grid, row by row</th><th>Why</th><th>Held by</th></tr></thead><tbody id="grids-body"></tbody></table>
+        <p class="aside">A candidate registers its grid with a quorum of matchmakers. They answer with the grids of lower ballots that garbage collection did not retire, and the candidate runs phase 1 on each one before it proposes.</p>
+        <table class="log-table"><thead><tr><th>Ballot</th><th>Grid, row by row</th><th>Why</th><th>Held by (matchmakers that run)</th></tr></thead><tbody id="grids-body"></tbody></table>
       </details>
       <details class="fold">
-        <summary>What it shows <span class="aside">5 facts</span></summary>
+        <summary>What it shows <span class="aside">· {FACTS.length} facts</span></summary>
         <ul>
-          <li>Each role is the code of <code>paros-consensus</code>, with no change. A driver in the page carries the messages, as <code>parosd</code> does over the network.</li>
-          <li>The network does what you click. The two boxes "by themselves" do it for you. A scene stops them.</li>
-          <li>The disks are in memory. An acceptor, a replica or a matchmaker that crashes keeps its disk. A batcher, a proxy leader or an unbatcher holds nothing on disk.</li>
-          <li>The elections of the acceptors have fixed clocks, so the same clicks give the same journal. A cell draws them at random.</li>
-          <li>The address keeps your moves, or the scene and its step. A move of yours ends a scene.</li>
+          {FACTS.map((fact) => <li set:html={fact} />)}
         </ul>
         <p class="aside">The papers behind the roles: <a href={url("paxos/papers/")}>Compartmentalized Paxos and Matchmaker Paxos</a>.</p>
       </details>

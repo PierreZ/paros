@@ -1688,7 +1688,8 @@ test("/playground/: a cell of seven nodes moves the tasks of a dead node", async
   await loop.locator(".go").click();
   // The cell heals with the node down, and the page says what moved where.
   const moved = page.locator("#moves li", { hasText: `node ${dead + 1} →` });
-  await expect(moved.first()).toBeAttached(waits);
+  await page.locator(".moves-fold summary").click();
+  await expect(moved.first()).toBeVisible(waits);
   // The place that a role took is lit, and the place that it left says where it went.
   await expect(page.locator(".board td.place.lit").first()).toBeAttached(waits);
   await expect(page.locator(".board td.gone", { hasText: /^→/ }).first()).toBeAttached(waits);
@@ -2101,8 +2102,11 @@ test("/playground/flow/: the clocks run by themselves, a card, a cut, and the sp
   // A click on a circle opens its card; the card cuts the role.
   // Replica 1 does not answer slot 0 (the replier of a slot is its number
   // modulo the replicas), so the client still hears.
-  await page.locator('#net [data-lane="r1"]').dispatchEvent("click");
+  // The keyboard opens it too: a circle is a button.
+  await page.locator('#net [data-lane="r1"]').focus();
+  await page.keyboard.press("Enter");
   await expect(page.locator("#card .lane")).toHaveAttribute("data-lane", "r1");
+  await expect(page.locator('#net [data-lane="r1"]')).toHaveAttribute("aria-pressed", "true");
   await page.locator("#card").getByRole("button", { name: /^Cut/ }).click();
   await expect(page.locator('#net [data-lane="r1"]')).toHaveClass(/cut/);
 

@@ -42,11 +42,12 @@ pub struct FlowView {
 #[derive(Clone, Debug, Serialize)]
 pub struct GridView {
     pub ballot: String,
-    /// The members by id: the grid lays them out row by row in that order.
-    pub members: Vec<String>,
-    /// `belief` (a leader's stored grid) or `reconfiguration` (a move to a new grid).
+    /// The rows of the grid: its members by id, laid out row by row.
+    pub rows: Vec<Vec<String>>,
+    /// `belief` (a candidate restates the grid it stores) or
+    /// `reconfiguration` (a leader moves to a new grid).
     pub kind: &'static str,
-    /// The matchmakers that hold it.
+    /// The matchmakers that run and hold it.
     pub at: Vec<String>,
 }
 
@@ -168,11 +169,11 @@ fn grids(flow: &Flow) -> Vec<GridView> {
         for (ballot, registration) in matchmaker.registry() {
             let grid = by.entry(*ballot).or_insert_with(|| GridView {
                 ballot: ballot.to_string(),
-                members: registration
+                rows: registration
                     .config
                     .members()
-                    .iter()
-                    .map(|m| parts::lane(Who::of(*m)))
+                    .chunks(GRID_COLS)
+                    .map(|row| row.iter().map(|m| parts::lane(Who::of(*m))).collect())
                     .collect(),
                 kind: match registration.kind {
                     RegistrationKind::Belief => "belief",

@@ -66,6 +66,8 @@ const fresh = () => ({
   focus: null,
   // The journals of the cell itself that the visitor opened on the board.
   open: new Set(),
+  // Whether the prompt offered a write since the cell formed.
+  offered: false,
   // While "Next change" runs: when it began. Else null.
   rush: null,
   // How many nodes the cell had at its start.
@@ -512,15 +514,19 @@ function drawBoard() {
     for (const block of blocks) {
       // A journal of the cell itself is one closed row until it is opened.
       const open = !ofParos(block.journal) || state.open.has(block.journal);
-      const name = el("button", { type: "button", className: "jname", title: block.journal },
-        ofParos(block.journal) ? (open ? "▾ " : "▸ ") : "", el("span", { className: "part", textContent: block.part }), " ", el("span", { className: "name", textContent: block.short }));
-      name.setAttribute("aria-expanded", String(open));
-      name.onclick = () => {
-        if (!ofParos(block.journal)) return;
-        if (state.open.has(block.journal)) state.open.delete(block.journal);
-        else state.open.add(block.journal);
-        draw();
-      };
+      const words = [el("span", { className: "part", textContent: block.part }), " ", el("span", { className: "name", textContent: block.short })];
+      // Only a journal of the cell folds; the name of another one is text.
+      const name = ofParos(block.journal)
+        ? el("button", { type: "button", className: "jname", title: block.journal }, open ? "▾ " : "▸ ", ...words)
+        : el("span", { className: "jname", title: block.journal }, ...words);
+      if (ofParos(block.journal)) {
+        name.setAttribute("aria-expanded", String(open));
+        name.onclick = () => {
+          if (state.open.has(block.journal)) state.open.delete(block.journal);
+          else state.open.add(block.journal);
+          draw();
+        };
+      }
       const says = known ? chip(block.state, HEALTH[block.state]) : chip("not known now");
       // A closed row keeps what its controllers wait for in its title.
       const titleCell = el("th", { scope: "rowgroup" }, name, " ", says, ...(open ? waits(block.journal).map((why) => el("span", { className: "waits", textContent: why })) : []));
@@ -532,7 +538,10 @@ function drawBoard() {
         title.append(...heads.map((node, n) => {
           const here = block.rows.map((row) => row.places[n]).filter((place) => place?.mark);
           const td = el("td", { className: here.length ? `place ${stateClass(here[0].state)}` : "" , textContent: here.length ? (here[0].state === "up" ? "●" : here[0].state === "down" ? "✕" : "?") : "" });
-          if (here.length) td.title = `node ${node.node} holds ${here.length} kind(s) of role of ${block.journal}`;
+          if (here.length) {
+            td.title = `node ${node.node} holds ${here.length} kind(s) of role of ${block.journal}: ${here[0].state}`;
+            td.setAttribute("aria-label", td.title);
+          }
           return td;
         }), el("td"));
       }
@@ -758,8 +767,11 @@ function draw() {
     drawTour();
     drawPicture();
     for (const one of mounted) drawBlock(one);
-    // Once the cell is formed, the prompt offers a write rather than the init.
-    if (state.cell && $("command").value === "init") choose("write");
+    // When the cell forms, the prompt offers a write rather than the init, once.
+    if (state.cell && !state.offered) {
+      state.offered = true;
+      if ($("command").value === "init") choose("write");
+    }
   });
 }
 

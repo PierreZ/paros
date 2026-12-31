@@ -614,6 +614,14 @@ fn a_cut_role_loses_each_message_and_heals() {
     );
     act(&mut flow, &Move::Heal { who: "r0".into() });
     assert!(!flow.view().lanes.iter().any(|l| l.partitioned));
+    // After the cut, replica 0 learns again.
+    write(&mut flow, "b");
+    let learned = flow.view().log.iter().any(|slot| {
+        slot.values
+            .iter()
+            .any(|(value, lanes)| value.contains('b') && lanes.contains(&"r0".to_string()))
+    });
+    assert!(learned, "replica 0 learns a write after its cut ends");
 }
 
 #[test]
@@ -629,8 +637,7 @@ fn the_matchmakers_show_the_grid_of_each_ballot() {
     assert!(grids.len() > before, "the move registers a new grid");
     let newest = &grids[0];
     assert_eq!(newest.kind, "reconfiguration");
-    assert!(
-        newest.members.contains(&"n5".to_string()) && !newest.members.contains(&"n3".to_string())
-    );
+    let members: Vec<&String> = newest.rows.iter().flatten().collect();
+    assert!(members.contains(&&"n5".to_string()) && !members.contains(&&"n3".to_string()));
     assert_eq!(newest.at.len(), 3, "every matchmaker holds it");
 }

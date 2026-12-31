@@ -1,7 +1,7 @@
 // The flow playground's reading of the engine's view (public/playground/flow-view.js).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COURSE, GROUPS, NET, columns, decode, encode, gridRows, grouped, layout, logLines, movesOf } from "../../public/playground/flow-view.js";
+import { COURSE, GROUPS, NET, decode, encode, gridRows, grouped, layout, logLines, movesOf } from "../../public/playground/flow-view.js";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -17,7 +17,6 @@ const VIEW = {
 
 test("the lanes go in the order of a write", () => {
   assert.deepEqual(grouped(VIEW).map((g) => g.kind), ["client", "batcher", "acceptor", "proxy"]);
-  assert.deepEqual([...columns(VIEW)], [["client", 0], ["b0", 1], ["n1", 2], ["p0", 3]]);
 });
 
 test("the moves go into the address and come back the same", () => {
@@ -62,7 +61,7 @@ test("the grid stands in its rows and columns, and the spare under it", () => {
       { id: "n4", kind: "acceptor", name: "acceptor 4", grid: [1, 1] },
       { id: "n5", kind: "acceptor", name: "acceptor 5", grid: null, spare: true },
     ],
-    grids: [{ ballot: "2.1", members: ["n1", "n2", "n4", "n5"], kind: "reconfiguration", at: ["m0"] }],
+    grids: [{ ballot: "2.1", rows: [["n1", "n2"], ["n4", "n5"]], kind: "reconfiguration", at: ["m0"] }],
   };
   const { at } = layout(view);
   assert.equal(at.get("n1").y, at.get("n2").y, "one row");

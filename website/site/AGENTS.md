@@ -19,12 +19,13 @@ date, an issue number in parentheses, a plan or an old version in the text of an
 | `/paxos/` | `src/pages/paxos/*.md`, `index.astro` | Learn: the course map (`src/course.ts`), the map of the flavors and the words; one page per flavor: the problem, a story and a step-through diagram, the rule, where in paros |
 | `/paxos/concepts/` | `src/pages/paxos/concepts.astro` | one entry per verified card of `docs/knowledge/concepts/`, built from the card at build time: a new card needs its page in `SHOWN`, or the build fails |
 | `/paxos/papers/` | `src/papers.ts`, `src/papers/`, `src/pages/paxos/papers/` + `public/paper.js` | the papers behind the flavors, as one course of five parts: one page per topic, in paper order, with prose and one or two scripted drawings (see "The paper walkthroughs") |
-| `/playground/` | `src/pages/playground/` + `public/playground/` | Play: a live cell of five nodes in the browser (see "The playground") |
+| `/playground/flow/` | `src/pages/playground/flow/` + `public/playground/flow*.js` | Journal playground: every role of one journal, one message at a time (see "The playground") |
+| `/playground/` | `src/pages/playground/` + `public/playground/` | Cell playground: a live cell of five to nine nodes in the browser (see "The playground") |
 | `/service/` | `src/pages/service/*` | The service: what a cell is, what a journal promises, how a cell runs itself, the failure contract, the timers, and the walk-through, each read from `docs/design/` and `docs/demo.md` |
 | `/code/` | `src/pages/code/*` + `public/widgets.js` | The code: the crates by layer (`index.astro`), the consensus core and its flavors, the driver loop with the `Ready` widget, the deployments, the journal library, the examples |
 | `/checks/` | `src/pages/checks/*` | The checks: the simulations, the fault levels, the oracles with their planted bugs, the judges, the walks of each flavor, the Quint models, the mutants, CI, and the paper departures, each read from the code |
 
-The top bar (`src/nav.ts`) is `Learn · Play · The service · The code · The checks`. The pages of
+The top bar (`src/nav.ts`) is `Learn · Journal playground · Cell playground · The service · The code · The checks`. The pages of
 each section and their order are in `src/sections.ts`: the section map of each index and the pager
 of each page read it, so a new page is added there once.
 

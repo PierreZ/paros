@@ -5,7 +5,7 @@
 // Addresses: `#moves=<words>` plays the moves of a visitor again
 // (flow-view.js `encode`), and `#scene=<id>&step=<n>` plays the first n steps
 // of a scene (flow-scenes.js).
-import { COURSE, encode, gridRows, grouped, laneName, layout, logLines, movesOf } from "./flow-view.js";
+import { COURSE, encode, gridRows, laneName, layout, logLines, movesOf } from "./flow-view.js";
 import { SCENES, sceneOf } from "./flow-scenes.js";
 
 const ROOT = new URL("../", import.meta.url);
@@ -98,7 +98,7 @@ function play(move) {
 function refocus(key) {
   if (!key) return;
   const same = document.querySelector(`[data-focus="${CSS.escape(key)}"]`);
-  const near = key.startsWith("msg:") ? ".wire-list button" : key.startsWith("card:") ? "#card .card-wire button" : null;
+  const near = key.startsWith("msg:") ? ".wire-list button" : key.startsWith("card:") ? "#card .card-wire button" : key.startsWith("lane:") ? "#card .lane-hands button" : null;
   const next = same ?? (near ? document.querySelector(near) : null);
   (next ?? $("card")).focus();
 }
@@ -144,6 +144,10 @@ function startScene(id, steps) {
 function drawScene() {
   $("scene").value = scene?.id ?? "";
   $("scene-line").classList.toggle("playing", Boolean(scene));
+  for (const id of ["auto-deliver", "auto-timers"]) {
+    $(id).disabled = Boolean(scene);
+    $(id).parentElement.title = scene ? "A scene stops the clocks of the page: its steps move the journal" : "";
+  }
   if (!scene) {
     $("scene-count").textContent = "";
     $("scene-say").textContent = "Pick a scene, or move the journal yourself.";
@@ -306,9 +310,15 @@ function drawNet() {
     kept.add(lane.id);
     let g = roles.querySelector(`[data-lane="${lane.id}"]`);
     if (!g) {
-      g = svg("g", { "data-lane": lane.id });
-      g.append(svg("circle", { r: 20 }), svg("text", { class: "id", dy: "0.35em" }), svg("text", { class: "name", y: 34 }), svg("title", {}));
-      g.addEventListener("click", () => { picked = lane.id; drawCard(); drawNet(); });
+      g = svg("g", { "data-lane": lane.id, tabindex: "0", role: "button" });
+      g.append(svg("circle", { r: 20 }), svg("text", { class: "id", dy: "0.35em", "aria-hidden": "true" }), svg("text", { class: "name", y: 34, "aria-hidden": "true" }), svg("title", {}));
+      const open = () => pick(lane.id);
+      g.addEventListener("click", open);
+      g.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        open();
+      });
       roles.append(g);
     }
     g.setAttribute("class", `role ${lane.kind}${lane.up ? "" : " down"}${lane.leads ? " leads" : ""}${lane.spare ? " spare" : ""}${lane.partitioned ? " cut" : ""}${picked === lane.id ? " picked" : ""}`);
@@ -316,6 +326,8 @@ function drawNet() {
     g.children[1].textContent = !lane.up ? "✕" : lane.kind === "client" ? "C" : lane.id;
     g.children[2].textContent = lane.leads ? "leads" : lane.spare ? "spare" : lane.partitioned ? "cut" : "";
     g.children[3].textContent = `${lane.name}: open its card`;
+    g.setAttribute("aria-label", `${lane.name}${lane.leads ? ", leads" : ""}${lane.spare ? ", spare" : ""}${lane.up ? "" : ", down"}${lane.partitioned ? ", cut off" : ""}: open its card`);
+    g.setAttribute("aria-pressed", String(picked === lane.id));
   }
   for (const g of [...roles.children]) if (!kept.has(g.dataset.lane)) g.remove();
   // A dotted line for the way of each message, and its kind once for each way.
@@ -357,6 +369,16 @@ function drawNet() {
 }
 let placed = new Map();
 
+// Opens the card of a role. When the card stands under the picture (a
+// phone), the page shows it.
+function pick(id) {
+  picked = id;
+  drawCard();
+  drawNet();
+  const card = $("card");
+  if (card.getBoundingClientRect().top > window.innerHeight * 0.6) card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
 // Each dot stands on the way from its sender to its receiver. A dot waits
 // half way unless messages land by themselves.
 function moveDots(now) {
@@ -386,6 +408,7 @@ function moveDots(now) {
 // every role ticks at each beat. A scene stops both: its steps move the
 // journal.
 function frame(now) {
+  requestAnimationFrame(frame);
   if (view && !scene) {
     const travel = TRAVEL_MS / auto.scale;
     const ready = auto.deliver && view.wire.find((m) => now - (born.get(m.id) ?? now) >= travel);
@@ -396,15 +419,30 @@ function frame(now) {
     }
     moveDots(now);
   }
-  requestAnimationFrame(frame);
 }
 
 // A move of the clocks of the page: kept like a move of the visitor, drawn
 // without moving the focus.
 function step1(move) {
+  const focus = document.activeElement?.dataset?.focus ?? null;
   act(move);
-  remember();
+  rememberSoon();
   draw();
+  refocus(focus);
+}
+
+// The address of the clocks of the page: at most once a second, because a
+// browser refuses many changes of the address in a short time.
+let written = 0;
+let later = null;
+function rememberSoon() {
+  const wait = 1000 - (performance.now() - written);
+  if (wait <= 0) {
+    written = performance.now();
+    remember();
+  } else if (!later) {
+    later = setTimeout(() => { later = null; written = performance.now(); remember(); }, wait);
+  }
 }
 
 // The card of the picked role: what it holds, its buttons, and the
@@ -415,7 +453,7 @@ function drawCard() {
   const active = document.activeElement;
   // A visitor who types in the card keeps the field: the clocks of the page
   // draw again often.
-  if (box.contains(active) && active.tagName === "INPUT") return;
+  if (box.contains(active) && (active.tagName === "INPUT" || active.tagName === "SELECT")) return;
   const card = laneCard(lane);
   const mine = view.wire.filter((m) => m.to === lane.id || m.from === lane.id);
   const list = el("ul", "card-wire");
@@ -444,7 +482,7 @@ function drawGrids() {
     const tr = el("tr");
     const rows = el("td");
     for (const row of grid.rows) rows.append(el("div", "", row.join(" · ")));
-    tr.append(el("td", "", grid.ballot), rows, el("td", "", grid.kind === "reconfiguration" ? "the leader moves to a new grid" : "a campaign registers its grid"), el("td", "aside", grid.at.join(", ")));
+    tr.append(el("td", "", grid.ballot), rows, el("td", "", grid.kind === "reconfiguration" ? "the leader moves to a new grid" : "a candidate registers the grid it stores"), el("td", "aside", grid.at.join(", ")));
     return tr;
   }));
   $("fold-grids").textContent = `· ${grids.length} grid(s)`;
