@@ -109,7 +109,7 @@ jobs:
       - id: inputs
         run: scripts/ci-plan.py coverage-inputs
       - id: passed
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: coverage-passed
           key: coverage-passed-${{ steps.inputs.outputs.inputs }}
@@ -472,7 +472,7 @@ jobs:
           -p consensus-sim --test coverage --no-capture
       - name: Mark the inputs of the gate as passed
         run: echo "${{ needs.scope.outputs.coverage-inputs }}" > coverage-passed
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         with:
           path: coverage-passed
           key: coverage-passed-${{ needs.scope.outputs.coverage-inputs }}
