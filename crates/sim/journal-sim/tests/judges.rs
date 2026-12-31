@@ -4854,6 +4854,61 @@ fn a_red_judge_is_seen_at_the_next_look() {
     }
     stream.look(3, During::Read);
     assert!(stream.red().is_some_and(|red| red.starts_with("judge ")));
+    // The end of the run stops at that look, and the stream says so once.
+    stream.look(4, During::Read);
+    let stops = registry.since(0);
+    let stops = stops
+        .iter()
+        .filter(|stamped| stamped.event == Event::Stopped);
+    assert_eq!(stops.count(), 1);
+}
+
+/// A run whose end stopped at a red judge ([`Event::Stopped`]) got no time to end its
+/// work: the judges of what the end leaves open (the quiet tail, the last reads, the
+/// answers) do not judge it. Without the event, each of them is red on the same history.
+/// The red judge stays red.
+#[test]
+fn an_end_that_stopped_at_a_red_judge_is_not_judged_for_what_it_left_open() {
+    let never_settles = NodeReport {
+        leading: Some(LeadReport {
+            settled: false,
+            prior: Vec::new(),
+            missed: Vec::new(),
+        }),
+        ..follows(&[1, 2, 3])
+    };
+    let unsettled = settled_with(&Journal::new().node(1, never_settles));
+    let (mut unread, [b1, b2, _]) = start();
+    unread.push(Event::Quiet);
+    unread.call(
+        READER,
+        Operation::Read {
+            from: Seq(0),
+            max: 2,
+        },
+        Answer::Records {
+            from: Seq(0),
+            blocks: vec![b1, b2],
+            view: view(L1, 3, 0),
+        },
+    );
+    let mut unanswered = settled_with(&Journal::new());
+    unanswered.send(WRITER, fifth_write());
+    for (mut h, name) in [
+        (unsettled, "settle"),
+        (unread, "chain"),
+        (unanswered, "answered"),
+    ] {
+        assert!(h.verdict(name).is_red(), "judge {name} sees the open end");
+        let red = h.push(vote(1, 0, FIFTH, 1));
+        h.push(vote(1, 0, FIFTH, 2));
+        h.push(Event::Stopped);
+        assert_eq!(h.verdict(name), Verdict::Green, "judge {name}");
+        assert!(
+            matches!(h.verdict("votes"), Verdict::Red { at, .. } if at == red + 1),
+            "the red judge stays red"
+        );
+    }
 }
 
 /// The quiet tail of a run of two journals: a journal that settled first

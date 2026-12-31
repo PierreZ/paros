@@ -20,7 +20,8 @@
 //! handle, and no answer came) is red: the journal was steady and still did not answer.
 //! The client measures the silence too, from the network and not from the
 //! handle (`under_test/silence.rs`), so a handle that never gives up is red. So
-//! is a call with no answer when the run ends.
+//! is a call with no answer when the run ends, unless the end stopped at a red judge
+//! ([`Event::Stopped`]).
 //!
 //! A call sent before the journal settled, or whose leadership ended
 //! before it was answered, is not judged: a change of leader may cost a
@@ -93,6 +94,11 @@ impl Judge for Answered {
     fn finish(&mut self) -> Verdict {
         if let Some(verdict) = &self.verdict {
             return verdict.clone();
+        }
+        // A run whose end stopped at a red judge gave no call the time to get its answer:
+        // that red is the finding.
+        if self.settle.stopped() {
+            return Verdict::Green;
         }
         match self.waiting.first_key_value() {
             Some((call, (seq, kind))) => red(

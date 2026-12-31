@@ -26,6 +26,11 @@
 //!   stopped. It is a spare again, whether it voted or not (departure M3): the journal
 //!   controller offers it, and a spare counts only if the journal can use it.
 //!
+//! A judge that is red ends the wait of its journal at that look ([`Settled::broken`]). The
+//! stream then holds [`Event::Stopped`], and the judges of what the end leaves open (the
+//! quiet tail, the last reads, the answers) do not judge the end of that journal: its first
+//! red is the finding.
+//!
 //! Between two looks that are not settled, the check acts only as an operator or a client
 //! does ([`Settled::help`]):
 //!
@@ -70,6 +75,8 @@ pub struct Stream {
     settled: Option<u64>,
     /// The first red verdict.
     red: Option<String>,
+    /// Did it record [`Event::Stopped`]?
+    stopped: bool,
 }
 
 impl Stream {
@@ -83,6 +90,7 @@ impl Stream {
             read: 0,
             settled: None,
             red: None,
+            stopped: false,
         }
     }
 
@@ -113,6 +121,10 @@ impl Stream {
             }
             *read += events.len();
         });
+        // The end stops at this look ([`Settled::broken`]).
+        if self.red.is_some() && !std::mem::replace(&mut self.stopped, true) {
+            self.registry.record(now, Event::Stopped);
+        }
         let mut open: Vec<Open> = self
             .settle
             .unsettled()

@@ -137,7 +137,9 @@
 //! tests) has no changes of members to judge. A seed of a system that
 //! reports never ends green with no report: the quiet tail waits until
 //! [`Settle::unsettled`] is empty, and with no report no node leads. A
-//! campaign of the journal also checks that its seeds report.
+//! campaign of the journal also checks that its seeds report. An end that stopped at a
+//! red judge ([`Event::Stopped`]) gave the journal no time to settle, so the judge does not
+//! judge it: that red is the finding.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -163,6 +165,8 @@ use crate::operation::{Answer, Operation};
 /// The judge of the quiet tail.
 #[derive(Debug, Default)]
 pub struct Settle {
+    /// The end of the run stopped at a red judge ([`Event::Stopped`]).
+    stopped: bool,
     /// The place of [`Event::Quiet`], or of the [`Event::Gap`] that starts
     /// the quiet gap now.
     quiet: Option<u64>,
@@ -385,6 +389,12 @@ impl Settle {
     pub fn steady_ms(&self) -> Option<u64> {
         let (_, from) = self.steady.as_ref()?;
         self.polled.map(|polled| polled.saturating_sub(*from))
+    }
+
+    /// Did the end of the run stop at a red judge ([`Event::Stopped`])?
+    #[must_use]
+    pub fn stopped(&self) -> bool {
+        self.stopped
     }
 
     /// Does the journal owe each call an answer now? It does from the first
@@ -850,6 +860,7 @@ impl Judge for Settle {
             Event::Pace { window_ms } => self.window_ms = (*window_ms > 0).then_some(*window_ms),
             Event::Poll if self.quiet.is_some() => self.poll(event.time_ms, true),
             Event::Look if self.quiet.is_some() => self.poll(event.time_ms, false),
+            Event::Stopped => self.stopped = true,
             Event::NodeReport { acceptor, report } => {
                 // Only a leader names a configuration that a campaign won
                 // (#1718 (a spare stays a spare)).
@@ -946,7 +957,9 @@ impl Judge for Settle {
         // The quiet tail of the workload never ends green on such a seed
         // of a system that reports: it waits until `unsettled` is empty,
         // and with no report no node leads.
-        if self.quiet.is_none() || self.nodes.is_empty() {
+        // A run whose end stopped at a red judge got no time to settle: that red is the
+        // finding.
+        if self.quiet.is_none() || self.nodes.is_empty() || self.stopped {
             return Verdict::Green;
         }
         let mut why = self.unsettled();
