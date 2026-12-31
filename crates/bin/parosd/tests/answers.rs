@@ -17,7 +17,8 @@ use paros_control::cell::{
 use paros_journal::task::Kind;
 use paros_protocol::{
     CatalogRef, CellControllerRef, CreateRequest, FormationRef, Health, ListNamespacesRequest,
-    ListRequest, ListTenantsRequest, OpenRequest, RegisterRequest, Status,
+    ListRequest, ListTenantsRequest, OpenPart, OpenRequest, PartState, RegisterRequest,
+    StateReport, Status,
 };
 use paros_replicated_state_machine::StateMachine;
 use parosd::answer;
@@ -394,9 +395,26 @@ fn a_report_names_each_task_and_the_position_of_the_cell() {
         disk_busy: Some(5),
         ..Load::default()
     };
-    let report = answer::report(MachineId(7), None, &tasks, &decided, &copied, &load);
+    let health = moonpool_health::Health::new("machine");
+    health.settled();
+    let replica = health.child("replica");
+    replica.working("replica behind", "1200 of 1500");
+    let state = health.report();
+    let report = answer::report(MachineId(7), None, &tasks, &decided, &copied, &load, &state);
     assert_eq!((report.machine, report.position), (7, None));
     assert_eq!(paros_client::load::from_wire(report.load.as_ref()), load);
+    let open = OpenPart {
+        path: "machine/replica".to_owned(),
+        state: PartState::Working.into(),
+        what: "replica behind".to_owned(),
+        detail: "1200 of 1500".to_owned(),
+    };
+    let told = StateReport {
+        state: PartState::Working.into(),
+        open: vec![open],
+        version: state.version,
+    };
+    assert_eq!(report.state, Some(told));
     let mut told = vec![
         (one.name(), false, Some(to_wire(&steady)), None),
         (other.name(), true, None, Some(9)),
@@ -415,6 +433,7 @@ fn a_report_names_each_task_and_the_position_of_the_cell() {
         &decided,
         &copied,
         &load,
+        &state,
     );
     assert_eq!(report.position, Some(cell.position().0));
     assert_ne!(cell.position(), read);

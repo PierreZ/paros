@@ -14,8 +14,8 @@ use paros_control::cell::team::TEAMS_PER_MACHINE;
 use paros_control::cell::{
     BadId, Booking, Cell, CellId, CellIds, Command, Created, Creation, Description, Done, Entry,
     IndexRole, IndexSeat, JournalEntry, JournalName, MachineId, Manifest, NamespaceName,
-    NamespacePath, Owner, Plan, Refusal, RequestId, Start, Task, TenantId, TenantName, UniverseId,
-    WriteLimits, lost, work,
+    NamespacePath, Open, Owner, Plan, Refusal, RequestId, Start, Task, TenantId, TenantName,
+    UniverseId, WriteLimits, lost, open, work,
 };
 use paros_journal::config::Role;
 use paros_journal::wire::Members;
@@ -1235,6 +1235,44 @@ fn running(plan: &Plan, n: u8, cell: Option<&Cell>) -> Manifest {
         manifest.formatted(task.role, work.journal);
     }
     manifest
+}
+
+#[test]
+fn a_machine_has_work_left_until_each_task_that_the_cell_books_on_it_runs() {
+    let plan = plan(5);
+    let mut cell = formed(&plan);
+    create(&mut cell, "orders");
+    let none = BTreeMap::new();
+    let bare = Manifest::new(MachineId(1), socket(1));
+    assert_eq!(open(&bare, Some(&cell), &none), Some(Open::NoPlan));
+    let manifest = running(&plan, 1, Some(&cell));
+    assert_eq!(open(&manifest, None, &none), Some(Open::NotRead));
+    let mut stranger = Manifest::new(MachineId(9), socket(9));
+    stranger.take(plan.clone()).expect("no plan before");
+    assert_eq!(open(&stranger, Some(&cell), &none), Some(Open::NotTaken));
+
+    let booked = work(&manifest, Some(&cell)).into_keys();
+    let mut tasks: BTreeMap<Task, TaskHealth> =
+        booked.map(|task| (task, TaskHealth::Runs)).collect();
+    assert_eq!(open(&manifest, Some(&cell), &tasks), None);
+    let (first, _) = tasks.pop_first().expect("a task");
+    assert_eq!(
+        open(&manifest, Some(&cell), &tasks),
+        Some(Open::Stopped(vec![first]))
+    );
+    tasks.insert(first, TaskHealth::Lost);
+    assert_eq!(
+        open(&manifest, Some(&cell), &tasks),
+        Some(Open::Stopped(vec![first]))
+    );
+    // A task that the cell does not book here is the work of the cell.
+    tasks.insert(first, TaskHealth::Runs);
+    let elsewhere = Task {
+        role: Role::Batcher(99),
+        ..first
+    };
+    tasks.insert(elsewhere, TaskHealth::Lost);
+    assert_eq!(open(&manifest, Some(&cell), &tasks), None);
 }
 
 #[test]
