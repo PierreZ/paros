@@ -27,8 +27,8 @@ const GAP: usize = 2;
 /// so the moves end. When every journal is whole and every machine is steady, the counts
 /// then differ by 1 at most: a machine with more helpers than another one always has one
 /// that the other can run. The moves are then the fewest possible, and no task moves two
-/// times. While a journal heals, the cell ends as even as the rules allow, and a task can move
-/// again.
+/// times. While a journal heals, the moves end when no single move that the rules allow makes
+/// the cell more even, and a task can move again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EvenHelpers {
     /// A machine gets a helper only when it answers for this long without a break: one

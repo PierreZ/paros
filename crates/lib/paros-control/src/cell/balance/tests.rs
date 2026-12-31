@@ -13,6 +13,7 @@ const NOW: Duration = Duration::from_hours(1);
 const STEADY: Duration = Duration::from_mins(1);
 
 const HEALS: &str = "the journal heals";
+const SILENT: &str = "the machine that gives is silent";
 const NOT_STEADY: &str = "the new machine is silent, or not steady yet";
 const SAME_ROLE: &str = "the new machine has a task of the same role";
 const COMES_BACK: &str = "a task comes back to a machine that it left";
@@ -71,8 +72,14 @@ impl Described {
 
     /// The helpers of each machine that answers.
     fn counts(&self) -> BTreeMap<MachineId, usize> {
-        let answers = |id: &&MachineId| self.machines[id].answers_since.is_some();
-        let ids = self.machines.keys().filter(answers);
+        let mut counts = self.all_counts();
+        counts.retain(|id, _| self.machines[id].answers_since.is_some());
+        counts
+    }
+
+    /// The helpers of each machine, the silent ones too.
+    fn all_counts(&self) -> BTreeMap<MachineId, usize> {
+        let ids = self.machines.keys();
         let mut counts: BTreeMap<MachineId, usize> = ids.map(|id| (*id, 0)).collect();
         let tasks = self.journals.values().flat_map(|one| &one.tasks);
         for (_, on) in tasks.filter(|(role, _)| is_helper(*role)) {
@@ -102,12 +109,14 @@ impl Described {
 
     /// The rule of every balancer that `one` breaks.
     fn breaks(&self, one: &Move) -> Option<&'static str> {
-        let since = self.machines.get(&one.to).and_then(|to| to.answers_since);
+        let since = |id| self.machines.get(id).and_then(|load| load.answers_since);
         let journal = &self.journals[&one.journal];
         let mut on_to = journal.tasks.iter().filter(|(_, on)| *on == one.to);
         if !journal.whole {
             Some(HEALS)
-        } else if since.is_none_or(|since| since + STEADY > NOW) {
+        } else if since(&one.from).is_none() {
+            Some(SILENT)
+        } else if since(&one.to).is_none_or(|since| since + STEADY > NOW) {
             Some(NOT_STEADY)
         } else if on_to.any(|(role, _)| role.name() == one.role.name()) {
             Some(SAME_ROLE)
@@ -116,21 +125,16 @@ impl Described {
         }
     }
 
-    /// Each move of a helper from a machine that answers to one with at least `gap`
-    /// helpers less, whatever rule it breaks. It looks at everything.
+    /// Each move of a helper to a machine with at least `gap` helpers less, whatever rule it breaks. It looks at everything.
     fn moves(&self, gap: usize) -> impl Iterator<Item = Move> + '_ {
-        let counts = self.counts();
+        let counts = self.all_counts();
         let tasks = self.journals.values().flat_map(|one| {
             let helpers = one.tasks.iter().filter(|(role, _)| is_helper(*role));
             helpers.map(|(role, from)| (one.journal, *role, *from))
         });
         tasks.flat_map(move |(journal, role, from)| {
-            let has = counts.get(&from).copied().unwrap_or(0);
-            let less = self.machines.keys().filter(|to| {
-                let count = counts.get(*to).copied().unwrap_or(0);
-                has >= count + gap && from != **to
-            });
-            let less: Vec<MachineId> = less.copied().collect();
+            let lighter = |to: &&MachineId| counts[&from] >= counts[*to] + gap;
+            let less: Vec<MachineId> = self.machines.keys().filter(lighter).copied().collect();
             less.into_iter().map(move |to| Move {
                 journal,
                 role,
@@ -140,8 +144,8 @@ impl Described {
         })
     }
 
-    /// Whether a move that the rules allow still makes the cell more even.
-    fn can_be_more_even(&self) -> bool {
+    /// Whether one move that the rules allow makes the cell more even.
+    fn one_move_helps(&self) -> bool {
         self.moves(2).any(|one| self.breaks(&one).is_none())
     }
 
@@ -176,6 +180,9 @@ fn run_to_rest(balancer: &impl Balancer, cell: &mut Described) -> Result<Run, &'
             return Err(NOT_PURE);
         }
         let Some(one) = next else {
+            // The index that `after` keeps is the one of a new snapshot.
+            seen.looks.set(0);
+            assert_eq!(seen, cell.snapshot());
             return Ok(run);
         };
         if let Some(rule) = cell.breaks(&one) {
@@ -276,9 +283,9 @@ fn a_cell_of_one_petabyte_fills_thirty_new_machines() {
     assert!(fewest > 100_000, "{fewest}");
     assert!(run.moves.len() * 10 <= fewest * 11, "{}", run.moves.len());
     assert_eq!(run.of_one_task, 1);
-    // One call looks at each machine once at most, then at the helpers of one machine at
-    // most. The cell has 2.6 million tasks.
-    let limit = cell.machines.len() + 4_000;
+    // The last call finds no move: it looks at each machine two times, to give and to take.
+    // No other call looks at more. The cell has 2.6 million tasks.
+    let limit = 2 * cell.machines.len();
     assert!(run.looks <= limit, "{} looks", run.looks);
 }
 
@@ -324,12 +331,16 @@ fn every_whole_cell_ends_even_with_the_fewest_moves() {
 }
 
 #[test]
-fn a_cell_with_faults_ends_as_even_as_the_rules_allow() {
+fn a_cell_with_faults_ends_when_no_move_makes_it_more_even() {
     for seed in SEEDS {
         let mut cell = random_cell(seed, true);
         let run = run_to_rest(&EvenHelpers::default(), &mut cell);
-        run.unwrap_or_else(|rule| panic!("seed {seed}: {rule}"));
-        assert!(!cell.can_be_more_even(), "seed {seed}: {cell:?}");
+        let run = run.unwrap_or_else(|rule| panic!("seed {seed}: {rule}"));
+        assert!(
+            run.moves.iter().all(|one| is_helper(one.role)),
+            "seed {seed}"
+        );
+        assert!(!cell.one_move_helps(), "seed {seed}: {cell:?}");
     }
 }
 
@@ -440,7 +451,7 @@ fn broken_rules(balancer: &impl Balancer) -> BTreeSet<&'static str> {
 
 #[test]
 fn a_balancer_that_breaks_a_rule_turns_red() {
-    for rule in [HEALS, NOT_STEADY, SAME_ROLE] {
+    for rule in [HEALS, SILENT, NOT_STEADY, SAME_ROLE] {
         let found = broken_rules(&Broken {
             gap: 2,
             ignores: Some(rule),
@@ -481,5 +492,5 @@ fn a_balancer_that_stops_early_turns_red() {
     }
     let mut cell = small([true, true]);
     run_to_rest(&Lazy, &mut cell).expect("no rule broken");
-    assert!(cell.can_be_more_even());
+    assert!(cell.one_move_helps());
 }

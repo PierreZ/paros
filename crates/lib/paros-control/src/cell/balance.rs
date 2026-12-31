@@ -93,7 +93,7 @@ pub struct Snapshot {
     helpers: BTreeMap<MachineId, Helpers>,
     /// The machines that answer, by the count of their helpers.
     by_count: BTreeMap<usize, BTreeSet<MachineId>>,
-    /// How many machines and tasks a balancer looked at.
+    /// How many machines and tasks the methods of the snapshot looked at.
     #[cfg(test)]
     looks: std::cell::Cell<usize>,
 }
@@ -166,8 +166,12 @@ impl Snapshot {
     pub fn movable(&self, from: MachineId, to: MachineId) -> Option<(JournalKey, Role)> {
         let movable = self.helpers.get(&from)?.movable.iter();
         movable.copied().find(|(journal, role)| {
-            self.looks_at_one();
-            !self.journals[journal].has(*role, to)
+            // Whether `to` has a task of the same role.
+            let mut tasks = self.journals[journal].tasks.iter();
+            !tasks.any(|(other, on)| {
+                self.looks_at_one();
+                *on == to && other.name() == role.name()
+            })
         })
     }
 
@@ -200,10 +204,13 @@ impl Snapshot {
 
     /// Does `change` to the helpers of `machine`, and puts the machine at its new count.
     fn recount(&mut self, machine: MachineId, change: impl FnOnce(&mut Helpers) -> bool) -> bool {
-        let helpers = self.helpers.entry(machine).or_default();
+        let mut helpers = self.helpers.remove(&machine).unwrap_or_default();
         let before = helpers.count;
-        let changed = change(helpers);
+        let changed = change(&mut helpers);
         let now = helpers.count;
+        if now > 0 {
+            self.helpers.insert(machine, helpers);
+        }
         if let Some(ids) = self.by_count.get_mut(&before)
             && ids.remove(&machine)
         {
@@ -215,19 +222,11 @@ impl Snapshot {
         changed
     }
 
-    /// Counts one machine or one task that a balancer looked at.
+    /// Counts one machine or one task.
     #[cfg_attr(not(test), expect(clippy::unused_self, reason = "only a test counts"))]
     fn looks_at_one(&self) {
         #[cfg(test)]
         self.looks.set(self.looks.get() + 1);
-    }
-}
-
-impl JournalLoad {
-    /// Whether `machine` has a task of the same role as `role`.
-    fn has(&self, role: Role, machine: MachineId) -> bool {
-        let mut tasks = self.tasks.iter();
-        tasks.any(|(other, on)| *on == machine && other.name() == role.name())
     }
 }
 
