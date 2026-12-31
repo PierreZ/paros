@@ -43,11 +43,13 @@ function ask(request) {
 
 // `journals`: the names that the last answer of `cell status` gave. Each round
 // asks for each of them.
-const look = { journals: [], round: [], command: null, what: null, at: 0, text: "", next: 0, full: false };
+const look = { journals: [], round: [], command: null, what: null, at: 0, text: "", next: 0, full: false, history: false };
 
 function questions() {
   const round = [["tenants", "tenant list"], ["cell", "cell status"]];
   for (const journal of look.journals) round.push(["journal", `journal status ${journal}`]);
+  // Last, so that it has the reason of each move that the answers before it show.
+  if (look.history) round.push(["decided", "cell history"]);
   return round;
 }
 
@@ -127,6 +129,8 @@ self.onmessage = async ({ data }) => {
     if (data.type === "start") {
       await init();
       live = new Live(BigInt(data.seed), data.nodes);
+      // A page that lists no moves does not ask why they happened.
+      look.history = data.history === true;
       send({ type: "started" });
       go();
     } else if (data.type === "ask") {

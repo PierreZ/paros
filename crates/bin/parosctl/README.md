@@ -27,6 +27,7 @@ Each command names the thing first, then what to do with it.
 | --- | --- |
 | `cell init` | forms a cell from new nodes |
 | `cell list` | the cells of the universe, with some addresses of each |
+| `cell history` | what the cell decided, the last decision last: each role that changed its node and why (the node was lost: it gave no answer, or came back with an empty disk), each node that joined, each new tenant, namespace and journal |
 | `node list` | the nodes of a cell, and whether each one is in service |
 | `tenant create`, `tenant list` | the tenants |
 | `namespace create`, `namespace list` | the namespaces of a tenant |
@@ -160,8 +161,8 @@ asks the nodes of that cell. `tenant list` shows only the tenants of the cell th
 today a universe has one cell. `cell list` reads the map: it names each cell and the
 addresses that the map has of it, some of its nodes.
 
-Four commands are about nodes and not about a name: `cell init`, `cell status`,
-`node list` and `node status`. They have two more options. `--cell`, or `PAROS_CELL`, names nodes of the cell:
+Five commands are about nodes and not about a name: `cell init`, `cell status`,
+`cell history`, `node list` and `node status`. They have two more options. `--cell`, or `PAROS_CELL`, names nodes of the cell:
 `cell init` needs it, and the others ask the nodes of `--universe` without it. `--cell-id`, or
 `PAROS_CELL_ID`, is the id of the cell that `status` prints. It is not needed: with
 it, the command never works with another cell. A command on a name does not read these

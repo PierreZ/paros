@@ -196,6 +196,34 @@ export function listed(moved, count) {
   return moved.filter((one) => !(one.swap && one.seat.startsWith("spare "))).slice(0, count);
 }
 
+/**
+ * Why the cell made the move `one`: the `reason` and the `from` of the newest of the
+ * `decisions` of `cell history` that gave each role to its node, or null when the cell did
+ * not decide it. Give it an answer that was asked after the move was seen, and keep the
+ * result: a later decision is of another move. `undefined`: the answer does not know the
+ * name of each journal, so ask again. A journal moves its votes itself, so the cell did not
+ * decide a swap.
+ */
+export function whyMoved(one, decisions) {
+  if (one.swap || !one.took.length) return null;
+  // A spare comes for a member that is lost, so its seat can leave no node, or another one.
+  const left = (from) => one.seat.startsWith("spare ") || one.left.includes(from);
+  const gave = (decided, node) => decided.journal === one.journal && (decided.what === "roles_given_back"
+    ? decided.node === node && decided.roles.includes(one.seat)
+    : decided.what === "role_moved" && decided.role === one.seat && decided.to === node && left(decided.from));
+  const found = one.took.map((node) => decisions.findLast((decided) => gave(decided, node)));
+  if (found.includes(undefined)) return decisions.some((decided) => decided.journal === null) ? undefined : null;
+  const each = found.map((decided) => decided.what === "roles_given_back" ? { reason: "disk_lost", from: decided.node } : decided);
+  const { reason } = each[0];
+  return each.every((why) => why.reason === reason) ? { reason, from: [...new Set(each.map((why) => why.from))] } : null;
+}
+
+/** The reason `why` of whyMoved in words, or "". */
+export function whyText(why, where) {
+  if (why?.reason === "node_lost") return `because ${where(why.from)} ${why.from.length > 1 ? "were" : "was"} lost`;
+  return why?.reason === "disk_lost" ? `because ${where(why.from)} lost its disk` : "";
+}
+
 /** The words of one line of "Last moves", after its time and its journal. */
 export function moveText(one, where) {
   if (one.swap) {

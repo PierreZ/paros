@@ -182,6 +182,7 @@ step_a_machine_dies() {
   says "$(socket_of "$other") (DOWN)" parosctl journal status acme/default/orders
   wrote parosctl journal write acme/default/orders "one node is dead"
   read_all
+  says "because $(socket_of "$other") was lost$" parosctl cell history
   start_machine "$other"
   says "$AVAILABLE" parosctl cell status
 }
