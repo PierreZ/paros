@@ -314,7 +314,8 @@ journal can heal (`stay_away`). After each stop, the judge "whole again" waits u
 every batcher, unbatcher, proxy leader and journal controller has its place on a machine
 that runs, runs there, and runs on no other machine, and until each journal has its spares
 again. Only a cell of more machines than a journal has nodes can give a new spare: the
-campaign of eight machines does. Only then the next machine stops.
+campaign of eight machines does. Only then the next machine stops. Just after each of these stops,
+while the journals are short of its tasks, the health check and `status` must say the truth.
 
 Before that, in a cell of more than five machines where machines restart, two machines
 stop at one time (`two_stop_at_one_time`). Both have a proxy leader of one created journal,
