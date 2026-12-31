@@ -246,6 +246,26 @@ machines, one after the other, while enough of them are left.
 The judges are "whole again" and "seats" of parosd-sim, red with the control
 `Break::GivesNoSpare`, and the test of a cell of eight machines that loses four.
 
+## The balance of a cell
+
+A new machine is empty, and a machine that was silent and comes back has none of its
+helpers: the batchers, the unbatchers, the proxy leaders and the controllers of journals, which keep
+nothing on disk. `crates/lib/paros-control/src/cell/balance.rs` has the rules that
+even them out, #2445 (a pure balancer). **No cell uses them yet**: #2446 (the cell controller
+writes the moves) does that.
+
+- **A policy behind a trait.** `Balancer::next` gets a `Snapshot`, which is only numbers and
+  the time, and gives one move or nothing. So a test describes a cell of 1 PB with no
+  data, and one harness judges every balancer. The papers leave the policy open.
+- **`EvenHelpers` is the first one.** The machine with the most helpers gives one to the
+  machine with the fewest, when the gap is 2 or more. With a gap of 1 the two would swap for
+  ever. When the first machine has nothing that can move, the next one gives.
+- **Any machine that answers for 60 seconds** without a break (`Tunables::replica_silence`)
+  can take a helper, also one that does not carry the journal. No machine gets two tasks
+  of one role of a journal.
+- **A journal that heals keeps its places.** Its helpers still count.
+- **The tasks with a store do not move**: they need a balancer of their own.
+
 ## Decisions
 
 1. **The rules are pure.** The calls, the client and the machine are in the
@@ -616,6 +636,8 @@ library in its own machine, and the journal of the election is the only server.
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.
 - The cell deletes and moves no journal and no tenant.
+- No task leaves a machine that works, so a new machine stays empty until a new journal or
+  a heal gives it a task: see "The balance of a cell".
 - The format of the bytes is version 4. It is not frozen.
 - **A newer version stops the older machines of its cell.** A machine that meets a
   record of the control journal that it cannot read stops, and names its position

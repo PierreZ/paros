@@ -21,7 +21,8 @@ above this one.
    carry a new journal, and the copysets that the journals share.
 5. `src/cell/machine.rs`: the manifest, and `work`, what a machine runs.
 6. `src/cell/reign.rs`: when the controller may write, rule by rule. Then
-   `src/cell/health.rs`: which machines answer.
+   `src/cell/health.rs`: which machines answer. `src/cell/balance.rs`: which task
+   moves so that the machines carry the same (nothing calls it yet).
 7. `src/cell/description.rs`: the one function that builds a `JournalConfig`.
 8. `tests/`: one test for each rule.
 9. `crates/lib/paros-protocol/src/lib.rs`: the calls and their messages.
