@@ -2204,15 +2204,9 @@ test("/playground/flow/: every scene plays by itself to its end, and plays again
   w.check();
 });
 
-// Each playground is one click from the home page and from the other playground.
-test("the home page and each playground link both playgrounds", async ({ page }) => {
+// Each playground is one click from the other one (tests/home.spec.mjs: from the home page).
+test("each playground links the other one", async ({ page }) => {
   const w = watch(page);
-  await page.goto("./");
-  for (const path of ["playground/", "playground/flow/"]) {
-    // A button at the top, and a line of "Learn and play".
-    await expect(page.locator(`.actions a[href$="/${path}"]`)).toBeVisible();
-    await expect(page.locator(`.index-list a[href$="/${path}"]`)).toHaveCount(1);
-  }
   await page.setViewportSize({ width: 390, height: 844 });
   for (const [here, there] of [["playground/", "playground/flow/"], ["playground/flow/", "playground/"]]) {
     await page.goto(here);

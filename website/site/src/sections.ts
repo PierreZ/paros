@@ -48,3 +48,10 @@ export const SECTIONS: Record<string, Page[]> = {
 export function pagesOf(section: string): Page[] {
   return (SECTIONS[section] ?? []).filter((p) => p.path !== section);
 }
+
+/** The page of a section at `path`; a path with no page fails the build. */
+export function pageAt(path: string): Page {
+  const page = Object.values(SECTIONS).flat().find((p) => p.path === path);
+  if (!page) throw new Error(`sections.ts has no page ${path}`);
+  return page;
+}

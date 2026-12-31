@@ -1,13 +1,16 @@
 ---
-// The home page: what paros is, the five sections with their pages, and
-// where to see each part. Every figure is read from the code at build time.
+// The home page (#2444 (a front page that shows parosd)): what parosd is, a live
+// cell to break, what the cell does then, and where each part is. The figures, the
+// session and the commands are read from the repository at build time.
+import { existsSync, readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import Base from "../layouts/Base.astro";
 import Panel from "../components/Panel.astro";
 import WhereToSee from "../components/WhereToSee.astro";
 import { url } from "../nav";
 import { FLAVORS } from "../flavors";
-import { SECTIONS, pagesOf } from "../sections";
-import { crates, examples, simulations } from "../lib/source.mjs";
+import { pageAt } from "../sections";
+import { ROOT, crates, demoBreak, demoSession, examples, lineWith, repoFile, simulations, spelled } from "../lib/source.mjs";
 const SIMS = simulations();
 const FIGURES = [
   ["Paxos flavors", FLAVORS.length],
@@ -16,55 +19,119 @@ const FIGURES = [
   ["Simulations", SIMS.length],
   ["Judges and oracles", SIMS.reduce((n, s) => n + s.judges.length, 0)],
 ];
-// The first pages of the course: the flavors and the quorums.
-const LEARN = SECTIONS["paxos/"].slice(0, 5);
-const PANELS = [
-  { num: "02", title: "The service", meta: "parosd", pages: pagesOf("service/"), all: "service/" },
-  { num: "03", title: "The code", meta: "Rust crates", pages: pagesOf("code/"), all: "code/" },
-  { num: "04", title: "The checks", meta: "simulation", pages: pagesOf("checks/"), all: "checks/" },
+// `journal status` is left out: its line of the demo says what it shows, not what it prints.
+const SESSION = demoSession(["tenant create", "journal create", "journal write", "journal read", "cell status"], ["journal status"]);
+// The nodes of the live cell, and what the first click downloads. A build without the wasm has no size to show.
+const NODES = Number(/= (\d+);/.exec(lineWith(repoFile("crates/support/paros-wasm/src/cell.rs"), "pub const NODES:"))![1]);
+const WASM = ROOT + "website/site/public/playground/wasm/paros_cell_bg.wasm";
+const megabytes = existsSync(WASM) ? (gzipSync(readFileSync(WASM)).length / 1e6).toFixed(1) : null;
+const BREAKS = [
+  { ...demoBreak("Kill one node"), cell: "Writes and reads go on. Its tasks move to other nodes." },
+  { ...demoBreak("Kill the controller"), cell: "Another node takes its place. Writes and reads do not need the controller." },
+  { ...demoBreak("Lose a disk"), cell: "The node joins again as a new node. Its journals move to their spares." },
+  { ...demoBreak("Kill all five"), cell: "Start the nodes again on the same disks: every record is there." },
+];
+const INSIDE = [
+  { part: "parosd, the cell", says: pageAt("service/cell/").desc, links: [["The service", "service/"]] },
+  { part: "The journal", says: pageAt("code/journal/").desc, links: [["The code", "code/journal/"], ["Its promise", "service/journal/"]] },
+  { part: "The Paxos flavors", says: "Single decree, Multi-Paxos, matchmakers, grid quorums, proxy leaders and replicas, each a sans-IO state machine.", links: [["Learn", "paxos/"], ["Journal playground", "playground/flow/"]] },
+  { part: "The checks", says: pageAt("checks/simulation/").desc, links: [["The checks", "checks/"]] },
 ];
 ---
 <Base>
   <div class="home">
-    <div class="titleblock hero">
-      <div class="kicker label">paros · Paxos in Rust</div>
-      <h1>The Paxos family, built from the ground up</h1>
-      <p class="lede">paros builds Paxos one flavor at a time: single decree, Multi-Paxos,
-        matchmakers, grid quorums, proxy leaders and replicas, each a sans-IO state machine that
-        merges only with a simulation judge. On them runs a journal service, a cell of parosd that
-        heals itself. You can step through each flavor and run a cell in your browser, on the code
-        paros ships.</p>
-      <div class="actions">
-        <a class="btn primary" href={url("paxos/tour/")}>▶ Learn the Paxos flavors</a>
-        <a class="btn" href={url("playground/")}>▶ Run a cell in your browser</a>
-        <a class="btn" href={url("playground/flow/")}>▶ Follow one write through every role</a>
-        <a class="btn" href={url("code/")}>How it is built</a>
+    <section class="hero">
+      <div class="hero-words">
+        <div class="kicker label">parosd · Paxos in Rust</div>
+        <h1>A journal service that heals itself</h1>
+        <p class="pitch">parosd is a distributed, multi-tenant journal service, built to be robust and to
+          scale, and developed in deterministic simulation from the ground up.</p>
+        <p class="lede">Its design follows academic papers. <a href={url("paxos/papers/#compartmentalized")}>Compartmentalized
+          Paxos</a> lets each role of a journal scale alone, <a href={url("paxos/papers/#matchmaker")}>Matchmaker Paxos</a> replaces
+          its machines with no stop, and <a href={url("paxos/papers/#ctrl")}>protocol-aware recovery (CTRL)</a> repairs
+          damaged records from the other copies.</p>
+        <p class="aside">Start <code>parosd</code> on five machines and form a cell. When a machine dies, the
+          cell moves its work to other machines, and no record is lost.</p>
+        <div class="actions">
+          <a class="btn primary" href="#cell" data-start-cell>▶ Run a cell in this browser</a>
+          <a class="btn" href={url("service/run/")}>Run it on your machine</a>
+          <a class="btn" href={url("service/cell/")}>How a cell runs itself</a>
+        </div>
       </div>
-    </div>
+      <div class="term session">
+        <div class="term-head label"><span>A cell in {spelled(SESSION.length)} commands</span><span>docs/demo.md</span></div>
+        <pre data-from="docs/demo.md">{SESSION.map((s) => <><span class="p">$ </span><span class="run">{s.run}</span>{"\n"}{s.prints && <><span class="c">{s.prints}</span>{"\n"}</>}</>)}</pre>
+      </div>
+    </section>
 
-    <div class="strip" aria-label="paros in figures">
-      {FIGURES.map(([k, v]) => <div><span class="k">{k}</span><span class="v">{v}</span></div>)}
-    </div>
-
-    <Panel num="01" title="Learn and play" meta="in this browser">
-      <nav aria-label="Learn and play"><ol class="index-list">
-        {LEARN.map((p) => <li><a href={url(p.path)}>{p.title}</a><span class="desc">{p.desc}</span></li>)}
-        <li><a href={url("playground/")}>Playground: a cell</a><span class="desc">A cell of parosd in this browser: break machines and watch it heal.</span></li>
-        <li><a href={url("playground/flow/")}>Playground: the flow of one journal</a><span class="desc">Every role of one journal, one message at a time, with scenes.</span></li>
-      </ol></nav>
-    </Panel>
-
-    {PANELS.map((p) => (
-      <Panel num={p.num} title={p.title} meta={p.meta}>
-        <nav aria-label={p.title}><ol class="index-list">
-          {p.pages.map((g) => <li><a href={url(g.path)}>{g.title}</a><span class="desc">{g.desc}</span></li>)}
-        </ol></nav>
-        <p class="aside"><a href={url(p.all)}>{p.title}</a></p>
+    <div id="cell" class="anchor">
+      <Panel num="01" title="Kill a machine" meta="a cell of parosd in this page">
+        <p id="no-wasm" class="callout" data-tag="No cell here" hidden>This browser has no WebAssembly or no web workers. <a href={url("service/run/")}>Run the cell on your machine</a>.</p>
+        <noscript><p class="callout" data-tag="No cell here">The cell needs JavaScript.</p></noscript>
+        <div data-widget="cell" id="home-cell" data-nodes={NODES} hidden>
+          <div class="cell-line">
+            <span class="chip-status" id="cell-health">not started</span>
+            <span id="cell-say" role="status">{NODES} nodes of parosd, on a simulated network{megabytes && `, ${megabytes} MB to load`}.</span>
+            <button class="btn primary" type="button" id="cell-start">▶ Start the cell</button>
+            <span class="cell-clock"><span class="time" id="cell-time">0.0 s</span> of a simulated clock</span>
+          </div>
+          <div class="cell-nodes">
+            {Array.from({ length: NODES }, (_, n) => (
+              <section class="cell-node" data-node={n + 1} aria-label={`Node ${n + 1}`}>
+                <div class="cell-node-head label"><span>Node {n + 1}</span><span class="state">off</span></div>
+                <ul class="roles"></ul>
+                <button class="btn" type="button" aria-disabled="true">✕ Kill node {n + 1}</button>
+              </section>
+            ))}
+          </div>
+          <div class="cell-moves"><span class="label">Last moves</span><ul id="cell-moves"></ul></div>
+          <pre class="cell-log" id="cell-log" aria-label="The last lines of the cell"></pre>
+        </div>
+        <p class="aside">The roles of the journal <code>acme/default/orders</code>: ★ controller of the
+          cell, ○ spare, ✕ down. The <a href={url("playground/")}>cell playground</a> has more
+          nodes, more journals and <code>parosctl</code>.</p>
       </Panel>
-    ))}
+    </div>
 
-    <Panel num="05" title="Where to see each part">
+    <section class="home-block">
+      <h2>What the cell does when you break it</h2>
+      <table class="breaks">
+        <thead><tr><th>You do</th><th>On your machine</th><th>The cell</th></tr></thead>
+        <tbody>
+          {BREAKS.map((b) => <tr><th scope="row"><a href={url(`service/run/#${b.id}`)}>{b.step}</a></th><td><code>{b.run}</code></td><td>{b.cell}</td></tr>)}
+        </tbody>
+      </table>
+      <p class="aside">Five machines on one host, with Linux, Nix and Docker: <a href={url("service/run/")}>the walk-through</a>.</p>
+    </section>
+
+    <section class="home-block">
+      <h2>What is inside parosd</h2>
+      <div class="inside">
+        {INSIDE.map((row) => (
+          <div class="inside-row">
+            <h3>{row.part}</h3>
+            <p>{row.says}</p>
+            <nav aria-label={row.part}>{row.links.map(([name, path]) => <a href={url(path)}>{name}</a>)}</nav>
+          </div>
+        ))}
+      </div>
+      <div class="strip" aria-label="paros in figures">
+        {FIGURES.map(([k, v]) => <div><span class="k">{k}</span><span class="v">{v}</span></div>)}
+      </div>
+    </section>
+
+    <section class="home-block">
+      <h2>Where to see each part</h2>
       <WhereToSee />
-    </Panel>
+    </section>
+
+    <aside class="callout" data-tag="What it does not do">
+      <ul>
+        <li>paros is a learning project, not for production.</li>
+        <li>It runs one cell. There is no TLS and no credential, and no command deletes a journal.</li>
+        <li>The cell in this page has a simulated network, disks and clock.</li>
+      </ul>
+    </aside>
   </div>
+  <script is:inline type="module" src={url("home-cell.js")}></script>
 </Base>
