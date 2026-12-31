@@ -12,8 +12,8 @@ use paros_control::cell::health::{Heard, TaskHealth};
 use paros_control::cell::placement::Fault;
 use paros_control::cell::{
     Booking, Cell, CellId, CellIds, Command, Decided, Done, Entry, IndexRole, IndexSeat, Load,
-    MachineId, Manifest, Move, Plan, Refusal, Report, Start, Task, TenantId, UniverseId, View,
-    WriteLimits, lost, stops, work,
+    MachineId, Manifest, Move, Open, Plan, Refusal, Report, Start, Task, TenantId, UniverseId,
+    View, WriteLimits, lost, open, stops, work,
 };
 use paros_journal::config::{Role, Tunables};
 use paros_journal::task::Kind;
@@ -552,6 +552,13 @@ fn a_former_store_stays_until_the_machine_deletes_it() {
     let formers = formers.filter(|(_, work)| work.start == Start::Former);
     let formers: Vec<_> = formers.collect();
     assert_ne!(formers.len(), 0, "the machine had a replica");
+    // It runs all that it must, and still hands the replicas over.
+    let runs = now(&manifest, cell)
+        .into_keys()
+        .map(|task| (task, TaskHealth::Runs));
+    let handed = formers.iter().map(|(task, _)| *task).collect();
+    let left = open(&manifest, Some(cell), &runs.collect());
+    assert_eq!(left, Some(Open::HandsOver(handed)));
     for (task, former) in formers {
         let Role::Replica(index) = task.role else {
             panic!("a {} has no former store", task.role.name());

@@ -1690,6 +1690,8 @@ test("/playground/: a cell of seven nodes moves the tasks of a dead node", async
   const moved = page.locator("#moves li", { hasText: `node ${dead + 1} →` });
   await page.locator(".moves-fold summary").click();
   await expect(moved.first()).toBeVisible(waits);
+  // The line gives the reason of the cell, from `cell history`.
+  await expect(moved.filter({ hasText: `because node ${dead + 1} was lost` }).first()).toBeVisible(waits);
   // The place that a role took is lit, and the place that it left says where it went.
   await expect(page.locator(".board td.place.lit").first()).toBeAttached(waits);
   await expect(page.locator(".board td.gone", { hasText: /^→/ }).first()).toBeAttached(waits);
@@ -1774,36 +1776,54 @@ test("/playground/: an added node joins the cell, and the cell runs to the next 
 // new leader, when the old one is dead, needs most of its matchmakers. A read also waits
 // for each write that did not end, and a controller that stays writes that a node is
 // gone. So while the controller is one of the two, another node has to lead.
+// Nobody may lead one journal of the visitor, `silent`, because a leader says its roles. A
+// leader needs the same two things in its journal, so the two others may not have both there.
+// The cell can place each journal as it placed its own, so a new journal comes until one fits.
 async function threeToStop(page) {
   const nodes = page.locator(".board th.node");
   // The board shows the roles of a journal of the cell once it is opened.
   const control = page.locator('.board tr.jhead[data-journal$="/control"] .jname');
   if ((await control.getAttribute("aria-expanded", waits)) === "false") await control.click();
   const look = () => page.evaluate(() => {
-    // The roles of the control journal of the cell, and no spare, by the index of the node.
-    const on = (role, mark) => [...document.querySelectorAll(`.board tr[data-role="${role}"][data-journal$="/control"] td.place:not(.spare)`)]
+    // The roles of a journal, and no spare, by the index of the node.
+    const on = (journal, role, mark) => [...document.querySelectorAll(`.board tr[data-role="${role}"][data-journal="${journal}"] td.place:not(.spare)`)]
       .filter((td) => mark.test(td.textContent)).map((td) => Number(td.dataset.node) - 1);
-    const rows = [/^r1$/, /^r2$/].map((row) => on("acceptor", row));
-    const matchmakers = on("matchmaker", /●/);
-    const stay = rows.find((row) => row.length === 2 && row.every((n) => matchmakers.includes(n)));
+    const journals = [...document.querySelectorAll(".board tr.jhead")].map((row) => {
+      const name = row.dataset.journal;
+      const rows = [/^r1$/, /^r2$/].map((mark) => on(name, "acceptor", mark));
+      const matchmakers = on(name, "matchmaker", /●/);
+      const leading = rows.filter((row) => row.length === 2 && row.every((n) => matchmakers.includes(n))).map(String);
+      return { name, whole: rows.every((row) => row.length === 2), leading };
+    });
     const heads = [...document.querySelectorAll(".board th.node")];
     const leads = heads.findIndex((one) => one.querySelector(".leads"));
-    return { rows, stay, leads: leads < 0 ? undefined : leads };
+    return { control: journals.find((one) => one.name.endsWith("/control")), mine: journals.filter((one) => !one.name.startsWith("paros/")), leads: leads < 0 ? undefined : leads };
   });
   const end = Date.now() + NEVER;
+  let more = 0;
   while (Date.now() < end) {
     await expect(page.locator("#health")).toHaveText("healthy", waits);
     let now;
-    await expect.poll(async () => { now = await look(); return now.leads !== undefined && now.rows.every((row) => row.length === 2); }, waits).toBe(true);
-    const { stay, leads } = now;
-    if (stay && !stay.includes(leads)) {
-      return [leads, ...[0, 1, 2, 3, 4].filter((n) => n !== leads && !stay.includes(n))];
+    await expect.poll(async () => { now = await look(); return now.leads !== undefined && [now.control, ...now.mine].every((one) => one?.whole); }, waits).toBe(true);
+    const { control: { leading }, mine, leads } = now;
+    const stays = leading.filter((pair) => !pair.split(",").includes(String(leads)));
+    for (const stay of stays) {
+      const silent = mine.find((one) => !one.leading.includes(stay))?.name;
+      if (silent) return { silent, dead: [leads, ...[0, 1, 2, 3, 4].filter((n) => n !== leads && !stay.split(",").includes(String(n)))] };
+    }
+    if (stays.length) {
+      const name = `acme/default/more-${more += 1}`;
+      await choose(page, "line");
+      await page.fill("#line", `journal create ${name}`);
+      await page.press("#line", "Enter");
+      await expect(page.locator(`.board tr.jhead[data-journal="${name}"]`)).toBeVisible(waits);
+      continue;
     }
     await fault(page, leads, "kill");
     await expect.poll(async () => { const next = (await look()).leads; return next !== undefined && next !== leads; }, waits).toBe(true);
     await fault(page, leads, "start");
   }
-  throw new Error("no two nodes can list the journals without the controller");
+  throw new Error("no two nodes can list the journals without the controller, with a journal that they cannot lead");
 }
 
 test("/playground/: three dead nodes, the keyboard, Skip, and too many commands", async ({ page }) => {
@@ -1845,7 +1865,7 @@ test("/playground/: three dead nodes, the keyboard, Skip, and too many commands"
   await expect(health).toHaveText("healthy", waits);
 
   // Nobody can say the roles of a journal, and the page goes on.
-  const dead = await threeToStop(page);
+  const { dead, silent } = await threeToStop(page);
   // Slow, so that no other controller comes between two of the stops.
   await setting(page, "#speed", "1");
   for (const at of dead) {
@@ -1857,7 +1877,7 @@ test("/playground/: three dead nodes, the keyboard, Skip, and too many commands"
   await expect(health).not.toContainText("healthy", waits);
   const time = () => page.evaluate(() => parseFloat(document.getElementById("time").textContent));
   await expect.poll(async () => (await page.textContent("#time")).includes("min") || (await time()) > 40, waits).toBe(true);
-  await expect(page.locator('.board tr.jhead[data-journal="acme/default/orders"]')).toContainText("no answer", waits);
+  await expect(page.locator(`.board tr.jhead[data-journal="${silent}"]`)).toContainText("no answer", waits);
   for (const at of dead) await fault(page, at, "start");
   await expect(health).toHaveText("healthy", waits);
   await expect(page.locator(".board td.place.up").first()).toBeVisible(waits);

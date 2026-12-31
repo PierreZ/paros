@@ -42,6 +42,7 @@ use paros_journal::config::Role;
 
 use super::bytes::{Reader, Writer};
 use super::description::Description;
+use super::health::TaskHealth;
 use super::id::{MachineId, TenantId};
 use super::placement::Booking;
 use super::plan::Plan;
@@ -521,6 +522,56 @@ pub fn work(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Work> {
         }
     }
     work
+}
+
+/// What a machine still has to do itself, from its own facts. A task that the cell
+/// books on the machine and that does not run is open here, also when only the cell can
+/// heal it, because only the machine knows it. A task that the cell books on another
+/// machine, such as a lost node of an earlier disk at this address, is the work of the
+/// cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Open {
+    /// It has no plan: no cell took it yet.
+    NoPlan,
+    /// It did not read the control journal to its end yet.
+    NotRead,
+    /// The cell does not know this machine yet: it registers.
+    NotTaken,
+    /// Tasks that the cell books on the machine and that do not run: their store is
+    /// not made yet, or it is lost.
+    Stopped(Vec<Task>),
+    /// Replicas that another machine took, and that this one still gives what they
+    /// hold.
+    HandsOver(Vec<Task>),
+}
+
+/// What the machine of `manifest` still has to do, in the order above, when `cell` is
+/// the fold of the control journal that it read and `running` the tasks that run.
+/// `None` is nothing.
+#[must_use]
+pub fn open(
+    manifest: &Manifest,
+    cell: Option<&Cell>,
+    running: &BTreeMap<Task, TaskHealth>,
+) -> Option<Open> {
+    if manifest.plan().is_none() {
+        return Some(Open::NoPlan);
+    }
+    let Some(cell) = cell else {
+        return Some(Open::NotRead);
+    };
+    if matches!(cell.join(manifest.machine, manifest.socket), Ok(Some(_))) {
+        return Some(Open::NotTaken);
+    }
+    let work = work(manifest, Some(cell));
+    let runs = |task: &Task| running.get(task) == Some(&TaskHealth::Runs);
+    let stopped: Vec<Task> = work.keys().filter(|task| !runs(task)).copied().collect();
+    if !stopped.is_empty() {
+        return Some(Open::Stopped(stopped));
+    }
+    let formers = work.iter().filter(|(_, work)| work.start == Start::Former);
+    let formers: Vec<Task> = formers.map(|(task, _)| *task).collect();
+    (!formers.is_empty()).then_some(Open::HandsOver(formers))
 }
 
 /// Whether a machine that must run `work` now stops `task`, which it runs with

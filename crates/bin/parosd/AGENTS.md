@@ -4,7 +4,9 @@ The machine of a cell. Layer 9 of `scripts/layers.sh`: it stands on
 paros-client, because a machine finds the controller as a client does.
 
 - `src/machine.rs` → `run`, `Settings`, `MachineError`. `Failed` asks for a
-  restart of the whole process, `Broken` is a bug.
+  restart of the whole process, `Broken` is a bug. The machine makes one `Health` of
+  moonpool at its start. The loop sets its top from `open` of paros-control each time it
+  shows its state, and the report carries `health.report()` (`ReportReply.state`).
 - `src/flags.rs` → `Flags`, the command line, and what it refuses. `src/main.rs`
   → the lock, the runtime, the signals, the exit codes and the lines on stderr,
   and nothing else. What only it needs is

@@ -744,11 +744,15 @@ impl<N: Network> Controller<'_, N> {
     /// came after the run went idle: a stop is for good, so no stop of it
     /// closed, and no decree of an earlier run of this controller ever
     /// voted on its target. The booking of another controller for the set
-    /// that serves stands: its handover may run. Once that set is whole,
-    /// the bookings and set shards of every replaced generation that a
-    /// matchmaker reported since they last ended end again: a controller
-    /// that restarted with a view of only the old members can book a
-    /// handover of a replaced set after they ended, and go down.
+    /// that serves stands: its handover may run. While that set is whole,
+    /// each beat ends every booking below it that stands: a controller with
+    /// a view of only the old members can book a handover of a replaced set
+    /// late, and go down. The bookings are those of the run
+    /// ([`shard::end_owner_bookings_below`]), not those of the controllers in
+    /// the configuration: a controller that was replaced is in no
+    /// configuration any more, and never runs again to end its own. The set
+    /// shard of each replaced generation that a matchmaker reported since it
+    /// last ended ends again too.
     pub(super) fn end_passed_bookings(&mut self) {
         if !moonpool_buggify::shard::is_active() {
             return;
@@ -829,23 +833,24 @@ impl<N: Network> Controller<'_, N> {
         if !whole {
             return;
         }
+        let ended = shard::end_owner_bookings_below(self.config, in_force);
         let mut generation = self.bookings_passed;
         while generation < in_force {
-            self.end_bookings_of(generation);
+            shard::end_matchmakers(self.config, generation);
             generation = MatchmakerGeneration(generation.0 + 1);
         }
         self.bookings_passed = self.bookings_passed.max(in_force);
         // A controller that restarted with a view of only the members of a
         // replaced set can run a handover of it again (rule M1 reads the
-        // latest generation that it hears), and book its target after the
-        // bookings of that generation ended. If it then goes down, nobody
-        // ends that booking. A handover of a replaced set chooses no new
-        // set, so the bookings and set shards of each replaced generation
-        // that a matchmaker reported since they last ended end again
-        // (`reported`, filled at each beat). Such a run can also learn the
-        // set in force as its successor and declare it as a move from the
-        // replaced set (#1841 (a later owner cannot bootstrap a chosen set
-        // again)), so the whole set in force is declared again too.
+        // latest generation that it hears), and declare a replaced set. A
+        // handover of a replaced set chooses no new set, so the set shard of
+        // each replaced generation that a matchmaker reported since it last
+        // ended ends again (`reported`, filled at each beat). Such a run can
+        // also learn the set in force as its successor and declare it as a
+        // move from the replaced set (#1841 (a later owner cannot bootstrap a
+        // chosen set again)). Its booking, which it makes in the same step,
+        // then keeps what that declaration leaves out. So the whole set in
+        // force is declared again too, also when only a booking ended.
         let again: Vec<MatchmakerGeneration> = self
             .reported
             .iter_mut()
@@ -855,23 +860,14 @@ impl<N: Network> Controller<'_, N> {
                 *generation
             })
             .collect();
-        if again.is_empty() {
+        if again.is_empty() && !ended {
             return;
         }
         for generation in again {
-            self.end_bookings_of(generation);
+            shard::end_matchmakers(self.config, generation);
         }
         self.declared = None;
         self.declare(&set_in_force, &members, None);
-    }
-
-    /// Ends the target booking of every controller for a handover from the
-    /// set of `generation`, and the set shard of that generation.
-    fn end_bookings_of(&self, generation: MatchmakerGeneration) {
-        for controller in self.config.controllers.values() {
-            shard::end_matchmaker_owner_booking(self.config, controller, generation);
-        }
-        shard::end_matchmakers(self.config, generation);
     }
 
     /// Declares to a simulation the matchmaker set that the running

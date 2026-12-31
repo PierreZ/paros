@@ -31,8 +31,19 @@ paros-journal for `JournalConfig` and its types, never for a task.
   journal. A team is read back from the bookings by address, never stored.
 - `src/cell/machine.rs` → `Manifest`, `Task`, `Work`, `work`. `work` never
   leaves out a task of the manifest that has a store. `stops` says which task stops.
+  `open` says what a machine still has to do itself (`Open`); a task that the cell
+  replaces is the work of the cell.
 - `src/cell/replace.rs` → `Cell::replace`, which tasks leave a silent machine, and
   `Free::take`, the one place that chooses the machine that gets one.
+- `src/cell/balance.rs` → `Snapshot`, `Move`, the trait `Balancer`, and two
+  balancers that nothing calls yet: `EvenHelpers` (`src/cell/balance/even.rs`) moves one
+  helper, `EvenStores` (`src/cell/balance/stores.rs`) moves the stores of one journal to
+  another team. `src/cell/balance/carry.rs` says where each store goes. `EvenStores` takes its
+  teams from `open` of `src/cell/team.rs`, as a new journal does: never give it a rule
+  of its own for a new team, or the two undo each other. A new
+  balancer runs in the harness of `src/cell/balance/tests.rs` (`run_to_rest`). It finds the
+  tasks of a machine through the methods of `Snapshot`, which count what they look at, and
+  never goes through every journal.
 - `src/cell/reign.rs` → `Reign`, `Step`, `Answer`, `Rules`: the rules R1 to R4
   of the controller. The loop of `parosd` does each `Step` and decides nothing.
   Time comes in as a value.

@@ -28,6 +28,8 @@
 //! - [`health`]: which machines answer, [`View`].
 //! - [`load`]: how busy a machine is, [`Load`].
 //! - [`replace`]: where the tasks of a silent machine go, [`Cell::replace`].
+//! - [`balance`]: which task goes to another machine so that the machines carry the
+//!   same, [`Balancer`](balance::Balancer).
 //! - [`reign`]: when the controller may write, [`Reign`].
 //! - [`plan`]: what a cell is formed from, [`Plan`].
 //! - [`id`]: the names and the ids.
@@ -35,6 +37,7 @@
 //! Every type here is data. The example `examples/cell.rs` runs a cell on
 //! a journal in memory.
 
+pub mod balance;
 pub(crate) mod bytes;
 pub mod command;
 pub mod description;
@@ -62,7 +65,7 @@ pub use id::{
     TenantName, UniverseId,
 };
 pub use load::{Load, Room};
-pub use machine::{Entry, Manifest, News, Start, Task, Work, lost, stops, work};
+pub use machine::{Entry, Manifest, News, Open, Start, Task, Work, lost, open, stops, work};
 pub use placement::{Booking, Seats};
 pub use plan::{CellIds, Plan, WriteLimits};
 pub use reign::{Answer, Reign, Step, Turn};
