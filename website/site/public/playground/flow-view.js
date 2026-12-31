@@ -100,36 +100,61 @@ export function logLines(view) {
 }
 
 /** The size of the picture of the roles, in its own units. */
-export const NET = { wide: 980, top: 46, row: 78, r: 20 };
+export const NET = { wide: 980, top: 46, row: 78, r: 20, narrow: 360, band: 84, cell: 56 };
 
 /**
- * Where each role stands in the picture: one column for each group, in the
- * order of a write. The acceptors in the grid stand in its rows and columns;
- * the spare, and an acceptor that the grid left, stand on the row below it.
+ * Where each role stands in the picture, the size of the picture, and the
+ * place of the name of each group. On a wide screen each group is a column,
+ * in the order of a write; on a phone (`vertical`) each group is a row. The
+ * acceptors in the grid stand in its rows and columns; the spare, and an
+ * acceptor that the grid left, stand on the row under the grid.
  */
-export function layout(view) {
+export function layout(view, vertical = false) {
   const groups = grouped(view);
-  const step = NET.wide / groups.length;
   const at = new Map();
-  groups.forEach((group, i) => {
-    const x = step * (i + 0.5);
+  const heads = [];
+  const gridded = (group, x0, y0, gap) => {
+    const inGrid = group.lanes.filter((lane) => lane.grid);
+    const out = group.lanes.filter((lane) => !lane.grid);
+    const rows = Math.max(0, ...inGrid.map((lane) => lane.grid[0] + 1));
+    for (const lane of inGrid) at.set(lane.id, { x: x0 + (lane.grid[1] - 0.5) * gap, y: y0 + lane.grid[0] * gap });
+    out.forEach((lane, j) => at.set(lane.id, { x: x0 + (j - (out.length - 1) / 2) * gap, y: y0 + rows * gap }));
+    return rows + (out.length ? 1 : 0);
+  };
+  if (!vertical) {
+    const step = NET.wide / groups.length;
+    groups.forEach((group, i) => {
+      const x = step * (i + 0.5);
+      heads.push({ x, y: 16, title: group.title });
+      if (group.kind === "acceptor") {
+        gridded(group, x, NET.top + NET.r, NET.row);
+        // The columns of the grid stand closer than its rows.
+        for (const lane of group.lanes) {
+          const p = at.get(lane.id);
+          p.x = x + (p.x - x) * (2.4 * NET.r) / NET.row;
+        }
+        return;
+      }
+      const shift = (3 - group.lanes.length) / 2;
+      group.lanes.forEach((lane, j) => at.set(lane.id, { x, y: NET.top + NET.r + (j + shift) * NET.row }));
+    });
+    const high = Math.max(NET.top + 3 * NET.row, ...[...at.values()].map((p) => p.y + NET.r + 22));
+    return { at, wide: NET.wide, high, heads };
+  }
+  let top = 0;
+  for (const group of groups) {
+    heads.push({ x: 4, y: top + 14, title: group.title });
+    const y0 = top + 26 + NET.r;
     if (group.kind === "acceptor") {
-      const inGrid = group.lanes.filter((lane) => lane.grid);
-      const out = group.lanes.filter((lane) => !lane.grid);
-      const rows = Math.max(0, ...inGrid.map((lane) => lane.grid[0] + 1));
-      for (const lane of inGrid) at.set(lane.id, { x: x + (lane.grid[1] - 0.5) * 2.4 * NET.r, y: NET.top + NET.r + lane.grid[0] * NET.row });
-      out.forEach((lane, j) => at.set(lane.id, { x: x + (j - (out.length - 1) / 2) * 2.4 * NET.r, y: NET.top + NET.r + rows * NET.row }));
-      return;
+      const rows = gridded(group, NET.narrow / 2, y0, NET.cell);
+      top = y0 + (rows - 1) * NET.cell + NET.r + 22;
+      continue;
     }
-    const shift = (3 - group.lanes.length) / 2;
-    group.lanes.forEach((lane, j) => at.set(lane.id, { x, y: NET.top + NET.r + (j + shift) * NET.row }));
-  });
-  return at;
-}
-
-/** The height of the picture: the lowest role, and room for its name. */
-export function netHeight(at) {
-  return Math.max(NET.top + 3 * NET.row, ...[...at.values()].map((p) => p.y + NET.r + 22));
+    const n = group.lanes.length;
+    group.lanes.forEach((lane, j) => at.set(lane.id, { x: (NET.narrow * (j + 0.5 + (3 - n) / 2)) / 3, y: y0 }));
+    top += NET.band;
+  }
+  return { at, wide: NET.narrow, high: top, heads };
 }
 
 /** The grids of the matchmakers, with each member's name, row by row. */

@@ -6,94 +6,82 @@
 // (src/paxos/flow.rs), which scripts/build-wasm.sh stages into
 // public/paxos/wasm/.
 import Base from "../../../layouts/Base.astro";
-import Panel from "../../../components/Panel.astro";
 import PlayTabs from "../../../components/PlayTabs.astro";
 import { url } from "../../../nav";
 ---
 <Base title="Playground: the flow of one journal" section="playground/" wide description="One journal of paros, every role of Compartmentalized Paxos, one message at a time: write, read, lose a message, crash a role, and see who sends what to whom.">
   <link slot="head" rel="stylesheet" href={url("playground/playground.css")} />
   <div class="play flow">
-    <div class="titleblock">
-      <div class="kicker label">Playground</div>
-      <h1>Follow one write through every role</h1>
-      <p class="lede">One journal of paros, in the shape that a cell gives it. The code of <code>paros-consensus</code> runs in this page, and you move each message.</p>
-    </div>
     <PlayTabs here="playground/flow/" />
+    <h1 class="play-title">Follow one write through every role</h1>
 
     <p id="no-wasm" class="callout" data-tag="No engine here" hidden>The page needs paros-consensus compiled to WebAssembly, and this browser did not load it.</p>
     <noscript><p class="callout" data-tag="No engine here">The page needs JavaScript.</p></noscript>
 
     <div id="app" hidden>
-      <div class="controls">
-        <label>Scene <select id="scene"></select></label>
-      </div>
-      <div class="tour" id="scene-box" hidden>
-        <span class="label" id="scene-count"></span>
-        <span id="scene-say"></span>
-        <button class="btn primary" type="button" id="scene-next">Play this step</button>
+      <div class="scene-line" id="scene-line">
+        <label class="label" for="scene">Scene</label>
+        <select id="scene"></select>
+        <span class="aside" id="scene-count"></span>
+        <span class="scene-say" id="scene-say"></span>
+        <button class="btn primary" type="button" id="scene-next" hidden>▶ Play this step</button>
         <span class="scene-check" id="scene-check" role="status" tabindex="-1" hidden></span>
       </div>
-      <div class="controls">
-        <form id="write" class="inline"><label for="value">Write</label><input id="value" type="text" maxlength="32" value="hello" autocomplete="off" /><button class="btn" type="submit">✎ Write</button></form>
-        <label>Read at <select id="replica"></select></label><button class="btn" type="button" id="read">Read</button><a class="aside" id="read-course">how a read works</a>
-        <button class="btn" type="button" id="next" title="The oldest message lands">→ Next message</button>
-        <button class="btn" type="button" id="settle" title="Every message lands, in order, until nothing is in flight or a limit is reached">⇥ Settle</button>
-        <button class="btn" type="button" id="tick" title="One beat of the clock on each role: a batcher sends what it holds, a leader beats, a stalled round starts again">⏱ Tick</button>
-        <button class="btn" type="button" id="undo">↶ Undo</button>
-        <button class="plain" type="button" id="reset">Start again</button>
-        <span class="aside" id="count"></span>
-      </div>
-      <p class="aside" id="shape"></p>
-      <p class="safe" id="safe"></p>
 
-      <Panel num="01" title="The journal">
-        <div class="controls net-controls">
-          <label><input type="checkbox" id="auto-deliver" /> Messages land by themselves</label>
-          <label><input type="checkbox" id="auto-timers" /> Clocks run by themselves</label>
-          <label>Speed <input type="range" id="scale" min="0.25" max="4" step="0.25" value="1" /> <output id="scale-out">1×</output></label>
+      <div class="stage">
+        <div class="stage-main">
+          <div class="net-controls">
+            <label><input type="checkbox" id="auto-deliver" /> Messages land by themselves</label>
+            <label><input type="checkbox" id="auto-timers" /> Clocks run by themselves</label>
+            <label class="speed">Speed <input type="range" id="scale" min="0.25" max="4" step="0.25" value="1" /> <output id="scale-out">1×</output></label>
+          </div>
+          <div class="net-wrap"><svg id="net" class="net" aria-hidden="true"><g id="net-heads"></g><rect id="net-grid" class="grid-frame" rx="10"></rect><g id="net-ways"></g><g id="net-roles"></g><g id="net-dots"></g></svg></div>
+          <div class="net-hands">
+            <button class="btn" type="button" id="next" title="The oldest message lands">→ Next message</button>
+            <button class="btn" type="button" id="tick" title="One beat of the clock on each role">⏱ Tick</button>
+            <button class="btn" type="button" id="undo">↶ Undo</button>
+            <details class="more">
+              <summary>More</summary>
+              <button class="btn" type="button" id="settle" title="Every message lands, in order, until nothing is in flight">⇥ Settle</button>
+              <button class="plain" type="button" id="reset">Start again</button>
+              <span class="aside" id="count"></span>
+            </details>
+          </div>
+          <div class="status-line">
+            <span class="safe" id="safe"></span>
+            <span class="last" id="last" aria-live="polite"></span>
+            <span class="aside" id="wire-count"></span>
+          </div>
+          <p class="refused" id="refused" role="alert"></p>
+          <div class="log-strip"><span class="label">Log</span><span id="log"></span></div>
         </div>
-        <div class="net-wrap"><svg id="net" class="net" aria-hidden="true"><g id="net-heads"></g><rect id="net-grid" class="grid-frame" rx="10"></rect><g id="net-roles"></g><g id="net-dots"></g></svg></div>
-        <p class="aside">A circle opens the card of its role. A dot lands when clicked.</p>
-        <div class="card" id="card"></div>
-      </Panel>
+        <aside class="card" id="card" aria-label="The card of the picked role"></aside>
+      </div>
 
-      <Panel num="02" title="What happened">
-        <ul class="said" id="said" aria-live="polite"></ul>
-        <p class="refused" id="refused" role="alert"></p>
-      </Panel>
-
-      <Panel num="03" title="In flight">
-        <p class="aside" id="wire-count" tabindex="-1"></p>
-        <div class="wire" id="wire"></div>
-      </Panel>
-
-      <Panel num="04" title="Grids by ballot">
+      <details class="fold">
+        <summary>In flight <span class="aside" id="fold-wire"></span></summary>
+        <ol class="wire-list" id="wire"></ol>
+      </details>
+      <details class="fold">
+        <summary>What happened <span class="aside" id="fold-said"></span></summary>
+        <ul class="said" id="said"></ul>
+      </details>
+      <details class="fold">
+        <summary>Grids by ballot <span class="aside" id="fold-grids"></span></summary>
         <p class="aside">A candidate registers its grid with a quorum of matchmakers. They answer with the grids of lower ballots, and the candidate runs phase 1 on each one before it proposes.</p>
         <table class="log-table"><thead><tr><th>Ballot</th><th>Grid, row by row</th><th>Why</th><th>Held by</th></tr></thead><tbody id="grids-body"></tbody></table>
-        <p class="aside" id="grids-empty">No matchmaker holds a grid yet.</p>
-      </Panel>
-
-      <Panel num="05" title="The roles">
-        <div class="groups" id="lanes"></div>
-      </Panel>
-
-      <Panel num="06" title="The log">
-        <table class="log-table"><thead><tr><th>Slot</th><th>Value</th><th>Learned by</th></tr></thead><tbody id="log-body"></tbody></table>
-        <p class="aside" id="log-empty">No slot is chosen yet.</p>
-      </Panel>
-    </div>
-
-    <div class="about-page">
-      <aside class="callout" data-tag="What it shows">
+      </details>
+      <details class="fold">
+        <summary>What it shows <span class="aside">5 facts</span></summary>
         <ul>
           <li>Each role is the code of <code>paros-consensus</code>, with no change. A driver in the page carries the messages, as <code>parosd</code> does over the network.</li>
           <li>The network does what you click. The two boxes "by themselves" do it for you. A scene stops them.</li>
           <li>The disks are in memory. An acceptor, a replica or a matchmaker that crashes keeps its disk. A batcher, a proxy leader or an unbatcher holds nothing on disk.</li>
           <li>The elections of the acceptors have fixed clocks, so the same clicks give the same journal. A cell draws them at random.</li>
-          <li>The address keeps your moves, or the scene and its step: a reload, or a link that you send, plays them again. A move of yours ends a scene.</li>
+          <li>The address keeps your moves, or the scene and its step. A move of yours ends a scene.</li>
         </ul>
-      </aside>
-      <p class="aside">The paper behind each role: Compartmentalized Paxos and Matchmaker Paxos, in <a href={url("paxos/papers/")}>the papers</a>. A click on the name of a role opens its page.</p>
+        <p class="aside">The papers behind the roles: <a href={url("paxos/papers/")}>Compartmentalized Paxos and Matchmaker Paxos</a>.</p>
+      </details>
     </div>
   </div>
   <script is:inline type="module" src={url("playground/flow.js")}></script>

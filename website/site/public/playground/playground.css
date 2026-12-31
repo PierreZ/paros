@@ -146,67 +146,90 @@
 .play-tabs a .desc { color: var(--muted); font-size: 12px; }
 .play-tabs a[aria-current="page"] { border-color: var(--rule-strong); background: var(--panel); box-shadow: inset 0 3px 0 var(--accent); }
 
-/* ---- the flow of one journal ---- */
+/* ---- the flow of one journal (flow.js): the picture is the centre ---- */
 
-.flow form.inline { display: flex; align-items: center; gap: 6px; }
-.flow #value { width: 14ch; }
-.flow .btn.small { min-height: 28px; padding: 0 8px; font-size: 12px; }
-.safe { margin: 0 0 16px; padding: 8px 12px; border: 1px solid var(--rule); font: 13px var(--font-mono); }
-.safe.holds { border-color: var(--pass); color: var(--pass); }
-.safe.broken { border-color: var(--fail); color: var(--fail); font-weight: 700; }
-.said { margin: 0; padding-left: 18px; font-size: 14px; min-height: 1.5em; }
-.refused { margin: 6px 0 0; color: var(--fail); font-size: 13px; min-height: 1em; }
-
-.wire-list { margin: 8px 0 0; padding-left: 22px; font-size: 13px; }
-.wire-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 3px 0; border-bottom: 1px solid var(--rule); }
-.wire-list .kind { font: 700 12px var(--font-mono); }
-.wire-list .path { font: 12px var(--font-mono); }
-.wire-list .summary { flex: 1 1 260px; }
-
-.groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
-.group h3 { margin: 0 0 6px; }
-.group .lanes { display: flex; flex-direction: column; gap: 6px; }
-.group .lanes.grid { display: grid; grid-template-columns: 1fr 1fr; }
-.lane { padding: 6px 8px; border: 1px solid var(--rule); font-size: 13px; }
-.lane.leads { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
-.lane.spare { border-style: dashed; }
-.lane.down { border-color: var(--fail); color: var(--muted); }
-.lane-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-weight: 700; }
-.lane-line, .lane .heard { font: 12px var(--font-mono); }
-.lane .heard { color: var(--pass); }
-.lane-hands { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-
-.log-table { width: 100%; border-collapse: collapse; font: 13px var(--font-mono); }
-.log-table th, .log-table td { padding: 3px 6px; border: 1px solid var(--rule); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-.log-table { table-layout: fixed; }
-.log-table tr.two td { color: var(--fail); font-weight: 700; }
+.scene-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--rule); }
+.scene-line.playing { box-shadow: inset 3px 0 0 var(--accent); }
+.scene-line .scene-say { flex: 1 1 260px; font-size: 14px; }
 .scene-check.holds { color: var(--pass); }
 .scene-check.broken { color: var(--fail); font-weight: 700; }
 
-/* The picture of the roles (flow.js drawNet): a circle for each role, a dot for each message. */
-.net-wrap { overflow-x: auto; }
-.net { display: block; width: 100%; min-width: 640px; height: auto; margin: 8px 0; }
+.stage { display: grid; grid-template-columns: minmax(0, 1fr) 300px; border: 1px solid var(--rule); }
+.stage-main { min-width: 0; border-right: 1px solid var(--rule); }
+.stage-main > * { padding: 8px 12px; }
+.stage-main > * + * { border-top: 1px solid var(--rule); }
+@media (max-width: 860px) {
+  .stage { grid-template-columns: minmax(0, 1fr); }
+  .stage-main { border-right: 0; border-bottom: 1px solid var(--rule); }
+}
+.net-controls { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; }
+.net-controls label { display: inline-flex; align-items: center; gap: 6px; }
+.net-controls .speed { margin-left: auto; }
+.net-wrap { padding: 4px 6px; }
+.net { display: block; width: 100%; height: auto; }
 .net .group-label { fill: var(--muted); font: 11px var(--font-mono); text-anchor: middle; text-transform: uppercase; letter-spacing: .04em; }
+.net .group-label.start { text-anchor: start; }
 .net .role { cursor: pointer; transition: transform .6s ease; }
 .net .role circle { fill: var(--bg); stroke: var(--fg); stroke-width: 1.5; }
 .net .role .id { fill: var(--fg); font: 700 12px var(--font-mono); text-anchor: middle; }
 .net .role .name { fill: var(--muted); font: 11px var(--font-mono); text-anchor: middle; }
-.net .role.leads circle { stroke: var(--accent); stroke-width: 4; }
-.net .role.leads .name { fill: var(--accent); }
+.net .role.leads circle { stroke-width: 3.5; }
 .net .role.spare circle { stroke-dasharray: 4 3; }
-.net .role.down circle { stroke: var(--fail); fill: var(--bg); }
+.net .role.down circle { stroke: var(--fail); }
 .net .role.down .id { fill: var(--fail); }
 .net .role.cut circle { stroke: var(--fault); stroke-dasharray: 1 4; stroke-width: 3; stroke-linecap: round; }
 .net .role.picked circle { fill: var(--rule); }
 .net .role:hover circle { stroke-width: 3; }
 .net .grid-frame { fill: none; stroke: var(--rule-strong); stroke-dasharray: 6 4; transition: all .6s ease; }
+.net .way { stroke: var(--muted); stroke-dasharray: 2 4; stroke-width: 1; }
+.net .way-label { fill: var(--muted); font: 10px var(--font-mono); text-anchor: middle; }
 .net .msg { fill: var(--msg); stroke: var(--bg); stroke-width: 1.5; cursor: pointer; }
 .net .msg:hover { fill: var(--accent); }
-.net-controls label { display: inline-flex; align-items: center; gap: 6px; }
-.flow .card { margin-top: 8px; }
-.card-wire { margin: 4px 0 0; padding-left: 18px; font-size: 13px; }
-.card-wire li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 2px 0; border-bottom: 1px solid var(--rule); }
-.card-wire .kind { font: 700 12px var(--font-mono); }
-.card-wire .path { font: 12px var(--font-mono); }
-.card-wire .summary { flex: 1 1 220px; }
-.lane.cut { border-style: dotted; border-width: 2px; }
+.net-hands { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.net-hands .more { margin-left: auto; }
+.net-hands .more summary { cursor: pointer; color: var(--muted); font: 12px var(--font-mono); }
+.net-hands .more[open] { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.status-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; }
+.status-line .last { flex: 1 1 240px; }
+.stage-main > .refused { margin: 0; padding: 0 12px; border: 0; color: var(--fail); font-size: 13px; }
+.stage-main > .refused:empty { display: none; }
+.log-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.log-strip #log { display: contents; }
+.log-strip .slot { display: inline-flex; max-width: 100%; border: 1px solid var(--rule-strong); font: 12px var(--font-mono); }
+.log-strip .slot > * { padding: 1px 6px; overflow-wrap: anywhere; }
+.log-strip .slot > * + * { border-left: 1px solid var(--rule); }
+.log-strip .slot .by { color: var(--pass); }
+.log-strip .slot.two { border-color: var(--fail); color: var(--fail); font-weight: 700; }
+.log-strip .slot.two .by { color: var(--fail); }
+
+.card { min-width: 0; padding: 12px; font-size: 13px; }
+.card .lane-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.card .lane-head h2 { margin: 0; font-size: 16px; }
+.card .lane-line { font: 12px var(--font-mono); }
+.card .heard { font: 12px var(--font-mono); color: var(--pass); }
+.card .lane-hands { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0; }
+.card .btn.small { min-height: 28px; padding: 0 8px; font-size: 12px; }
+.card > .label { margin-top: 10px; }
+.client-hands { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.client-hands .inline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.client-hands #value { width: 14ch; min-width: 0; }
+.card-wire { margin: 4px 0 0; padding: 0; list-style: none; }
+.card-wire li { padding: 6px 0; border-bottom: 1px solid var(--rule); }
+.card-wire .summary { overflow-wrap: anywhere; }
+.card-wire .lane-hands { margin: 4px 0 0; }
+
+.fold { border-bottom: 1px solid var(--rule); }
+.flow #app > .fold:first-of-type { margin-top: 16px; border-top: 1px solid var(--rule); }
+.fold > summary { padding: 8px 0; cursor: pointer; font-size: 14px; }
+.fold[open] > summary { color: var(--fg); }
+.fold > :not(summary) { margin: 0 0 12px; }
+.said { padding-left: 18px; font-size: 14px; }
+.wire-list { padding-left: 22px; font-size: 13px; }
+.wire-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 3px 0; border-bottom: 1px solid var(--rule); }
+.wire-list .kind { font: 700 12px var(--font-mono); }
+.wire-list .path { font: 12px var(--font-mono); }
+.wire-list .summary { flex: 1 1 260px; }
+.wire-list .btn.small { min-height: 28px; padding: 0 8px; font-size: 12px; }
+.log-table { width: 100%; border-collapse: collapse; table-layout: fixed; font: 13px var(--font-mono); }
+.log-table th, .log-table td { padding: 3px 6px; border: 1px solid var(--rule); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.play-title { margin: 0 0 12px; }

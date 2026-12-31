@@ -64,12 +64,20 @@ test("the grid stands in its rows and columns, and the spare under it", () => {
     ],
     grids: [{ ballot: "2.1", members: ["n1", "n2", "n4", "n5"], kind: "reconfiguration", at: ["m0"] }],
   };
-  const at = layout(view);
+  const { at } = layout(view);
   assert.equal(at.get("n1").y, at.get("n2").y, "one row");
   assert.ok(at.get("n1").x < at.get("n2").x, "two columns");
   assert.equal(at.get("n1").x, at.get("n3").x);
   assert.ok(at.get("n5").y > at.get("n3").y, "the spare stands under the grid");
   assert.ok(at.get("client").x < at.get("n1").x);
   for (const p of at.values()) assert.ok(p.x > NET.r && p.x < NET.wide - NET.r);
+  // On a phone each group is a row, the grid keeps its rows and columns,
+  // and every circle stays inside the picture.
+  const phone = layout(view, true);
+  assert.ok(phone.at.get("client").y < phone.at.get("n1").y, "the client row comes first");
+  assert.equal(phone.at.get("n1").y, phone.at.get("n2").y);
+  assert.ok(phone.at.get("n1").x < phone.at.get("n2").x);
+  assert.ok(phone.at.get("n5").y > phone.at.get("n3").y);
+  for (const p of phone.at.values()) assert.ok(p.x - NET.r >= 0 && p.x + NET.r <= phone.wide && p.y + NET.r <= phone.high);
   assert.deepEqual(gridRows(view)[0].rows, [["acceptor 1", "acceptor 2"], ["acceptor 4", "acceptor 5"]]);
 });
