@@ -954,6 +954,20 @@ fn is_chosen(packet: &Packet) -> bool {
     )
 }
 
+/// Whether `packet` asks a matchmaker to stop its set.
+fn is_stop(packet: &Packet) -> bool {
+    matches!(
+        packet,
+        Packet::ToMatchmaker {
+            request: ToMatchmaker::Reconfigure(ReconfigureRequest {
+                purpose: ReconfigurePurpose::Stop { .. },
+                ..
+            }),
+            ..
+        }
+    )
+}
+
 /// Whether `packet` brings a matchmaker a page of a bootstrap.
 fn is_bootstrap(packet: &Packet) -> bool {
     matches!(
@@ -1207,6 +1221,108 @@ fn an_owner_tells_a_member_that_did_not_freeze_the_stopped_set_first() {
     assert_eq!(world.chosen_at(2).members(), [1, 2, 4].map(MatchmakerId));
 }
 
+/// Matchmaker 1 missed both handovers, to {1, 2, 3} and to the same members
+/// again, so it can freeze neither set. 3 serves the last set, 2 froze the
+/// set before it, and the owner stopped. The next owner stops {1, 2, 3} and
+/// tells 2 the last set. Then 2 and 3 serve that set, and no answer can close
+/// the stop: the owner gives it up, answers its operator that the call is
+/// stale, and its rules replace 1 with a spare.
+/// The same holds when a third controller froze the last set and stopped.
+#[test]
+fn an_owner_gives_up_the_stop_of_a_set_once_a_later_set_is_served() {
+    for frozen in [false, true] {
+        let config = journal();
+        let mut world = World::recorded(&config);
+        world.lose = |to, _| to.0 == "mm-1";
+        world.boot(100, 1);
+        world.run(100, &first_set(), [1, 2, 3]);
+        while world.deliver(false) {}
+        world.stop(100);
+        let second = handed_over(1, [1, 2, 3]);
+        // What the members of the second set report before the last one.
+        let before = [2, 3].map(|member| world.matchmakers[&MatchmakerId(member)].feedback());
+        world.lose = |to, packet| to.0 == "mm-1" || (to.0 == "mm-2" && is_chosen(packet));
+        world.boot(100, 500);
+        world.run(100, &second, [1, 2, 3]);
+        while world.deliver(false) {}
+        world.stop(100);
+        let last = handed_over(2, [1, 2, 3]);
+        let feedback =
+            |world: &World<'_>, member| world.matchmakers[&MatchmakerId(member)].feedback();
+        let serves = |world: &World<'_>, member| {
+            let feedback = feedback(world, member);
+            feedback.active && feedback.set == last
+        };
+        assert!(serves(&world, 3) && !serves(&world, 2), "only 3 serves it");
+        world.lose = |_, _| false;
+        world.boot(101, 1_000);
+        let controller = world.controllers.get_mut(&NodeId(101)).expect("it runs");
+        for feedback in before {
+            done(controller.take(Packet::Feedback {
+                ask: controller.asked,
+                feedback: Feedback::Matchmaker(Box::new(feedback)),
+            }));
+        }
+        done(controller.take(hand_over_to(1, [1, 2, 3])));
+        while world.deliver(false) {}
+        assert!(serves(&world, 2), "the owner tells 2 the last set");
+        assert!(!serves(&world, 1), "1 has no bootstrap of it");
+        if frozen {
+            world.boot(100, 2_000);
+            world.run(100, &last, [1, 2, 3]);
+            world.stop(100);
+            while world.deliver(false) {}
+            for member in [2, 3] {
+                assert!(
+                    feedback(&world, member).stopped,
+                    "{member} froze the last set"
+                );
+            }
+        }
+        let chosen = world.beat_until_a_set_past(&last, MatchmakerId(2));
+        assert!(!chosen.contains(MatchmakerId(1)), "a spare replaces 1");
+        assert_eq!(
+            operator_answers(&world),
+            [ClientAnswer::ChangeRefused(ChangeRefusal::Stale)],
+            "the operator learns that a later set went into force"
+        );
+    }
+}
+
+/// The handover from {0, 1, 2} to {1, 2, 3} chose its set, 1 and 3 serve it,
+/// and 2 got no bootstrap. The next controller saw both serve, and then 3 is
+/// lost. Its rules stop {0, 1, 2} again, to give 2 the bootstrap, and the two
+/// answers of that stop come many beats apart. The old feedback of 3 does not
+/// end the stop, which closes.
+#[test]
+fn an_owner_goes_on_with_a_stop_when_a_member_of_the_later_set_is_lost() {
+    let config = journal();
+    let mut world = World::recorded(&config);
+    world.lose = |to, packet| to.0 == "mm-2" && is_bootstrap(packet);
+    world.boot(100, 1);
+    world.run(100, &first_set(), [1, 2, 3]);
+    while world.deliver(false) {}
+    world.stop(100);
+    let set = handed_over(1, [1, 2, 3]);
+    let serves = |world: &World<'_>, member| {
+        let feedback = world.matchmakers[&MatchmakerId(member)].feedback();
+        feedback.active && feedback.set == set
+    };
+    assert!(serves(&world, 1) && serves(&world, 3), "1 and 3 serve it");
+    assert!(!serves(&world, 2), "2 has no bootstrap of it");
+    world.lose = |to, packet| to.0 == "mm-2" && is_stop(packet);
+    world.boot(101, 1_000);
+    world.beat(0);
+    world.down.push(MatchmakerId(3));
+    for beat in 0..4 * POLICY.install_ticks {
+        world.beat(beat);
+    }
+    assert!(!serves(&world, 2), "the stop waits for 2");
+    world.lose = |to, packet| to.0 == "mm-0" && is_stop(packet);
+    let chosen = world.beat_until_a_set_past(&set, MatchmakerId(2));
+    assert!(!chosen.contains(MatchmakerId(3)), "a spare replaces 3");
+}
+
 /// An operator that read the set of generation 1 asks a controller whose
 /// view still shows generation 0 to hand generation 0 over. The handover
 /// starts, meets the chosen successor, and the call is answered `Stale`,
@@ -1235,7 +1351,7 @@ fn a_handover_of_a_superseded_set_is_answered_stale() {
             feedback: Feedback::Matchmaker(Box::new(feedback)),
         }));
     }
-    done(controller.take(hand_over_to([0, 1, 3])));
+    done(controller.take(hand_over_to(0, [0, 1, 3])));
     while world.deliver(false) {}
     assert_eq!(
         operator_answers(&world),
@@ -1248,14 +1364,13 @@ fn a_handover_of_a_superseded_set_is_answered_stale() {
     world.assert_shards_settled(&chosen);
 }
 
-/// The operator's calls of the tests below: a handover of generation 0 to
-/// `target`, call 7.
-fn hand_over_to(target: [u64; 3]) -> Packet {
+/// A call of the operator: a handover of `generation` to `target`, call 7.
+fn hand_over_to(generation: u64, target: [u64; 3]) -> Packet {
     Packet::Call {
         reply_to: Address::from("operator"),
         id: 7,
         call: crate::wire::ClientCall::HandOver {
-            generation: MatchmakerGeneration(0),
+            generation: MatchmakerGeneration(generation),
             matchmakers: target.map(MatchmakerId).to_vec(),
         },
     }
@@ -1290,7 +1405,7 @@ fn a_handover_of_the_set_in_force_is_answered_once_it_proposes() {
             feedback: Feedback::Matchmaker(Box::new(feedback)),
         }));
     }
-    done(controller.take(hand_over_to([2, 3, 4])));
+    done(controller.take(hand_over_to(0, [2, 3, 4])));
     assert!(
         operator_answers(&world).is_empty(),
         "no answer before the decree"
@@ -1323,7 +1438,7 @@ fn a_stale_promise_with_a_vote_does_not_refuse_the_call() {
             feedback: Feedback::Matchmaker(Box::new(feedback)),
         }));
     }
-    done(controller.take(hand_over_to([2, 3, 4])));
+    done(controller.take(hand_over_to(0, [2, 3, 4])));
     let stale = ReconfigureReply {
         matchmaker: MatchmakerId(0),
         outcome: ReconfigureOutcome::Promised {
@@ -1400,7 +1515,7 @@ fn a_handover_whose_target_was_already_chosen_is_answered_stale() {
             feedback: Feedback::Matchmaker(Box::new(feedback)),
         }));
     }
-    done(controller.take(hand_over_to([2, 3, 4])));
+    done(controller.take(hand_over_to(0, [2, 3, 4])));
     while world.deliver(false) {}
     assert_eq!(
         operator_answers(&world),
