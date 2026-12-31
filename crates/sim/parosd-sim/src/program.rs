@@ -69,7 +69,7 @@ use paros_control::cell::{
 use paros_journal::config::{JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address};
-use paros_protocol::{Health, HealthRequest, OpenRequest};
+use paros_protocol::{Health, HealthReply, HealthRequest, MachineHealth, OpenRequest};
 use paros_replicated_state_machine::journal::Page;
 use paros_replicated_state_machine::record::Record as LogRecord;
 use parosctl::status::{MachineState, Report};
@@ -625,6 +625,32 @@ async fn beside<T>(
     }
 }
 
+/// Runs the last work of a settled cell: `writes`, then `reads`. The cell must then be settled
+/// again. When `wins`, the number of controllers so far, changed since the writes began, the
+/// controller did not stay, and the work comes again. The time of a new round is spent for
+/// good, so the controller can not change for ever.
+async fn last_work<W, R>(
+    looks: &mut End<'_>,
+    left: &Left<'_>,
+    wins: impl Fn() -> usize,
+    writes: impl Fn() -> W,
+    reads: impl Fn() -> R,
+) -> SimulationResult<()>
+where
+    W: Future<Output = SimulationResult<()>>,
+    R: Future<Output = SimulationResult<()>>,
+{
+    loop {
+        let before = wins();
+        looks.writes(left, writes()).await?;
+        looks.reads(left, reads()).await?;
+        looks.settle().await?;
+        if wins() == before {
+            return Ok(());
+        }
+    }
+}
+
 /// Runs `work` while the receiver of its handle runs.
 async fn receiving<T>(
     work: impl Future<Output = SimulationResult<T>>,
@@ -669,6 +695,36 @@ fn configs(cell: &Cell) -> [JournalConfig; 2] {
 /// Did no machine of `cell` lose its disk?
 fn is_whole(cell: &Cell) -> bool {
     cell.machines().values().all(|machine| machine.in_service)
+}
+
+/// What the controller says of the health of each machine: nothing while it is not ready, or
+/// while the call has no end.
+///
+/// # Errors
+///
+/// Every other end of the call, and also one with no answer in the time of a person: no
+/// later look excuses it.
+fn said_of_health(
+    asked: Option<Result<HealthReply, CallsError>>,
+) -> SimulationResult<Vec<MachineHealth>> {
+    match asked.unwrap_or(Err(CallsError::NotReady)) {
+        Ok(reply) => Ok(reply.machines),
+        Err(CallsError::NotReady) => Ok(Vec::new()),
+        Err(error) => Err(failed(format!("health: {error}"))),
+    }
+}
+
+/// The `error` of a cell in which `journal` lost too many members ([`Break::PastTheEdge`]).
+/// It names the `cause` only when that journal did not heal: another error has another cause.
+fn past_the_edge(error: &SimulationError, journal: JournalId, cause: &str) -> SimulationError {
+    let error = error.to_string();
+    let shows = ["settle", "take a write"];
+    let shows = shows.map(|what| format!("journal {:x} did not {what}", journal.0));
+    if shows.iter().any(|one| error.contains(one)) {
+        failed(format!("{error}: {cause}"))
+    } else {
+        failed(error)
+    }
 }
 
 /// No controller served the register.
@@ -2048,8 +2104,7 @@ impl Runtime {
         let cell = &self.cell();
         let name = |booking: &Booking| format!("journal {:x}", booking.journal.0);
         let reigns = self.record.reigns();
-        loop {
-            let wins = reigns.wins();
+        let writes = || async {
             let writes = cell.bookings().map(|booking| async move {
                 let part = self.writer_of(booking).line();
                 let what = format!("{part}: liveness: a settled journal did not take a write");
@@ -2069,9 +2124,9 @@ impl Runtime {
                 Ok(())
             };
             let writes = future::try_join(writes, Box::pin(too_few));
-            looks
-                .writes(left, async { writes.await.map(|_| ()) })
-                .await?;
+            writes.await.map(|_| ())
+        };
+        let reads = || async {
             let reads = cell.bookings().map(|booking| async move {
                 let what = "whole: every record: liveness: it did not answer the last read";
                 left.says(name(booking), what);
@@ -2081,15 +2136,9 @@ impl Runtime {
                 left.done(name(booking));
                 Ok(())
             });
-            let reads = future::try_join_all(reads.map(Box::pin));
-            looks.reads(left, async { reads.await.map(|_| ()) }).await?;
-            looks.settle().await?;
-            // A controller that lost its turn to the last work did not stay. The time of a new
-            // round is spent for good, so it can not lose it for ever.
-            if reigns.wins() == wins {
-                break;
-            }
-        }
+            future::try_join_all(reads.map(Box::pin)).await.map(|_| ())
+        };
+        last_work(&mut looks, left, || reigns.wins(), writes, reads).await?;
         for _ in &short {
             self.record.count("journal went on short of a node");
         }
@@ -3046,6 +3095,12 @@ impl Runtime {
         });
     }
 
+    /// The calls that ask for the health of the cell. A person does not know which machine is
+    /// down, so they ask each one, and a machine that is down must not keep the answer away.
+    fn health_calls(&self) -> Calls<SimProviders> {
+        self.calls(self.machines())
+    }
+
     /// Why the controller does not say now of each machine in service whether it answers, and
     /// of each one that answers every task that the cell books on it.
     async fn untrue_health(&self) -> SimulationResult<Option<String>> {
@@ -3066,17 +3121,13 @@ impl Runtime {
             });
             here.map(|(one, (role, _))| name(one, role)).collect()
         };
-        let calls = self.calls(self.machines());
+        let calls = self.health_calls();
         let request = HealthRequest::default();
         let asked = calls.controller(|at| at.health(), &request);
         // Longer than the patience of the call, which ends with an error that no time heals.
         let end = self.ctx.time().now() + 2 * PERSON;
         let asked = self.answer_by(end, asked).await;
-        let mut said = match asked.unwrap_or(Err(CallsError::NotReady)) {
-            Ok(reply) => reply.machines,
-            Err(CallsError::NotReady) => Vec::new(),
-            Err(error) => return Err(failed(format!("health: {error}"))),
-        };
+        let mut said = said_of_health(asked)?;
         self.looker.change_health(&mut said);
         let seen: BTreeMap<u64, Health> =
             said.iter().map(|one| (one.machine, one.health())).collect();
@@ -3168,16 +3219,7 @@ impl Runtime {
             .stops("after a stop: two members of one journal", &[], &budget)
             .await?;
         let ended = self.holds(&budget, Kept::default(), false).await;
-        let id = booking.journal.0;
-        let shows = ["settle", "take a write"].map(|what| format!("journal {id:x} did not {what}"));
-        ended.map_err(|error| {
-            let error = error.to_string();
-            if shows.iter().any(|one| error.contains(one)) {
-                failed(format!("{error}: {cause}"))
-            } else {
-                failed(error)
-            }
-        })?;
+        ended.map_err(|error| past_the_edge(&error, booking.journal, &cause))?;
         Ok(budget)
     }
 
@@ -3723,11 +3765,166 @@ fn refused(error: &CallError) -> SimulationError {
 
 #[cfg(test)]
 mod tests {
-    use moonpool_sim::{buggify_init, buggify_reset};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use journal_sim::end::{During, Open, Settled};
+    use moonpool_sim::{Process, SimulationBuilder, buggify_init, buggify_reset};
     use paros_control::cell::{CellId, Command, TenantId, UniverseId, WriteLimits};
     use paros_replicated_state_machine::StateMachine;
 
     use super::*;
+
+    /// A machine that runs nothing.
+    struct Idle;
+
+    #[async_trait]
+    impl Process for Idle {
+        fn name(&self) -> &'static str {
+            crate::GROUP
+        }
+
+        async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+            ctx.shutdown().cancelled().await;
+            Ok(())
+        }
+    }
+
+    /// A program that only does one check.
+    struct Checks(fn(SimContext) -> BoxFuture<'static, SimulationResult<()>>);
+
+    #[async_trait]
+    impl Workload for Checks {
+        fn name(&self) -> &'static str {
+            "a check"
+        }
+
+        async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+            (self.0)(ctx.clone()).await
+        }
+    }
+
+    /// Runs `check` in one simulation with five machines that run nothing.
+    fn in_a_run(check: fn(SimContext) -> BoxFuture<'static, SimulationResult<()>>) {
+        let report = SimulationBuilder::new()
+            .processes(5, || Box::new(Idle))
+            .workload_factory(move || Box::new(Checks(check)))
+            .set_iterations(1)
+            .run()
+            .expect("the simulation is configured");
+        assert_eq!(report.successful_runs, 1, "{report:?}");
+    }
+
+    #[test]
+    fn a_question_for_the_health_goes_also_to_a_machine_that_is_down() {
+        in_a_run(|ctx| {
+            Box::pin(async move {
+                let listening = Runtime::listen(&ctx, Level::Calm, 6002, None, None);
+                let (_driver, runtime) = listening.await?;
+                let machines = runtime.machines();
+                assert_eq!(machines.len(), 5);
+                runtime.record.hold(&machines[0].ip().to_string());
+                assert_eq!(runtime.up(), machines[1..]);
+                assert_eq!(runtime.health_calls().machines(), machines);
+                Ok(())
+            })
+        });
+    }
+
+    #[test]
+    fn a_question_for_the_health_with_no_answer_is_red_at_once() {
+        assert!(said_of_health(Some(Err(CallsError::NoAnswer))).is_err());
+        // A controller that is not ready now can be ready at the next look.
+        let later = said_of_health(Some(Err(CallsError::NotReady)));
+        assert_eq!(later.expect("no red"), Vec::new());
+        assert_eq!(said_of_health(None).expect("no red"), Vec::new());
+    }
+
+    #[test]
+    fn the_edge_is_the_cause_only_for_the_journal_that_lost_its_members() {
+        let says = |error: &str| past_the_edge(&failed(error), JournalId(0x1a), "no quorum");
+        for what in ["settle", "take a write"] {
+            let its_own = says(&format!("journal 1a did not {what}")).to_string();
+            assert!(its_own.contains("no quorum"), "{its_own}");
+            let other = says(&format!("journal 1 did not {what}")).to_string();
+            assert!(!other.contains("no quorum"), "{other}");
+        }
+        let other = says("journal 1a lost a record").to_string();
+        assert!(!other.contains("no quorum"), "{other}");
+    }
+
+    /// A made-up cell that is settled until `reads` reads ended.
+    struct UntilRead<'a> {
+        ended: &'a AtomicUsize,
+        reads: usize,
+    }
+
+    #[async_trait]
+    impl Settled for UntilRead<'_> {
+        async fn look(&mut self, _ctx: &SimContext, _during: During) -> Vec<Open> {
+            let is_open = self.ended.load(Ordering::Relaxed) >= self.reads;
+            is_open
+                .then(|| Open::new("copies", "late"))
+                .into_iter()
+                .collect()
+        }
+
+        fn broken(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn pace(&self) -> Duration {
+            Duration::from_secs(1)
+        }
+    }
+
+    /// The last work on a cell that opens a condition after `reads` reads. The controller
+    /// changes in each of the first `changes` rounds. It gives the end, and how many rounds
+    /// ran.
+    async fn works(
+        ctx: &SimContext,
+        reads: usize,
+        changes: usize,
+    ) -> (SimulationResult<()>, usize) {
+        let (wrote, ended) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let budget = Budget::new(Duration::from_secs(60), ctx.time().now());
+        let mut cell = UntilRead {
+            ended: &ended,
+            reads,
+        };
+        let mut looks = End::new(ctx, &mut cell, &budget);
+        let left = Left::new(ctx, &budget);
+        let wins = || wrote.load(Ordering::Relaxed).min(changes);
+        let does = |count| async move {
+            let _: usize = AtomicUsize::fetch_add(count, 1, Ordering::Relaxed);
+            Ok(())
+        };
+        let work = last_work(&mut looks, &left, wins, || does(&wrote), || does(&ended));
+        let red = work.await;
+        (red, ended.load(Ordering::Relaxed))
+    }
+
+    #[test]
+    fn a_condition_that_opens_after_the_last_work_is_red() {
+        in_a_run(|ctx| {
+            Box::pin(async move {
+                let (ended, _) = works(&ctx, 1, 0).await;
+                let red = ended.expect_err("the cell is not settled").to_string();
+                assert!(red.contains("copies: late"), "{red}");
+                Ok(())
+            })
+        });
+    }
+
+    #[test]
+    fn a_controller_that_changes_during_the_last_work_starts_it_again() {
+        in_a_run(|ctx| {
+            Box::pin(async move {
+                let (ended, rounds) = works(&ctx, usize::MAX, 2).await;
+                assert_eq!(rounds, 3);
+                ended
+            })
+        });
+    }
 
     #[test]
     fn a_journal_waits_for_no_machine_that_left_before_its_format() {
