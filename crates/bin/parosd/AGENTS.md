@@ -29,7 +29,7 @@ paros-client, because a machine finds the controller as a client does.
   record. A declaration of `forming` ends with its `Declared`, unless the write
   was sent. `src/controller/register.rs` → what a registration checks first.
   `src/controller/seats.rs` → the seats of a lost machine.
-  `src/controller/replace.rs` → the tasks of a silent machine.
+  `src/controller/moves.rs` → the tasks of a silent machine, the withdrawal of a replaced node, then the tasks that move to even out the cell.
   `src/controller/compact.rs` → the checkpoint and the truncate.
 - `src/register.rs` → the register of the election, in memory, beside the loop that waits
   for the disk. `src/shown.rs` → `WhereIs` and the report, beside it too, from the state

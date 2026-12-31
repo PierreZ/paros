@@ -722,6 +722,9 @@ pub struct ReportReply {
     /// How busy the machine is.
     #[prost(message, optional, tag = "5")]
     pub load: Option<LoadReport>,
+    /// How long the process has run with this id, in milliseconds.
+    #[prost(uint64, tag = "6")]
+    pub runs_ms: u64,
     /// Whether the machine has open work: its `Health` of moonpool. A machine that
     /// does not say it is not settled.
     #[prost(message, optional, tag = "7")]

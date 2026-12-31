@@ -7,7 +7,7 @@ use std::fmt;
 use std::net::SocketAddr;
 
 use paros_consensus::journal::{JournalId, Seq};
-use paros_control::cell::{Booking, Cell, MachineId, Manifest, Task};
+use paros_control::cell::{Booking, Cell, MachineId, Manifest, Move, Task};
 
 /// Why a task ended while its machine goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,15 +160,36 @@ pub(crate) fn seated(journals: usize) {
     }
 }
 
-/// This controller gave the tasks `roles` of `journal`, which were on the silent machine
-/// `gone`, to other machines.
-pub(crate) fn moved(cell: &Cell, journal: JournalId, gone: MachineId, roles: &[&str]) {
-    let gone = cell.machines().get(&gone);
-    let gone = gone.map_or_else(String::new, |one| format!(" at {}", one.socket));
-    let name = named(cell, |booking| booking.journal == journal);
+/// Why the controller moves tasks.
+#[derive(Clone, Copy)]
+pub(crate) enum Why {
+    /// Their machine is silent.
+    Silent,
+    /// Their machine carries more than others.
+    Uneven,
+}
+
+/// This controller gave the tasks `roles` of the journal of `one` to other machines, because
+/// of `why`.
+pub(crate) fn moved(cell: &Cell, why: Why, one: &Move, roles: &[&str]) {
+    let at = |on: MachineId| cell.machines().get(&on).map(|one| one.socket);
+    let from = at(one.from).map_or_else(String::new, |at| format!(" at {at}"));
+    let name = named(cell, |booking| booking.journal == one.journal);
     let name = name.unwrap_or_else(|| "a journal with no name".to_owned());
     let roles = roles.join(", ");
-    tracing::info!("the machine{gone} is silent: other machines run its tasks for {name}: {roles}");
+    match why {
+        Why::Silent => tracing::info!(
+            "the machine{from} is silent: other machines run its tasks for {name}: {roles}"
+        ),
+        Why::Uneven => {
+            let to = one.places.values().copied();
+            let to = to.chain(one.controller.map(|(_, on)| on)).filter_map(at);
+            let to = to.map(|at| at.to_string()).collect::<Vec<_>>().join(", ");
+            tracing::info!(
+                "evens out the machines: the {roles} of {name} goes from the machine{from} to {to}"
+            );
+        }
+    }
 }
 
 /// This controller took a node of `journal` on the machine `on` out: another machine has its

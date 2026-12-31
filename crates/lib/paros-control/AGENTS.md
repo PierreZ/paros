@@ -5,7 +5,7 @@ The control level of parosd, one module for each level. Layer 3 of
 paros-journal for `JournalConfig` and its types, never for a task.
 
 - `src/cell/command.rs` → `Command` (`Register`, `CreateTenant`,
-  `CreateNamespace`, `Create`, `Seat`, `Replace`, `Withdraw`), `Created`, `Done`, `Refusal`. A refusal is data: a record never panics a machine.
+  `CreateNamespace`, `Create`, `Seat`, `Replace`, `Withdraw`, `Balance`), `Created`, `Done`, `Refusal`. A refusal is data: a record never panics a machine.
   A record that does not decode stops it (`READS_ALL` in `state.rs`).
 - `src/cell/state.rs` → `Cell`, a `StateMachine` of
   paros-replicated-state-machine. `Cell::formed(plan)` is the state before
@@ -37,9 +37,10 @@ paros-journal for `JournalConfig` and its types, never for a task.
 - `src/cell/replace.rs` → `Cell::replace`, which tasks leave a silent machine, and
   `Free::take`, the one place that chooses the machine that gets one.
 - `src/cell/balance.rs` → `Snapshot`, `Move`, the trait `Balancer`, and two
-  balancers that nothing calls yet: `EvenHelpers` (`src/cell/balance/even.rs`) moves one
-  helper, `EvenStores` (`src/cell/balance/stores.rs`) moves the stores of one journal to
-  another team. `src/cell/balance/carry.rs` says where each store goes. `EvenStores` takes its
+  balancers: `EvenHelpers` (`src/cell/balance/even.rs`) moves one
+  helper, `EvenStores` (`src/cell/balance/stores.rs`), which nothing calls yet, moves the stores of
+  one journal to another team. `src/cell/balance/of_cell.rs` gives the snapshot of a real cell
+  and the record of `EvenHelpers`, `Cell::balance`. `src/cell/balance/carry.rs` says where each store goes. `EvenStores` takes its
   teams from `open` of `src/cell/team.rs`, as a new journal does: never give it a rule
   of its own for a new team, or the two undo each other. A new
   balancer runs in the harness of `src/cell/balance/tests.rs` (`run_to_rest`). It finds the

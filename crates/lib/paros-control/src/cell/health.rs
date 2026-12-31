@@ -88,6 +88,8 @@ pub struct Decided {
 pub struct Report {
     /// The id of the machine that answers.
     pub machine: MachineId,
+    /// How long the process that answers has run with this id.
+    pub runs: Duration,
     /// The next position that its copy of the control journal reads, if it
     /// has a copy.
     pub position: Option<Seq>,
@@ -121,8 +123,10 @@ pub struct Seen {
     taken: Option<Taken>,
     /// An ask found it silent since the last [`View::resumes`].
     found: bool,
-    /// An ask of it ended.
+    /// An ask of it ended, since the last [`View::resumes`].
     asked: bool,
+    /// Since when it answers without a break ([`Self::answers_since`]).
+    answers: Option<Duration>,
     /// When the last ask brought `last`. `None` when it brought nothing.
     fresh: Option<Duration>,
     last: Option<Report>,
@@ -130,13 +134,18 @@ pub struct Seen {
 
 impl Seen {
     fn hears(&mut self, machine: MachineId, heard: Heard, now: Duration) {
+        // A machine that this controller never asked had no break that it knows of.
+        let unbroken = if self.asked { now } else { Duration::ZERO };
         self.asked = true;
         self.fresh = None;
+        let answered = self.answers.take();
         match heard {
             Heard::Nothing => {}
             Heard::Report(report) if report.machine == machine => {
                 (self.silent, self.taken, self.fresh) = (None, None, Some(now));
                 self.found = false;
+                let started = now.saturating_sub(report.runs);
+                self.answers = Some(answered.unwrap_or(unbroken).max(started));
                 self.last = Some(*report);
             }
             Heard::Report(_) | Heard::OtherCell => {
@@ -176,6 +185,18 @@ impl Seen {
     #[must_use]
     pub fn found_silent(&self) -> Option<Duration> {
         self.silent.filter(|_| self.found)
+    }
+
+    /// Since when the machine answers without a break, on the clock of the controller: the
+    /// later of the start of its process, as its report says, and the first report after the
+    /// last ask that brought none. `None` when the last ask brought none.
+    ///
+    /// So a new controller, or one whose asks go on after a pause, does not wait again for a
+    /// machine that runs since long. It does not know a break from before its first ask. The clock of a
+    /// controller can start with its own process, and then no time before that counts.
+    #[must_use]
+    pub fn answers_since(&self) -> Option<Duration> {
+        self.answers
     }
 
     /// For how long another machine has the address of this one. The machine lost its
@@ -240,11 +261,13 @@ impl View {
         }
     }
 
-    /// The asks go on at `now`, after a time in which nobody asked: each silence counts
-    /// from here again, and moves nothing before an ask finds it again.
+    /// The asks go on at `now`, after a time in which nobody asked: each silence
+    /// counts from here again, and moves nothing before an ask finds it again. The machines
+    /// that answer are as for a new controller ([`Seen::answers_since`]).
     pub fn resumes(&mut self, now: Duration) {
         for seen in self.machines.values_mut() {
             seen.silent = seen.silent.map(|_| now);
+            (seen.answers, seen.asked) = (None, false);
             (seen.taken, seen.found) = (None, false);
         }
     }

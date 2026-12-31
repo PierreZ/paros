@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::time::Duration;
 
 use paros_consensus::journal::{JournalId, Seq};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
@@ -262,6 +263,7 @@ fn a_journal_healed_when_its_move_ended_and_its_quorums_run() {
     let reports = |lost: &[Role]| -> Vec<Report> {
         let report = |machine: &MachineId| Report {
             machine: *machine,
+            runs: Duration::ZERO,
             position: None,
             holds: BTreeMap::new(),
             tasks: control

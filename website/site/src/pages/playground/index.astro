@@ -22,8 +22,8 @@ const SPEEDS = [1, 2, 5, 10];
 const LIMITS = [
   "The network, the disks and the clock are simulated. Nothing here measures paros.",
   "No fault comes by itself: a node fails only when you click.",
-  "A node that comes back gets spares. Nothing moves back to it: the cell does not balance its load.",
-  "A node that you add joins with an empty disk, as a new machine. The cell can give it spares and the tasks of new journals.",
+  "A node that comes back gets spares at once, and tasks that hold no data after 60 s of answers: the cell evens out its nodes. A task that holds data does not move back to it.",
+  "A node that you add joins with an empty disk, as a new machine. The cell can give it spares and the tasks of new journals, and after 60 s of answers it gives it tasks that hold no data.",
   "The votes and the helpers of a dead node move in seconds. Its replicas move only after 60 s of silence, because a replica holds data and a copy is expensive. \"Next change\" skips the wait.",
   "A reload deletes the cell. A hidden tab stops its clock.",
 ];

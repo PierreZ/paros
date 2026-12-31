@@ -1752,6 +1752,9 @@ test("/playground/: an added node joins the cell, and the cell runs to the next 
   await expect(cards.nth(5)).toHaveClass(/\bup\b/, waits);
   await expect(page.locator(".board .add-node")).toHaveText("+7");
   await expect(health).toHaveText("healthy", waits);
+  // The cell gives the new node its part of the roles, and says why.
+  await page.click(".moves-fold summary");
+  await expect(page.locator("#moves li", { hasText: /→ node 6, to even out the nodes$/ }).first()).toBeVisible(waits);
   // Kill a node that is not the controller, and go to the next change.
   const leads = await cards.evaluateAll((all) => all.findIndex((one) => one.querySelector(".leads")));
   const dead = leads === 1 ? 2 : 1;

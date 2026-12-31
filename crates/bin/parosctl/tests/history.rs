@@ -32,7 +32,7 @@ fn a_move() -> Move {
     Move {
         tenant: TenantId(3),
         journal: JournalId(7),
-        gone: MachineId(1),
+        from: MachineId(1),
         places: BTreeMap::from([(batcher, MachineId(2))]),
         node: None,
         matchmaker: None,
@@ -79,6 +79,9 @@ fn the_history_says_each_move_and_its_reason() {
             node: NodeId(1),
             on: MachineId(1),
         }),
+        record(&Command::Balance {
+            moves: vec![a_move()],
+        }),
     ];
     let commands = commands(Seq(4), &records);
     let mut names = Names {
@@ -97,23 +100,27 @@ POSITION  DECISION
 8         Journal unknown: 10.0.1.1:4500 gets the roles that it lost with its disk: spare acceptor
 9         This version of parosctl does not know this decision
 10        Journal acme/default/orders: the old acceptor on 10.0.1.1:4500 is gone, because another node has its place
+11        Journal acme/default/orders: batcher goes from 10.0.1.1:4500 to 10.0.1.2:4500, to even out the nodes
 
 The cell keeps no decision before position 4: a checkpoint has their result.
 ";
     assert_eq!(answer.text, expected);
     assert_eq!(answer.json["first_position"], 4);
-    let moved = json!({
-        "position": 6,
-        "what": "role_moved",
-        "reason": "node_lost",
-        "journal": "acme/default/orders",
-        "role": "batcher",
-        "from": "10.0.1.1:4500",
-        "to": "10.0.1.2:4500",
-    });
+    let moved = |position: u64, reason: &str| {
+        json!({
+            "position": position,
+            "what": "role_moved",
+            "reason": reason,
+            "journal": "acme/default/orders",
+            "role": "batcher",
+            "from": "10.0.1.1:4500",
+            "to": "10.0.1.2:4500",
+        })
+    };
     let decisions = answer.json["decisions"].as_array().expect("a list");
-    assert_eq!(decisions.len(), 7);
-    assert_eq!(decisions[1], moved);
+    assert_eq!(decisions.len(), 8);
+    assert_eq!(decisions[1], moved(6, "node_lost"));
+    assert_eq!(decisions[7], moved(11, "even_out"));
     assert_eq!(
         decisions[4]["journal"],
         json!(null),

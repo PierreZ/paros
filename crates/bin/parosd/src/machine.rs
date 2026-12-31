@@ -167,6 +167,9 @@ pub struct Settings {
     /// The cell gives the tasks of a silent machine to other machines
     /// ([`paros_control::cell::replace`]). `false`: the tasks wait for their machine.
     pub replaces: bool,
+    /// The cell moves the tasks that keep nothing on disk, so that the machines carry the
+    /// same ([`paros_control::cell::balance`]). `false`: only a heal moves a task.
+    pub balances: bool,
     /// How long a request waits for a newer description of its journal before the
     /// machine answers with the one that it knows (`OpenRequest::known`). The machine
     /// does not hear that a client is gone, and one that is cut from the cell never has
@@ -209,6 +212,7 @@ impl Settings {
             truncate_again: election::Config::DEFAULT.lease,
             health: Duration::from_secs(1),
             replaces: true,
+            balances: true,
             news: Duration::from_secs(2),
             maps: Maps::default(),
         }

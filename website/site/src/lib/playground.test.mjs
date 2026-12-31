@@ -188,12 +188,13 @@ test("a member and its spare that change nodes are one swap", () => {
 test("a move says why the cell decided it", () => {
   const where = (nodes) => nodes.map((n) => `node ${n}`).join(", ");
   const decided = (reason, from, to) => ({ what: "role_moved", reason, journal: "j", role: "batcher", from, to });
-  const decisions = [{ what: "node_joined", node: "4" }, decided("node_lost", "3", "4")];
+  const decisions = [{ what: "node_joined", node: "4" }, decided("node_lost", "3", "4"), decided("even_out", "4", "3"), decided("even_out", "1", "5")];
   const one = { journal: "j", seat: "batcher", left: ["3"], took: ["4"] };
   const why = (move, all = decisions) => whyText(whyMoved(move, all), where);
   assert.equal(why(one), "because node 3 was lost");
+  assert.equal(why({ ...one, left: ["4", "1"], took: ["3", "5"] }), "to even out the nodes");
   // A decision that brought another batcher to the same node is of another move.
-  assert.equal(why(one, [...decisions, decided("node_lost", "5", "4")]), "because node 3 was lost");
+  assert.equal(why(one, [...decisions, decided("even_out", "5", "4")]), "because node 3 was lost");
   assert.equal(why(one, [decided("node_lost", "5", "4")]), "");
   // Two nodes that are lost at once are one line.
   assert.equal(why({ ...one, left: ["3", "6"], took: ["4", "5"] }, [decided("node_lost", "3", "4"), decided("node_lost", "6", "5")]), "because node 3, node 6 were lost");

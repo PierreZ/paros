@@ -11,9 +11,10 @@ use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::health::{Heard, TaskHealth};
 use paros_control::cell::placement::Fault;
 use paros_control::cell::{
-    Booking, Cell, CellId, CellIds, Command, Decided, Done, Entry, IndexRole, IndexSeat, Load,
-    MachineId, Manifest, Move, Open, Plan, Refusal, Report, Start, Task, TenantId, UniverseId,
-    View, WriteLimits, lost, open, stops, work,
+    Booking, Cell, CellId, CellIds, Command, Creation, Decided, Done, Entry, IndexRole, IndexSeat,
+    JournalName, Load, MachineId, Manifest, Move, NamespacePath, Open, Plan, Refusal, Report,
+    RequestId, Start, Task, TenantId, TenantName, UniverseId, View, WriteLimits, lost, open, stops,
+    work,
 };
 use paros_journal::config::{Role, Tunables};
 use paros_journal::task::Kind;
@@ -27,6 +28,10 @@ fn socket(n: u64) -> SocketAddr {
 }
 
 fn plan(machines: u64) -> Plan {
+    plan_with(machines, WriteLimits::DEFAULT)
+}
+
+fn plan_with(machines: u64, limits: WriteLimits) -> Plan {
     let machines = (1..=machines).map(|n| (MachineId(n), socket(n)));
     let ids = CellIds {
         universe: UniverseId(0x0A11),
@@ -35,11 +40,36 @@ fn plan(machines: u64) -> Plan {
         control: CONTROL,
         election: JournalId(0xE1),
     };
-    Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan")
+    Plan::new(ids, machines, limits).expect("a plan")
 }
 
 fn cell(machines: u64) -> Cell {
     Cell::formed(&plan(machines))
+}
+
+/// Adds the tenant `acme` with `count` journals to `cell`.
+fn add_journals(cell: &mut Cell, count: u64) {
+    let acme = TenantName::new("acme").expect("a name");
+    let Ok(Creation::Write(born)) = cell.create_tenant(&acme, RequestId(1), TenantId(7)) else {
+        panic!("a new tenant");
+    };
+    assert!(cell.apply(Seq(0), born).is_ok());
+    let path = NamespacePath::default_of(acme);
+    for n in 1..=count {
+        let name = JournalName::new(&format!("j{n}")).expect("a name");
+        let born = cell.create(&path, &name, RequestId(1), JournalId(1_000 + n), |_| true);
+        let Ok(Creation::Write(born)) = born else {
+            panic!("a new journal: {born:?}");
+        };
+        assert!(cell.apply(Seq(0), born).is_ok());
+    }
+}
+
+/// `command` is one write of a cell with [`WriteLimits::LEAST`].
+fn is_one_write(command: &Command) {
+    let least = usize::try_from(WriteLimits::LEAST.bytes).expect("a small limit");
+    let len = command.to_bytes().len();
+    assert!(len <= least, "{len} bytes");
 }
 
 /// The tasks of `booking` with no vote, by role: the machines that have them now.
@@ -107,6 +137,7 @@ impl Sees {
         }
         Report {
             machine,
+            runs: Duration::ZERO,
             position: None,
             tasks: BTreeMap::from([(String::new(), TaskHealth::Runs)]),
             holds: BTreeMap::new(),
@@ -196,7 +227,7 @@ fn a_task_with_an_index_needs_two_witnesses_and_a_controller_one() {
     let gone = *cell.control().controllers.values().next().expect("one");
     let kinds = |command: Option<Command>| match command {
         Some(Command::Replace { moves }) => {
-            assert!(moves.iter().all(|one| one.gone == gone), "{moves:?}");
+            assert!(moves.iter().all(|one| one.from == gone), "{moves:?}");
             let places = moves.iter().any(|one| !one.places.is_empty());
             (places, moves.iter().any(|one| one.controller.is_some()))
         }
@@ -292,7 +323,7 @@ fn one_record_moves_the_tasks_of_two_silent_machines() {
         panic!("another command: {command:?}");
     };
     let pairs: Vec<(JournalId, MachineId)> =
-        moves.iter().map(|one| (one.journal, one.gone)).collect();
+        moves.iter().map(|one| (one.journal, one.from)).collect();
     let journals: Vec<JournalId> = pairs.iter().map(|(journal, _)| *journal).collect();
     assert_eq!(journals.first(), Some(&CONTROL), "{pairs:?}");
     assert!(
@@ -383,7 +414,7 @@ fn the_fold_judges_each_record() {
         Command::from(Move {
             tenant: CELL,
             journal: CONTROL,
-            gone,
+            from: gone,
             places: places.clone(),
             node: None,
             matchmaker: None,
@@ -434,7 +465,7 @@ fn the_fold_judges_each_record() {
     let nowhere = Move {
         tenant: CELL,
         journal: JournalId(9),
-        gone,
+        from: gone,
         places: places.clone(),
         node: None,
         matchmaker: None,
@@ -581,7 +612,7 @@ fn a_former_store_stays_until_the_machine_deletes_it() {
         let command = Command::from(Move {
             tenant: task.tenant,
             journal: task.journal,
-            gone: holder,
+            from: holder,
             places: BTreeMap::from([(seat, manifest.machine())]),
             node: None,
             matchmaker: None,
@@ -618,7 +649,7 @@ fn a_former_machine_that_lost_its_disk_stops_no_machine() {
         Command::from(Move {
             tenant: CELL,
             journal: CONTROL,
-            gone,
+            from: gone,
             places: BTreeMap::from([(seat, to)]),
             node: None,
             matchmaker: None,
@@ -818,7 +849,7 @@ fn the_fold_judges_a_new_node() {
         Command::from(Move {
             tenant: CELL,
             journal: CONTROL,
-            gone: MachineId(gone),
+            from: MachineId(gone),
             places: BTreeMap::new(),
             node: Some((NodeId(id), MachineId(on))),
             matchmaker: None,
@@ -906,4 +937,25 @@ fn a_machine_whose_address_another_one_has_leaves_its_seats() {
     for booking in cell.bookings() {
         assert!(seats(booking).iter().all(|on| !on.contains(&gone)));
     }
+}
+
+/// A machine with a task of many journals dies: each record is one write, and together they
+/// move the same tasks as one large record.
+#[test]
+fn a_record_is_one_write() {
+    let dies = |limits| {
+        let mut cell = Cell::formed(&plan_with(7, limits));
+        add_journals(&mut cell, 250);
+        let sees = Sees::new(&cell, &[3]);
+        (cell, sees)
+    };
+    let (mut cell, mut sees) = dies(WriteLimits::LEAST);
+    sees.asks(&cell);
+    is_one_write(&sees.next(&cell).expect("the tasks of 3 move"));
+    let records = sees.replace_all(&mut cell);
+    assert!(records > 1, "one write does not carry them all");
+    let (mut whole, mut sees) = dies(WriteLimits::DEFAULT);
+    sees.asks(&whole);
+    assert_eq!(sees.replace_all(&mut whole), 1);
+    assert!(cell.bookings().eq(whole.bookings()));
 }

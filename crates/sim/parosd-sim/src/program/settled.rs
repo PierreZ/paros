@@ -8,7 +8,8 @@
 //!   machine that runs answers with an id that is in service.
 //! - **Every journal**: each task has its seat, each journal has its spares, and each
 //!   task runs on the machine that has its place, and on no other one
-//!   ([`Runtime::not_whole`]). The judge of the quiet tail of journal-sim ([`Stream`]) finds
+//!   ([`Runtime::not_whole`]). The balancer of the cell has no move left
+//!   ([`Record::uneven`](crate::record::Record::uneven)). The judge of the quiet tail of journal-sim ([`Stream`]) finds
 //!   each journal settled, in the leadership of the last look. No matchmaker in force is on a
 //!   machine that is gone.
 //! - **One state**: each machine that runs gives the plan, the tenants and the journals of the
@@ -154,6 +155,11 @@ impl<'a> Whole<'a> {
             .map(|why| Open::new(Part::Journals.line(), why))
             .collect();
         open.extend(self.changed(cell));
+        // In this control no task gets a new place.
+        if self.of.planted != Some(Break::TwoProxyLeaders) {
+            let uneven = self.of.record.uneven(cell, &self.kept.short);
+            open.extend(uneven.map(|why| Open::new(Part::Journals.line(), why)));
+        }
         for booking in cell.bookings() {
             let why = self.unsettled(cell, booking, during);
             if why.is_empty() || self.kept.short.contains(&booking.journal) {

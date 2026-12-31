@@ -42,6 +42,7 @@ use paros_consensus::journal::{JournalId, Seq};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
 use paros_consensus::membership::QuorumSystem;
 use paros_consensus::{Ballot, Slot, Value};
+use paros_control::cell::balance::{self, Balancer, EvenHelpers, MachineLoad, Snapshot};
 use paros_control::cell::health::Heard;
 use paros_control::cell::{Booking, Cell, Description, IndexRole, MachineId, Plan, Task, TenantId};
 use paros_journal::config::Role;
@@ -64,6 +65,9 @@ const KEY: &str = "parosd-sim record";
 /// The answers of one machine that can be on their way to a controller: it has one ask
 /// at a time.
 const ON_THEIR_WAY: u32 = 1;
+
+/// The controller of the cell moved tasks between machines that answer.
+pub(crate) const EVENS_OUT: &str = "record that evens out the machines";
 
 /// The machine was away while another one got its task.
 pub(crate) const MOVED: &str = "machine ran a task that another machine has now";
@@ -1499,6 +1503,37 @@ impl Record {
         all.collect()
     }
 
+    /// The move that the balancer of the cell still owes, on the machines that can run:
+    /// all of them answer for long, and no journal heals but the ones of `short`.
+    #[must_use]
+    pub fn uneven(&self, cell: &Cell, short: &BTreeSet<JournalId>) -> Option<String> {
+        let inner = self.lock();
+        let answers_since = Some(Duration::ZERO);
+        let machines = cell.machines().iter().filter(|(_, one)| one.in_service);
+        let machines = machines.filter(|(_, one)| inner.can_run(&one.socket.ip().to_string()));
+        let machines = machines.map(|(id, _)| (*id, MachineLoad { answers_since }));
+        let balancer = EvenHelpers::default();
+        let whole = |booking: &Booking| !short.contains(&booking.journal);
+        let snapshot = Snapshot::booked(balancer.steady, machines.collect(), cell, whole);
+        let balance::Move::Task {
+            journal,
+            role,
+            from,
+            to,
+        } = balancer.next(&snapshot)?
+        else {
+            return Some("uneven: a balancer of helpers moves a whole journal".to_owned());
+        };
+        let at = |on: MachineId| cell.machines()[&on].socket.ip();
+        Some(format!(
+            "uneven: the {} of journal {:x} must go from {} to {}",
+            role.name(),
+            journal.1.0,
+            at(from),
+            at(to)
+        ))
+    }
+
     /// Each journal of `cell` with too few nodes or matchmakers on machines that can run:
     /// the cell must give it new spares ([`seats::short`]).
     #[must_use]
@@ -1892,7 +1927,7 @@ mod tests {
             moves: vec![Move {
                 tenant: IDS.tenant,
                 journal,
-                gone: MachineId(gone),
+                from: MachineId(gone),
                 places: BTreeMap::from([(seat, MachineId(to))]),
                 node: None,
                 matchmaker: None,

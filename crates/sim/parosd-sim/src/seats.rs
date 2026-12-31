@@ -282,7 +282,7 @@ mod tests {
                 moves: vec![Move {
                     tenant: booking.tenant,
                     journal: booking.journal,
-                    gone,
+                    from: gone,
                     places: BTreeMap::new(),
                     node: node.then(|| (NodeId(id), free(nodes))),
                     matchmaker: matchmaker.then(|| (MatchmakerId(id + 1), free(matchmakers))),

@@ -108,7 +108,8 @@ holds data, so it moves only when its node is dead for 60 seconds. While a repli
 second `parosctl journal write` takes half a second more, or one second, and none is
 lost ([#2090](https://github.com/PierreZ/paros/issues/2090)).
 `docker compose start parosd2` brings the node back, and `cell status` says
-`Healthy` again. `parosctl cell history` says which role went where, and why.
+`Healthy` again. After 60 seconds of answers the cell gives that node its part of the proxy leaders,
+batchers, unbatchers and journal controllers again. `parosctl cell history` says which role went where, and why.
 
 ## Break it in other ways
 

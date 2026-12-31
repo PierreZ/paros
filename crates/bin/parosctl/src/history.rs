@@ -85,7 +85,9 @@ impl Names {
                 Command::Seat { journal, .. } | Command::Withdraw { journal, .. } => {
                     vec![*journal]
                 }
-                Command::Replace { moves } => moves.iter().map(|one| one.journal).collect(),
+                Command::Replace { moves } | Command::Balance { moves } => {
+                    moves.iter().map(|one| one.journal).collect()
+                }
                 Command::Register { .. }
                 | Command::CreateTenant { .. }
                 | Command::CreateNamespace { .. } => Vec::new(),
@@ -122,12 +124,29 @@ fn places(one: &Move) -> Vec<(&'static str, MachineId)> {
     places.chain(spares.into_iter().flatten()).collect()
 }
 
-/// What a record of `moves` decided, away from nodes that were lost: each one gave no answer, or
-/// another one with an empty disk answers there.
-fn moved(moves: &[Move], names: &Names) -> Vec<(String, Json)> {
+/// Why a record moves roles: the word of the JSON, and the text for the node that gives them.
+struct Reason {
+    word: &'static str,
+    text: fn(from: &str) -> String,
+}
+
+/// The node gave no answer, or another one with an empty disk answers there.
+const NODE_LOST: Reason = Reason {
+    word: "node_lost",
+    text: |from| format!("because {from} was lost"),
+};
+
+/// A node that answers had more roles than another one.
+const EVEN_OUT: Reason = Reason {
+    word: "even_out",
+    text: |_| "to even out the nodes".to_owned(),
+};
+
+/// What a record of `moves` decided, for `reason`.
+fn moved(moves: &[Move], reason: &Reason, names: &Names) -> Vec<(String, Json)> {
     let each = moves.iter().flat_map(|one| {
         let journal = names.journal(one.journal);
-        let from = names.node(one.gone);
+        let from = names.node(one.from);
         places(one).into_iter().map(move |(role, to)| {
             let to = names.node(to);
             let (from_text, to_text) = (or_unknown(from.clone()), or_unknown(to.clone()));
@@ -137,12 +156,13 @@ fn moved(moves: &[Move], names: &Names) -> Vec<(String, Json)> {
                 format!("{role} goes from {from_text} to {to_text}")
             };
             let text = format!(
-                "Journal {}: {change}, because {from_text} was lost",
-                or_unknown(journal.cloned())
+                "Journal {}: {change}, {}",
+                or_unknown(journal.cloned()),
+                (reason.text)(&from_text)
             );
             let json = json!({
                 "what": "role_moved",
-                "reason": "node_lost",
+                "reason": reason.word,
                 "journal": journal,
                 "role": role,
                 "from": from,
@@ -161,7 +181,8 @@ fn decisions(command: Option<&Command>, names: &Names) -> Vec<(String, Json)> {
         return vec![(text, json!({"what": null}))];
     };
     let one = match command {
-        Command::Replace { moves } => return moved(moves, names),
+        Command::Replace { moves } => return moved(moves, &NODE_LOST, names),
+        Command::Balance { moves } => return moved(moves, &EVEN_OUT, names),
         Command::Register {
             socket, replaces, ..
         } => {

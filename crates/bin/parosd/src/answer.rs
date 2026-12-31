@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::IncomingRequest;
@@ -191,21 +192,35 @@ pub fn map(newest: Option<&Map>) -> MapReply {
     })
 }
 
-/// The answer to `report` of `machine`, whose copy of the control journal reads
-/// `position` next, with its `tasks`, what the controllers of
-/// journals among them `decided`, what its replicas `copied`, its `load`, and what
-/// its health says (`state`).
+/// The tasks of a machine, as its report names them.
+#[derive(Clone, Copy, Debug)]
+pub struct Tasks<'a> {
+    /// The health of each task.
+    pub health: &'a BTreeMap<Task, TaskHealth>,
+    /// What the controllers of journals among them decided.
+    pub decided: &'a BTreeMap<Task, Decided>,
+    /// What its replicas copied.
+    pub copied: &'a BTreeMap<Task, Slot>,
+}
+
+/// The answer to `report` of `machine`, whose process `runs` for this long. Its copy of the
+/// control journal reads `position` next, and it has these `tasks`, this `load`, and this
+/// `state` of its health.
 #[must_use]
 pub fn report(
     machine: MachineId,
+    runs: Duration,
     position: Option<Seq>,
-    tasks: &BTreeMap<Task, TaskHealth>,
-    decided: &BTreeMap<Task, Decided>,
-    copied: &BTreeMap<Task, Slot>,
+    tasks: Tasks<'_>,
     load: &Load,
     state: &moonpool_health::Report,
 ) -> ReportReply {
-    let tasks = tasks.iter().map(|(task, health)| TaskReport {
+    let Tasks {
+        health,
+        decided,
+        copied,
+    } = tasks;
+    let tasks = health.iter().map(|(task, health)| TaskReport {
         decision: decided.get(task).map(decided::to_wire),
         holds: copied.get(task).map(|slot| slot.0),
         ..of_task(task.name(), *health)
@@ -219,6 +234,7 @@ pub fn report(
         status: Status::Done.into(),
         load: Some(load::to_wire(load)),
         state: Some(state_of(state)),
+        runs_ms: u64::try_from(runs.as_millis()).unwrap_or(u64::MAX),
     }
 }
 
@@ -574,6 +590,7 @@ fn status(refusal: Refusal) -> Status {
         Refusal::BadBooking(_)
         | Refusal::UnknownMachine(_)
         | Refusal::Stale
+        | Refusal::HasAStore
         | Refusal::UnknownJournal
         | Refusal::Seated
         | Refusal::UsedId

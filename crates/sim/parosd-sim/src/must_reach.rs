@@ -21,14 +21,14 @@ use crate::newer;
 use crate::numbers::{OF_A_CELL, OF_A_LIFE, OF_A_WAIT, OF_THE_JOURNALS};
 use crate::program::DONE_UNDER_FAULTS;
 use crate::record::{
-    FORMER_NODE, FORMER_STORE, MOVED, NEW_STOPS, ONE_REPLICA, TAKEN_OUT, TWO_REPLICAS,
+    EVENS_OUT, FORMER_NODE, FORMER_STORE, MOVED, NEW_STOPS, ONE_REPLICA, TAKEN_OUT, TWO_REPLICAS,
 };
 use crate::seats::NEW_SPARE;
 use crate::status::OF_A_STUCK_JOURNAL;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 64] = [
+const ALWAYS: [&str; 65] = [
     "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
@@ -51,6 +51,7 @@ const ALWAYS: [&str; 64] = [
     "two tenants use one name",
     "two namespaces of one tenant use one name",
     "control write",
+    EVENS_OUT,
     "election write",
     "whole read",
     "two inits at the same time",
