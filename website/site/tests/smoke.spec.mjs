@@ -2037,3 +2037,19 @@ test("/playground/flow/: every scene plays to its end and shows what it says", a
   expect(page.url()).toContain("#moves=");
   w.check();
 });
+
+// Each playground is one click from the home page and from the other playground.
+test("the home page and each playground link both playgrounds", async ({ page }) => {
+  await page.goto("./");
+  for (const path of ["playground/", "playground/flow/"]) {
+    // A button at the top, and a line of "Learn and play".
+    await expect(page.locator(`.actions a[href$="/${path}"]`)).toBeVisible();
+    await expect(page.locator(`.index-list a[href$="/${path}"]`)).toHaveCount(1);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [here, there] of [["playground/", "playground/flow/"], ["playground/flow/", "playground/"]]) {
+    await page.goto(here);
+    const tab = page.locator(`.play-tabs a[href$="/${there}"]`);
+    await expect(tab).toBeInViewport();
+  }
+});

@@ -13,12 +13,12 @@ import { url } from "../../../nav";
 <Base title="Playground: the flow of one journal" section="playground/" wide description="One journal of paros, every role of Compartmentalized Paxos, one message at a time: write, read, lose a message, crash a role, and see who sends what to whom.">
   <link slot="head" rel="stylesheet" href={url("playground/playground.css")} />
   <div class="play flow">
+    <PlayTabs here="playground/flow/" />
     <div class="titleblock">
       <div class="kicker label">Playground</div>
       <h1>Follow one write through every role</h1>
       <p class="lede">One journal of paros, in the shape that a cell gives it. The code of <code>paros-consensus</code> runs in this page, and you move each message.</p>
     </div>
-    <PlayTabs here="playground/flow/" />
 
     <p id="no-wasm" class="callout" data-tag="No engine here" hidden>The page needs paros-consensus compiled to WebAssembly, and this browser did not load it.</p>
     <noscript><p class="callout" data-tag="No engine here">The page needs JavaScript.</p></noscript>

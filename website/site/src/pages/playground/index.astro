@@ -25,12 +25,12 @@ const SPEEDS = [1, 2, 5, 10];
 <Base title="Playground" section="playground/" wide description="A live cell of parosd in your browser: create journals, crash nodes, and see the cell heal.">
   <link slot="head" rel="stylesheet" href={url("playground/playground.css")} />
   <div class="play">
+    <PlayTabs here="playground/" />
     <div class="titleblock">
       <div class="kicker label">Playground</div>
       <h1>Run a cell of paros in this page</h1>
       <p class="lede">{cap(spelled(FEWEST))} to {spelled(MOST)} nodes run the code of <code>parosd</code>, with nothing to install. Create a journal, write to it, crash a node, and see the cell heal.</p>
     </div>
-    <PlayTabs here="playground/" />
 
     <p id="no-wasm" class="callout" data-tag="No cell here" hidden>This browser has no WebAssembly or no web workers. <a href={`${REPO}/blob/main/docs/demo.md`}>Run the cell on your machine</a>.</p>
     <noscript><p class="callout" data-tag="No cell here">The cell needs JavaScript.</p></noscript>
