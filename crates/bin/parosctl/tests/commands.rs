@@ -171,6 +171,10 @@ fn a_person_types_a_command() {
             Command::Cell(CellCommand::Status(CellReach::default())),
         ),
         (
+            "cell history",
+            Command::Cell(CellCommand::History(CellReach::default())),
+        ),
+        (
             "node list",
             Command::Node(NodeCommand::List(CellReach::default())),
         ),
@@ -290,7 +294,12 @@ fn a_command_asks_the_nodes_of_its_option() {
         cli.nodes().map(<[SocketAddr]>::to_vec)
     };
     let (one, two) = ("10.0.1.1:4500", "10.0.1.2:4500");
-    for command in ["cell status", "node list", "node status 10.0.1.2:4500"] {
+    for command in [
+        "cell status",
+        "cell history",
+        "node list",
+        "node status 10.0.1.2:4500",
+    ] {
         // The cell that a person names, else any node of the universe.
         let line = format!("parosctl --universe {one} {command}");
         assert_eq!(nodes(&line), Ok(vec![socket(1)]), "{line}");

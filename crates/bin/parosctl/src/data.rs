@@ -286,7 +286,7 @@ pub(crate) async fn read<P: RpcProviders, T: Terminal>(
 }
 
 /// Opens the journal of `path`, and runs `work` on it.
-async fn on_journal<P: RpcProviders, T>(
+pub(crate) async fn on_journal<P: RpcProviders, T>(
     client: &Client<P>,
     path: &JournalPath,
     work: impl AsyncFnOnce(&mut Journal<'_, P>) -> Result<T, CommandError>,

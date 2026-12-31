@@ -1407,6 +1407,17 @@ async fn batchers_move(
             }
             whole(ctx, machines, &looks).await?;
         }
+        // A person sees why each of them moved.
+        let printed = parosctl(ctx, &["cell", "history"]).await?.map_err(failed)?;
+        for at in of_batchers(&born) {
+            let told = printed.lines().any(|line| {
+                line.contains(&format!(": batcher goes from {at} to "))
+                    && line.ends_with(&format!("because {at} was lost"))
+            });
+            if !told {
+                return Err(failed(format!("batchers: no reason for {at}: {printed}")));
+            }
+        }
         let end = ctx.time().now() + HEALS;
         while handle.append(vec![value("two")]).await.is_err() {
             if ctx.time().now() >= end {

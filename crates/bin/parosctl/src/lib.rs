@@ -14,6 +14,7 @@
 //! where it prints.
 
 pub mod data;
+pub mod history;
 pub mod program;
 pub mod status;
 pub mod terminal;
@@ -149,7 +150,7 @@ pub fn misplaced(error: &clap::Error) -> Option<&'static str> {
             if matches!(option.as_str(), "--cell" | "--cell-id") =>
         {
             Some(
-                "--cell and --cell-id go after `cell init', `cell status', `node list' or `node status'\n\
+                "--cell and --cell-id go after `cell init', `cell status', `cell history', `node list' or `node status'\n\
                  Every other command finds the cell itself: name any node with --universe",
             )
         }
@@ -350,6 +351,11 @@ pub enum CellCommand {
     ///
     /// The exit code is 0 when the cell is available.
     Status(CellReach),
+    /// Show what the cell decided: the nodes that joined, what it created, and each role
+    /// that it moved, with the reason
+    ///
+    /// The oldest decision comes first. The cell keeps the ones since its last checkpoint.
+    History(CellReach),
 }
 
 /// A command on the nodes of a cell.
@@ -892,7 +898,7 @@ impl Command {
                 | JournalCommand::Release { .. },
             ) => true,
             Self::Universe(_)
-            | Self::Cell(CellCommand::List | CellCommand::Status(_))
+            | Self::Cell(CellCommand::List | CellCommand::Status(_) | CellCommand::History(_))
             | Self::Node(_)
             | Self::Tenant(TenantCommand::List | TenantCommand::Status { .. })
             | Self::Namespace(NamespaceCommand::List { .. } | NamespaceCommand::Status { .. })
@@ -934,7 +940,9 @@ impl Command {
     #[must_use]
     pub fn cell(&self) -> Option<&CellReach> {
         match self {
-            Self::Cell(CellCommand::Init(cell) | CellCommand::Status(cell))
+            Self::Cell(
+                CellCommand::Init(cell) | CellCommand::Status(cell) | CellCommand::History(cell),
+            )
             | Self::Node(NodeCommand::List(cell) | NodeCommand::Status { cell, .. }) => Some(cell),
             Self::Universe(_)
             | Self::Cell(CellCommand::List)
@@ -1064,6 +1072,7 @@ impl Command {
         let answer = match self {
             Self::Cell(CellCommand::Init(_)) => formed(&client.init(WriteLimits::DEFAULT).await?),
             Self::Cell(CellCommand::List) => cells(&*universe.map().await?),
+            Self::Cell(CellCommand::History(_)) => return history::show(client, out).await,
             Self::Node(NodeCommand::List(_)) => {
                 let request = MachinesRequest::default();
                 let reply = client.calls().catalog(|at| at.machines(), &request).await;

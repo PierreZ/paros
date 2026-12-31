@@ -47,6 +47,7 @@ A command is a thing and what to do with it: `parosctl journal create`. Each thi
 
 ```sh
 parosctl cell list                 # each cell of the universe
+parosctl cell history              # what the cell decided: each role that moved, and why
 parosctl node list                 # the nodes of the cell, and if each is in service
 parosctl tenant list               # acme, and paros, the tenant of paros itself
 parosctl journal list acme         # acme/billing/orders and acme/default/orders
@@ -107,7 +108,7 @@ holds data, so it moves only when its node is dead for 60 seconds. While a repli
 second `parosctl journal write` takes half a second more, or one second, and none is
 lost ([#2090](https://github.com/PierreZ/paros/issues/2090)).
 `docker compose start parosd2` brings the node back, and `cell status` says
-`Healthy` again.
+`Healthy` again. `parosctl cell history` says which role went where, and why.
 
 ## Break it in other ways
 

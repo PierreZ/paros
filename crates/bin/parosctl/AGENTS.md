@@ -11,6 +11,8 @@ paros-client and the crates below it, never on parosd.
   tokio, the two outputs and the exit code, and nothing else. What only it needs is
   in the feature `program`: the library also builds for the browser.
 - `src/data.rs` → `journal write`, `claim`, `release` and `read`: the calls and their text.
+- `src/history.rs` → `cell history`: the records of the control journal of the cell, as
+  decisions. `report` is pure, and `show` makes the calls.
 - `src/status.rs` → what `status` knows: `Facts` and `report`. It is pure: a call
   never goes in this file.
 - `src/status/views.rs` → what each level of `status` prints: `view` and `cell`. It
@@ -25,6 +27,7 @@ paros-client and the crates below it, never on parosd.
   answer leaves its fact unknown. `crates/sim/parosd-sim` judges it.
 - `tests/status.rs` → each rule of `status` from facts made by hand, and the text
   and the JSON of each level.
+- `tests/history.rs` → the text and the JSON of `cell history` from records made by hand.
 - `tests/commands.rs` → the grammar and the text of each command.
   `crates/bin/parosd/tests/client/` runs the commands on machines.
 
