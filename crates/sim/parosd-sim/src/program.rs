@@ -2990,6 +2990,9 @@ impl Runtime {
         while let Some(at) = held {
             let ip = at.ip().to_string();
             budget = self.stops(what, &[ip], &budget).await?;
+            // Now, while the journals are short of its tasks: the looks of a settled cell come
+            // only after they healed.
+            self.look_until_silent(at, budget.end()).await?;
             let cell = self.cell();
             let gone = self.gone(&cell);
             let short: BTreeSet<JournalId> = (cell.bookings())
