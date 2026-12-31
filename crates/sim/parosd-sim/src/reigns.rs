@@ -386,7 +386,7 @@ impl Reigns {
     }
 
     /// Whether the cell has the node `task` in the booking of its journal: it did not
-    /// take the node out.
+    /// take the node out. `true` when the harness read no such booking.
     pub(crate) fn books_node(&self, task: Task) -> bool {
         self.asks_booking(task, |booking| {
             let mut nodes = booking.nodes.all();
@@ -396,15 +396,15 @@ impl Reigns {
 
     /// Whether the node `task` has its seat: no other node took it.
     pub(crate) fn has_seat(&self, task: Task) -> bool {
-        self.books_node(task) && !self.asks_booking(task, |one| one.was_left(task.role))
+        self.books_node(task) && self.asks_booking(task, |one| !one.was_left(task.role))
     }
 
-    /// Asks `what` of the booking of the journal of `task`. `false` when there is none.
+    /// Asks `what` of the booking of the journal of `task`. `true` when there is none.
     fn asks_booking(&self, task: Task, what: impl Fn(&Booking) -> bool) -> bool {
         let inner = self.lock();
         let mut bookings = inner.cell.iter().flat_map(Cell::bookings);
         let booking = bookings.find(|one| one.journal == task.journal);
-        booking.is_some_and(what)
+        booking.is_none_or(what)
     }
 
     /// A read of the journal of the election showed `records` from `from`.

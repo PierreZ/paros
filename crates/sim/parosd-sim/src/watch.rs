@@ -394,9 +394,11 @@ impl Watch for Watched {
             task,
             ctx: self.ctx.clone(),
             record: self.record.clone(),
-            planted: self
-                .planted
-                .filter(|_| matches!(task.role, Role::Controller(_))),
+            planted: self.planted.filter(|one| match task.role {
+                Role::Controller(_) => true,
+                Role::Node(_) => *one == Break::DeletesRetiredStores,
+                _ => false,
+            }),
             forgets: self.planted == Some(Break::ForgetsARecord)
                 && self.record.created(task.journal).is_some(),
             forgets_the_claim: self.planted == Some(Break::ForgetsTheClaim)
@@ -420,7 +422,8 @@ pub struct Running<N> {
     task: Task,
     ctx: SimContext,
     record: Record,
-    /// What the task does wrong, when it is a controller.
+    /// What the task does wrong, when it is a controller, or a node under
+    /// [`Break::DeletesRetiredStores`].
     planted: Option<Break>,
     /// The task is one of a created journal under [`Break::ForgetsARecord`].
     forgets: bool,
@@ -431,6 +434,17 @@ pub struct Running<N> {
     deletes: bool,
     calls: Calls,
     _run: Run,
+}
+
+/// Whether `packet` asks a node to retire.
+fn asks_to_retire(packet: &Packet) -> bool {
+    matches!(
+        packet,
+        Packet::Call {
+            call: ClientCall::Retire,
+            ..
+        }
+    )
 }
 
 impl<N: Network> Running<N> {
@@ -446,6 +460,10 @@ impl<N: Network> Running<N> {
         self.calls.says(&packet, now_ms(&self.ctx));
         let stays = self.planted == Some(Break::MatchmakersStay);
         if stays && self.record.holds_one() && matches!(packet, Packet::ToMatchmaker { .. }) {
+            self.record.count("planted break");
+            return Ok(());
+        }
+        if self.planted == Some(Break::NeverLetsGo) && asks_to_retire(&packet) {
             self.record.count("planted break");
             return Ok(());
         }
@@ -508,14 +526,14 @@ impl<N: Network> Running<N> {
             let me = self.ctx.my_ip();
             self.record.hears_it_holds(self.task, me, holds);
         }
-        let asks = |packet: &Packet| {
-            let call = ClientCall::Retire;
-            matches!(packet, Packet::Call { call: asked, .. } if *asked == call)
-        };
         // From the first check on, the matchmakers refuse the node for ever.
         // So a node hears it only once another one has its seat.
         let is_node = matches!(self.task.role, Role::Node(_));
-        if is_node && asks(&packet) && self.record.reigns().has_seat(self.task) {
+        if is_node && asks_to_retire(&packet) && self.planted == Some(Break::DeletesRetiredStores) {
+            self.record.count("planted break");
+            self.record.leaves_store(self.task, &self.ctx);
+        }
+        if is_node && asks_to_retire(&packet) && self.record.reigns().has_seat(self.task) {
             self.record.red(format!(
                 "spares: {} was asked to retire, and no other node has its seat",
                 self.task.name()

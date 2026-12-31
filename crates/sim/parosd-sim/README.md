@@ -178,7 +178,8 @@ that a file grows past 1 MiB, which no small store writes.
 - **Whole again**: after the faults stop, a machine does not run a task that is
   booked on it and that keeps nothing on disk, or a replica. A task that ended
   does not run. Or a replica that lost its store does not hold again what it
-  reported. A machine that the harness holds down is judged from the time that it
+  reported. Or a node that another one replaced keeps its store on a machine that runs, although
+  enough other nodes and matchmakers can go on. A machine that the harness holds down is judged from the time that it
   is back.
 - **Report**: a watermark that a node or a replica writes to its store, or that
   leaves it, names a slot that its store does not hold (`HeldSlots` of
@@ -380,9 +381,13 @@ when no register took a beat of it, and only its reads get an answer. `StopsOnRe
 controller that keeps its turn after a refusal and does nothing more.
 `NewIdOnRepeat` writes another request id than the one of the client, and
 `TwoRecords` writes the id of an older request. `TakesOutTooEarly` takes a node out in the
-write that gives its place to another machine, before the matchmakers agreed. `NeverResigns` keeps its turn
-while the control journal does not answer. In six breaks the harness does the wrong step itself, so
+write that gives its place to another machine, before the matchmakers agreed.
+`NeverLetsGo` loses each call of the controllers of the journals that asks a node to retire, so the
+cell takes no node out. `DeletesRetiredStores` deletes the store
+of a node when it is asked to retire. `NeverResigns` keeps its turn
+while the control journal does not answer. In seven breaks the harness does the wrong step itself, so
 they show only that the judge sees it: `TakesAgainAtOnce` (after a refusal),
+`DeletesRetiredStores` (see above),
 `NeverSettles` (serves while a write has no answer), `SharesNames` (a second client gets the
 journal of the first one), `PlacesTooEarly` (a new journal while too few machines
 answer), `BooksLost` (a new journal has a member on a machine that lost its

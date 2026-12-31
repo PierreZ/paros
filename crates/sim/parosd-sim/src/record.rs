@@ -1475,6 +1475,32 @@ impl Record {
         })
     }
 
+    /// Each node of `cell` on a machine that can run, with its store, although another node
+    /// has its seat. The journal must give it up, and the cell take it out. It can stay
+    /// only when the other nodes, or the matchmakers, are fewer than the journal needs.
+    #[must_use]
+    pub fn overdue(&self, cell: &Cell) -> Vec<Task> {
+        let away: BTreeSet<MachineId> = {
+            let inner = self.lock();
+            let machines = cell.machines().iter();
+            let away = machines
+                .filter(|(_, one)| !one.in_service || !inner.can_run(&one.socket.ip().to_string()));
+            away.map(|(id, _)| *id).collect()
+        };
+        let away = &away;
+        let all = cell.bookings().flat_map(|booking| {
+            let may_go = self.keeps_nodes_without(booking, away)
+                && self.keeps_matchmakers_without(booking, away);
+            let nodes = booking.nodes.all().filter(move |(id, on)| {
+                may_go
+                    && booking.nodes.left.contains(id)
+                    && self.stays(booking, Role::Node(*id), *on, away)
+            });
+            nodes.map(|(id, _)| task(booking, Role::Node(id)))
+        });
+        all.collect()
+    }
+
     /// Each task that keeps nothing on disk, or is a replica, that a machine runs, and
     /// that `cell` gives to another address.
     #[must_use]
@@ -1537,11 +1563,19 @@ impl Record {
     /// [`paros_journal::shard`] ask the same of the faults of the engine.
     #[must_use]
     pub fn heals_without(&self, booking: &Booking, gone: &BTreeSet<MachineId>) -> bool {
-        let nodes = booking.nodes.all();
-        let nodes = nodes.filter(|(id, on)| self.stays(booking, Role::Node(*id), *on, gone));
-        nodes.count() >= booking.nodes.members.len()
+        self.keeps_nodes_without(booking, gone)
             && self.keeps_matchmakers_without(booking, gone)
             && self.keeps_replicas_without(booking, gone)
+    }
+
+    /// Whether the journal of `booking` keeps as many nodes as it has members on machines
+    /// that are not in `gone`. A node that must leave does not count: it can retire at any
+    /// time.
+    fn keeps_nodes_without(&self, booking: &Booking, gone: &BTreeSet<MachineId>) -> bool {
+        let nodes = booking.nodes.all();
+        let nodes = nodes.filter(|(id, _)| !booking.nodes.left.contains(id));
+        let nodes = nodes.filter(|(id, on)| self.stays(booking, Role::Node(*id), *on, gone));
+        nodes.count() >= booking.nodes.members.len()
     }
 
     /// Whether a majority of the replicas of the journal of `booking` keep their
@@ -1574,7 +1608,13 @@ impl Record {
         let left = |all: Vec<(Role, MachineId)>, needs: usize| {
             let stays = |(role, at): &(Role, MachineId)| self.stays(booking, *role, *at, gone);
             let left: Vec<_> = all.into_iter().filter(stays).collect();
-            if left.len() > needs { left } else { Vec::new() }
+            // One that must leave can retire at any time.
+            let kept = left.iter().filter(|(role, _)| !booking.was_left(*role));
+            if kept.count() > needs {
+                left
+            } else {
+                Vec::new()
+            }
         };
         let nodes = booking.nodes.all().map(|(id, at)| (Role::Node(id), at));
         let nodes = left(nodes.collect(), booking.nodes.members.len());

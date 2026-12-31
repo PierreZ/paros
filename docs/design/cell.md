@@ -273,7 +273,7 @@ needs its votes, and the machine may stop (§3.5 of the paper).
 
 An id is never given again. A first member that is withdrawn keeps its line in the
 booking (`Seats::withdrawn`), because the first configuration of the journal names it for ever.
-A node on a machine that lost its disk never retires, so it stays in the booking.
+A node whose store is lost never retires, so it stays in the booking, also when its machine works.
 
 The judge "taken out" of parosd-sim is red when a configuration in force names a node that
 the cell took out, then or later (the control is `Break::TakesOutTooEarly`). In journal-sim the
@@ -696,9 +696,10 @@ library in its own machine, and the journal of the election is the only server.
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.
 - The cell deletes and moves no journal and no tenant.
-- No task leaves a machine that works, so a new machine stays empty until a new journal or
-  a heal gives it a task: see "The balance of a cell".
-- The format of the bytes is version 4. It is not frozen.
+- No task leaves a machine that works, except an acceptor whose seat another machine has ("An
+  acceptor that works leaves"). So a new machine stays empty until a new journal or a heal gives it
+  a task: see "The balance of a cell".
+- The format of the bytes is version 5. It is not frozen.
 - **A newer version stops the older machines of its cell.** A machine that meets a
   record of the control journal that it cannot read stops, and names its position
   (`Cell::READS_ALL`). So after the first such record of a newer controller, the older

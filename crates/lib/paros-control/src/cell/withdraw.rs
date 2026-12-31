@@ -11,7 +11,7 @@
 //! the controller of the cell is the one that waits for the report. The fold refuses
 //! the record only when the node still has its seat.
 //!
-//! A node whose machine lost its disk never retires: it stays in the booking.
+//! A node whose store is lost never retires: it stays in the booking.
 
 use super::command::Command;
 use super::health::{Seen, TaskHealth, View};
