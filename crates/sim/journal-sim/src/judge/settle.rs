@@ -112,9 +112,13 @@
 //!    way.
 //!
 //! 10. Each replica of the replica tier ([`Event::Replicas`]) learned the log:
-//!     its store holds each slot up to the highest chosen index that a store of
-//!     a node held when the faults stopped, and then up to the one of rule 9
-//!     ([`Event::ReplicaHolds`]), with the same time in a gap. A replica answers a client only for a slot
+//!     its store holds each slot up to the highest one that a store of a node held as
+//!     chosen when the faults stopped, by its chosen index or by a learned record
+//!     ([`Event::Learned`]), and then up to the one of rule 9
+//!     ([`Event::ReplicaHolds`]), with the same time in a gap. The chosen index alone
+//!     says too little: it ends before the first slot that the store lacks, and a new
+//!     leader fills that hole after the faults, so all the slots above it come to the
+//!     replicas at once. A slot that had only votes then is not in this number. A replica answers a client only for a slot
 //!     that it applied, and it applies them in order. So a tier that still
 //!     copies its state gives no answer, although the leader chooses each write.
 //!
@@ -160,7 +164,8 @@ pub const SILENT_WINDOWS: u64 = 2;
 pub const STEADY_WINDOWS: u64 = 2 * SILENT_WINDOWS;
 
 use crate::event::{
-    AcceptorId, Event, MatchmakerRef, MatchmakerReport, NodeReport, Stamped, store::NodeWrite,
+    AcceptorId, Event, MatchmakerRef, MatchmakerReport, NodeReport, Stamped,
+    store::{NodeImage, NodeWrite},
 };
 use crate::operation::{Answer, Operation};
 
@@ -221,7 +226,8 @@ pub struct Settle {
     replicated: BTreeMap<crate::topology::TaskId, u64>,
     /// Whether a poll found that the replicas alone were behind.
     waited_for_a_replica: bool,
-    /// [`Self::highest`] when the faults stopped: each replica must reach it.
+    /// The highest slot that a store of a node held as chosen when the faults stopped
+    /// ([`Self::highest`], [`Self::learned`]): each replica must reach it.
     chosen_at_quiet: Option<u64>,
     /// The chosen index that the store of each node holds.
     chosen: BTreeMap<AcceptorId, u64>,
@@ -229,6 +235,9 @@ pub struct Settle {
     choosing: BTreeMap<AcceptorId, u64>,
     /// The highest chosen index that the store of a node ever held.
     highest: Option<u64>,
+    /// The highest slot of a learned record that a store of a node ever held. Slots
+    /// below it can be missing there, not so below [`Self::highest`].
+    learned: Option<u64>,
     /// The time of the last event read.
     now: u64,
     /// How late the disk of a learner may be now, in milliseconds: zero
@@ -266,7 +275,7 @@ impl Settle {
     fn pause(&mut self, learned_late_ms: u64) {
         self.quiet = Some(self.last);
         self.learned_late_ms = learned_late_ms;
-        self.chosen_at_quiet = self.highest;
+        self.chosen_at_quiet = self.highest.max(self.learned);
     }
 
     /// A write first sent after the faults stopped is acknowledged now.
@@ -673,6 +682,18 @@ impl Settle {
         self.waited_for_a_replica
     }
 
+    /// Reads what the store of `acceptor` holds when its node starts.
+    fn boots(&mut self, acceptor: AcceptorId, image: &NodeImage) {
+        self.choosing.remove(&acceptor);
+        self.highest = self.highest.max(image.chosen);
+        let learned = image.learned.iter().map(|record| record.slot).max();
+        self.learned = self.learned.max(learned);
+        match image.chosen {
+            Some(chosen) => self.chosen.insert(acceptor, chosen),
+            None => self.chosen.remove(&acceptor),
+        };
+    }
+
     /// Reads the chosen index of `acceptor` in a batch that it hands to its
     /// store. A replica that takes the trimmed state of a peer holds what
     /// every slot below its new floor chose.
@@ -932,14 +953,8 @@ impl Judge for Settle {
                     self.highest = self.highest.max(Some(chosen));
                 }
             }
-            Event::StoreRead { acceptor, image } => {
-                self.choosing.remove(acceptor);
-                self.highest = self.highest.max(image.chosen);
-                match image.chosen {
-                    Some(chosen) => self.chosen.insert(*acceptor, chosen),
-                    None => self.chosen.remove(acceptor),
-                };
-            }
+            Event::StoreRead { acceptor, image } => self.boots(*acceptor, image),
+            Event::Learned { slot, .. } => self.learned = self.learned.max(Some(*slot)),
             Event::WritePath(tasks) => self.write_path.extend(tasks.iter().copied()),
             Event::Replicas(replicas) => self.replicas.extend(replicas.iter().copied()),
             Event::ReplicaHolds { replica, end } => {

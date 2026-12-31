@@ -4513,6 +4513,51 @@ fn a_write_with_no_answer_is_red_once_every_replica_learned_the_log() {
     h.assert_red("answered", at, "got no answer before the call timeout");
 }
 
+/// The faults stop when a store knows slot 9 as chosen and lacks slot 7, so its chosen
+/// index is 6. A new leader fills the hole, and the replicas then owe every slot up to
+/// 9 before they owe an answer.
+#[test]
+fn a_replica_owes_the_slots_above_a_hole() {
+    let hole = |replicas: u64| {
+        let (mut h, _) = start();
+        h.push(Event::Replicas(vec![TaskId(30), TaskId(31)]));
+        Journal::new().report(&mut h);
+        chooses(&mut h, &[1, 2, 3], 6);
+        h.push(Event::Learned {
+            acceptor: AcceptorId(1),
+            slot: 9,
+            value: 9,
+        });
+        holds(&mut h, 30, 7);
+        holds(&mut h, 31, 7);
+        h.push(Event::Pace { window_ms: 1 });
+        h.push(Event::Quiet);
+        Journal::new().report(&mut h);
+        holds(&mut h, 30, replicas);
+        holds(&mut h, 31, replicas);
+        polls(&mut h);
+        h
+    };
+    // The report of a leader comes before the hole is filled, and changes nothing.
+    let mut h = hole(7);
+    h.assert_unsettled("replicas [(30, 7), (31, 7)]");
+    h.call(WRITER, fifth_write(), Answer::Unknown);
+    assert_eq!(h.verdict("answered"), Verdict::Green);
+    hole(9).assert_unsettled("did not learn the log up to slot 9");
+    let mut h = hole(10);
+    assert_eq!(open(&h), Vec::<String>::new());
+    // A slot that is learned after the faults stopped does not raise what they owe.
+    h.push(Event::Learned {
+        acceptor: AcceptorId(1),
+        slot: 12,
+        value: 12,
+    });
+    h.push(Event::Poll);
+    assert_eq!(open(&h), Vec::<String>::new());
+    let at = h.call(WRITER, fifth_write(), Answer::Unknown);
+    h.assert_red("answered", at, "got no answer before the call timeout");
+}
+
 #[test]
 fn a_replica_behind_the_last_write_excuses_no_other_call() {
     // The write of `WRITER` waits, and one of `OTHER` is chosen and
