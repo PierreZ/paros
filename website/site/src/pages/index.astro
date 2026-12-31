@@ -37,6 +37,7 @@ const PANELS = [
       <div class="actions">
         <a class="btn primary" href={url("paxos/tour/")}>▶ Learn the Paxos flavors</a>
         <a class="btn" href={url("playground/")}>▶ Run a cell in your browser</a>
+        <a class="btn" href={url("playground/flow/")}>▶ Follow one write through every role</a>
         <a class="btn" href={url("code/")}>How it is built</a>
       </div>
     </div>
@@ -48,7 +49,8 @@ const PANELS = [
     <Panel num="01" title="Learn and play" meta="in this browser">
       <nav aria-label="Learn and play"><ol class="index-list">
         {LEARN.map((p) => <li><a href={url(p.path)}>{p.title}</a><span class="desc">{p.desc}</span></li>)}
-        <li><a href={url("playground/")}>The playground</a><span class="desc">A cell of parosd in this browser: break machines and watch it heal.</span></li>
+        <li><a href={url("playground/")}>Playground: a cell</a><span class="desc">A cell of parosd in this browser: break machines and watch it heal.</span></li>
+        <li><a href={url("playground/flow/")}>Playground: the flow of one journal</a><span class="desc">Every role of one journal, one message at a time, with scenes.</span></li>
       </ol></nav>
     </Panel>
 
