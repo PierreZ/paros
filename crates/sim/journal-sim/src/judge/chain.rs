@@ -24,8 +24,7 @@
 //! - an acknowledged block is lost: a read sent after
 //!   [`Event::AppendBlock`] at `N` shows a journal that ends before `N`, or
 //!   the last reads after [`Event::Quiet`] do not return every acknowledged
-//!   block at or above the `first_seq` they saw (a run whose end stopped at a
-//!   red judge, [`Event::Stopped`], made no last reads);
+//!   block at or above the `first_seq` they saw;
 //! - a view shows a `first_seq` above what the truncates allow, so a
 //!   block left by another way: a truncate not answered yet, a `Trimmed`
 //!   one and an `Unknown` one allow `min(up_to, seen)` (the journal never
@@ -75,8 +74,6 @@ pub struct Chain {
     open_truncates: BTreeMap<CallId, u64>,
     /// Did the run reach [`Event::Quiet`]?
     quiet: bool,
-    /// Did the end of the run stop at a red judge ([`Event::Stopped`])?
-    stopped: bool,
     /// The positions that the reads after [`Event::Quiet`] returned.
     read_after_quiet: BTreeSet<u64>,
     /// The highest `first_seq` that an answer after [`Event::Quiet`] named.
@@ -349,10 +346,6 @@ impl Chain {
                 self.quiet = true;
                 return None;
             }
-            Event::Stopped => {
-                self.stopped = true;
-                return None;
-            }
             Event::Limits(limits) => {
                 self.limits = *limits;
                 return None;
@@ -491,9 +484,7 @@ impl Judge for Chain {
     }
 
     fn finish(&mut self) -> Verdict {
-        // A run whose end stopped at a red judge made no last reads: that red is the
-        // finding.
-        if self.verdict.is_none() && !self.stopped {
+        if self.verdict.is_none() {
             let missing = if self.quiet {
                 self.acked
                     .range(self.first_after_quiet..)

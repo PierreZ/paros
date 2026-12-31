@@ -315,15 +315,14 @@ impl JournalWorkload {
             calls: &AtomicU64::new(next.unwrap_or(1 << 32)),
         };
         let mut helper = last.client(TAIL_HELPER);
-        let mut journal = Journal::new(ctx, system, last.journal, &mut helper, judge::all());
+        let mut journal = Journal::new(ctx, system, last.journal, &mut helper);
         let mut reader = last.client(u32::MAX);
         let quiet = async {
             let mut end = End::new(ctx, &mut journal, budget);
             let ended = self.steps(&mut end, budget, gate, &last, &mut reader).await;
             if ended.is_err() {
-                // The run is red. After a stall, the judge of the chain still reads each
-                // block that the journal gives, so that it names only the ones that are
-                // missing. After a red judge it names none ([`Event::Stopped`]).
+                // The run is red. The judge of the chain still reads each block that the
+                // journal gives, so that it names only the ones that are missing.
                 let _ = reader.read_up_to(Seq(u64::MAX), Reads::WhileAnswered).await;
             }
             ended
@@ -2625,7 +2624,7 @@ async fn gaps(
         let learned_late_ms = millis(system.learned_late(ctx));
         record_pause(ctx, system, Event::Gap { learned_late_ms });
         let ended = moonpool_sim::chaos_ended_at().map_or_else(|| now_ms(ctx), millis);
-        let mut one = Journal::new(ctx, system, journal, &mut reader, judge::all());
+        let mut one = Journal::new(ctx, system, journal, &mut reader);
         let budget = Budget::from_last_fault(ctx);
         End::new(ctx, &mut one, &budget)
             .settle()

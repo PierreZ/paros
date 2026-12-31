@@ -30,8 +30,6 @@ struct Fake {
     start: Duration,
     look: Look,
     looks: u32,
-    /// The look at which a judge turns red.
-    red_at: Option<u32>,
     odd: Odd,
     during: Vec<During>,
     /// What was going on at the last look before each help.
@@ -75,13 +73,6 @@ impl Settled for Fake {
         self.helped.extend(self.during.last());
     }
 
-    fn broken(&self) -> Result<(), String> {
-        match self.red_at {
-            Some(at) if self.looks >= at => Err("judge votes: two values".into()),
-            _ => Ok(()),
-        }
-    }
-
     fn pace(&self) -> Duration {
         PACE
     }
@@ -121,7 +112,6 @@ struct Work {
 
 struct Ends {
     look: Look,
-    red_at: Option<u32>,
     work: Option<Work>,
     odd: Odd,
     went: Arc<Mutex<Option<Went>>>,
@@ -140,7 +130,6 @@ impl Workload for Ends {
             start,
             look: self.look,
             looks: 0,
-            red_at: self.red_at,
             odd: self.odd,
             during: Vec::new(),
             helped: Vec::new(),
@@ -226,19 +215,18 @@ impl Workload for Ends {
 }
 
 /// Runs the end of a run where a look finds `look`.
-fn ends(look: Look, red_at: Option<u32>, work: Option<Work>) -> Went {
-    odd_ends(look, red_at, work, Odd::default())
+fn ends(look: Look, work: Option<Work>) -> Went {
+    odd_ends(look, work, Odd::default())
 }
 
 /// [`ends`], on a system that is `odd`.
-fn odd_ends(look: Look, red_at: Option<u32>, work: Option<Work>, odd: Odd) -> Went {
+fn odd_ends(look: Look, work: Option<Work>, odd: Odd) -> Went {
     let went = Arc::new(Mutex::new(None));
     let of_run = Arc::clone(&went);
     let report = SimulationBuilder::new()
         .workload_factory(move || {
             Box::new(Ends {
                 look,
-                red_at,
                 work,
                 odd,
                 went: Arc::clone(&of_run),
@@ -262,7 +250,7 @@ fn secs(seconds: u64) -> Duration {
 
 #[test]
 fn three_looks_in_a_row_one_pace_apart_are_green() {
-    let went = ends(|_, _| Vec::new(), None, None);
+    let went = ends(|_, _| Vec::new(), None);
     assert_eq!(went.red, None);
     assert_eq!(went.looks, LOOKS);
     assert!(
@@ -273,7 +261,7 @@ fn three_looks_in_a_row_one_pace_apart_are_green() {
 
 #[test]
 fn a_run_that_never_settles_names_each_open_condition() {
-    let went = ends(|_, _| vec![open("disk"), open("leader")], None, None);
+    let went = ends(|_, _| vec![open("disk"), open("leader")], None);
     let red = went.red();
     assert!(red.contains("within 120s after the last fault"), "{red}");
     assert!(red.contains("seen settled 0 of 3 times"), "{red}");
@@ -296,7 +284,7 @@ fn a_run_that_is_settled_one_look_in_two_is_red() {
             Vec::new()
         }
     };
-    let went = ends(one_in_two, None, None);
+    let went = ends(one_in_two, None);
     let red = went.red();
     assert!(red.contains("seen settled 1 of 3 times"), "{red}");
     assert!(red.contains("leader: the leader is late"), "{red}");
@@ -314,31 +302,11 @@ fn a_run_that_settles_just_after_the_budget_is_red() {
             }
         },
         None,
-        None,
     );
     let red = went.red();
     assert!(red.contains("seen settled 3 of 3 times"), "{red}");
     assert!(red.contains("nothing now, and at"), "{red}");
     assert!(red.contains("leader: the leader is late"), "{red}");
-}
-
-#[test]
-fn a_red_judge_ends_a_settled_run_at_once() {
-    let went = ends(|_, _| Vec::new(), Some(2), None);
-    assert!(went.red().contains("judge votes: two values"), "{went:?}");
-    assert_eq!(went.looks, 2);
-    assert!(went.took < PACE * 2, "{went:?}");
-    // Also beside the last work.
-    let work = Work {
-        passes: 1,
-        writes: false,
-        steps: 1,
-        pause: secs(30),
-        ends: true,
-    };
-    let went = ends(|_, _| Vec::new(), Some(LOOKS + 1), Some(work));
-    assert!(went.red().contains("judge votes: two values"), "{went:?}");
-    assert!(went.took < secs(10), "{went:?}");
 }
 
 #[test]
@@ -357,7 +325,7 @@ fn a_condition_that_opens_during_the_last_work_is_red() {
             Vec::new()
         }
     };
-    let went = ends(late, None, Some(work));
+    let went = ends(late, Some(work));
     let red = went.red();
     assert!(
         red.contains(
@@ -385,11 +353,11 @@ fn a_condition_that_opens_and_closes_during_the_last_work_starts_the_count_again
             Vec::new()
         }
     };
-    let went = ends(late, None, Some(work));
+    let went = ends(late, Some(work));
     assert_eq!(went.red, None);
     // Three new looks from second 22 on, and not the one look of a run that stayed settled.
     assert!(went.took >= secs(22) + PACE * 2, "{went:?}");
-    let steady = ends(|_, _| Vec::new(), None, Some(work));
+    let steady = ends(|_, _| Vec::new(), Some(work));
     assert!(steady.took < secs(24) + PACE, "{steady:?}");
 }
 
@@ -404,7 +372,6 @@ fn each_look_reads_the_system_again() {
                 Vec::new()
             }
         },
-        None,
         None,
     );
     assert_eq!(went.red, None);
@@ -422,7 +389,7 @@ fn slow_work_that_advances_is_green() {
         pause: secs(30),
         ends: true,
     };
-    let went = ends(|_, _| Vec::new(), None, Some(work));
+    let went = ends(|_, _| Vec::new(), Some(work));
     assert_eq!(went.red, None);
     assert!(went.took >= secs(600), "{went:?}");
     assert!((secs(30)..secs(35)).contains(&went.silence), "{went:?}");
@@ -445,7 +412,7 @@ fn work_that_stops_is_red_after_the_silence_that_is_left() {
             Vec::new()
         }
     };
-    let went = ends(late, None, Some(work));
+    let went = ends(late, Some(work));
     let red = went.red();
     assert!(
         red.contains("the last work of the run did not end"),
@@ -465,7 +432,7 @@ fn work_that_stops_is_red_after_the_silence_that_is_left() {
         pause: secs(110),
         ends: true,
     };
-    let red = ends(late, None, Some(work));
+    let red = ends(late, Some(work));
     assert!(red.red().contains("0 of 1 writes"), "{red:?}");
 }
 
@@ -475,7 +442,7 @@ fn a_system_that_shows_its_state_no_more_is_not_settled() {
         silent_from: Some(secs(3)),
         ..Odd::default()
     };
-    let went = odd_ends(|_, _| Vec::new(), None, None, odd);
+    let went = odd_ends(|_, _| Vec::new(), None, odd);
     // The looks at 0 and 2 seconds count, and none after them speaks of a later time.
     assert!(went.red().contains("seen settled 2 of 3 times"), "{went:?}");
 }
@@ -493,7 +460,7 @@ fn work_that_ends_after_the_budget_is_red() {
         pause: QUIET_FOR,
         ..Odd::default()
     };
-    let went = odd_ends(|_, _| Vec::new(), None, Some(work), odd);
+    let went = odd_ends(|_, _| Vec::new(), Some(work), odd);
     assert!(
         went.red()
             .contains("the last work of the run did not end after it was settled once"),
@@ -522,7 +489,7 @@ fn the_check_helps_only_while_it_waits_and_something_is_open() {
         pause: secs(1),
         ends: true,
     };
-    let went = odd_ends(look, None, Some(work), odd);
+    let went = odd_ends(look, Some(work), odd);
     assert_eq!(went.red, None, "{went:?}");
     assert_eq!(went.helped, [During::Wait; 2], "{went:?}");
 }
@@ -537,7 +504,7 @@ fn a_second_slow_pass_that_advances_is_green() {
         pause: secs(10),
         ends: true,
     };
-    let went = ends(|_, _| Vec::new(), None, Some(work));
+    let went = ends(|_, _| Vec::new(), Some(work));
     assert_eq!(went.red, None);
     assert!(went.took >= secs(400), "{went:?}");
 }
@@ -561,7 +528,7 @@ fn a_system_that_changes_each_minute_spends_the_budget() {
     };
     // Also after a pass that writes.
     for writes in [false, true] {
-        let went = ends(look, None, Some(Work { writes, ..work }));
+        let went = ends(look, Some(Work { writes, ..work }));
         let red = went.red();
         assert!(red.contains("it was not settled for 1"), "{red}");
         assert!(red.contains("leader: the leader is late"), "{red}");
@@ -579,7 +546,7 @@ fn a_second_pass_that_stops_is_red_after_the_silence_that_is_left() {
         pause: secs(10),
         ends: false,
     };
-    let went = ends(|_, _| Vec::new(), None, Some(work));
+    let went = ends(|_, _| Vec::new(), Some(work));
     let red = went.red();
     assert!(red.contains("the writer: no answer"), "{red}");
     // It settled in 4 seconds, so 116 seconds are left after the last answer.
@@ -604,14 +571,14 @@ fn an_open_condition_is_charged_only_while_nobody_writes() {
             Vec::new()
         }
     };
-    let went = ends(look, None, Some(work));
+    let went = ends(look, Some(work));
     assert_eq!(went.red, None, "{went:?}");
     // The same work without a write: each answer comes, and the time is spent.
     let reads = Work {
         writes: false,
         ..work
     };
-    let went = ends(look, None, Some(reads));
+    let went = ends(look, Some(reads));
     let red = went.red();
     assert!(red.contains("replicas: the replicas is late"), "{red}");
     assert!(went.took < secs(10) + QUIET_FOR, "{went:?}");
@@ -621,7 +588,7 @@ fn an_open_condition_is_charged_only_while_nobody_writes() {
         ends: false,
         ..work
     };
-    let went = ends(look, None, Some(stops));
+    let went = ends(look, Some(stops));
     assert!(went.red().contains("the writer: no answer"), "{went:?}");
     assert!(went.took < secs(10) + QUIET_FOR, "{went:?}");
 }
@@ -633,7 +600,7 @@ fn readers_that_get_their_answers_are_green() {
         readers: 2,
         ..Odd::default()
     };
-    let went = odd_ends(|_, _| Vec::new(), None, Some(SLOW), odd);
+    let went = odd_ends(|_, _| Vec::new(), Some(SLOW), odd);
     assert_eq!(went.red, None);
     assert!(went.took >= secs(600), "{went:?}");
 }
@@ -648,7 +615,7 @@ fn a_reader_that_gets_no_answer_is_red_beside_others_that_do() {
             ..Odd::default()
         };
         let work = Work { writes, ..SLOW };
-        let went = odd_ends(|_, _| Vec::new(), None, Some(work), odd);
+        let went = odd_ends(|_, _| Vec::new(), Some(work), odd);
         let red = went.red();
         assert!(
             red.contains("and reader 0 got no answer for 116.0 s"),
@@ -677,7 +644,7 @@ fn the_wait_after_the_writes_is_charged() {
             Vec::new()
         }
     };
-    let went = ends(look, None, Some(work));
+    let went = ends(look, Some(work));
     // Settled after 4 seconds, written at 20, settled at 24, and the last answer at 40.
     let end = (secs(40) + QUIET_FOR).saturating_sub(secs(4 + 4));
     assert!((end..end + secs(1)).contains(&went.took), "{went:?}");
@@ -695,7 +662,7 @@ fn a_new_actor_gets_no_new_budget() {
         pause: secs(100),
         ..Odd::default()
     };
-    let went = odd_ends(|_, _| Vec::new(), None, Some(work), odd);
+    let went = odd_ends(|_, _| Vec::new(), Some(work), odd);
     assert!(went.red().contains("the writer: no answer"), "{went:?}");
     assert!(went.took <= QUIET_FOR + secs(1), "{went:?}");
 }

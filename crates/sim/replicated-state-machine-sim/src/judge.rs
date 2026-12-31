@@ -49,24 +49,6 @@ pub fn reds(events: &[Event]) -> Vec<String> {
         .collect()
 }
 
-/// Is a judge of the safety of the members red now? It asks the ones whose answer cannot
-/// turn green again.
-///
-/// # Errors
-///
-/// The first judge that is red.
-pub fn broken(events: &[Event]) -> Result<(), String> {
-    let rules: [(&str, Judge); 3] = [
-        ("agreement", agreement),
-        ("fresh", fresh),
-        ("contract", contract),
-    ];
-    for (name, rule) in rules {
-        rule(events).map_err(|why| format!("judge {name}: {why}"))?;
-    }
-    Ok(())
-}
-
 fn agreement(events: &[Event]) -> Result<(), String> {
     let mut seen: BTreeMap<u64, (usize, u64)> = BTreeMap::new();
     for event in events {

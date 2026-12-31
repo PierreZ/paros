@@ -19,7 +19,7 @@ use async_trait::async_trait;
 use futures::FutureExt;
 use futures::future::FusedFuture;
 use journal_sim::end::journals::{Journal, OneWrite};
-use journal_sim::end::{Budget, During, End, Left, Open, Settled};
+use journal_sim::end::{Budget, End, Left};
 use journal_sim::event::{CallId, Registry as JournalRegistry};
 use journal_sim::judge;
 use journal_sim::longest::{SETTLED, WHOLE_END};
@@ -91,13 +91,8 @@ impl MembersWorkload {
             writers: self.writers,
             calls: 0,
         };
-        let below = Journal::new(ctx, &self.journal, journal, &mut one, below_judges());
-        let mut settled = Members {
-            journal: below,
-            registry,
-            red: Ok(()),
-        };
-        let mut end = End::new(ctx, &mut settled, &budget);
+        let mut below = Journal::new(ctx, &self.journal, journal, &mut one);
+        let mut end = End::new(ctx, &mut below, &budget);
         let left = Left::new(ctx, &budget);
         let mut last = pin!(self.new_member(ctx, registry, count, &left).fuse());
         let steps = async {
@@ -202,38 +197,6 @@ async fn turns(
     }
     left.done("the turns");
     Ok(())
-}
-
-/// The journal of a run, and the judges of the safety of its members.
-struct Members<'a> {
-    journal: Journal<'a>,
-    registry: &'a Registry,
-    red: Result<(), String>,
-}
-
-#[async_trait]
-impl Settled for Members<'_> {
-    fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
-        self.red = judges::broken(&self.registry.events());
-        self.journal.look(ctx, during)
-    }
-
-    fn broken(&self) -> Result<(), String> {
-        self.journal.broken()?;
-        self.red.clone()
-    }
-
-    fn pace(&self) -> Duration {
-        self.journal.pace()
-    }
-
-    async fn help(&mut self, ctx: &SimContext, end: Duration) {
-        self.journal.help(ctx, end).await;
-    }
-
-    async fn rest(&mut self, ctx: &SimContext, time: Duration, during: During) {
-        self.journal.rest(ctx, time, during).await;
-    }
 }
 
 /// The judges of the promises, the votes, the stores and the client table of the journal

@@ -26,11 +26,6 @@
 //!   stopped. It is a spare again, whether it voted or not (departure M3): the journal
 //!   controller offers it, and a spare counts only if the journal can use it.
 //!
-//! A judge that is red ends the wait of its journal at that look ([`Settled::broken`]). The
-//! stream then holds [`Event::Stopped`], and the judges of what the end leaves open (the
-//! quiet tail, the last reads, the answers) do not judge the end of that journal: its first
-//! red is the finding.
-//!
 //! Between two looks that are not settled, the check acts only as an operator or a client
 //! does ([`Settled::help`]):
 //!
@@ -53,8 +48,8 @@ use moonpool_sim::{SIM_FAULT_EVENT_NAME, SimContext, TimeProvider, TraceQuery, a
 
 use super::{AGAIN, During, LOOKS, Open, Settled};
 use crate::event::{AcceptorId, Event, JournalRef, Registry, Stamped};
+use crate::judge::Judge as _;
 use crate::judge::settle::{SILENT_WINDOWS, STEADY_WINDOWS, Settle};
-use crate::judge::{Judge, Verdict};
 use crate::operation::{Change, ChangeAnswer};
 use crate::system::{JournalClient, System};
 use crate::topology::TaskId;
@@ -67,30 +62,21 @@ const _: () = assert!((LOOKS as u64 - 1) * SILENT_WINDOWS == STEADY_WINDOWS);
 pub struct Stream {
     registry: Registry,
     settle: Settle,
-    /// The judges that end the wait at once when one is red.
-    judges: Vec<Box<dyn Judge>>,
     /// How many events it read.
     read: usize,
     /// The time of the last look, when it found the judge settled.
     settled: Option<u64>,
-    /// The first red verdict.
-    red: Option<String>,
-    /// Did it record [`Event::Stopped`]?
-    stopped: bool,
 }
 
 impl Stream {
-    /// The stream of `registry`, read by `judges` too.
+    /// The stream of `registry`.
     #[must_use]
-    pub fn new(registry: Registry, judges: Vec<Box<dyn Judge>>) -> Self {
+    pub fn new(registry: Registry) -> Self {
         Self {
             registry,
             settle: Settle::default(),
-            judges,
             read: 0,
             settled: None,
-            red: None,
-            stopped: false,
         }
     }
 
@@ -102,29 +88,15 @@ impl Stream {
         let Self {
             registry,
             settle,
-            judges,
             read,
-            red,
             ..
         } = self;
         registry.read(*read, |events| {
             for event in events {
                 settle.observe(event);
-                for judge in judges.iter_mut() {
-                    if let Verdict::Red { at, why } = judge.observe(event) {
-                        let name = judge.name();
-                        red.get_or_insert_with(|| {
-                            format!("judge {name}: red at event {at}: {why}")
-                        });
-                    }
-                }
             }
             *read += events.len();
         });
-        // The end stops at this look ([`Settled::broken`]).
-        if self.red.is_some() && !std::mem::replace(&mut self.stopped, true) {
-            self.registry.record(now, Event::Stopped);
-        }
         let mut open: Vec<Open> = self
             .settle
             .unsettled()
@@ -142,12 +114,6 @@ impl Stream {
             ));
         }
         open
-    }
-
-    /// The first red verdict of its judges, up to the last look.
-    #[must_use]
-    pub fn red(&self) -> Option<&str> {
-        self.red.as_deref()
     }
 
     /// Notes at `now` that the run looks: the judges read the journal there.
@@ -195,20 +161,19 @@ fn tasks(nodes: Vec<AcceptorId>) -> impl Iterator<Item = TaskId> {
 
 impl<'a> Journal<'a> {
     /// The journal of `system`. `client` asks for its changes, and `writer` makes the
-    /// writes that it needs to settle. `judges` read its stream at each look.
+    /// writes that it needs to settle.
     #[must_use]
     pub fn new(
         ctx: &SimContext,
         system: &'a dyn System,
         client: &'a dyn JournalClient,
         writer: &'a mut dyn OneWrite,
-        judges: Vec<Box<dyn Judge>>,
     ) -> Self {
         Self {
             system,
             client,
             writer,
-            stream: Stream::new(Registry::of(ctx.state(), system.journal()), judges),
+            stream: Stream::new(Registry::of(ctx.state(), system.journal())),
             proven: BTreeSet::new(),
             unproven: Vec::new(),
             booked: BTreeSet::new(),
@@ -308,10 +273,6 @@ impl Settled for Journal<'_> {
             ));
         }
         open
-    }
-
-    fn broken(&self) -> Result<(), String> {
-        self.stream.red().map_or(Ok(()), |red| Err(red.into()))
     }
 
     /// The windows of beats after which a controller acts on a silent member.

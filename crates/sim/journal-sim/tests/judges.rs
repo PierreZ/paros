@@ -4790,7 +4790,7 @@ fn a_look_names_a_journal_that_unsettled_since_the_last_one() {
     let state = StateHandle::new();
     let [mut one, mut two] = [JournalRef(1), JournalRef(2)].map(|journal| {
         let registry = Registry::of(&state, journal);
-        (Stream::new(registry.clone(), judge::all()), registry)
+        (Stream::new(registry.clone()), registry)
     });
     // Records `events` after what the journal did, and looks.
     let look = |(stream, registry): &mut (Stream, Registry), events: &[Stamped]| {
@@ -4840,80 +4840,6 @@ fn a_look_names_a_journal_that_unsettled_since_the_last_one() {
     let open = look(&mut one, &moving.events);
     assert!(open[0].starts_with("changed: "), "{open:?}");
     assert_eq!(look(&mut one, &[]), Vec::<String>::new());
-}
-
-/// A judge that turns red at an event ends the tail at the next look.
-#[test]
-fn a_red_judge_is_seen_at_the_next_look() {
-    let registry = Registry::of(&StateHandle::new(), JournalRef(1));
-    let mut stream = Stream::new(registry.clone(), judge::all());
-    let stops = |registry: &Registry| {
-        let events = registry.since(0);
-        events
-            .iter()
-            .filter(|stamped| stamped.event == Event::Stopped)
-            .map(|stamped| stamped.time_ms)
-            .collect::<Vec<_>>()
-    };
-    stream.look(1, During::Wait);
-    assert_eq!(stream.red(), None);
-    assert_eq!(stops(&registry), Vec::<u64>::new(), "no judge is red yet");
-    for value in [1, 2] {
-        registry.record(2, vote(1, 0, FIFTH, value));
-    }
-    stream.look(3, During::Read);
-    assert!(stream.red().is_some_and(|red| red.starts_with("judge ")));
-    // The end of the run stops at that look, and the stream says so once, there.
-    stream.look(4, During::Read);
-    assert_eq!(stops(&registry), vec![3]);
-}
-
-/// A run whose end stopped at a red judge ([`Event::Stopped`]) got no time to end its
-/// work: the judges of what the end leaves open (the quiet tail, the last reads, the
-/// answers) do not judge it. Without the event, each of them is red on the same history.
-/// The red judge stays red.
-#[test]
-fn an_end_that_stopped_at_a_red_judge_is_not_judged_for_what_it_left_open() {
-    let never_settles = NodeReport {
-        leading: Some(LeadReport {
-            settled: false,
-            prior: Vec::new(),
-            missed: Vec::new(),
-        }),
-        ..follows(&[1, 2, 3])
-    };
-    let unsettled = settled_with(&Journal::new().node(1, never_settles));
-    let (mut unread, [b1, b2, _]) = start();
-    unread.push(Event::Quiet);
-    unread.call(
-        READER,
-        Operation::Read {
-            from: Seq(0),
-            max: 2,
-        },
-        Answer::Records {
-            from: Seq(0),
-            blocks: vec![b1, b2],
-            view: view(L1, 3, 0),
-        },
-    );
-    let mut unanswered = settled_with(&Journal::new());
-    unanswered.send(WRITER, fifth_write());
-    for (mut h, name) in [
-        (unsettled, "settle"),
-        (unread, "chain"),
-        (unanswered, "answered"),
-    ] {
-        assert!(h.verdict(name).is_red(), "judge {name} sees the open end");
-        let red = h.push(vote(1, 0, FIFTH, 1));
-        h.push(vote(1, 0, FIFTH, 2));
-        h.push(Event::Stopped);
-        assert_eq!(h.verdict(name), Verdict::Green, "judge {name}");
-        assert!(
-            matches!(h.verdict("votes"), Verdict::Red { at, .. } if at == red + 1),
-            "the red judge stays red"
-        );
-    }
 }
 
 /// The quiet tail of a run of two journals: a journal that settled first
