@@ -5,7 +5,7 @@
 // Addresses: `#moves=<words>` plays the moves of a visitor again
 // (flow-view.js `encode`), and `#scene=<id>&step=<n>` plays the first n steps
 // of a scene (flow-scenes.js).
-import { COURSE, columns, encode, grouped, laneName, logLines, movesOf } from "./flow-view.js";
+import { COURSE, NET, encode, gridRows, grouped, laneName, layout, logLines, movesOf, netHeight } from "./flow-view.js";
 import { SCENES, sceneOf } from "./flow-scenes.js";
 
 const ROOT = new URL("../", import.meta.url);
@@ -51,6 +51,16 @@ let refused = "";
 // visitor moves alone.
 let scene = null;
 let step = 0;
+// The role whose card is open, by its lane id.
+let picked = "n1";
+// When each message in flight left its sender, by id, for its dot.
+const born = new Map();
+// The clocks of the page: whether messages land and roles tick by
+// themselves, and how fast.
+const auto = { deliver: false, timers: false, scale: 1, lastTick: 0 };
+// The time of a message in flight, and of a beat of the clocks, at scale 1.
+const TRAVEL_MS = 900;
+const BEAT_MS = 1600;
 
 function act(move, keep = true) {
   const answer = JSON.parse(flow.act(JSON.stringify(move)));
@@ -96,6 +106,9 @@ function reset(list) {
   if (flow?.free) flow.free();
   flow = new engine.Flow();
   view = JSON.parse(flow.view());
+  // A new journal numbers its messages from the start again.
+  born.clear();
+  $("net-dots").replaceChildren();
   moves = [];
   for (const move of list) act(move);
   refused = "";
@@ -162,12 +175,13 @@ function drawSafe() {
 }
 
 function laneCard(lane) {
-  const card = el("div", `lane ${lane.kind}${lane.up ? "" : " down"}${lane.leads ? " leads" : ""}${lane.spare ? " spare" : ""}`);
+  const card = el("div", `lane ${lane.kind}${lane.up ? "" : " down"}${lane.leads ? " leads" : ""}${lane.spare ? " spare" : ""}${lane.partitioned ? " cut" : ""}`);
   card.dataset.lane = lane.id;
   const head = el("div", "lane-head");
   head.append(course(lane.kind, lane.name));
   if (lane.leads) head.append(el("span", "chip-status accent", "leader"));
   if (lane.grid) head.append(el("span", "aside", `row ${lane.grid[0] + 1}, column ${lane.grid[1] + 1}`));
+  if (lane.partitioned) head.append(el("span", "chip-status shared", "cut off"));
   card.append(head);
   for (const line of lane.lines) card.append(el("div", "lane-line", line));
   if (lane.kind === "client") {
@@ -178,6 +192,10 @@ function laneCard(lane) {
   const hand = (text, title, move) => hands.append(button(text, `${text} ${lane.name}`, title, () => play(move), `lane:${lane.id}:${text}`));
   if (lane.up) hand("Crash", `${lane.name} stops`, { do: "crash", who: lane.id });
   else hand("Restart", `${lane.name} starts again`, { do: "restart", who: lane.id });
+  if (lane.kind !== "client") {
+    if (lane.partitioned) hand("Heal", `The network carries the messages of ${lane.name} again`, { do: "heal", who: lane.id });
+    else hand("Cut", `The network cuts ${lane.name} from every other role`, { do: "partition", who: lane.id });
+  }
   if (lane.can_campaign) hand("Campaign", `${lane.name} asks to lead at a higher ballot`, { do: "campaign", who: lane.id });
   const spareLeft = view.lanes.some((one) => one.kind === "acceptor" && one.spare);
   if (lane.kind === "acceptor" && !lane.spare && view.leader && spareLeft) {
@@ -202,42 +220,162 @@ function drawLanes() {
   }
 }
 
-// The messages in flight: a column for each lane, a row for each message, a
-// mark at its sender and an arrow to its receiver.
-function drawWire() {
-  const col = columns(view);
-  const wide = 34;
-  const tall = 22;
-  const top = 64;
-  const rows = view.wire.length;
-  const picture = svg("svg", {
-    viewBox: `0 0 ${col.size * wide} ${top + Math.max(rows, 1) * tall + 6}`,
-    class: "wire-picture",
-    // The list under the picture says the same, with buttons.
-    "aria-hidden": "true",
-  });
-  for (const [id, x] of col) {
-    const cx = x * wide + wide / 2;
-    picture.append(svg("line", { x1: cx, y1: top - 6, x2: cx, y2: top + Math.max(rows, 1) * tall, class: "lane-rule" }));
-    const label = svg("text", { x: cx, y: top - 10, class: "lane-label", transform: `rotate(-60 ${cx} ${top - 10})` });
-    label.textContent = id;
-    picture.append(label);
+// The roles as circles, in the columns of a write, and each message in
+// flight as a dot on its way from its sender to its receiver. The circles
+// stay from one draw to the next, so a role that changes its place in the
+// grid moves there. A click on a circle opens its card; a click on a dot
+// makes the message land.
+function drawNet() {
+  const at = layout(view);
+  const picture = $("net");
+  picture.setAttribute("viewBox", `0 0 ${NET.wide} ${netHeight(at)}`);
+  const step = NET.wide / grouped(view).length;
+  const heads = $("net-heads");
+  heads.replaceChildren(...grouped(view).map((group, i) => {
+    const t = svg("text", { x: step * (i + 0.5), y: 16, class: "group-label" });
+    t.textContent = group.title;
+    return t;
+  }));
+  // A frame around the acceptors of the grid: a replacement moves the
+  // spare into it.
+  const inGrid = view.lanes.filter((lane) => lane.grid).map((lane) => at.get(lane.id));
+  const outline = $("net-grid");
+  if (inGrid.length) {
+    const xs = inGrid.map((p) => p.x);
+    const ys = inGrid.map((p) => p.y);
+    const pad = NET.r + 8;
+    outline.setAttribute("x", Math.min(...xs) - pad);
+    outline.setAttribute("y", Math.min(...ys) - pad);
+    outline.setAttribute("width", Math.max(...xs) - Math.min(...xs) + 2 * pad);
+    outline.setAttribute("height", Math.max(...ys) - Math.min(...ys) + 2 * pad + 12);
   }
-  view.wire.forEach((message, i) => {
-    const y = top + i * tall + tall / 2;
-    const from = col.get(message.from) * wide + wide / 2;
-    const to = col.get(message.to) * wide + wide / 2;
-    const g = svg("g", { class: "mark", "data-id": message.id });
-    g.append(svg("line", { x1: from, y1: y, x2: to, y2: y, class: "flight" }));
-    const dir = to >= from ? 1 : -1;
-    g.append(svg("path", { d: `M${to} ${y} l${-6 * dir} -4 l0 8 z`, class: "head" }));
-    g.append(svg("circle", { cx: from, cy: y, r: 5, class: "dot" }));
+  outline.style.display = inGrid.length ? "" : "none";
+  const roles = $("net-roles");
+  const kept = new Set();
+  for (const lane of view.lanes) {
+    const p = at.get(lane.id);
+    kept.add(lane.id);
+    let g = roles.querySelector(`[data-lane="${lane.id}"]`);
+    if (!g) {
+      g = svg("g", { "data-lane": lane.id });
+      g.append(svg("circle", { r: NET.r }), svg("text", { class: "id", dy: "0.35em" }), svg("text", { class: "name", y: NET.r + 14 }), svg("title", {}));
+      g.addEventListener("click", () => { picked = lane.id; drawCard(); drawNet(); });
+      roles.append(g);
+    }
+    g.setAttribute("class", `role ${lane.kind}${lane.up ? "" : " down"}${lane.leads ? " leads" : ""}${lane.spare ? " spare" : ""}${lane.partitioned ? " cut" : ""}${picked === lane.id ? " picked" : ""}`);
+    g.style.transform = `translate(${p.x}px, ${p.y}px)`;
+    g.children[1].textContent = !lane.up ? "✕" : lane.kind === "client" ? "C" : lane.id;
+    g.children[2].textContent = lane.leads ? "leader" : lane.spare ? "spare" : lane.partitioned ? "cut off" : "";
+    g.children[3].textContent = `${lane.name}: open its card`;
+  }
+  for (const g of [...roles.children]) if (!kept.has(g.dataset.lane)) g.remove();
+  // A dot for each message; the frame loop moves them.
+  const dots = $("net-dots");
+  const live = new Set(view.wire.map((m) => m.id));
+  for (const id of [...born.keys()]) if (!live.has(id)) born.delete(id);
+  for (const c of [...dots.children]) if (!live.has(Number(c.dataset.id))) c.remove();
+  const now = performance.now();
+  for (const message of view.wire) {
+    if (!born.has(message.id)) born.set(message.id, now);
+    if (dots.querySelector(`[data-id="${message.id}"]`)) continue;
+    const dot = svg("circle", { r: 6, class: `msg ${message.kind.split(" ")[0].toLowerCase()}`, "data-id": message.id });
     const title = svg("title", {});
-    title.textContent = `${message.kind}: ${laneName(view, message.from)} to ${laneName(view, message.to)}`;
-    g.append(title);
-    g.addEventListener("click", () => play({ do: "deliver", id: message.id }));
-    picture.append(g);
+    title.textContent = `${message.kind}: ${laneName(view, message.from)} to ${laneName(view, message.to)}. Click: it lands.`;
+    dot.append(title);
+    dot.addEventListener("click", () => play({ do: "deliver", id: message.id }));
+    dots.append(dot);
+  }
+  moveDots(now);
+}
+
+// Each dot stands on the way from its sender to its receiver. A dot waits
+// half way unless messages land by themselves.
+function moveDots(now) {
+  const at = layout(view);
+  const travel = TRAVEL_MS / auto.scale;
+  view.wire.forEach((message, i) => {
+    const dot = $("net-dots").querySelector(`[data-id="${message.id}"]`);
+    const from = at.get(message.from);
+    const to = at.get(message.to);
+    if (!dot || !from || !to) return;
+    const end = auto.deliver ? 1 : 0.5;
+    const t = Math.min(end, (now - (born.get(message.id) ?? now)) / travel);
+    // A dot goes from the rim of one circle to the rim of the other, and
+    // messages on the same way do not hide each other.
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const length = Math.hypot(dx, dy) || 1;
+    const rim = (NET.r + 7) / length;
+    const along = rim + (1 - 2 * rim) * t;
+    const off = ((i % 5) - 2) * 3;
+    dot.setAttribute("cx", from.x + dx * along - (dy / length) * off);
+    dot.setAttribute("cy", from.y + dy * along + (dx / length) * off);
   });
+}
+
+// The clocks of the page. With "messages land by themselves", the oldest
+// dot that reached its receiver lands; with "clocks run by themselves",
+// every role ticks at each beat. A scene stops both: its steps move the
+// journal.
+function frame(now) {
+  if (view && !scene) {
+    const travel = TRAVEL_MS / auto.scale;
+    const ready = auto.deliver && view.wire.find((m) => now - (born.get(m.id) ?? now) >= travel);
+    if (ready) step1({ do: "deliver", id: ready.id });
+    else if (auto.timers && now - auto.lastTick >= BEAT_MS / auto.scale) {
+      auto.lastTick = now;
+      step1({ do: "tick" });
+    }
+    moveDots(now);
+  }
+  requestAnimationFrame(frame);
+}
+
+// A move of the clocks of the page: kept like a move of the visitor, drawn
+// without moving the focus.
+function step1(move) {
+  act(move);
+  remember();
+  draw();
+}
+
+// The card of the picked role: what it holds, its buttons, and the
+// messages that go to it or come from it.
+function drawCard() {
+  const lane = view.lanes.find((one) => one.id === picked) ?? view.lanes[0];
+  const box = $("card");
+  const card = laneCard(lane);
+  const mine = view.wire.filter((m) => m.to === lane.id || m.from === lane.id);
+  const list = el("ul", "card-wire");
+  for (const message of mine) {
+    const li = el("li");
+    const way = message.to === lane.id ? `from ${laneName(view, message.from)}` : `to ${laneName(view, message.to)}`;
+    li.append(el("span", "kind", message.kind), el("span", "path", way), el("span", "summary", message.summary));
+    const what = `${message.kind} ${way}`;
+    li.append(button("Deliver", `Deliver ${what}`, "It lands now", () => play({ do: "deliver", id: message.id }), `card:${message.id}:Deliver`));
+    li.append(button("Drop", `Drop ${what}`, "The network loses it", () => play({ do: "drop", id: message.id }), `card:${message.id}:Drop`));
+    list.append(li);
+  }
+  const note = el("p", "aside", mine.length ? `${mine.length} message(s) in flight to or from it.` : "No message in flight to or from it.");
+  box.replaceChildren(card, note, list);
+}
+
+// The grids that the matchmakers hold, newest ballot first: what a new
+// leader learns before its phase 1.
+function drawGrids() {
+  const body = $("grids-body");
+  body.replaceChildren(...gridRows(view).map((grid) => {
+    const tr = el("tr");
+    const rows = el("td");
+    for (const row of grid.rows) rows.append(el("div", "", row.join(" · ")));
+    tr.append(el("td", "", grid.ballot), rows, el("td", "", grid.kind === "reconfiguration" ? "the leader moves to a new grid" : "a campaign registers its grid"), el("td", "aside", grid.at.join(", ")));
+    return tr;
+  }));
+  $("grids-empty").hidden = (view.grids ?? []).length > 0;
+}
+
+// The messages in flight, as a list with buttons.
+function drawWire() {
   const list = el("ol", "wire-list");
   for (const message of view.wire) {
     const li = el("li");
@@ -253,7 +391,7 @@ function drawWire() {
     list.append(li);
   }
   $("wire-count").textContent = view.wire.length ? `${view.wire.length} message(s) in flight. Click a mark, or Deliver, to make it land.` : "Nothing is in flight.";
-  $("wire").replaceChildren(picture, list);
+  $("wire").replaceChildren(list);
 }
 
 function drawLog() {
@@ -302,6 +440,9 @@ function draw() {
   drawScene();
   drawShape();
   drawSafe();
+  drawNet();
+  drawCard();
+  drawGrids();
   drawLanes();
   drawWire();
   drawLog();
@@ -348,6 +489,12 @@ function wire() {
     draw();
     ($("scene-next").hidden ? $("scene-check") : $("scene-next")).focus();
   };
+  $("auto-deliver").onchange = () => { auto.deliver = $("auto-deliver").checked; };
+  $("auto-timers").onchange = () => { auto.timers = $("auto-timers").checked; auto.lastTick = performance.now(); };
+  $("scale").oninput = () => {
+    auto.scale = Number($("scale").value);
+    $("scale-out").textContent = `${auto.scale}×`;
+  };
   $("reset").onclick = () => {
     scene = null;
     reset([]);
@@ -373,6 +520,7 @@ async function main() {
   $("app").hidden = false;
   wire();
   draw();
+  requestAnimationFrame(frame);
 }
 
 main();

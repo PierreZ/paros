@@ -207,6 +207,18 @@ rules are Pierre's.
 A new command in `docs/demo.md` can become a block (`BLOCKS`) or a step of the tour (`TOUR`). A
 test holds each command of the tour to `docs/demo.md` and the faults to the engine.
 
+`/playground/flow/` runs the roles of `paros-consensus` for one journal: the class `Flow` of the
+bundle `paros_paxos` (`crates/support/paros-wasm/src/paxos/flow.rs`). The engine says what each
+role holds and what is in flight; the page only draws it and sends moves. A message lands, is
+lost, or a role is cut only on a click, or by the two boxes "by themselves", which deliver the
+oldest message that reached its receiver and tick each role. A scene stops them.
+
+| Concern | File of `public/playground/` |
+|---|---|
+| the reading of the view and of the address, with no DOM (`src/lib/playground-flow.test.mjs`) | `flow-view.js` |
+| the scenes and their checks | `flow-scenes.js` |
+| the page: the picture, the clocks of the page, the card, the panels | `flow.js` |
+
 ## The paper walkthroughs
 
 `/paxos/papers/<paper>/<topic>/` tells a paper like a presentation. The walkthroughs are one course

@@ -1876,7 +1876,7 @@ test("/playground/flow/: a write reaches the client, a dead proxy leader heals, 
   await page.goto("playground/flow/");
   await expect(page.locator("#app")).toBeVisible();
   await expect(page.locator("#safe")).toHaveText(/^One value for each slot: holds/);
-  const client = page.locator('.lane[data-lane="client"]');
+  const client = page.locator('#lanes .lane[data-lane="client"]');
 
   // One write: the batcher holds it until its beat, then every message lands.
   await page.fill("#value", "first");
@@ -1885,7 +1885,7 @@ test("/playground/flow/: a write reaches the client, a dead proxy leader heals, 
   await expect(page.locator("#said")).toContainText("Batcher 0 holds the write");
   await page.click("#tick");
   await expect(page.locator(".wire-list li").first()).toBeVisible();
-  await expect(page.locator(".wire-picture .mark")).toHaveCount(await page.locator(".wire-list li").count());
+  await expect(page.locator("#net .msg")).toHaveCount(await page.locator(".wire-list li").count());
   await page.click("#settle");
   await expect(client).toContainText("The client hears: written at position 0");
   await expect(page.locator("#log-body tr")).toHaveCount(1);
@@ -1893,15 +1893,15 @@ test("/playground/flow/: a write reaches the client, a dead proxy leader heals, 
   await expect(page.locator("#wire-count")).toHaveText("Nothing is in flight.");
 
   // A crashed acceptor keeps its disk.
-  await page.locator('.lane[data-lane="n1"]').getByRole("button", { name: "Crash" }).click();
-  await page.locator('.lane[data-lane="n1"]').getByRole("button", { name: "Restart" }).click();
+  await page.locator('#lanes .lane[data-lane="n1"]').getByRole("button", { name: "Crash" }).click();
+  await page.locator('#lanes .lane[data-lane="n1"]').getByRole("button", { name: "Restart" }).click();
   await expect(page.locator("#said")).toContainText("Acceptor 1 starts again, from its disk.");
   // Acceptor 1 starts as a follower: the clocks elect a leader again.
-  for (let i = 0; i < 40 && (await page.locator(".lane.leads").count()) === 0; i++) {
+  for (let i = 0; i < 40 && (await page.locator("#lanes .lane.leads").count()) === 0; i++) {
     await page.click("#tick");
     if (await page.locator("#settle").isEnabled()) await page.click("#settle");
   }
-  await expect(page.locator(".lane.leads")).toHaveCount(1);
+  await expect(page.locator("#lanes .lane.leads")).toHaveCount(1);
 
   // The proxy leader that gets the next slot dies before it sends the
   // Accepts; the leader's open round starts again at its next ballot.
@@ -1915,7 +1915,7 @@ test("/playground/flow/: a write reaches the client, a dead proxy leader heals, 
     proxy = /hands the slot to proxy leader (\d)/.exec(await page.locator("#said").textContent())?.[1] ?? null;
   }
   expect(proxy, "the leader hands the slot to a proxy leader").not.toBeNull();
-  await page.locator(`.lane[data-lane="p${proxy}"]`).getByRole("button", { name: "Crash" }).click();
+  await page.locator(`#lanes .lane[data-lane="p${proxy}"]`).getByRole("button", { name: "Crash" }).click();
   await page.click("#settle");
   await expect(client).not.toContainText("position 1");
   for (let i = 0; i < 40 && !(await client.textContent()).includes("position 1"); i++) {
@@ -1934,7 +1934,7 @@ test("/playground/flow/: a write reaches the client, a dead proxy leader heals, 
   expect(await shown()).toEqual(before);
 
   // A role name opens its course page.
-  await expect(page.locator('.lane[data-lane="p2"] a.course')).toHaveAttribute("href", /compartmentalized\/proxy-leaders\/$/);
+  await expect(page.locator('#lanes .lane[data-lane="p2"] a.course')).toHaveAttribute("href", /compartmentalized\/proxy-leaders\/$/);
   w.check();
 });
 
@@ -1950,8 +1950,8 @@ test("/playground/flow/: refuse, drop, a mark, undo, campaign, replace, and a lo
 
   // A refused move: the leader has no Campaign button, and a replica that
   // is down cannot be picked for a read.
-  await expect(page.locator('.lane[data-lane="n1"]').getByRole("button", { name: /^Campaign/ })).toHaveCount(0);
-  await page.locator('.lane[data-lane="r1"]').getByRole("button", { name: /^Crash/ }).click();
+  await expect(page.locator('#lanes .lane[data-lane="n1"]').getByRole("button", { name: /^Campaign/ })).toHaveCount(0);
+  await page.locator('#lanes .lane[data-lane="r1"]').getByRole("button", { name: /^Crash/ }).click();
   await expect(page.locator('#replica option[value="1"]')).toHaveAttribute("disabled", "");
 
   // A long value with no space does not make the page scroll sideways.
@@ -1972,8 +1972,8 @@ test("/playground/flow/: refuse, drop, a mark, undo, campaign, replace, and a lo
   await page.locator(".wire-list li").first().getByRole("button", { name: /^Drop/ }).click();
   await expect(page.locator(".wire-list li")).toHaveCount(before - 1);
   await expect(page.locator(".wire-list li").first().getByRole("button", { name: /^Deliver/ })).toBeFocused();
-  const id = await page.locator(".wire-picture .mark").first().getAttribute("data-id");
-  await page.locator(".wire-picture .mark").first().dispatchEvent("click");
+  const id = await page.locator("#net .msg").first().getAttribute("data-id");
+  await page.locator("#net .msg").first().dispatchEvent("click");
   await expect(page.locator(`.wire-list li[data-id="${id}"]`)).toHaveCount(0);
   await page.click("#settle");
 
@@ -1984,18 +1984,18 @@ test("/playground/flow/: refuse, drop, a mark, undo, campaign, replace, and a lo
   await expect(count).toHaveText(moves);
 
   // Acceptor 2 campaigns, then wins at a higher ballot.
-  await page.locator('.lane[data-lane="n2"]').getByRole("button", { name: /^Campaign/ }).click();
+  await page.locator('#lanes .lane[data-lane="n2"]').getByRole("button", { name: /^Campaign/ }).click();
   await expect(page.locator("#said")).toContainText("Acceptor 2 campaigns");
-  await expect(page.locator('.lane[data-lane="n2"]').getByRole("button", { name: /^Campaign/ })).toHaveCount(0);
+  await expect(page.locator('#lanes .lane[data-lane="n2"]').getByRole("button", { name: /^Campaign/ })).toHaveCount(0);
   await page.click("#settle");
-  await expect(page.locator('.lane.leads')).toHaveAttribute("data-lane", "n2");
+  await expect(page.locator('#lanes .lane.leads')).toHaveAttribute("data-lane", "n2");
 
   // The leader replaces acceptor 3 with the spare.
-  await page.locator('.lane[data-lane="n3"]').getByRole("button", { name: /^Replace/ }).click();
+  await page.locator('#lanes .lane[data-lane="n3"]').getByRole("button", { name: /^Replace/ }).click();
   await expect(page.locator("#said")).toContainText("acceptor 5 comes in and acceptor 3 goes out");
   for (let i = 0; i < 10 && (await page.locator("#settle").isEnabled()); i++) await page.click("#settle");
-  await expect(page.locator('.lane[data-lane="n3"]')).toHaveClass(/spare/);
-  await expect(page.locator('.lane[data-lane="n5"]')).not.toHaveClass(/spare/);
+  await expect(page.locator('#lanes .lane[data-lane="n3"]')).toHaveClass(/spare/);
+  await expect(page.locator('#lanes .lane[data-lane="n5"]')).not.toHaveClass(/spare/);
   await expect(page.locator("#safe")).toHaveText(/^One value for each slot: holds/);
 
   // Odd values come back the same from the address.
@@ -2004,6 +2004,62 @@ test("/playground/flow/: refuse, drop, a mark, undo, campaign, replace, and a lo
   await page.reload();
   await expect(page.locator("#app")).toBeVisible();
   await expect(page.locator(".wire-list")).toContainText("a.b%41");
+  w.check();
+});
+
+// The picture of the flow playground: the clocks of the page move a write
+// to the client with no click, a circle opens the card of its role, a cut
+// role learns nothing, and a replacement moves the spare into the grid and
+// registers its grid with the matchmakers.
+test("/playground/flow/: the clocks run by themselves, a card, a cut, and the spare moves into the grid", async ({ page }) => {
+  const w = watch(page);
+  await page.goto("playground/flow/");
+  await expect(page.locator("#app")).toBeVisible();
+  await expect(page.locator("#net .role")).toHaveCount(await page.locator("#lanes .lane").count());
+
+  // A click on a circle opens its card; the card cuts the role.
+  // Replica 1 does not answer slot 0 (the replier of a slot is its number
+  // modulo the replicas), so the client still hears.
+  await page.locator('#net [data-lane="r1"]').dispatchEvent("click");
+  await expect(page.locator("#card .lane")).toHaveAttribute("data-lane", "r1");
+  await page.locator("#card").getByRole("button", { name: /^Cut/ }).click();
+  await expect(page.locator('#net [data-lane="r1"]')).toHaveClass(/cut/);
+
+  // With both clocks on, a write reaches the client with no other click.
+  await page.fill("#scale", "4");
+  await page.dispatchEvent("#scale", "input");
+  await page.check("#auto-deliver");
+  await page.check("#auto-timers");
+  await page.fill("#value", "alone");
+  await page.click("#write button");
+  const client = page.locator('#lanes .lane[data-lane="client"]');
+  await expect(client).toContainText("The client hears: written at position 0", { timeout: 30_000 });
+  await expect(page.locator("#log-body")).toContainText("alone");
+  // The cut replica learned nothing; the others did.
+  const learned = page.locator("#log-body tr").first().locator("td").nth(2);
+  await expect(learned).toContainText("replica 0");
+  await expect(learned).not.toContainText("replica 1");
+  await page.uncheck("#auto-deliver");
+  await page.uncheck("#auto-timers");
+
+  // The leader replaces acceptor 3: the spare moves into the frame of the
+  // grid, and the matchmakers hold the new grid.
+  const spare = page.locator('#net [data-lane="n5"]');
+  // Where the spare stands in the picture, in the picture's own units.
+  const standsAt = () => spare.evaluate((g) => Number(/translate\([^,]+, ([\d.]+)px\)/.exec(g.style.transform)[1]));
+  const before = await standsAt();
+  await page.locator('#lanes .lane[data-lane="n3"]').getByRole("button", { name: /^Crash/ }).click();
+  await page.locator('#lanes .lane[data-lane="n3"]').getByRole("button", { name: /^Replace/ }).click();
+  for (let i = 0; i < 10 && (await page.locator("#settle").isEnabled()); i++) await page.click("#settle");
+  await expect(page.locator("#grids-body")).toContainText("the leader moves to a new grid");
+  await expect(page.locator("#grids-body tr").first()).toContainText("acceptor 5");
+  await expect(page.locator("#grids-body tr").first()).not.toContainText("acceptor 3");
+  expect(await standsAt(), "the spare moves up into the grid").toBeLessThan(before);
+  const [top, tall] = await page.locator("#net-grid").evaluate((r) => [Number(r.getAttribute("y")), Number(r.getAttribute("height"))]);
+  const now = await standsAt();
+  expect(now, "the spare stands inside the frame of the grid").toBeGreaterThan(top);
+  expect(now).toBeLessThan(top + tall);
+  await expect(page.locator("#safe")).toHaveText(/^One value for each slot: holds/);
   w.check();
 });
 

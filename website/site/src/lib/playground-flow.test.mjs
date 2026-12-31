@@ -1,7 +1,7 @@
 // The flow playground's reading of the engine's view (public/playground/flow-view.js).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COURSE, GROUPS, columns, decode, encode, grouped, logLines, movesOf } from "../../public/playground/flow-view.js";
+import { COURSE, GROUPS, NET, columns, decode, encode, gridRows, grouped, layout, logLines, movesOf } from "../../public/playground/flow-view.js";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -25,6 +25,7 @@ test("the moves go into the address and come back the same", () => {
     { do: "write", value: "a.b c/é" }, { do: "next" }, { do: "deliver", id: 12 }, { do: "drop", id: 3 },
     { do: "settle" }, { do: "tick" }, { do: "read", replica: 2 }, { do: "crash", who: "p0" },
     { do: "restart", who: "p0" }, { do: "campaign", who: "n2" }, { do: "replace", dead: "n3" },
+    { do: "partition", who: "r1" }, { do: "heal", who: "r1" },
   ];
   assert.deepEqual(decode(encode(moves)), moves);
   assert.deepEqual(decode(""), []);
@@ -49,4 +50,26 @@ test("each kind of role links a course page that exists", () => {
     const page = fileURLToPath(new URL(`../pages/${path.replace(/\/$/, "")}.md`, import.meta.url));
     assert.ok(existsSync(page), `${kind}: ${page}`);
   }
+});
+
+test("the grid stands in its rows and columns, and the spare under it", () => {
+  const view = {
+    lanes: [
+      { id: "client", kind: "client", name: "the client" },
+      { id: "n1", kind: "acceptor", name: "acceptor 1", grid: [0, 0] },
+      { id: "n2", kind: "acceptor", name: "acceptor 2", grid: [0, 1] },
+      { id: "n3", kind: "acceptor", name: "acceptor 3", grid: [1, 0] },
+      { id: "n4", kind: "acceptor", name: "acceptor 4", grid: [1, 1] },
+      { id: "n5", kind: "acceptor", name: "acceptor 5", grid: null, spare: true },
+    ],
+    grids: [{ ballot: "2.1", members: ["n1", "n2", "n4", "n5"], kind: "reconfiguration", at: ["m0"] }],
+  };
+  const at = layout(view);
+  assert.equal(at.get("n1").y, at.get("n2").y, "one row");
+  assert.ok(at.get("n1").x < at.get("n2").x, "two columns");
+  assert.equal(at.get("n1").x, at.get("n3").x);
+  assert.ok(at.get("n5").y > at.get("n3").y, "the spare stands under the grid");
+  assert.ok(at.get("client").x < at.get("n1").x);
+  for (const p of at.values()) assert.ok(p.x > NET.r && p.x < NET.wide - NET.r);
+  assert.deepEqual(gridRows(view)[0].rows, [["acceptor 1", "acceptor 2"], ["acceptor 4", "acceptor 5"]]);
 });

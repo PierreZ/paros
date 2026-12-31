@@ -46,21 +46,38 @@ import { url } from "../../../nav";
       <p class="aside" id="shape"></p>
       <p class="safe" id="safe"></p>
 
-      <Panel num="01" title="What happened">
+      <Panel num="01" title="The journal">
+        <div class="controls net-controls">
+          <label><input type="checkbox" id="auto-deliver" /> Messages land by themselves</label>
+          <label><input type="checkbox" id="auto-timers" /> Clocks run by themselves</label>
+          <label>Speed <input type="range" id="scale" min="0.25" max="4" step="0.25" value="1" /> <output id="scale-out">1×</output></label>
+        </div>
+        <div class="net-wrap"><svg id="net" class="net" aria-hidden="true"><g id="net-heads"></g><rect id="net-grid" class="grid-frame" rx="10"></rect><g id="net-roles"></g><g id="net-dots"></g></svg></div>
+        <p class="aside">A circle opens the card of its role. A dot lands when clicked.</p>
+        <div class="card" id="card"></div>
+      </Panel>
+
+      <Panel num="02" title="What happened">
         <ul class="said" id="said" aria-live="polite"></ul>
         <p class="refused" id="refused" role="alert"></p>
       </Panel>
 
-      <Panel num="02" title="In flight">
+      <Panel num="03" title="In flight">
         <p class="aside" id="wire-count" tabindex="-1"></p>
         <div class="wire" id="wire"></div>
       </Panel>
 
-      <Panel num="03" title="The roles">
+      <Panel num="04" title="Grids by ballot">
+        <p class="aside">A candidate registers its grid with a quorum of matchmakers. They answer with the grids of lower ballots, and the candidate runs phase 1 on each one before it proposes.</p>
+        <table class="log-table"><thead><tr><th>Ballot</th><th>Grid, row by row</th><th>Why</th><th>Held by</th></tr></thead><tbody id="grids-body"></tbody></table>
+        <p class="aside" id="grids-empty">No matchmaker holds a grid yet.</p>
+      </Panel>
+
+      <Panel num="05" title="The roles">
         <div class="groups" id="lanes"></div>
       </Panel>
 
-      <Panel num="04" title="The log">
+      <Panel num="06" title="The log">
         <table class="log-table"><thead><tr><th>Slot</th><th>Value</th><th>Learned by</th></tr></thead><tbody id="log-body"></tbody></table>
         <p class="aside" id="log-empty">No slot is chosen yet.</p>
       </Panel>
@@ -70,7 +87,7 @@ import { url } from "../../../nav";
       <aside class="callout" data-tag="What it shows">
         <ul>
           <li>Each role is the code of <code>paros-consensus</code>, with no change. A driver in the page carries the messages, as <code>parosd</code> does over the network.</li>
-          <li>The network does only what you click: a message lands, or it is lost. The clock moves one tick when you click Tick.</li>
+          <li>The network does what you click. The two boxes "by themselves" do it for you. A scene stops them.</li>
           <li>The disks are in memory. An acceptor, a replica or a matchmaker that crashes keeps its disk. A batcher, a proxy leader or an unbatcher holds nothing on disk.</li>
           <li>The elections of the acceptors have fixed clocks, so the same clicks give the same journal. A cell draws them at random.</li>
           <li>The address keeps your moves, or the scene and its step: a reload, or a link that you send, plays them again. A move of yours ends a scene.</li>
