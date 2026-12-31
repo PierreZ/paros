@@ -87,26 +87,6 @@ pub fn reds(run: Run<'_>) -> Vec<String> {
         .collect()
 }
 
-/// Is a judge of the safety of the election red now? It asks the ones whose answer cannot
-/// turn green again. The others read records that a read can still show.
-///
-/// # Errors
-///
-/// The first judge that is red.
-pub fn broken(run: Run<'_>) -> Result<(), String> {
-    let rules: [(&str, Judge); 5] = [
-        ("agreement", agreement),
-        ("terms", terms),
-        ("learns", learns),
-        ("reads", reads),
-        ("contract", contract),
-    ];
-    for (name, rule) in rules {
-        rule(run).map_err(|why| format!("judge {name}: {why}"))?;
-    }
-    Ok(())
-}
-
 fn agreement(run: Run<'_>) -> Result<(), String> {
     let mut seen: BTreeMap<u64, (usize, u64)> = BTreeMap::new();
     for event in run.events {
