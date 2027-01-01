@@ -190,9 +190,23 @@ const TOO_FEW_FOR: Duration = Duration::from_secs(5);
 /// More records than a checkpoint of the cell of a run has.
 const CHECKPOINT: u64 = 6;
 
-/// How long the harness looks at a journal of the cell that seems lost for
-/// good.
-const DEAD_FOR: Duration = Duration::from_secs(20);
+/// The journals of the cell that can never have a new leader, and why
+/// ([`Runtime::lost_for_good`]).
+type LostForGood = BTreeMap<JournalId, String>;
+
+/// Why a journal that was lost for good `before` a call is lost after it, if one is: no answer
+/// of that call can say that the cell is ready.
+fn still_lost<'a>(before: &LostForGood, after: &'a LostForGood) -> Option<&'a str> {
+    let mut lost = after.iter().filter(|(id, _)| before.contains_key(id));
+    lost.next().map(|(_, why)| why.as_str())
+}
+
+/// How a run of `cell init` ended, and the journals that were lost for good when it
+/// began.
+struct Init {
+    lost: LostForGood,
+    ended: Result<Vec<(SocketAddr, Formed)>, InitError>,
+}
 
 /// The replicas of a journal, each on a machine of its own.
 const REPLICAS: usize = 3;
@@ -850,13 +864,15 @@ impl Runtime {
 
     /// `cell init`, by a person who waits for its end: it has the limit of `parosctl`, also
     /// where the other calls have none.
-    async fn init(&self) -> Result<Vec<(SocketAddr, Formed)>, InitError> {
+    async fn init(&self) -> Init {
+        let lost = self.lost_for_good();
         let patience = Patience {
             total: Some(PERSON),
             ..self.client.calls().patience()
         };
         let machines = self.client.calls().machines().to_vec();
-        self.client.reaching(machines, patience).init(LIMITS).await
+        let ended = self.client.reaching(machines, patience).init(LIMITS).await;
+        Init { lost, ended }
     }
 
     /// Runs `cell init` one time: to its end, or stopped in the middle, or
@@ -890,11 +906,7 @@ impl Runtime {
 
     /// Judges the end of a run of `cell init`, and keeps the plan when the
     /// cell is formed.
-    async fn formed(
-        &self,
-        ended: Result<Vec<(SocketAddr, Formed)>, InitError>,
-    ) -> SimulationResult<()> {
-        let lost = self.record.lost_tasks();
+    async fn formed(&self, Init { lost, ended }: Init) -> SimulationResult<()> {
         self.record
             .note(&self.ctx, format_args!("cell init: {ended:?}"));
         match ended {
@@ -912,7 +924,7 @@ impl Runtime {
                     }
                 }
                 self.learn_plan().await;
-                self.is_alive(&lost).await
+                self.is_alive(lost).await
             }
             Err(InitError::NoAnswer(_) | InitError::Busy) => {
                 self.record.count("init gave up");
@@ -1097,9 +1109,9 @@ impl Runtime {
             if self.over(end) {
                 return Ok(());
             }
-            let ended = self.init().await;
-            let is_ready = ended.is_ok();
-            match &ended {
+            let init = self.init().await;
+            let is_ready = init.ended.is_ok();
+            match &init.ended {
                 Ok(machines) => {
                     let lost = |(_, formed): &(SocketAddr, Formed)| *formed == Formed::LostItsDisk;
                     if machines.iter().any(lost) {
@@ -1118,8 +1130,7 @@ impl Runtime {
                 }
                 Err(_) => {}
             }
-            // First, because it looks at the stores that are lost now.
-            self.formed(ended).await?;
+            self.formed(init).await?;
             if is_ready {
                 self.is_one_plan().await?;
             }
@@ -2844,7 +2855,10 @@ impl Runtime {
     async fn init_is_true(&self, plan: &Plan, end: Duration) -> SimulationResult<()> {
         // The journals of the cell answer now, also when they lost more
         // first machines than a quorum can.
-        let mut formed = self.init().await;
+        let Init {
+            lost,
+            ended: mut formed,
+        } = self.init().await;
         if self.record.lost_one_for_good() {
             // It cannot tell a machine that is gone from one that is late.
             return match formed {
@@ -2856,7 +2870,6 @@ impl Runtime {
                 ))),
             };
         }
-        let lost = self.record.lost_tasks();
         if self.record.lost_quorum(plan) {
             self.record.count("init found a cell that healed");
             if self.planted == Some(Break::InitTrustsPlan) && formed.is_ok() {
@@ -2869,7 +2882,7 @@ impl Runtime {
                 "ready: cell init refuses a cell that runs: {error}"
             ))
         })?;
-        self.is_alive(&lost).await?;
+        self.is_alive(lost).await?;
         let sockets: Vec<SocketAddr> = formed.iter().map(|(at, _)| *at).collect();
         let mut machines = self.machines();
         machines.sort_unstable();
@@ -2882,31 +2895,42 @@ impl Runtime {
         Ok(())
     }
 
-    /// `cell init` said "ready" when the tasks of `lost` had lost their stores.
-    /// Then no journal of the cell is lost for good.
+    /// `cell init` said "ready", and the journals of `before` were lost for good when
+    /// it began. None of them still is.
     ///
-    /// What the harness knows of a move can be some seconds old, and a lost
-    /// journal never comes back, so it looks for some time.
-    async fn is_alive(&self, lost: &BTreeSet<String>) -> SimulationResult<()> {
-        let end = self.ctx.time().now() + DEAD_FOR;
-        while let Some(why) = self.lost_for_good(lost) {
-            if self.over(end) {
+    /// A lost journal never comes back. So one that is lost before the call and after
+    /// it was lost when `cell init` looked at it. One that is lost only now can be lost
+    /// since then, so a person asks again.
+    async fn is_alive(&self, mut before: LostForGood) -> SimulationResult<()> {
+        loop {
+            let now = self.lost_for_good();
+            if let Some(why) = still_lost(&before, &now) {
                 return Err(failed(format!(
                     "ready: cell init says that the cell is ready, but {why}"
                 )));
             }
-            self.ctx.time().sleep(POLL).await.map_err(failed)?;
+            if now.is_empty() {
+                return Ok(());
+            }
+            self.record.count("init asked again for a lost journal");
+            let again = self.init().await;
+            if again.ended.is_err() {
+                return Ok(());
+            }
+            before = again.lost;
         }
-        Ok(())
     }
 
-    /// Why a journal of the cell can never have a new leader without the tasks
-    /// of `lost`, if one cannot: too many of its nodes or matchmakers in force
-    /// are among them. `None` also while the harness does not know the cell.
-    fn lost_for_good(&self, lost: &BTreeSet<String>) -> Option<String> {
-        let cell = self.record.reigns().cell()?;
+    /// The journals of the cell that can never have a new leader: too many of their
+    /// nodes or matchmakers in force lost their stores. None also while the harness
+    /// does not know the cell.
+    fn lost_for_good(&self) -> LostForGood {
+        let Some(cell) = self.record.reigns().cell() else {
+            return LostForGood::new();
+        };
+        let lost = self.record.lost_tasks();
         let bookings = [cell.control(), cell.election()];
-        bookings.into_iter().find_map(|booking| {
+        let why_lost = |booking: &Booking| {
             let settle = self.settle(&cell, booking);
             let gone = |role: Role| lost.contains(&task(booking, role).name());
             let nodes: BTreeSet<u64> = settle.last_members().iter().map(|id| id.0).collect();
@@ -2937,9 +2961,11 @@ impl Runtime {
             let dead: Vec<String> = dead
                 .map(|(lost, all, _, kind)| format!("lost {lost} of its {all} {kind} in force"))
                 .collect();
-            let journal = booking.journal.0;
-            (!dead.is_empty()).then(|| format!("journal {journal:x} {}", dead.join(" and ")))
-        })
+            let journal = booking.journal;
+            let why = format!("journal {:x} {}", journal.0, dead.join(" and "));
+            (!dead.is_empty()).then_some((journal, why))
+        };
+        bookings.into_iter().filter_map(why_lost).collect()
     }
 
     /// Takes the disks of two nodes or two matchmakers in force of one journal of
@@ -2980,10 +3006,9 @@ impl Runtime {
             }
         }
         self.record.count("planted break");
-        let ended = self.init().await;
-        let lost = self.record.lost_tasks();
+        let Init { lost, ended } = self.init().await;
         match ended {
-            Err(InitError::NotHealed) => self.is_alive(&lost).await,
+            Err(InitError::NotHealed) => self.is_alive(lost).await,
             other => Err(failed(format!(
                 "planted break: a dead cell gives {other:?}"
             ))),
@@ -3940,6 +3965,17 @@ mod tests {
         }
         let other = says("journal 1a lost a record").to_string();
         assert!(!other.contains("no quorum"), "{other}");
+    }
+
+    #[test]
+    fn a_ready_is_a_lie_only_for_a_journal_lost_before_and_after_the_call() {
+        let lost = |ids: &[u64]| -> LostForGood {
+            let ids = ids.iter().map(|id| JournalId(*id));
+            ids.map(|id| (id, format!("lost {}", id.0))).collect()
+        };
+        assert_eq!(still_lost(&lost(&[1]), &lost(&[1, 2])), Some("lost 1"));
+        assert_eq!(still_lost(&lost(&[1]), &lost(&[2])), None);
+        assert_eq!(still_lost(&lost(&[1]), &lost(&[])), None);
     }
 
     /// A made-up cell that is settled until `reads` reads ended, and never after `late`.
