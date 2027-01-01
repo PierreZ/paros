@@ -17,9 +17,10 @@ use std::time::Duration;
 
 use moonpool_buggify::hint;
 use moonpool_core::LocalTimeProvider;
+use moonpool_health::Health;
 use moonpool_rpc::RpcProviders;
-use paros_control::cell::balance::EvenHelpers;
-use paros_control::cell::{Answer, Command, Done, Step, View};
+use paros_control::cell::balance::{Balance, EvenHelpers, Move};
+use paros_control::cell::{Answer, Cell, Command, Done, Step, View};
 use paros_journal::config::Role;
 use paros_replicated_state_machine::journal::Journal;
 
@@ -42,15 +43,34 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
         if !self.still_at.is_none_or(again) {
             return None;
         }
+        // A clone: the reign keeps the part, and the copy drops at the end of this look.
+        let on = self.on;
+        let health = self
+            .balance
+            .get_or_insert_with(|| on.health.child("cell balancer"))
+            .clone();
         let cell = self.cell()?;
+        // A record, or what the balance does when there is none.
         let next = |view: &View| {
             let heal = || cell.replace(view).or_else(|| cell.withdraw(view));
-            let balance = || cell.balance(&EvenHelpers::default(), view, now);
-            let heal = settings.replaces.then(heal).flatten();
-            heal.or_else(|| settings.balances.then(balance).flatten())
+            if let Some(heal) = settings.replaces.then(heal).flatten() {
+                return Ok(heal);
+            }
+            if !settings.balances {
+                return Err(Balance::Even);
+            }
+            match cell.balance(&EvenHelpers::default(), view, now) {
+                Balance::Moves(command) => Ok(*command),
+                other => Err(other),
+            }
         };
-        let command = self.checks.look(next);
-        let command = command.flatten();
+        let looked = self.checks.look(next);
+        match &looked {
+            None => health.working("waits for the reports", "it did not hear every machine yet"),
+            Some(Ok(_)) => health.working("moves tasks", "the next record moves tasks"),
+            Some(Err(balance)) => tell(&health, cell, balance),
+        }
+        let command = looked.and_then(Result::ok);
         if command.is_none() {
             self.still_at = Some((position, now));
         }
@@ -115,6 +135,37 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
             outcome => Err(MachineError::Broken(format!(
                 "the cell refuses the record that it asks for: {outcome:?}"
             ))),
+        }
+    }
+}
+
+/// Says in `health` what the balance of `cell` does, when it has no record to write.
+fn tell(health: &Health, cell: &Cell, balance: &Balance) {
+    match balance {
+        Balance::Even => health.settled(),
+        Balance::Moves(_) => health.working("moves tasks", "the next record moves tasks"),
+        Balance::OnItsWay => {
+            let detail = "a helper of the last record does not run at its place yet";
+            health.working("a helper is on its way", detail);
+        }
+        Balance::Waits(Move::Task {
+            journal, role, to, ..
+        }) => {
+            let at = cell.machines().get(to).map(|one| one.socket);
+            let at = at.map_or_else(
+                || "a machine".to_owned(),
+                |at| format!("the machine at {at}"),
+            );
+            let name = events::journal_name(cell, journal.1);
+            let detail = format!(
+                "the {} of {name} goes to {at} once it answers for long enough and the journal is whole",
+                role.name()
+            );
+            health.working("a move waits", detail);
+        }
+        Balance::Waits(Move::Journal { journal, .. }) => {
+            let name = events::journal_name(cell, journal.1);
+            health.working("a move waits", format!("{name} goes to another team"));
         }
     }
 }

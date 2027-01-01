@@ -55,11 +55,27 @@ impl Snapshot {
     }
 }
 
+/// What the balance of a cell does now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Balance {
+    /// The record that evens out the cell now.
+    Moves(Box<Command>),
+    /// A helper of the last record does not run at its place yet: the next record waits
+    /// for it.
+    OnItsWay,
+    /// The balancer has this move, and does it once each machine that answers is steady
+    /// and each journal is whole ([`Snapshot::settled`]). A move that a record does not
+    /// carry waits here too.
+    Waits(Move),
+    /// No move is left.
+    Even,
+}
+
 impl Cell {
-    /// The record that evens out the machines as `balancer` says, with the machines as
-    /// `view` shows them at `now`. `None` when no task must move, or while a helper of the
-    /// cell is on its way to a machine that answers: the moves of one record end before the
-    /// next one.
+    /// What the balance of the cell does as `balancer` says, with the machines as `view`
+    /// shows them at `now`: a record, or why there is none. While a helper of the cell is
+    /// on its way to a machine that answers, there is no record: the moves of one record
+    /// end before the next one.
     ///
     /// The record has several moves, because each write of the control journal waits for
     /// the disks of its nodes, and no more than one write carries. It moves at most one task
@@ -67,15 +83,19 @@ impl Cell {
     /// [`Cell::missing`], [`Cell::replace`] and [`Cell::withdraw`] before. A balancer that promises the fewest moves
     /// does not promise it here, because the other tasks of that role stay for one record.
     #[must_use]
-    pub fn balance(&self, balancer: &impl Balancer, view: &View, now: Duration) -> Option<Command> {
+    pub fn balance(&self, balancer: &impl Balancer, view: &View, now: Duration) -> Balance {
         if self
             .bookings()
             .any(|booking| has_one_on_its_way(booking, view))
         {
-            return None;
+            return Balance::OnItsWay;
         }
         let mut snapshot = Snapshot::of(self, view, now);
-        let mut next = Some(balancer.next(&snapshot)?);
+        let Some(first) = balancer.next(&snapshot) else {
+            let waits = balancer.next(&snapshot.settled());
+            return waits.map_or(Balance::Even, Balance::Waits);
+        };
+        let mut next = Some(first.clone());
         let (mut after, mut moves) = (self.clone(), Vec::new());
         let mut room = Room::new(self.limits);
         while let Some(one) = next {
@@ -99,7 +119,10 @@ impl Cell {
             snapshot.keeps(journal, role);
             next = balancer.next(&snapshot);
         }
-        (!moves.is_empty()).then_some(Command::Balance { moves })
+        if moves.is_empty() {
+            return Balance::Waits(first);
+        }
+        Balance::Moves(Box::new(Command::Balance { moves }))
     }
 
     /// The seats that `from` gives when `to` gets its task `role`. A controller gets a new id: the old one can still run

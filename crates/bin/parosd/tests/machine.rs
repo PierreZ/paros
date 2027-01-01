@@ -372,7 +372,7 @@ enum Case {
     /// Machines and calls name another cell.
     OtherCell,
     /// Each machine says in its health that it has nothing left to do, before the plan
-    /// and after a new disk.
+    /// and after a new disk, and the balancer says that a move waits for the new machine.
     Settles,
 }
 
@@ -1345,6 +1345,20 @@ async fn settles(
     };
     machines.start(ctx, one, new_disk).await?;
     machines.found(ctx, one).await?;
+    // The new machine is empty: the balancer of the cell waits until it answers for
+    // long enough, and says so.
+    let waits = async || {
+        for machine in (1..=MACHINES).map(socket) {
+            let said = state(ctx, rpc, machine, cell).await.ok().flatten();
+            let open = said.iter().flat_map(|said| &said.open);
+            let mut open = open.filter(|open| open.path.ends_with("/cell balancer"));
+            if open.any(|open| open.what == "a move waits") {
+                return None;
+            }
+        }
+        Some("no balancer says that a move waits".to_owned())
+    };
+    converges(ctx, waits).await?;
     converges(ctx, all_settle).await
 }
 

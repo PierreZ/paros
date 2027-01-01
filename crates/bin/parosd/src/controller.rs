@@ -49,6 +49,7 @@ use futures::future::{self, Either};
 use futures::stream::StreamExt;
 use moonpool_buggify::hint;
 use moonpool_core::{LocalProviders, LocalTimeProvider, RandomProvider, TimeError};
+use moonpool_health::Health;
 use moonpool_rpc::{AccessClass, RpcHandle, RpcProviders};
 use paros_client::election::{Error as ElectionError, Leader, Lost, Registers, RpcRegisters};
 use paros_client::{Calls, Election, forming};
@@ -92,6 +93,8 @@ pub struct Machinery<'a, P: RpcProviders, W> {
     pub settings: &'a Settings,
     /// What sees the calls of the controller.
     pub watch: &'a W,
+    /// The top of the health of the machine.
+    pub(crate) health: &'a Health,
 }
 
 /// A caller that waits for its answer from this machine.
@@ -396,6 +399,9 @@ struct Reigning<'a, P: RpcProviders, W: Watch, J> {
     gave_a_seat: bool,
     /// Where the last checkpoint starts, and about how many records it has.
     last_run: Option<(Seq, u64)>,
+    /// What the balance of the cell does, from the first look of this reign until it gives
+    /// its turn up: only the controller that reigns speaks for the cell.
+    balance: Option<Health>,
 }
 
 impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
@@ -433,6 +439,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             seated: BTreeSet::new(),
             gave_a_seat: false,
             last_run: None,
+            balance: None,
         }
     }
 
@@ -551,6 +558,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     /// This controller stops for now: the requests that wait go to the next
     /// one.
     fn give_up(&mut self) {
+        self.balance = None;
         if let Some(asked) = self.asked.take() {
             asked.not_ready();
         }

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, Seq};
-use paros_control::cell::balance::EvenHelpers;
+use paros_control::cell::balance::{Balance, EvenHelpers, Move as BalanceMove};
 use paros_control::cell::health::{Heard, TaskHealth};
 use paros_control::cell::placement::Fault;
 use paros_control::cell::{
@@ -156,7 +156,10 @@ fn steady() -> (Cell, View) {
 }
 
 fn next(cell: &Cell, view: &View, now: Duration) -> Option<Command> {
-    let command = cell.balance(&EvenHelpers::default(), view, now);
+    let command = match cell.balance(&EvenHelpers::default(), view, now) {
+        Balance::Moves(command) => Some(*command),
+        Balance::OnItsWay | Balance::Waits(_) | Balance::Even => None,
+    };
     let bytes = command.as_ref().map(Command::to_bytes);
     let read = bytes.and_then(|bytes| Command::from_bytes(&bytes));
     assert_eq!(read, command, "the bytes of the record give it back");
@@ -208,6 +211,40 @@ fn two_new_machines_get_their_part_of_the_helpers() {
     assert_eq!(helpers(&cell).into_values().sum::<usize>(), all);
     let bytes = cell.checkpoint();
     assert_eq!(Cell::restore(&bytes), Some(cell), "a cell keeps its rules");
+}
+
+/// The balance says what it waits for when it has no record: a helper on its way, a
+/// machine that is not steady yet, a journal that heals. Only a cell with no move left is
+/// even.
+#[test]
+fn the_balance_says_why_it_has_no_record() {
+    let balance = |cell: &Cell, view: &View, now| cell.balance(&EvenHelpers::default(), view, now);
+    let (mut cell, mut view) = steady();
+    let before = STEADY.saturating_sub(Duration::from_millis(1));
+    let Balance::Waits(waits) = balance(&cell, &view, before) else {
+        panic!("the new machines are not steady yet");
+    };
+    let BalanceMove::Task { to, .. } = waits else {
+        panic!("a helper moves");
+    };
+    assert!([MachineId(6), MachineId(7)].contains(&to), "{to:?}");
+
+    let Balance::Moves(command) = balance(&cell, &view, STEADY) else {
+        panic!("the new machines are steady");
+    };
+    assert_eq!(cell.apply(Seq(0), *command), Ok(Done::Moved));
+    assert_eq!(balance(&cell, &view, STEADY), Balance::OnItsWay);
+    all_answer(&mut view, &cell, Kind::Steady, STEADY);
+    while let Some(command) = next(&cell, &view, STEADY) {
+        assert_eq!(cell.apply(Seq(0), command), Ok(Done::Moved));
+        all_answer(&mut view, &cell, Kind::Steady, STEADY);
+    }
+    assert_eq!(balance(&cell, &view, STEADY), Balance::Even);
+
+    // A journal that heals keeps its places, and its moves wait.
+    let (cell, mut view) = steady();
+    all_answer(&mut view, &cell, Kind::Configure, STEADY);
+    assert!(matches!(balance(&cell, &view, STEADY), Balance::Waits(_)));
 }
 
 #[test]

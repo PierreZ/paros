@@ -344,7 +344,6 @@ async fn life<P: RpcProviders, W: Watch>(
         decisions: &decisions,
         copied: &copied,
         load: &window,
-        health: &health,
     };
     let machine = Machine {
         disk,
@@ -370,6 +369,7 @@ async fn life<P: RpcProviders, W: Watch>(
         helpers: &helpers,
         settings,
         watch,
+        health: &health,
     };
     let ((begin, formed), (others, catalog)) = (oneshot::channel(), unbounded());
     let inputs = Inputs {

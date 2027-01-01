@@ -171,13 +171,18 @@ pub(crate) enum Why {
     Uneven,
 }
 
+/// The name of `journal` of `cell`, for a person.
+pub(crate) fn journal_name(cell: &Cell, journal: JournalId) -> String {
+    let name = named(cell, |booking| booking.journal == journal);
+    name.unwrap_or_else(|| "a journal with no name".to_owned())
+}
+
 /// This controller gave the tasks `roles` of the journal of `one` to other machines, because
 /// of `why`.
 pub(crate) fn moved(cell: &Cell, why: Why, one: &Move, roles: &[&str]) {
     let at = |on: MachineId| cell.machines().get(&on).map(|one| one.socket);
     let from = at(one.from).map_or_else(String::new, |at| format!(" at {at}"));
-    let name = named(cell, |booking| booking.journal == one.journal);
-    let name = name.unwrap_or_else(|| "a journal with no name".to_owned());
+    let name = journal_name(cell, one.journal);
     let roles = roles.join(", ");
     match why {
         Why::Silent => tracing::info!(
@@ -199,8 +204,7 @@ pub(crate) fn moved(cell: &Cell, why: Why, one: &Move, roles: &[&str]) {
 pub(crate) fn withdrew(cell: &Cell, journal: JournalId, role: Role, on: MachineId) {
     let on = cell.machines().get(&on);
     let on = on.map_or_else(String::new, |one| format!(" at {}", one.socket));
-    let name = named(cell, |booking| booking.journal == journal);
-    let name = name.unwrap_or_else(|| "a journal with no name".to_owned());
+    let name = journal_name(cell, journal);
     let kind = role.name();
     tracing::info!("the old {kind} of {name}{on} left the journal: the machine can take a new one");
 }

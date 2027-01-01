@@ -13,7 +13,6 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures::{FutureExt, StreamExt};
 use moonpool_core::LocalTimeProvider;
-use moonpool_health::Health;
 use moonpool_rpc::{
     AccessClass, IncomingRequest, RequestStream, RpcError, RpcHandle, RpcProviders,
 };
@@ -71,8 +70,6 @@ pub(crate) struct Sources<'a> {
     pub(crate) copied: &'a Copied,
     /// The reader of the counters of the host fills it.
     pub(crate) load: &'a Window,
-    /// The top of the health of the machine.
-    pub(crate) health: &'a Health,
 }
 
 /// The calls that come to the machine.
@@ -155,7 +152,7 @@ pub(crate) async fn run<'a, P: RpcProviders, W: Watch>(
                                     copied: &copied,
                                 },
                                 &load,
-                                &from.health.report(),
+                                &on.health.report(),
                             )
                         } else {
                             ReportReply {

@@ -40,7 +40,7 @@ paros-journal for `JournalConfig` and its types, never for a task.
   balancers: `EvenHelpers` (`src/cell/balance/even.rs`) moves one
   helper, `EvenStores` (`src/cell/balance/stores.rs`), which nothing calls yet, moves the stores of
   one journal to another team. `src/cell/balance/of_cell.rs` gives the snapshot of a real cell
-  and the record of `EvenHelpers`, `Cell::balance`. `src/cell/balance/carry.rs` says where each store goes. `EvenStores` takes its
+  and `Cell::balance`: the record of `EvenHelpers`, or why there is none (`Balance`). `src/cell/balance/carry.rs` says where each store goes. `EvenStores` takes its
   teams from `open` of `src/cell/team.rs`, as a new journal does: never give it a rule
   of its own for a new team, or the two undo each other. A new
   balancer runs in the harness of `src/cell/balance/tests.rs` (`run_to_rest`). It finds the

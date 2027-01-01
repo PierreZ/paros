@@ -36,6 +36,7 @@ use super::shape::IndexSeat;
 
 pub use super::team::Team;
 pub use even::EvenHelpers;
+pub use of_cell::Balance;
 pub use stores::EvenStores;
 
 /// The key of a journal in a cell.
@@ -270,6 +271,15 @@ impl Snapshot {
             helpers.count += 1;
             movable && helpers.movable.insert(task)
         });
+    }
+
+    /// The cell once each machine that answers is steady, and each journal is whole. A
+    /// move that a balancer gives here and not in `self` waits for that.
+    #[must_use]
+    pub fn settled(&self) -> Self {
+        let journals = self.journals.values().cloned();
+        let journals = journals.map(|one| JournalLoad { whole: true, ..one });
+        Self::new(Duration::MAX, self.machines.clone(), journals)
     }
 
     /// Each task of the role `role` of `journal` keeps its place from now on.
