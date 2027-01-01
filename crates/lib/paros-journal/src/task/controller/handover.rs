@@ -508,11 +508,17 @@ impl<N: Network> Controller<'_, N> {
     ///   feedback counts, as in the rules: they then see the later set too, and never
     ///   order again the run that ends here;
     /// - it publishes a set, and a matchmaker reports a later one.
+    ///
+    /// Only fresh feedback counts: a member that reported a later set once and died
+    /// since says nothing of the sets in force now.
     fn is_passed(&self) -> bool {
-        let reported = self.view.matchmakers().values();
+        let fresh = self
+            .view
+            .matchmakers()
+            .values()
+            .filter(|aged| aged.age <= self.policy.max_age);
         match self.handover.phase() {
             ReconfigurerPhase::Stopping { old, .. } => {
-                let fresh = reported.filter(|aged| aged.age <= self.policy.max_age);
                 let later: Vec<&MatchmakerFeedback> = fresh
                     .map(|aged| &aged.feedback)
                     .filter(|feedback| {
@@ -527,7 +533,7 @@ impl<N: Network> Controller<'_, N> {
                         .has_quorum(&same.map(|other| other.id).collect())
                 })
             }
-            ReconfigurerPhase::Publishing { successor, .. } => reported
+            ReconfigurerPhase::Publishing { successor, .. } => fresh
                 .map(|aged| aged.feedback.set.generation)
                 .any(|generation| generation > successor.generation),
             _ => false,
@@ -544,6 +550,14 @@ impl<N: Network> Controller<'_, N> {
     /// - The bootstrap needs a quorum of the target.
     /// - The publication needs each member of the successor. While a live member does
     ///   not serve the set, the run goes on: it alone holds the bootstrap of that one.
+    ///   It then needs a quorum of the old set that learned the successor.
+    ///
+    /// In the decree and in the last step of the publication, a live member of the old
+    /// set whose fresh feedback names an older generation never answers: it refuses
+    /// each ballot and each `Chosen` of a set that it never served, and no step of the
+    /// run brings it the old set. The stop is different: it tells such a member the
+    /// old set ([`Self::take_handover_reply`]), and one that holds the bootstrap then
+    /// serves it and answers.
     fn waits_for_the_dead(&self) -> bool {
         // `set` has a quorum of members that answered (`acks`), or that can answer.
         let has_quorum = |set: &MatchmakerSet, answers: &dyn Fn(&MatchmakerId) -> bool| {
@@ -551,6 +565,7 @@ impl<N: Network> Controller<'_, N> {
             set.has_quorum(&members.filter(|id| answers(id)).collect())
         };
         let lives = |id: &MatchmakerId| !self.is_gone(*id);
+        let knows = |old: &MatchmakerSet, id: &MatchmakerId| lives(id) && !self.never_got(old, *id);
         match self.handover.phase() {
             ReconfigurerPhase::Idle => false,
             ReconfigurerPhase::Stopping {
@@ -564,7 +579,7 @@ impl<N: Network> Controller<'_, N> {
             ReconfigurerPhase::Bootstrapping {
                 bootstrap, acks, ..
             } => !has_quorum(&bootstrap.set, &|id| acks.contains(id) || lives(id)),
-            ReconfigurerPhase::Deciding { old, .. } => !has_quorum(old, &lives),
+            ReconfigurerPhase::Deciding { old, .. } => !has_quorum(old, &|id| knows(old, id)),
             ReconfigurerPhase::Publishing {
                 old,
                 successor,
@@ -576,10 +591,18 @@ impl<N: Network> Controller<'_, N> {
                 let mut missing = missing.by_ref().filter(|id| !new_acks.contains(id));
                 match missing.next() {
                     Some(first) => !lives(first) && !missing.any(lives),
-                    None => !has_quorum(old, &|id| old_acks.contains(id) || lives(id)),
+                    None => !has_quorum(old, &|id| old_acks.contains(id) || knows(old, id)),
                 }
             }
         }
+    }
+
+    /// Whether the fresh feedback of matchmaker `id` names a generation below `set`: it
+    /// never served `set`.
+    fn never_got(&self, set: &MatchmakerSet, id: MatchmakerId) -> bool {
+        self.view.matchmakers().get(&id).is_some_and(|aged| {
+            aged.age <= self.policy.max_age && aged.feedback.set.generation < set.generation
+        })
     }
 
     /// Whether matchmaker `id` answers no step of a handover any more: its machine is
