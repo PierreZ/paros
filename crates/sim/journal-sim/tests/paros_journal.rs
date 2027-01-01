@@ -833,6 +833,33 @@ fn a_member_that_never_leaves_turns_red() {
     a_change_that_never_ends_turns_red(Break::DeafToLeaves, "must leave, and spares");
 }
 
+/// The planted break of a controller that ignores the ask of a matchmaker to leave:
+/// no controller releases it, so it never ends.
+#[test]
+fn a_matchmaker_that_never_leaves_turns_red() {
+    a_change_that_never_ends_turns_red(
+        Break::DeafToMatchmakerLeaves,
+        "had to leave, and did not end on a release",
+    );
+}
+
+/// The planted break of a matchmaker that ends as soon as its program wants it out,
+/// before the set in force went on without it.
+#[test]
+fn a_matchmaker_that_ends_while_a_set_needs_it_turns_red() {
+    let report = Campaign::new(ParosJournal::planted(Break::EndsWhenAsked), Level::Calm)
+        .seeds(PLANTED_SEEDS)
+        .run();
+    assert!(
+        report
+            .red
+            .iter()
+            .any(|red| red.cause.contains("ended on a release, and the set chosen")),
+        "no seed turned red in the judge of the released matchmakers: {:?}",
+        report.red
+    );
+}
+
 /// The seeds of a controller that hears silent nodes, at most: 3 of 60 seeds were red
 /// when measured, so 240 seeds miss it about once in 200 000 runs.
 const HEARS_SEEDS: usize = 240;

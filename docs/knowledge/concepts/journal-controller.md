@@ -128,7 +128,11 @@ although they work (`Spares::leaving`), and when every member is fresh, the lead
 no other configuration is in force, a spare that stays takes the place of the lowest such member.
 The garbage collection of the paper then frees the old configuration [MMP §3.5], and rule 6
 retires the node that left. A cell uses this to move an acceptor to another machine (#2450 (an acceptor
-that works can leave)).
+that works can leave)). Items M4 and M5 do the same for a matchmaker (#2451 (a matchmaker that works
+can leave)): M4 hands a whole set over to a set with a spare in the place of a member that must
+leave, and M5 releases such a matchmaker once it serves neither the set in force nor a later one and
+every member of the set in force serves it. Each member then holds the bootstrap of the set, so no
+handover needs an older set again, and the old matchmakers shut down [MMP §5].
 
 ## 5. Recovery flow
 

@@ -51,7 +51,8 @@ fn the_alerts_name_each_wait_that_can_stay() {
         | Kind::StepDown
         | Kind::RunHandover
         | Kind::Publish
-        | Kind::Adopt => false,
+        | Kind::Adopt
+        | Kind::Release => false,
     };
     let alerts = include_str!("../../../../../monitoring/alerts.yml");
     let read = alerts.split("paros_journal_holding{reason=~\"").skip(1);

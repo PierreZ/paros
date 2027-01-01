@@ -435,6 +435,17 @@ pub enum ClientCall {
         /// (boxed: a configuration is far larger than the other calls).
         config: Box<AcceptorConfig>,
     },
+    /// An act of a journal controller (item M5 of `paros_controller::rules`) to a
+    /// matchmaker that the program wants out
+    /// ([`JournalConfig::leave_matchmaker`](crate::config::JournalConfig::leave_matchmaker)):
+    /// end, because every member of `set`, the set in force, serves it. The
+    /// matchmaker ends only when it serves no set, is outside `set`, and knows no set
+    /// above `set`. It sends no answer: the controller orders again at each beat,
+    /// while the matchmaker reports. A node drops it.
+    Release {
+        /// The set in force, whole.
+        set: MatchmakerSet,
+    },
 }
 
 /// The configuration in force, as a leader reports it.

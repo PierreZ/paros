@@ -136,7 +136,8 @@ use crate::edges::{Edge, Edges};
 use crate::end::journals::{Journal, OneWrite};
 use crate::end::{AGAIN, Budget, End, Left};
 use crate::event::{
-    AcceptorId, Ask, CallId, ClientId, Event, JournalRef, Registry, Stamped, journal_key,
+    AcceptorId, Ask, CallId, ClientId, Event, JournalRef, MatchmakerRef, Registry, Stamped,
+    journal_key,
 };
 use crate::inputs;
 use crate::judge;
@@ -1600,6 +1601,9 @@ struct Operator<'a> {
     retiring: BTreeSet<TaskId>,
     /// The nodes that it wants out of the journal ([`ChangeEdge::LeaveMember`]).
     leaving: BTreeSet<TaskId>,
+    /// The matchmakers that it wants out of the journal
+    /// ([`ChangeEdge::LeaveMatchmaker`]): it never names them in a handover again.
+    matchmakers_leaving: BTreeSet<TaskId>,
     /// It asks a member to leave only while another one is silent
     /// ([`Self::may_leave`]).
     beside_silence: bool,
@@ -1712,6 +1716,13 @@ enum ChangeEdge {
     /// operator asks it under the same rule as [`ChangeEdge::RetireSpare`], since the
     /// journal then has one spare fewer.
     LeaveMember,
+    /// A matchmaker that works must leave the journal for ever, as when a cell gives
+    /// its machine other work: the program tells the journal controllers
+    /// ([`System::leave_matchmaker`]), and one of them hands the set over to a spare
+    /// and releases the matchmaker. The operator asks it only while no matchmaker of
+    /// the set in force lost its store and two spare matchmakers stay, a member or a
+    /// spare alike.
+    LeaveMatchmaker,
     /// A handover: from a stale generation (0), from a forged one (1),
     /// onto the set in force (2), with a matchmaker outside the pool (3),
     /// onto no matchmaker (4), with a repeated matchmaker (5), while a
@@ -1748,6 +1759,7 @@ impl ChangeEdges {
             ChangeEdge::RetireOutside,
             ChangeEdge::RetireSpare,
             ChangeEdge::LeaveMember,
+            ChangeEdge::LeaveMatchmaker,
         ]);
         if moves {
             all.push(ChangeEdge::NamesRetired);
@@ -1840,6 +1852,7 @@ impl Operator<'_> {
             belief: inputs::OperatorBelief::default(),
             retiring: BTreeSet::new(),
             leaving: BTreeSet::new(),
+            matchmakers_leaving: BTreeSet::new(),
             beside_silence: ctx.random().random_bool(0.5),
             edges: ChangeEdges::draw(ctx.random(), moves, hand_over),
             taken: BTreeSet::new(),
@@ -1955,6 +1968,9 @@ impl Operator<'_> {
                 if !self.may_leave(&read).is_empty() {
                     spares.push(ChangeEdge::LeaveMember);
                 }
+            }
+            if !self.may_leave_matchmaker(&read).is_empty() {
+                spares.push(ChangeEdge::LeaveMatchmaker);
             }
             if let Some(edge) = self.edges.pick(
                 self.ctx.random(),
@@ -2094,6 +2110,7 @@ impl Operator<'_> {
                 self.send(Change::Retire(node)).await;
             }
             ChangeEdge::LeaveMember => return self.leave(read),
+            ChangeEdge::LeaveMatchmaker => return self.leave_matchmaker(read),
             ChangeEdge::HandOver(case) => return self.odd_hand_over(case, read).await,
         }
         true
@@ -2129,6 +2146,43 @@ impl Operator<'_> {
             .record(now_ms(self.ctx), Event::Leaves { acceptor });
         self.leaving.insert(node);
         self.system.leave(self.ctx, node);
+        true
+    }
+
+    /// The matchmakers that the operator may ask to leave now: a member of the set in
+    /// force or a spare that does not leave yet, while no member of the set lost its
+    /// store and two spares stay beside it. None before the first handover is read.
+    fn may_leave_matchmaker(&self, read: &Read<'_>) -> Vec<TaskId> {
+        let free = self.free_matchmakers(read.matchmaker_pool);
+        if read.matchmakers.is_empty() || read.matchmakers.iter().any(|id| !free.contains(id)) {
+            return Vec::new();
+        }
+        let spares = free.iter().filter(|id| !read.matchmakers.contains(id));
+        if spares.count() < 2 {
+            return Vec::new();
+        }
+        free
+    }
+
+    /// Asks a matchmaker of `read` to leave ([`ChangeEdge::LeaveMatchmaker`]). False
+    /// when none may leave now.
+    fn leave_matchmaker(&mut self, read: &Read<'_>) -> bool {
+        let matchmakers = self.may_leave_matchmaker(read);
+        if matchmakers.is_empty() {
+            return false;
+        }
+        let matchmaker = matchmakers[self.ctx.random().random_range(0..matchmakers.len())];
+        if read.matchmakers.contains(&matchmaker) {
+            assert_sometimes!(true, "journal-sim: a matchmaker that works must leave");
+        } else {
+            assert_sometimes!(true, "journal-sim: a spare matchmaker must leave");
+        }
+        let leaves = Event::MatchmakerLeaves {
+            matchmaker: MatchmakerRef(u64::from(matchmaker.0)),
+        };
+        self.registry.record(now_ms(self.ctx), leaves);
+        self.matchmakers_leaving.insert(matchmaker);
+        self.system.leave_matchmaker(self.ctx, matchmaker);
         true
     }
 
@@ -2198,12 +2252,15 @@ impl Operator<'_> {
     }
 
     /// The matchmakers of `pool` that a handover may name: every one that
-    /// did not lose its store ([`Event::MatchmakerLost`]). An operator
-    /// knows that such a machine lost its disk.
+    /// did not lose its store ([`Event::MatchmakerLost`]) and that the operator does
+    /// not want out ([`ChangeEdge::LeaveMatchmaker`]). An operator knows that such a
+    /// machine lost its disk.
     fn free_matchmakers(&self, pool: &[TaskId]) -> Vec<TaskId> {
         let seen = self.seen();
         pool.iter()
-            .filter(|id| !seen.lost_matchmakers.contains(id))
+            .filter(|id| {
+                !seen.lost_matchmakers.contains(id) && !self.matchmakers_leaving.contains(id)
+            })
             .copied()
             .collect()
     }

@@ -158,7 +158,7 @@ generations in one quorum.
 | The reconfigurer | `paros-consensus/src/matchmaker/reconfigurer.rs`: `MatchmakerReconfigurer`, `ReconfigurerPhase`, `start`, `abandon`, `ReconfigurerStep::Closed` |
 | The decree | `paros-consensus/src/decree.rs`: `Decree<Id, V>` |
 | The model checker | `paros-consensus/src/models/handover.rs` |
-| The owner | `paros-journal/src/task/controller/handover.rs`: the journal controller runs each handover; `paros-controller` items M1, M1b, M2 and M3 decide when |
+| The owner | `paros-journal/src/task/controller/handover.rs`: the journal controller runs each handover; `paros-controller` items M1 to M5 (with M1b) decide when |
 
 **Judges today:**
 

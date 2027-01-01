@@ -9,7 +9,7 @@
 //! machine: the new one reads the record and starts the tasks, and the old one stops
 //! the ones with no vote when it reads it.
 //!
-//! A node that a new one replaced goes later, once it retired
+//! A node or a matchmaker that a new one replaced goes later, once it retired
 //! ([`paros_control::cell::withdraw`]). The controller looks for one only when no task
 //! of a silent machine must move, and before it looks for a move to balance.
 
@@ -99,9 +99,14 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
                 Ok(true)
             }
             Ok(Ok(Done::Withdrawn)) => {
-                if let (Command::Withdraw { journal, on, .. }, Some(cell)) = (command, self.cell())
+                if let (
+                    Command::Withdraw {
+                        journal, role, on, ..
+                    },
+                    Some(cell),
+                ) = (command, self.cell())
                 {
-                    events::withdrew(cell, journal, on);
+                    events::withdrew(cell, journal, role, on);
                 }
                 Ok(true)
             }

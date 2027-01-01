@@ -46,7 +46,7 @@ use std::time::Duration;
 use moonpool_sim::{
     RandomProvider, SimContext, StateHandle, TimeProvider, assert_sometimes, chaos_ended_at,
 };
-use paros_consensus::membership::ProxyId;
+use paros_consensus::membership::{MatchmakerId, ProxyId};
 use paros_consensus::{Message, NodeId};
 use paros_journal::config::{Address, JournalConfig, Place, Role, replica_node_id};
 use paros_journal::ports::Network;
@@ -176,6 +176,8 @@ struct Ledger {
     left: BTreeSet<(Role, u64)>,
     /// The nodes that must leave the journal ([`Booked::wants_out`]).
     leaving: BTreeSet<NodeId>,
+    /// The matchmakers that must leave the journal ([`Booked::wants_matchmaker_out`]).
+    matchmakers_leaving: BTreeSet<MatchmakerId>,
     /// How many programs ran.
     programs: u64,
     /// How many tasks of proxy leaders run now. An old one beside the new one of its
@@ -277,6 +279,17 @@ impl Booked {
     /// The nodes that must leave.
     fn leaving(&self) -> BTreeSet<NodeId> {
         self.lock().leaving.clone()
+    }
+
+    /// The cell wants `matchmaker` out of the journal: each program reads it with the
+    /// bookings.
+    pub(super) fn wants_matchmaker_out(&self, matchmaker: MatchmakerId) {
+        self.lock().matchmakers_leaving.insert(matchmaker);
+    }
+
+    /// The matchmakers that must leave.
+    pub(super) fn matchmakers_leaving(&self) -> BTreeSet<MatchmakerId> {
+        self.lock().matchmakers_leaving.clone()
     }
 
     /// The store of the replica `role` at its place of `generation` is gone.
@@ -569,6 +582,9 @@ impl Program {
             }
             for node in self.booked.leaving() {
                 self.config.leave_node(node);
+            }
+            for matchmaker in self.booked.matchmakers_leaving() {
+                self.config.leave_matchmaker(matchmaker);
             }
         }
     }

@@ -119,9 +119,9 @@ pub struct Faults {
     pub stale: Option<String>,
     /// The machine of each step that asked for the control journal, in order.
     pub led: Vec<String>,
-    /// The stores of nodes that hold files on the disk of each machine, by the names of
-    /// their tasks, as the machine saw them last.
-    pub nodes: BTreeMap<String, BTreeSet<String>>,
+    /// The stores of nodes and of matchmakers that hold files on the disk of each
+    /// machine, by the names of their tasks, as the machine saw them last.
+    pub voters: BTreeMap<String, BTreeSet<String>>,
     /// The numbers of each machine.
     metrics: BTreeMap<String, Arc<MemoryMetrics>>,
 }
@@ -244,7 +244,7 @@ impl FaultInjector for Cuts {
     }
 }
 
-/// Tells [`Faults::nodes`] of the machine of `ctx`, again and again.
+/// Tells [`Faults::voters`] of the machine of `ctx`, again and again.
 async fn looks_at_its_disk(ctx: &SimContext, machines: &Machines) -> SimulationResult<()> {
     let (storage, tasks) = (ctx.storage(), "parosd/tasks");
     loop {
@@ -252,14 +252,18 @@ async fn looks_at_its_disk(ctx: &SimContext, machines: &Machines) -> SimulationR
         if !storage.exists(tasks).await.map_err(failed)? {
             continue;
         }
-        let mut nodes = BTreeSet::new();
+        let mut voters = BTreeSet::new();
         for store in storage.list_dir(tasks).await.map_err(failed)? {
             let files = storage.list_dir(&format!("{tasks}/{store}")).await;
-            if store.contains("-node-") && !files.map_err(failed)?.is_empty() {
-                nodes.insert(store);
+            let is_voter = store.contains("-node-") || store.contains("-matchmaker-");
+            if is_voter && !files.map_err(failed)?.is_empty() {
+                voters.insert(store);
             }
         }
-        machines.lock().nodes.insert(ctx.my_ip().to_owned(), nodes);
+        machines
+            .lock()
+            .voters
+            .insert(ctx.my_ip().to_owned(), voters);
     }
 }
 
@@ -349,6 +353,8 @@ impl<'a> Watch for Watched<'a> {
     fn opened(&self, _: MachineId, _: Found) {}
 
     fn leaves(&self, _: Task) {}
+
+    fn released(&self, _: Task) {}
 
     fn node<S>(&self, _: Task, store: S) -> S
     where

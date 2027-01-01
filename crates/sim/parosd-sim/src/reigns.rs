@@ -26,8 +26,9 @@ use std::time::Duration;
 use election_sim::event::{Act, Life, Turn};
 use election_sim::line::act;
 use election_sim::truth::Truth;
+use paros_consensus::Value;
 use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
-use paros_consensus::{NodeId, Value};
+use paros_consensus::membership::MatchmakerId;
 use paros_control::cell::{
     Booking, Cell, Command, Description, MachineId, Move, Plan, RequestId, Step, Task,
 };
@@ -72,8 +73,13 @@ struct Inner {
     cell: Option<Cell>,
     /// The requests whose record created something in `cell`.
     made: BTreeSet<RequestId>,
-    /// The nodes that `cell` took out, and that [`Reigns::taken_out`] did not give yet.
-    taken_out: Vec<(JournalId, NodeId)>,
+    /// The nodes and the matchmakers that `cell` took out, and that
+    /// [`Reigns::taken_out`] did not give yet.
+    taken_out: Vec<(JournalId, Role)>,
+    /// Each matchmaker whose seat the cell gave to another machine.
+    matchmakers_left: BTreeSet<(JournalId, MatchmakerId)>,
+    /// The ones of them that [`Reigns::matchmakers_left`] did not give yet.
+    matchmakers_new: Vec<(JournalId, MatchmakerId)>,
     /// Why a journal of `cell` was born wrong.
     born_wrong: Option<String>,
     /// The position after the last record of `cell`.
@@ -214,7 +220,7 @@ impl Inner {
                     _ => None,
                 };
                 let takes = match &command {
-                    Command::Withdraw { journal, node, .. } => Some((*journal, *node)),
+                    Command::Withdraw { journal, role, .. } => Some((*journal, *role)),
                     _ => None,
                 };
                 // The machines and the program judge what else it did.
@@ -223,6 +229,13 @@ impl Inner {
                 if did.is_ok() {
                     self.made.extend(request(record));
                     self.taken_out.extend(takes);
+                    for booking in cell.bookings() {
+                        for id in &booking.matchmakers.left {
+                            if self.matchmakers_left.insert((booking.journal, *id)) {
+                                self.matchmakers_new.push((booking.journal, *id));
+                            }
+                        }
+                    }
                 }
                 for created in journals(cell) {
                     let now = cell.describe(&created.entry.booking);
@@ -380,23 +393,32 @@ impl Reigns {
         inner.born_wrong.clone().map_or(Ok(()), Err)
     }
 
-    /// The nodes that the cell took out since the last call.
-    pub(crate) fn taken_out(&self) -> Vec<(JournalId, NodeId)> {
+    /// The matchmakers whose seat the cell gave to another machine since the last call.
+    pub(crate) fn matchmakers_left(&self) -> Vec<(JournalId, MatchmakerId)> {
+        std::mem::take(&mut self.lock().matchmakers_new)
+    }
+
+    /// The nodes and the matchmakers that the cell took out since the last call.
+    pub(crate) fn taken_out(&self) -> Vec<(JournalId, Role)> {
         std::mem::take(&mut self.lock().taken_out)
     }
 
-    /// Whether the cell has the node `task` in the booking of its journal: it did not
-    /// take the node out. `true` when the harness read no such booking.
-    pub(crate) fn books_node(&self, task: Task) -> bool {
+    /// Whether the cell has the node or the matchmaker `task` in the booking of its
+    /// journal: it did not take it out. `true` when the harness read no such booking.
+    pub(crate) fn books_voter(&self, task: Task) -> bool {
         self.asks_booking(task, |booking| {
-            let mut nodes = booking.nodes.all();
-            nodes.any(|(id, _)| Role::Node(id) == task.role)
+            let mut nodes = booking.nodes.all().map(|(id, _)| Role::Node(id));
+            let mut matchmakers = booking
+                .matchmakers
+                .all()
+                .map(|(id, _)| Role::Matchmaker(id));
+            nodes.any(|role| role == task.role) || matchmakers.any(|role| role == task.role)
         })
     }
 
-    /// Whether the node `task` has its seat: no other node took it.
+    /// Whether the node or the matchmaker `task` has its seat: no other one took it.
     pub(crate) fn has_seat(&self, task: Task) -> bool {
-        self.books_node(task) && self.asks_booking(task, |one| !one.was_left(task.role))
+        self.books_voter(task) && self.asks_booking(task, |one| !one.was_left(task.role))
     }
 
     /// Asks `what` of the booking of the journal of `task`. `true` when there is none.
@@ -992,10 +1014,12 @@ pub fn gives_a_spare_alone(record: &[u8]) -> bool {
     )
 }
 
-/// The record that takes out the first node whose place `record` gives to another machine
-/// of `cell`. No matchmaker agreed to it yet. `None` when `record` replaces no node.
+/// The record that takes out the first node, or with `matchmaker` the first matchmaker,
+/// whose place `record` gives to another machine of `cell`. No matchmaker agreed to it
+/// yet, or the journal did not release it yet. `None` when `record` replaces no such
+/// task.
 #[must_use]
-pub fn takes_out_at_once(at: Seq, record: &[u8], cell: &Cell) -> Option<Vec<u8>> {
+pub fn takes_out_at_once(at: Seq, record: &[u8], cell: &Cell, matchmaker: bool) -> Option<Vec<u8>> {
     let command = command(record)?;
     let Command::Replace { .. } = &command else {
         return None;
@@ -1003,12 +1027,19 @@ pub fn takes_out_at_once(at: Seq, record: &[u8], cell: &Cell) -> Option<Vec<u8>>
     let mut cell = cell.clone();
     cell.apply(at, command).ok()?;
     let early = cell.bookings().find_map(|booking| {
-        let mut nodes = booking.nodes.all();
-        let (node, on) = nodes.find(|(id, _)| booking.nodes.left.contains(id))?;
+        let (role, on) = if matchmaker {
+            let mut matchmakers = booking.matchmakers.all();
+            let left = matchmakers.find(|(id, _)| booking.matchmakers.left.contains(id));
+            left.map(|(id, on)| (Role::Matchmaker(id), on))?
+        } else {
+            let mut nodes = booking.nodes.all();
+            let left = nodes.find(|(id, _)| booking.nodes.left.contains(id));
+            left.map(|(id, on)| (Role::Node(id), on))?
+        };
         Some(Command::Withdraw {
             tenant: booking.tenant,
             journal: booking.journal,
-            node,
+            role,
             on,
         })
     });

@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-/// The handover of the set of matchmakers (Matchmaker Paxos §6), again and
+/// The handover of the set of matchmakers (Matchmaker Paxos §5), again and
 /// again. These are the rules that `matchmaker/generation.rs` and
 /// `matchmaker/reconfigurer.rs` must keep.
 ///

@@ -301,6 +301,8 @@ fn planted(name: &str) -> Option<Break> {
         "two-records" => Break::TwoRecords,
         "takes-out-too-early" => Break::TakesOutTooEarly,
         "never-lets-go" => Break::NeverLetsGo,
+        "takes-out-matchmaker-too-early" => Break::TakesOutMatchmakerTooEarly,
+        "never-releases" => Break::NeverReleases,
         "deletes-retired-stores" => Break::DeletesRetiredStores,
         "shares-names" => Break::SharesNames,
         "places-too-early" => Break::PlacesTooEarly,

@@ -113,6 +113,12 @@ pub struct Spares {
     /// earlier set may come back: a handover gives it the state of the set
     /// it joins whole, as it gives a fresh one.
     pub matchmakers: Vec<MatchmakerId>,
+    /// The matchmakers that the caller wants out of the journal, members or spares,
+    /// although they work. Item M4 hands the set in force over to the set with a
+    /// spare in place of such a member, and item M5 releases such a matchmaker
+    /// once it serves no set and the set in force is whole. Such a matchmaker is
+    /// never a spare: a set that took it back could need it after its release.
+    pub matchmakers_leaving: BTreeSet<MatchmakerId>,
 }
 
 impl Spares {
@@ -241,6 +247,19 @@ pub enum Order {
         at: Ballot,
         /// The registered configuration.
         config: AcceptorConfig,
+    },
+    /// The controller tells the matchmaker `matchmaker`, which the caller wants out
+    /// ([`Spares::matchmakers_leaving`]), that it may end (item M5): it serves neither
+    /// `set` nor a later set, and every member of the set in force `set` serves `set`.
+    /// No handover needs an older set again, because each member of `set` holds its
+    /// bootstrap (MMP §5: the old matchmakers shut down once the new set is chosen). The
+    /// matchmaker ends only when it is outside `set` and serves neither `set` nor a
+    /// later set; else it drops the call.
+    Release {
+        /// The matchmaker that ends.
+        matchmaker: MatchmakerId,
+        /// The set in force, whole.
+        set: MatchmakerSet,
     },
 }
 

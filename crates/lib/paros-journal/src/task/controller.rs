@@ -38,7 +38,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use paros_consensus::contract::write::Bound;
 use paros_consensus::matchmaker::{FromMatchmaker, MatchmakerReconfigurer};
-use paros_consensus::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId};
+use paros_consensus::membership::{
+    AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet,
+};
 use paros_consensus::{Ballot, NodeId};
 use paros_controller::{
     Decision, HoldReason, Learner, Order, Policy, Spares, View, evaluate, matchmakers_in_force,
@@ -703,6 +705,7 @@ impl<'a, N: Network> Controller<'a, N> {
             for node in shard::placed(&self.addresses, &leaving, &host) {
                 shard::asked_to_retire(self.config, node);
             }
+            shard::matchmakers_leave(self.config, host);
             shard::offer_pool(self.config, &self.me, &pool, &gone);
         }
         let decision = evaluate(&self.view, &spares, &self.policy);
@@ -763,6 +766,7 @@ impl<'a, N: Network> Controller<'a, N> {
             waiting,
             leaving: self.config.leaving(),
             matchmakers,
+            matchmakers_leaving: self.config.matchmakers_leaving(),
         }
     }
 
@@ -1043,8 +1047,27 @@ impl<'a, N: Network> Controller<'a, N> {
                 set,
                 to: Learner::Node(node),
             } => (node, ClientCall::Publish { set }),
+            Order::Release { matchmaker, set } => {
+                self.release(matchmaker, set).await;
+                return;
+            }
         };
         self.call(to, id, call).await;
+    }
+
+    /// Tells the matchmaker `matchmaker` that it may end, as every member of the set
+    /// in force `set` serves it (item M5): [`ClientCall::Release`].
+    async fn release(&mut self, matchmaker: MatchmakerId, set: MatchmakerSet) {
+        let Some(address) = self.addresses.matchmaker(matchmaker).cloned() else {
+            return;
+        };
+        let packet = Packet::Call {
+            reply_to: self.me.clone(),
+            id: self.next_call,
+            call: ClientCall::Release { set },
+        };
+        self.next_call += 1;
+        let _ = self.network.send(&address, packet).await;
     }
 
     /// Sends `call` with the id `id` to the node `to`, and counts the id.
@@ -1454,6 +1477,12 @@ fn mark_decision(decision: &Decision) {
             probe!(
                 reachable,
                 "paros-journal: controller: run a matchmaker handover"
+            );
+        }
+        Decision::Order(Order::Release { .. }) => {
+            probe!(
+                reachable,
+                "paros-journal: controller: release a matchmaker that left"
             );
         }
         Decision::Order(Order::Publish {

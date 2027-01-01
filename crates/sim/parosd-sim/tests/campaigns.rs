@@ -640,8 +640,31 @@ fn a_journal_that_never_lets_a_node_go_turns_red() {
         Break::NeverLetsGo,
         &[
             "whole again:",
-            "keeps its store, and another node has its seat",
+            "keeps its store, and another task has its seat",
         ],
+    );
+}
+
+#[test]
+fn a_journal_that_never_releases_a_matchmaker_turns_red() {
+    turns_red_with(
+        8,
+        Level::Calm,
+        Break::NeverReleases,
+        &[
+            "whole again:",
+            "keeps its store, and another task has its seat",
+        ],
+    );
+}
+
+#[test]
+fn a_matchmaker_that_is_taken_out_too_early_turns_red() {
+    turns_red_with(
+        8,
+        Level::Calm,
+        Break::TakesOutMatchmakerTooEarly,
+        &["had to leave, and did not end on a release"],
     );
 }
 

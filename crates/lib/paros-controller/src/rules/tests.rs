@@ -24,6 +24,7 @@ fn nodes(spares: &[NodeId]) -> Spares {
         nodes: spares.to_vec(),
         waiting: Vec::new(),
         leaving: BTreeSet::new(),
+        matchmakers_leaving: BTreeSet::new(),
         matchmakers: Vec::new(),
     }
 }
@@ -787,6 +788,7 @@ fn offer(nodes: &[u64], matchmakers: &[u64]) -> Spares {
         nodes: ids(nodes),
         waiting: Vec::new(),
         leaving: BTreeSet::new(),
+        matchmakers_leaving: BTreeSet::new(),
         matchmakers: matchmakers.iter().copied().map(MatchmakerId).collect(),
     }
 }
@@ -1458,6 +1460,7 @@ fn item_m1_orders_the_finish_of_a_stopped_set_toward_its_own_target() {
         nodes: Vec::new(),
         waiting: Vec::new(),
         leaving: BTreeSet::new(),
+        matchmakers_leaving: BTreeSet::new(),
         matchmakers: vec![MatchmakerId(4)],
     };
     assert_eq!(
@@ -2414,6 +2417,7 @@ fn rule_6_never_retires_a_spare_of_the_caller() {
         nodes: Vec::new(),
         waiting: vec![spare(4)],
         leaving: BTreeSet::new(),
+        matchmakers_leaving: BTreeSet::new(),
         matchmakers: Vec::new(),
     };
     assert_eq!(
@@ -3422,5 +3426,200 @@ fn rule_6_keeps_a_spare_that_leaves_while_a_member_is_silent() {
     assert_eq!(
         evaluate(&view, &leaves(&[4], &[4]), &POLICY),
         Decision::Hold(HoldReason::Unsettled)
+    );
+}
+
+// ---- items M4 and M5 -------------------------------------------------------
+
+/// The spare matchmakers `spares`, with the matchmakers `leaving` that the caller
+/// wants out.
+fn matchmakers_leave(spares: &[u64], leaving: &[u64]) -> Spares {
+    Spares {
+        matchmakers_leaving: leaving.iter().copied().map(MatchmakerId).collect(),
+        ..offer(&[], spares)
+    }
+}
+
+/// A whole majority of three, the set `{0, 1, 2}` whole, and the matchmakers
+/// `others` outside it, which serve no set.
+fn whole_set_with(others: &[u64]) -> (AcceptorConfig, View) {
+    let config = majority(&[1, 2, 3]);
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    for &id in others {
+        view.observe_matchmaker(in_set(id, &set(0, &[0, 1, 2]), false, &config));
+    }
+    (config, view)
+}
+
+#[test]
+fn item_m4_hands_the_set_over_off_a_member_that_works_and_leaves() {
+    let (_, view) = whole_set_with(&[3, 4]);
+    let decide = |spares: &Spares| evaluate(&view, spares, &POLICY);
+    let handover = |target: &[u64]| {
+        Decision::Order(Order::RunHandover {
+            set: set(0, &[0, 1, 2]),
+            target: target.iter().copied().map(MatchmakerId).collect(),
+        })
+    };
+    assert_eq!(decide(&matchmakers_leave(&[3, 4], &[])), Decision::Steady);
+    assert_eq!(
+        decide(&matchmakers_leave(&[3, 4], &[1])),
+        handover(&[0, 2, 3])
+    );
+    assert_eq!(
+        decide(&matchmakers_leave(&[3, 4], &[2, 0])),
+        handover(&[1, 2, 3]),
+        "the lowest one first, one at a time"
+    );
+    assert_eq!(
+        decide(&matchmakers_leave(&[3, 4], &[1, 3])),
+        Decision::Order(Order::Release {
+            matchmaker: MatchmakerId(3),
+            set: set(0, &[0, 1, 2]),
+        }),
+        "a spare that leaves is released first"
+    );
+    let mut without_3 = view.clone();
+    for _ in 0..=POLICY.max_age {
+        without_3.tick();
+    }
+    let (config, _) = whole_set_with(&[]);
+    beats(
+        &mut without_3,
+        1,
+        &config,
+        &[follower(2, &config), follower(3, &config)],
+        &[0, 1, 2, 4].map(|id| in_set(id, &set(0, &[0, 1, 2]), id != 4, &config)),
+    );
+    assert_eq!(
+        evaluate(&without_3, &matchmakers_leave(&[3, 4], &[1, 3]), &POLICY),
+        handover(&[0, 2, 4]),
+        "a spare that leaves takes no place"
+    );
+    assert_eq!(
+        decide(&matchmakers_leave(&[9], &[1])),
+        Decision::Steady,
+        "no spare answers"
+    );
+}
+
+#[test]
+fn item_m4_waits_for_a_whole_set_and_for_a_retirement() {
+    let (config, mut view) = whole_set_with(&[3]);
+    let spares = matchmakers_leave(&[3], &[1]);
+    // A node outside the configuration waits for its retirement check, which
+    // needs every member of the set in force: rule 6 goes first.
+    with_floor(&mut view, &config, LEADS);
+    view.observe_node(outside(4, &config, Some(LEADS)));
+    assert_eq!(
+        evaluate(&view, &spares, &POLICY),
+        Decision::Order(Order::Retire {
+            node: NodeId(4),
+            watermark: LEADS,
+        })
+    );
+    // A member of the set does not serve it: item M2 goes first once it is
+    // stuck, and the leave waits until then.
+    let (config, mut view) = whole_set_with(&[3]);
+    view.observe_matchmaker(in_set(2, &set(0, &[0, 1, 2]), false, &config));
+    assert_eq!(evaluate(&view, &spares, &POLICY), Decision::Steady);
+}
+
+#[test]
+fn item_m5_releases_a_matchmaker_that_left_once_the_set_is_whole() {
+    let (config, mut view) = whole_set_with(&[]);
+    // Matchmaker 3 served the set before, and recorded its successor.
+    let before = set(0, &[1, 2, 3]);
+    let now = set(1, &[0, 1, 2]);
+    for id in 0..3 {
+        view.observe_matchmaker(in_set(id, &now, true, &config));
+    }
+    let left = MatchmakerFeedback {
+        successor: Some(now.clone()),
+        ..in_set(3, &before, false, &config)
+    };
+    view.observe_matchmaker(left.clone());
+    let release = |id| {
+        Decision::Order(Order::Release {
+            matchmaker: MatchmakerId(id),
+            set: now.clone(),
+        })
+    };
+    let decide = |view: &View, spares: &Spares| evaluate(view, spares, &POLICY);
+    assert_eq!(
+        decide(&view, &matchmakers_leave(&[], &[])),
+        Decision::Steady
+    );
+    assert_eq!(decide(&view, &matchmakers_leave(&[], &[3])), release(3));
+    // A member of the set before that missed the stop still serves it.
+    let mut missed = view.clone();
+    missed.observe_matchmaker(in_set(3, &before, true, &config));
+    assert_eq!(decide(&missed, &matchmakers_leave(&[], &[3])), release(3));
+    // Not one that serves a later set.
+    let mut later = view.clone();
+    later.observe_matchmaker(in_set(3, &set(2, &[1, 2, 3]), true, &config));
+    assert_ne!(decide(&later, &matchmakers_leave(&[], &[3])), release(3));
+    // A spare that never served a set leaves the same way.
+    view.observe_matchmaker(in_set(4, &now, false, &config));
+    assert_eq!(decide(&view, &matchmakers_leave(&[], &[4])), release(4));
+    // A member of the set in force is no candidate: item M4 hands it over first.
+    assert_eq!(
+        decide(&view, &matchmakers_leave(&[], &[2])),
+        Decision::Steady
+    );
+    // Not while a member of the set in force does not serve it.
+    let mut partial = view.clone();
+    partial.observe_matchmaker(in_set(2, &now, false, &config));
+    assert_eq!(
+        decide(&partial, &matchmakers_leave(&[], &[3])),
+        Decision::Order(Order::Publish {
+            set: now.clone(),
+            to: Learner::Matchmaker(MatchmakerId(2)),
+        }),
+        "the member that does not serve first gets the set"
+    );
+    // Not a matchmaker whose store is lost, nor one that serves a set.
+    let mut lost = view.clone();
+    lost.observe_matchmaker(MatchmakerFeedback {
+        lost: true,
+        ..left.clone()
+    });
+    assert_eq!(
+        decide(&lost, &matchmakers_leave(&[], &[3])),
+        Decision::Steady
+    );
+}
+
+#[test]
+fn item_m1_finishes_a_stop_without_a_member_that_leaves() {
+    let config = majority(&[1, 2, 3]);
+    let stopped = set(0, &[0, 1, 2]);
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    for id in 0..3 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            active: false,
+            stopped: true,
+            ..in_set(id, &stopped, false, &config)
+        });
+    }
+    view.observe_matchmaker(in_set(3, &stopped, false, &config));
+    let finish = |target: &[u64]| {
+        Decision::Order(Order::RunHandover {
+            set: stopped.clone(),
+            target: target.iter().copied().map(MatchmakerId).collect(),
+        })
+    };
+    assert_eq!(
+        evaluate(&view, &matchmakers_leave(&[3], &[]), &POLICY),
+        finish(&[0, 1, 2])
+    );
+    assert_eq!(
+        evaluate(&view, &matchmakers_leave(&[3], &[1]), &POLICY),
+        finish(&[0, 2, 3])
+    );
+    assert_eq!(
+        evaluate(&view, &matchmakers_leave(&[], &[1]), &POLICY),
+        finish(&[0, 1, 2]),
+        "with no spare the member stays"
     );
 }

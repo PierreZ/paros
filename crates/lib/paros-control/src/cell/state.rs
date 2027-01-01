@@ -10,6 +10,7 @@ use std::net::SocketAddr;
 use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, Seq};
 use paros_consensus::membership::MatchmakerId;
+use paros_journal::config::Role;
 use paros_replicated_state_machine::StateMachine;
 
 use super::bytes::{Reader, Writer};
@@ -776,18 +777,18 @@ impl Cell {
         Ok(())
     }
 
-    /// Takes `node`, which the machine `on` runs, out of the booking of `journal` of
-    /// `tenant`.
+    /// Takes the node or the matchmaker `role`, which the machine `on` runs, out of the
+    /// booking of `journal` of `tenant`.
     fn take_out(
         &mut self,
         (tenant, journal): (TenantId, JournalId),
-        node: NodeId,
+        role: Role,
         on: MachineId,
     ) -> Result<Done, Refusal> {
         let booking = self.booking_mut(tenant, journal);
         let booking = booking.ok_or(Refusal::UnknownJournal)?;
-        let runs = booking.nodes.all().any(|one| one == (node, on));
-        let is_out = runs && booking.withdraw(node);
+        let runs = booking.tasks().any(|one| one == (role, on));
+        let is_out = runs && booking.withdraw(role);
         is_out.then_some(Done::Withdrawn).ok_or(Refusal::Stale)
     }
 
@@ -953,9 +954,9 @@ impl StateMachine for Cell {
             Command::Withdraw {
                 tenant,
                 journal,
-                node,
+                role,
                 on,
-            } => self.take_out((tenant, journal), node, on),
+            } => self.take_out((tenant, journal), role, on),
             Command::Balance { moves } => self.even_out(&moves),
         }?;
         self.last = Some(at);

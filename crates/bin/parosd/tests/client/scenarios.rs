@@ -147,8 +147,8 @@ enum Case {
         /// No record that gives a node or a matchmaker to another machine lands.
         no_new_spare: bool,
     },
-    /// `a_machine_that_comes_back_deletes_the_stores_of_its_old_nodes`
-    NodesLeave,
+    /// `a_machine_that_comes_back_deletes_the_stores_of_its_old_nodes_and_matchmakers`
+    VotersLeave,
     /// `an_open_journal_goes_on_when_each_batcher_moved`
     BatchersMove {
         /// The handle never hears of a new place.
@@ -205,10 +205,10 @@ impl Workload for Program {
                     let losses = if keeps_registers { 2 } else { 3 };
                     machines_die(ctx, machines, client, losses).await
                 }
-                Case::NodesLeave => {
+                Case::VotersLeave => {
                     machines_die(ctx, machines, client, 1).await?;
                     refilled(ctx, machines, client, 7).await?;
-                    nodes_leave(ctx, machines, client).await?;
+                    voters_leave(ctx, machines, client).await?;
                     whole(ctx, machines, client).await
                 }
                 Case::SparesDie { no_new_spare } => {
@@ -1297,18 +1297,22 @@ async fn machines_die(
     Ok(())
 }
 
-/// The machine that is down comes back, although other machines have the seats of its nodes.
-/// Waits until the cell took these nodes out, and until the machine holds the store of no node
-/// but the ones that the cell booked on it since.
-async fn nodes_leave(
+/// The machine that is down comes back, although other machines have the seats of its nodes
+/// and of its matchmakers. Waits until the cell took them out, and until the machine holds
+/// the store of no node and no matchmaker but the ones that the cell booked on it since.
+async fn voters_leave(
     ctx: &SimContext,
     machines: &Machines,
     client: &Client<SimProviders>,
 ) -> SimulationResult<()> {
     let back = machines.lock().down.pop_first().expect("a dead machine");
-    let stores = |machines: &Machines| machines.lock().nodes[&back].clone();
+    let stores = |machines: &Machines| machines.lock().voters[&back].clone();
     let old = stores(machines);
-    assert!(!old.is_empty(), "it has a node of each journal, or of some");
+    let of = |kind: &str| old.iter().any(|store| store.contains(kind));
+    assert!(
+        of("-node-") && of("-matchmaker-"),
+        "it has a node and a matchmaker of some journal: {old:?}"
+    );
     let end = ctx.time().now() + HEALS;
     loop {
         let journals = every_journal(ctx, client).await?;
@@ -1316,14 +1320,17 @@ async fn nodes_leave(
         let mut left = 0;
         for one in &journals {
             let booking = one.booking();
-            left += booking.nodes.left.len();
-            let here = booking.nodes.all();
-            let here = here.filter(|(_, on)| ip(one.machines()[on]) == back);
-            booked.extend(here.map(|(id, _)| {
+            left += booking.nodes.left.len() + booking.matchmakers.left.len();
+            let here = booking.tasks();
+            let here = here.filter(|(role, on)| {
+                matches!(role, Role::Node(_) | Role::Matchmaker(_))
+                    && ip(one.machines()[on]) == back
+            });
+            booked.extend(here.map(|(role, _)| {
                 let task = Task {
                     tenant: booking.tenant,
                     journal: booking.journal,
-                    role: Role::Node(id),
+                    role,
                 };
                 task.name()
             }));
@@ -1333,7 +1340,7 @@ async fn nodes_leave(
             return Ok(());
         }
         if ctx.time().now() >= end {
-            let why = format!("old nodes: {left} are booked, and {back} holds {now:?}");
+            let why = format!("old voters: {left} are booked, and {back} holds {now:?}");
             return Err(failed(why));
         }
         ctx.time().sleep(POLL).await.map_err(failed)?;
@@ -1533,7 +1540,7 @@ fn red(case: Case) -> Option<(u64, String)> {
     let program = Program(machines.clone(), case);
     let count = match case {
         Case::MachinesDie { .. } => 6,
-        Case::SparesDie { .. } | Case::NodesLeave => 8,
+        Case::SparesDie { .. } | Case::VotersLeave => 8,
         _ => MACHINES,
     };
     cell::red_with(count, &machines, |simulation| simulation.workload(program))
@@ -1690,8 +1697,8 @@ fn a_cell_of_eight_goes_on_when_four_machines_die_one_after_the_other() {
 }
 
 #[test]
-fn a_machine_that_comes_back_deletes_the_stores_of_its_old_nodes() {
-    holds(Case::NodesLeave);
+fn a_machine_that_comes_back_deletes_the_stores_of_its_old_nodes_and_matchmakers() {
+    holds(Case::VotersLeave);
 }
 
 #[test]

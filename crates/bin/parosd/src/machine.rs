@@ -614,9 +614,9 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 let detail = listed(manifest, cell, &stopped);
                 self.health.working("a booked task does not run", detail);
             }
-            Some(Open::Leaves(nodes)) => {
-                let detail = listed(manifest, cell, &nodes);
-                self.health.working("a retired node leaves", detail);
+            Some(Open::Leaves(retired)) => {
+                let detail = listed(manifest, cell, &retired);
+                self.health.working("a retired task leaves", detail);
             }
             Some(Open::HandsOver(formers)) => {
                 let detail = listed(manifest, cell, &formers);
@@ -836,8 +836,8 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 return true;
             }
             one.stop.abort();
-            // A node stays until it ended: its store waits for that.
-            let waits = matches!(task.role, Role::Node(_));
+            // A node or a matchmaker stays until it ended: its store waits for that.
+            let waits = matches!(task.role, Role::Node(_) | Role::Matchmaker(_));
             if !waits {
                 stopped.push(*task);
             }
@@ -969,7 +969,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         plan.machines().get(&manifest.machine()) == Some(&manifest.socket())
     }
 
-    /// Deletes the stores of the nodes that the cell withdrew. One that still runs stops
+    /// Deletes the stores of the nodes and matchmakers that the cell withdrew. One that still runs stops
     /// first ([`Machine::moves`]), and [`Machine::ended`] comes back here.
     async fn delete_withdrawn(&mut self, watch: &impl Watch) -> Result<(), MachineError> {
         let here = self.settings.socket.to_string();
@@ -984,7 +984,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             watch.leaves(task);
             events::deletes(self.disk.manifest(), self.cell.as_ref(), task);
             self.disk.leave(task).await?;
-            hint!("parosd: a machine deleted the store of a withdrawn node").await;
+            hint!("parosd: a machine deleted the store of a withdrawn task").await;
         }
         Ok(())
     }

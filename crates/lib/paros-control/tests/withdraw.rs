@@ -1,5 +1,5 @@
-//! The rules of the withdrawal: a node whose seat another machine has leaves the
-//! booking once it retired.
+//! The rules of the withdrawal: a node or a matchmaker whose seat another machine has
+//! leaves the booking once it retired.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, Seq};
+use paros_consensus::membership::MatchmakerId;
 use paros_control::cell::health::{Heard, TaskHealth};
 use paros_control::cell::{
     Booking, Cell, CellId, CellIds, Command, Description, Done, Entry, Load, MachineId, Manifest,
@@ -36,19 +37,28 @@ fn plan() -> Plan {
 }
 
 fn task(node: NodeId) -> Task {
+    task_of(Role::Node(node))
+}
+
+fn task_of(role: Role) -> Task {
     Task {
         tenant: CELL,
         journal: CONTROL,
-        role: Role::Node(node),
+        role,
     }
 }
 
 /// The record that takes `node` out of the control journal.
 fn takes_out(node: NodeId, on: MachineId) -> Command {
+    takes_out_role(Role::Node(node), on)
+}
+
+/// The record that takes the node or the matchmaker `role` out of the control journal.
+fn takes_out_role(role: Role, on: MachineId) -> Command {
     Command::Withdraw {
         tenant: CELL,
         journal: CONTROL,
-        node,
+        role,
         on,
     }
 }
@@ -79,12 +89,17 @@ fn moves(cell: &mut Cell, gone: MachineId, to: MachineId) -> NodeId {
 
 /// What the controller sees when the machine `on` reports `health` for `node`.
 fn sees(cell: &Cell, on: MachineId, node: NodeId, health: TaskHealth) -> View {
+    sees_role(cell, on, Role::Node(node), health)
+}
+
+/// [`sees`], for the node or the matchmaker `role`.
+fn sees_role(cell: &Cell, on: MachineId, role: Role, health: TaskHealth) -> View {
     let mut view = View::new(cell);
     let report = Report {
         machine: on,
         runs: Duration::ZERO,
         position: None,
-        tasks: BTreeMap::from([(task(node).name(), health)]),
+        tasks: BTreeMap::from([(task_of(role).name(), health)]),
         decided: BTreeMap::new(),
         holds: BTreeMap::new(),
         load: Load::default(),
@@ -263,4 +278,121 @@ fn a_machine_answers_for_a_lost_node_that_is_booked() {
     withdraws(&mut cell, takes_out(node, on));
     assert!(goes(&cell));
     assert_eq!(manifest.withdrawn(Some(&cell)), []);
+}
+
+/// A machine of the control journal that has no matchmaker of it.
+fn free_of_matchmakers(cell: &Cell) -> MachineId {
+    let taken: BTreeSet<MachineId> = cell.control().matchmakers.all().map(|(_, on)| on).collect();
+    let mut machines = cell.machines().iter().filter(|(_, one)| one.in_service);
+    let free = machines.find(|(id, _)| !taken.contains(id));
+    *free.expect("a free machine").0
+}
+
+/// The machine `to` takes the seat of the matchmaker of `gone` in the control journal.
+fn moves_matchmaker(cell: &mut Cell, gone: MachineId, to: MachineId) -> MatchmakerId {
+    let new = MatchmakerId(1000 + cell.control().version());
+    let one = Move {
+        tenant: CELL,
+        journal: CONTROL,
+        from: gone,
+        places: BTreeMap::new(),
+        node: None,
+        matchmaker: Some((new, to)),
+        controller: None,
+    };
+    assert_eq!(cell.apply(Seq(0), one.into()), Ok(Done::Moved));
+    new
+}
+
+#[test]
+fn only_a_matchmaker_that_retired_and_lost_its_seat_leaves() {
+    let mut cell = Cell::formed(&plan());
+    let (id, on) = cell
+        .control()
+        .matchmakers
+        .all()
+        .next()
+        .expect("a matchmaker");
+    let role = Role::Matchmaker(id);
+    let next = |cell: &Cell, health| cell.withdraw(&sees_role(cell, on, role, health));
+    assert_eq!(next(&cell, TaskHealth::Retired), None, "it has its seat");
+    let to = free_of_matchmakers(&cell);
+    let new = moves_matchmaker(&mut cell, on, to);
+    let config = |cell: &Cell| cell.describe(cell.control()).config();
+    assert_eq!(config(&cell).matchmakers_leaving(), [id].into());
+    assert_eq!(next(&cell, TaskHealth::Runs), None);
+    assert_eq!(next(&cell, TaskHealth::Lost), None);
+    assert_eq!(
+        next(&cell, TaskHealth::Retired),
+        Some(takes_out_role(role, on))
+    );
+    let elsewhere = cell.clone().apply(Seq(1), takes_out_role(role, to));
+    assert_eq!(elsewhere, Err(Refusal::Stale), "another machine");
+    let first = config(&cell).matchmakers;
+    withdraws(&mut cell, takes_out_role(role, on));
+    assert_eq!(next(&cell, TaskHealth::Retired), None, "one time");
+    assert_eq!(
+        config(&cell).matchmakers,
+        first,
+        "the first set names its address for ever"
+    );
+    let has = |booking: &Booking, id| booking.tasks().any(|(one, _)| one == Role::Matchmaker(id));
+    assert!(!has(cell.control(), id) && has(cell.control(), new));
+    let refused = cell
+        .clone()
+        .apply(Seq(2), takes_out_role(Role::Matchmaker(new), to));
+    assert_eq!(refused, Err(Refusal::Stale), "the new one has its seat");
+    let controller = cell
+        .control()
+        .controllers
+        .iter()
+        .next()
+        .map(|(id, on)| (*id, *on));
+    let (controller, at) = controller.expect("a controller");
+    let refused = cell
+        .clone()
+        .apply(Seq(2), takes_out_role(Role::Controller(controller), at));
+    assert_eq!(refused, Err(Refusal::Stale), "only a node or a matchmaker");
+}
+
+#[test]
+fn a_machine_stops_the_matchmaker_and_deletes_its_store() {
+    let mut cell = Cell::formed(&plan());
+    let (id, on) = cell
+        .control()
+        .matchmakers
+        .all()
+        .next()
+        .expect("a matchmaker");
+    let task = task_of(Role::Matchmaker(id));
+    let mut manifest = started(on);
+    let to = free_of_matchmakers(&cell);
+    moves_matchmaker(&mut cell, on, to);
+    let goes = |manifest: &Manifest, cell: &Cell| {
+        let (runs, lost) = (work(manifest, Some(cell)), lost(manifest, Some(cell)));
+        (
+            stops(&runs, &lost, &task, 1),
+            manifest.withdrawn(Some(cell)),
+        )
+    };
+    assert_eq!(
+        goes(&manifest, &cell),
+        (false, vec![]),
+        "it can still serve"
+    );
+    withdraws(&mut cell, takes_out_role(task.role, on));
+    assert_eq!(goes(&manifest, &cell), (true, vec![task]));
+    assert!(manifest.left(&task));
+    assert_eq!(goes(&manifest, &cell), (true, vec![]));
+}
+
+/// Records of a withdraw hold only a node or a matchmaker.
+#[test]
+fn the_bytes_of_a_withdraw_name_a_node_or_a_matchmaker() {
+    for role in [Role::Node(NodeId(3)), Role::Matchmaker(MatchmakerId(4))] {
+        let command = takes_out_role(role, MachineId(1));
+        assert_eq!(Command::from_bytes(&command.to_bytes()), Some(command));
+    }
+    let replica = takes_out_role(Role::Replica(0), MachineId(1));
+    assert_eq!(Command::from_bytes(&replica.to_bytes()), None);
 }
