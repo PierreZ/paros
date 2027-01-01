@@ -2573,6 +2573,14 @@ fn a_matchmaker_that_left_and_no_set_names_may_end() {
         set_chosen(1, 1, &[1, 2, 3]),
     ];
     assert_eq!(released(spare), Verdict::Green);
+    // A boot finds the older set again.
+    let old = [
+        set_chosen(1, 1, &[1, 2, 3]),
+        leaves(0),
+        ends(0),
+        set_chosen(2, 0, &[0, 1, 2]),
+    ];
+    assert_eq!(released(old), Verdict::Green);
 }
 
 #[test]
@@ -2598,6 +2606,17 @@ fn a_matchmaker_that_a_set_still_needs_is_red_when_it_ends() {
     );
     // Nobody asked it to leave.
     is_red(vec![set_chosen(0, 0, &[0, 1, 2]), ends(4)], 1);
+    // The first set, which only the report of a member shows, names it.
+    let serves = Event::MatchmakerReport {
+        matchmaker: MatchmakerRef(1),
+        report: MatchmakerReport {
+            generation: 0,
+            members: matchmakers(&[0, 1, 2]),
+            active: true,
+            ..MatchmakerReport::default()
+        },
+    };
+    is_red(vec![serves, leaves(0), ends(0)], 2);
 }
 
 /// The block after `b3` in the chain.

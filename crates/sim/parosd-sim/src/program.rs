@@ -2798,7 +2798,7 @@ impl Runtime {
                 self.record.left_over(cell),
             ),
             (
-                "keeps its store, and another node has its seat",
+                "keeps its store, and another task has its seat",
                 self.record.overdue(cell),
             ),
             (

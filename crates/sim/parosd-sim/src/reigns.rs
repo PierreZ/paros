@@ -26,8 +26,8 @@ use std::time::Duration;
 use election_sim::event::{Act, Life, Turn};
 use election_sim::line::act;
 use election_sim::truth::Truth;
+use paros_consensus::Value;
 use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
-use paros_consensus::{NodeId, Value};
 use paros_control::cell::{
     Booking, Cell, Command, Description, MachineId, Move, Plan, RequestId, Step, Task,
 };
@@ -72,8 +72,9 @@ struct Inner {
     cell: Option<Cell>,
     /// The requests whose record created something in `cell`.
     made: BTreeSet<RequestId>,
-    /// The nodes that `cell` took out, and that [`Reigns::taken_out`] did not give yet.
-    taken_out: Vec<(JournalId, NodeId)>,
+    /// The nodes and the matchmakers that `cell` took out, and that
+    /// [`Reigns::taken_out`] did not give yet.
+    taken_out: Vec<(JournalId, Role)>,
     /// Why a journal of `cell` was born wrong.
     born_wrong: Option<String>,
     /// The position after the last record of `cell`.
@@ -214,11 +215,7 @@ impl Inner {
                     _ => None,
                 };
                 let takes = match &command {
-                    Command::Withdraw {
-                        journal,
-                        role: Role::Node(node),
-                        ..
-                    } => Some((*journal, *node)),
+                    Command::Withdraw { journal, role, .. } => Some((*journal, *role)),
                     _ => None,
                 };
                 // The machines and the program judge what else it did.
@@ -384,23 +381,27 @@ impl Reigns {
         inner.born_wrong.clone().map_or(Ok(()), Err)
     }
 
-    /// The nodes that the cell took out since the last call.
-    pub(crate) fn taken_out(&self) -> Vec<(JournalId, NodeId)> {
+    /// The nodes and the matchmakers that the cell took out since the last call.
+    pub(crate) fn taken_out(&self) -> Vec<(JournalId, Role)> {
         std::mem::take(&mut self.lock().taken_out)
     }
 
-    /// Whether the cell has the node `task` in the booking of its journal: it did not
-    /// take the node out. `true` when the harness read no such booking.
-    pub(crate) fn books_node(&self, task: Task) -> bool {
+    /// Whether the cell has the node or the matchmaker `task` in the booking of its
+    /// journal: it did not take it out. `true` when the harness read no such booking.
+    pub(crate) fn books_voter(&self, task: Task) -> bool {
         self.asks_booking(task, |booking| {
-            let mut nodes = booking.nodes.all();
-            nodes.any(|(id, _)| Role::Node(id) == task.role)
+            let mut nodes = booking.nodes.all().map(|(id, _)| Role::Node(id));
+            let mut matchmakers = booking
+                .matchmakers
+                .all()
+                .map(|(id, _)| Role::Matchmaker(id));
+            nodes.any(|role| role == task.role) || matchmakers.any(|role| role == task.role)
         })
     }
 
     /// Whether the node `task` has its seat: no other node took it.
     pub(crate) fn has_seat(&self, task: Task) -> bool {
-        self.books_node(task) && self.asks_booking(task, |one| !one.was_left(task.role))
+        self.books_voter(task) && self.asks_booking(task, |one| !one.was_left(task.role))
     }
 
     /// Asks `what` of the booking of the journal of `task`. `true` when there is none.

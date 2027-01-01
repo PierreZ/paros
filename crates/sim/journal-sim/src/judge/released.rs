@@ -1,6 +1,9 @@
 //! The judge of the matchmakers that ended on a release ([`Event::MatchmakerReleased`]):
-//! each one was asked to leave ([`Event::MatchmakerLeaves`]), and no chosen set at or
-//! after the newest one chosen so far names it, then or later.
+//! each one was asked to leave ([`Event::MatchmakerLeaves`]), and the newest chosen set
+//! does not name it, then or later. A set is chosen once a
+//! matchmaker found it chosen ([`Event::SetChosen`]), or once a member serves it
+//! ([`Event::MatchmakerReport`]): the first set of a journal is chosen by its
+//! configuration, and only a report shows it.
 //!
 //! A machine deletes the store of a released matchmaker. Matchmaker Paxos shuts the old
 //! matchmakers down once the new set is chosen (MMP §5): from then on, no handover and
@@ -10,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::event::{Event, MatchmakerRef, Stamped};
+use crate::event::{Event, MatchmakerRef, MatchmakerReport, Stamped};
 use crate::judge::{Judge, Verdict, red};
 
 /// Turns red when a matchmaker ends on a release that it was not asked for, or while a
@@ -56,9 +59,26 @@ impl Released {
                 generation,
                 members,
                 ..
+            }
+            | Event::MatchmakerReport {
+                report:
+                    MatchmakerReport {
+                        generation,
+                        members,
+                        active: true,
+                        ..
+                    },
+                ..
             } => {
                 let members: BTreeSet<MatchmakerRef> = members.iter().copied().collect();
+                // A boot can find an old set again, and a member that missed a stop still
+                // serves an old set: only the newest set counts.
+                let newest = self
+                    .chosen
+                    .last_key_value()
+                    .is_none_or(|(g, _)| generation >= g);
                 let gone = members.intersection(&self.ended).next().copied();
+                let gone = gone.filter(|_| newest);
                 self.chosen.insert(*generation, members);
                 gone.map(|matchmaker| {
                     let why = format!(

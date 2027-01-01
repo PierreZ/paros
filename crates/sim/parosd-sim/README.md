@@ -420,7 +420,9 @@ controller that keeps its turn after a refusal and does nothing more.
 `TwoRecords` writes the id of an older request. `TakesOutTooEarly` takes a node out in the
 write that gives its place to another machine, before the matchmakers agreed.
 `NeverLetsGo` loses each call of the controllers of the journals that asks a node to retire, so the
-cell takes no node out. `DeletesRetiredStores` deletes the store
+cell takes no node out. `NeverReleases` loses each call that releases a matchmaker that left, so
+the cell takes no matchmaker out. `TakesOutMatchmakerTooEarly` takes a matchmaker out in the write
+that gives its place to another machine, before the journal released it. `DeletesRetiredStores` deletes the store
 of a node when it is asked to retire. `NeverResigns` keeps its turn
 while the control journal does not answer. In seven breaks the harness does the wrong step itself, so
 they show only that the judge sees it: `TakesAgainAtOnce` (after a refusal),
