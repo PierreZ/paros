@@ -916,8 +916,8 @@ impl InForce {
 
     /// Why `said`, the JSON of a `status` of the journal, does not say what each of its
     /// controllers in `cell` decides. A controller waits for the first of the members
-    /// that no spare can replace, and else it has nothing to do. `runs_for` gives how long a
-    /// machine runs, on its own clock: no wait there is longer.
+    /// that no spare can replace, and else it has nothing to do. `runs_for` gives how long the
+    /// parosd of a machine runs, on the clock of that machine: no wait there is longer.
     pub(crate) fn false_wait(
         &self,
         cell: &Cell,

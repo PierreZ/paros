@@ -4042,6 +4042,32 @@ mod tests {
         });
     }
 
+    /// While the harness holds a machine down, no task of it measures a time.
+    #[test]
+    fn the_clock_of_a_machine_does_not_count_the_time_it_is_held_down() {
+        in_a_run(|ctx| {
+            Box::pin(async move {
+                let (record, me) = (Record::default(), ctx.my_ip());
+                let passes = async |seconds| ctx.time().sleep(Duration::from_secs(seconds)).await;
+                record.hold(me);
+                let gives_back = async {
+                    passes(90).await.map_err(failed)?;
+                    assert_eq!(record.runs_for(me), None, "it is held down");
+                    record.give_back(me);
+                    passes(5).await.map_err(failed)
+                };
+                let starts = async {
+                    crate::machine::starts(&ctx, &record).await;
+                    Ok(())
+                };
+                future::try_join(gives_back, starts).await?;
+                let runs = record.runs_for(me).expect("it started");
+                assert!((Duration::from_secs(4)..Duration::from_secs(6)).contains(&runs));
+                Ok(())
+            })
+        });
+    }
+
     #[test]
     fn only_an_act_of_the_harness_lets_the_last_work_start_at_one_look() {
         let record = Record::default();

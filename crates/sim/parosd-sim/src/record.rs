@@ -158,7 +158,7 @@ struct Inner {
     first_machines: FirstMachines,
     /// The machine that is gone for good ([`crate::departure`]).
     left: Option<String>,
-    /// The clock of each machine that started, and its reading then. It can run up to 5 %
+    /// The clock of each machine whose parosd started, and its reading then. It can run up to 5 %
     /// faster or slower than the one of the harness.
     clocks: BTreeMap<String, (SimTimeProvider, Duration)>,
     /// The machines that the quiet tail holds down.
@@ -876,7 +876,7 @@ impl Record {
         self.lock().left.is_some()
     }
 
-    /// The machine of `ctx` starts, and it has this clock.
+    /// The parosd of the machine of `ctx` starts, and it has this clock.
     pub(crate) fn has_clock(&self, ctx: &SimContext) {
         let clock = ctx.time().clone();
         let started = clock.timer();
@@ -885,9 +885,10 @@ impl Record {
             .insert(ctx.my_ip().to_owned(), (clock, started));
     }
 
-    /// How long the machine at `ip` runs, on its own clock. That clock does not start at zero,
-    /// so its reading at the start is taken off. No time that a task of the machine measured
-    /// is longer.
+    /// How long the parosd of the machine at `ip` runs, on the clock of that machine. That
+    /// clock does not start at zero, so its reading at the start is taken off. No time that a
+    /// task of the machine measured is longer. The time in which the machine was held down
+    /// does not count.
     pub(crate) fn runs_for(&self, ip: &str) -> Option<Duration> {
         let (clock, started) = self.lock().clocks.get(ip).cloned()?;
         Some(clock.timer().saturating_sub(started))

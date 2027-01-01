@@ -194,6 +194,13 @@ async fn until_held(ctx: &SimContext, record: &Record, held: bool) {
     }
 }
 
+/// Waits while the harness holds this machine down: it runs no parosd then. Its clock counts
+/// from the end of that wait, so no time of this parosd is longer.
+pub(crate) async fn starts(ctx: &SimContext, record: &Record) {
+    until_held(ctx, record, false).await;
+    record.has_clock(ctx);
+}
+
 #[async_trait]
 impl Process for Machine {
     fn name(&self) -> &'static str {
@@ -202,13 +209,9 @@ impl Process for Machine {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let record = Record::of(ctx);
-        record.has_clock(ctx);
-        // A machine that is held down runs no parosd until it comes back.
-        if record.is_held(ctx.my_ip()) {
-            moonpool_sim::select! {
-                () = ctx.shutdown().cancelled() => return Ok(()),
-                () = until_held(ctx, &record, false) => {}
-            }
+        moonpool_sim::select! {
+            () = ctx.shutdown().cancelled() => return Ok(()),
+            () = starts(ctx, &record) => {}
         }
         let faults = disk_faults(ctx);
         let life = async {

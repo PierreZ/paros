@@ -246,8 +246,8 @@ async fn asks(
 
 /// What is open by `numbers`, and then by the `questions` to the machines. With false numbers
 /// the look is open already, and it asks nothing more, but for a look that `is_late` once the
-/// numbers are read: that one names each open condition. So an answer that is red is not
-/// seen at a look whose numbers are false.
+/// numbers are read: that one names each open condition, also in the error of a question that
+/// is red. So an answer that is red is not seen at an earlier look whose numbers are false.
 async fn after_numbers(
     numbers: impl Future<Output = SimulationResult<Option<String>>>,
     is_late: impl Fn() -> bool,
@@ -257,7 +257,15 @@ async fn after_numbers(
     let wrong = why.map(|why| Open::new(Part::Health.line(), why));
     let mut open = Vec::from_iter(wrong);
     if open.is_empty() || is_late() {
-        open.extend(questions.await?);
+        match questions.await {
+            Ok(said) => open.extend(said),
+            Err(SimulationError::InvalidState(red)) => {
+                let numbers = open.into_iter().map(|one| one.detail);
+                let all: Vec<_> = numbers.chain([red]).collect();
+                return Err(SimulationError::InvalidState(all.join("; ")));
+            }
+            Err(other) => return Err(other),
+        }
     }
     Ok(open)
 }
@@ -436,6 +444,10 @@ mod tests {
             "another plan".to_owned(),
         )));
         let wrong = ready(Ok(Some("a false number".to_owned())));
-        assert!(block_on(after_numbers(wrong, || true, red)).is_err());
+        let red = block_on(after_numbers(wrong, || true, red)).expect_err("it is red");
+        assert!(
+            red.to_string().contains("a false number; another plan"),
+            "{red}"
+        );
     }
 }

@@ -11,7 +11,8 @@
 //! - [`End::reaches`] waits until one look finds nothing open. It proves nothing: a run that
 //!   starts its last work there is settled only by the looks after the last write.
 //! - [`End::writes`] and [`End::reads`] run the last work, and look beside it, so the count
-//!   goes on while it runs.
+//!   goes on while it runs. But after [`End::reaches`] no look beside the writes counts: the
+//!   count starts when they end.
 //!
 //! A run that ends its last step with [`End::settle`] is settled at its very end. When the
 //! budget is spent, the error names each thing that is open. A judge that is red does not
@@ -150,7 +151,8 @@ struct Clock {
     was_settled: bool,
     /// The last work writes to the system.
     writes: bool,
-    /// The time in which the run was not settled and nobody wrote.
+    /// The time in which the run was not settled. The time of the writes is in it only until
+    /// the run was settled once.
     unsettled: Duration,
     /// Each actor that still has something to do.
     actors: BTreeMap<String, Actor>,
@@ -273,7 +275,8 @@ impl Budget {
             let (who, silent) = clock.silence();
             format!(
                 "after it was settled once: of the {limit:?} from the last fault, it was \
-                 not settled for {:.1} s while nobody wrote, and {who} got no answer for {:.1} s",
+                 not settled for {:.1} s (the writes count only before it was settled once), \
+                 and {who} got no answer for {:.1} s",
                 clock.unsettled.as_secs_f64(),
                 silent.as_secs_f64()
             )
