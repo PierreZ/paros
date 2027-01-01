@@ -309,14 +309,17 @@ fn core_limits(ctx: &SimContext) -> Limits {
     limits
 }
 
-/// How long a task keeps a learned record in memory, with a report on one beat
-/// of `report_beats`: the record goes to the disk with the next report, or at
-/// the first beat after
+/// How long a task keeps a learned record in memory at most, while it does not
+/// wait for its disk (the time of the disk is not in it): it writes the record
+/// at the first of its own beats after
 /// [`Tunables::learned_wait`](paros_journal::config::Tunables::learned_wait).
-fn learned_late(report_beats: u64) -> Duration {
+/// A report of a learner writes it sooner, but no time bounds the next
+/// report: a leader that waits for its disk repeats the same beat, and a
+/// learner that misses the beat of a report waits for the next one
+/// (`Limits::report_beats`).
+fn learned_late() -> Duration {
     let tunables = paros_journal::config::Tunables::DEFAULT;
-    let beats = u32::try_from(report_beats).unwrap_or(u32::MAX);
-    (tunables.tick.saturating_mul(beats)).min(tunables.learned_wait + tunables.tick)
+    tunables.learned_wait + tunables.tick
 }
 
 /// The key of the call bound of a seed in its state.
@@ -2881,8 +2884,8 @@ impl System for ParosJournal {
         controller_pace(ctx).0.silent_windows
     }
 
-    fn learned_late(&self, ctx: &SimContext) -> Duration {
-        learned_late(core_limits(ctx).report_beats)
+    fn learned_late(&self) -> Duration {
+        learned_late()
     }
 
     fn pool(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
