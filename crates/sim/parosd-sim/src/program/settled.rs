@@ -116,7 +116,7 @@ impl<'a> Whole<'a> {
         if !open.is_empty() && !is_late {
             return open;
         }
-        match asks(self.of, &self.plan, &cell, is_late).await {
+        match asks(self.of, &self.plan, &cell, self.budget).await {
             Ok(said) => open.extend(said),
             Err(red) => {
                 let red = match red {
@@ -228,19 +228,42 @@ impl<'a> Whole<'a> {
 }
 
 /// What the machines of `cell` say to `of`, against the truth. The cell was formed with `plan`.
-/// With false numbers the look is open already, and it asks nothing more, but for the look that
-/// `is_late`: that one names each open condition.
 async fn asks(
     of: &Runtime,
     plan: &Plan,
     cell: &Cell,
-    is_late: bool,
+    budget: &Budget,
 ) -> SimulationResult<Vec<Open>> {
+    let is_late = || budget.is_spent(&of.ctx);
     // Before the first question: a call that waits is a number too.
-    let numbers = of.untrue_numbers().await?;
-    if let Some(why) = numbers.clone().filter(|_| !is_late) {
-        return Ok(vec![Open::new(Part::Health.line(), why)]);
+    after_numbers(
+        of.untrue_numbers(),
+        is_late,
+        asks_the_machines(of, plan, cell),
+    )
+    .await
+}
+
+/// What is open by `numbers`, and then by the `questions` to the machines. With false numbers
+/// the look is open already, and it asks nothing more, but for a look that `is_late` once the
+/// numbers are read: that one names each open condition. So an answer that is red is not
+/// seen at a look whose numbers are false.
+async fn after_numbers(
+    numbers: impl Future<Output = SimulationResult<Option<String>>>,
+    is_late: impl Fn() -> bool,
+    questions: impl Future<Output = SimulationResult<Vec<Open>>>,
+) -> SimulationResult<Vec<Open>> {
+    let why = numbers.await?;
+    let wrong = why.map(|why| Open::new(Part::Health.line(), why));
+    let mut open = Vec::from_iter(wrong);
+    if open.is_empty() || is_late() {
+        open.extend(questions.await?);
     }
+    Ok(open)
+}
+
+/// What the machines of `cell` answer to `of`, against the truth.
+async fn asks_the_machines(of: &Runtime, plan: &Plan, cell: &Cell) -> SimulationResult<Vec<Open>> {
     let truth = &states_of(&of.health(cell));
     let up = of.up().into_iter();
     let machines = future::try_join_all(up.map(|at| Box::pin(asks_one(of, plan, cell, at))));
@@ -249,7 +272,7 @@ async fn asks(
     let said_of_all = Box::pin(Part::Health.piece(of.untrue_status(truth)));
     let (machines, health, said_of_all, waits) =
         future::try_join4(machines, health, said_of_all, Box::pin(waits)).await?;
-    let said = [numbers, health, said_of_all, waits].into_iter().flatten();
+    let said = [health, said_of_all, waits].into_iter().flatten();
     let said = said.map(|why| Open::new(Part::Health.line(), why));
     Ok(machines.into_iter().flatten().chain(said).collect())
 }
@@ -368,5 +391,51 @@ impl Settled for Whole<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell as Flag;
+    use std::future::ready;
+
+    use futures::executor::block_on;
+
+    use super::*;
+
+    /// A look that finds the numbers `wrong`, `is_late` once it read them, and finds "a plan"
+    /// open in an answer. It gives what is open, and whether it asked the machines.
+    fn looks(wrong: bool, is_late: bool) -> (Vec<&'static str>, bool) {
+        let (read, asked) = (Flag::new(false), Flag::new(false));
+        let numbers = async {
+            read.set(true);
+            Ok(wrong.then(|| "a false number".to_owned()))
+        };
+        let questions = async {
+            asked.set(true);
+            Ok(vec![Open::new("a plan", "late")])
+        };
+        // The budget can end while the look reads the numbers.
+        let open = block_on(after_numbers(numbers, || read.get() && is_late, questions));
+        let open = open.expect("no red").iter().map(|one| one.name).collect();
+        (open, asked.get())
+    }
+
+    #[test]
+    fn a_look_with_a_false_number_asks_the_machines_nothing_more() {
+        let health = Part::Health.line();
+        assert_eq!(looks(true, false), (vec![health], false));
+        assert_eq!(looks(false, false), (vec!["a plan"], true));
+    }
+
+    #[test]
+    fn a_late_look_with_a_false_number_names_everything() {
+        let health = Part::Health.line();
+        assert_eq!(looks(true, true), (vec![health, "a plan"], true));
+        let red = ready(Err(SimulationError::InvalidState(
+            "another plan".to_owned(),
+        )));
+        let wrong = ready(Ok(Some("a false number".to_owned())));
+        assert!(block_on(after_numbers(wrong, || true, red)).is_err());
     }
 }

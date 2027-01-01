@@ -264,8 +264,8 @@ impl Looker {
             Ok((answer, _)) => answer,
             Err(error) => return Err(format!("{name}: {error}")),
         };
-        let clock = |at: &SocketAddr| self.record.time_at(&at.ip().to_string());
-        let why = journal.false_wait(cell, states, &answer.json, clock);
+        let runs_for = |at: &SocketAddr| self.record.runs_for(&at.ip().to_string());
+        let why = journal.false_wait(cell, states, &answer.json, runs_for);
         let issue = answer.text.contains("\nThe repair waits ");
         let why = why.or_else(|| {
             let is_true = issue == journal.wait(states).is_some();
@@ -916,14 +916,14 @@ impl InForce {
 
     /// Why `said`, the JSON of a `status` of the journal, does not say what each of its
     /// controllers in `cell` decides. A controller waits for the first of the members
-    /// that no spare can replace, and else it has nothing to do. `clock` gives the time now on
-    /// the clock of a machine, which began when the machine started: no wait there is longer.
+    /// that no spare can replace, and else it has nothing to do. `runs_for` gives how long a
+    /// machine runs, on its own clock: no wait there is longer.
     pub(crate) fn false_wait(
         &self,
         cell: &Cell,
         states: &BTreeMap<MachineId, MachineState>,
         said: &Json,
-        clock: impl Fn(&SocketAddr) -> Option<Duration>,
+        runs_for: impl Fn(&SocketAddr) -> Option<Duration>,
     ) -> Option<String> {
         let socket = |on: &MachineId| cell.machines()[on].socket;
         let out = |members: &[MachineId], lost: &BTreeSet<MachineId>| -> Vec<Json> {
@@ -957,7 +957,7 @@ impl InForce {
                     && said["waits"] == wait.is_some()
                     && acceptors.contains(&said["acceptors"])
                     && matchmakers.contains(&said["matchmakers"])
-                    && seconds.zip(clock(&at)).is_some_and(|(lasts, now)| lasts <= now)
+                    && seconds.zip(runs_for(&at)).is_some_and(|(lasts, runs)| lasts <= runs)
             } else {
                 said["state"] == "down" && said["decision"].is_null()
             };

@@ -457,17 +457,27 @@ fn writes_at_one_look(look: Look, seconds: u64) -> Went {
 /// waits for its answer.
 #[test]
 fn the_writes_are_charged_in_a_run_that_never_settled() {
-    let late: Look = |now, _| {
+    let at_once: Look = |now, _| {
         if (secs(1)..secs(200)).contains(&now) {
             vec![open("copies")]
         } else {
             Vec::new()
         }
     };
-    let went = writes_at_one_look(late, 110);
-    let red = went.red();
-    assert!(red.contains("copies: the copies is late"), "{red}");
-    assert!(went.took < secs(122), "{went:?}");
+    // Three settled looks beside the write are no proof.
+    let later: Look = |now, _| {
+        if (secs(10)..secs(200)).contains(&now) {
+            vec![open("copies")]
+        } else {
+            Vec::new()
+        }
+    };
+    for late in [at_once, later] {
+        let went = writes_at_one_look(late, 110);
+        let red = went.red();
+        assert!(red.contains("copies: the copies is late"), "{red}");
+        assert!(went.took < secs(122), "{went:?}");
+    }
 }
 
 /// A look beside a write can not see what the write leaves behind.

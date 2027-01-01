@@ -174,7 +174,7 @@ impl Clock {
     fn count(&mut self, now: Duration) {
         let passed = now.saturating_sub(self.counted);
         // A run that never settled has no proof that the writes alone open its conditions.
-        if !self.is_settled && !(self.writes && self.was_settled) {
+        if !self.is_settled && (!self.writes || !self.was_settled) {
             self.unsettled += passed;
         } else if self.actors.is_empty() {
             self.silent += passed;

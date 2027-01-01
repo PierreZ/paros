@@ -158,9 +158,9 @@ struct Inner {
     first_machines: FirstMachines,
     /// The machine that is gone for good ([`crate::departure`]).
     left: Option<String>,
-    /// The clock of each machine that started. It can run up to 5 % faster or slower than
-    /// the one of the harness.
-    clocks: BTreeMap<String, SimTimeProvider>,
+    /// The clock of each machine that started, and its reading then. It can run up to 5 %
+    /// faster or slower than the one of the harness.
+    clocks: BTreeMap<String, (SimTimeProvider, Duration)>,
     /// The machines that the quiet tail holds down.
     held: BTreeSet<String>,
     /// The task whose store the disk of a machine loses before its next start.
@@ -501,6 +501,12 @@ impl Record {
     pub(crate) fn acts(&self, what: &'static str, now: Duration) {
         self.waits_ended(now);
         self.lock().act = Some((what, now));
+    }
+
+    /// The checks that run now follow an act of the harness on a machine ([`Record::acts`]),
+    /// and not the last fault.
+    pub(crate) fn is_after_an_act(&self) -> bool {
+        self.lock().act.is_some()
     }
 
     /// The waits that follow the last [`Record::acts`] ended at `now`.
@@ -873,14 +879,18 @@ impl Record {
     /// The machine of `ctx` starts, and it has this clock.
     pub(crate) fn has_clock(&self, ctx: &SimContext) {
         let clock = ctx.time().clone();
-        self.lock().clocks.insert(ctx.my_ip().to_owned(), clock);
+        let started = clock.timer();
+        self.lock()
+            .clocks
+            .insert(ctx.my_ip().to_owned(), (clock, started));
     }
 
-    /// The time now on the clock of the machine at `ip`. It began again when the machine last
-    /// started, so no time that the machine measured is longer.
-    pub(crate) fn time_at(&self, ip: &str) -> Option<Duration> {
-        let clock = self.lock().clocks.get(ip).cloned();
-        clock.map(|clock| clock.timer())
+    /// How long the machine at `ip` runs, on its own clock. That clock does not start at zero,
+    /// so its reading at the start is taken off. No time that a task of the machine measured
+    /// is longer.
+    pub(crate) fn runs_for(&self, ip: &str) -> Option<Duration> {
+        let (clock, started) = self.lock().clocks.get(ip).cloned()?;
+        Some(clock.timer().saturating_sub(started))
     }
 
     /// Stops the machine at `ip` until [`Record::give_back`].

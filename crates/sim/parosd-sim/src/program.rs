@@ -626,13 +626,24 @@ async fn beside<T>(
 }
 
 /// What the wait before the last work asks of the cell.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Start {
     /// It is settled at three looks in a row: the faults stopped.
     Stays,
     /// It is settled at one look: the harness stopped a machine, or brought one back. The three
     /// looks that decide come after the last write.
     Once,
+}
+
+impl Start {
+    /// The one of the checks that `record` runs now.
+    fn of(record: &Record) -> Self {
+        if record.is_after_an_act() {
+            Self::Once
+        } else {
+            Self::Stays
+        }
+    }
 }
 
 /// Runs the last work of a cell: `writes`, then `reads`. It waits first until the cell is
@@ -676,6 +687,36 @@ async fn receiving<T>(
     match future::select(pin!(work), pin!(receiver)).await {
         Either::Left((ended, _)) => ended,
         Either::Right((error, _)) => Err(failed(error)),
+    }
+}
+
+/// Asks with `ask` until one answer is true: `None`. An answer that no time heals is an error,
+/// and makes the run red. The run goes on to its real end, so it asks again. It fails when the
+/// budget is spent (`is_spent`).
+async fn until_true<A, S>(
+    record: &Record,
+    ask: impl Fn() -> A,
+    is_spent: impl Fn() -> bool,
+    rest: impl Fn() -> S,
+) -> SimulationResult<()>
+where
+    A: Future<Output = SimulationResult<Option<String>>>,
+    S: Future<Output = SimulationResult<()>>,
+{
+    loop {
+        let why = match Part::Health.piece(ask()).await {
+            Ok(None) => return Ok(()),
+            Ok(Some(why)) => why,
+            Err(SimulationError::InvalidState(why)) => {
+                record.red(why.clone());
+                why
+            }
+            Err(error) => return Err(error),
+        };
+        if is_spent() {
+            return Err(failed(why));
+        }
+        rest().await?;
     }
 }
 
@@ -2035,7 +2076,7 @@ impl Runtime {
         let shorter = Box::pin(self.gets_shorter(&control, creator, end));
         self.step(Journals, "the control journal gets shorter", shorter)
             .await?;
-        let settled = Box::pin(self.holds(budget, Start::Stays, Kept::default(), false)).await?;
+        let settled = Box::pin(self.holds(budget, Kept::default(), false)).await?;
         self.record.count(load::IDLE);
         for part in [Controller, Journals, Creation] {
             self.record.count(part.line());
@@ -2091,7 +2132,6 @@ impl Runtime {
     async fn holds(
         &self,
         budget: &Budget,
-        start: Start,
         kept: Kept,
         too_few: bool,
     ) -> SimulationResult<Duration> {
@@ -2158,6 +2198,7 @@ impl Runtime {
             future::try_join_all(reads.map(Box::pin)).await.map(|_| ())
         };
         let looks = (&self.ctx, &mut looks);
+        let start = Start::of(&self.record);
         let settled = last_work(looks, start, left, || reigns.wins(), writes, reads).await?;
         for _ in &short {
             self.record.count("journal went on short of a node");
@@ -2441,8 +2482,7 @@ impl Runtime {
         ];
         let budget = self.stops_and_starts(what, at, id, &budget, || {}).await?;
         self.record.count("machine started again in the quiet tail");
-        self.holds(&budget, Start::Once, Kept::default(), false)
-            .await?;
+        self.holds(&budget, Kept::default(), false).await?;
         Ok(budget)
     }
 
@@ -2967,35 +3007,23 @@ impl Runtime {
     }
 
     /// The machine at `at` stopped. `status` shows it, and then the health check and `status`
-    /// say the truth of a cell whose journals are short of its tasks. The looks of a settled
-    /// cell come only after these healed.
+    /// say the truth one time. The first questions come while the journals are short of the
+    /// tasks of the machine. An answer that is false is asked again, so the true one can come
+    /// after they healed.
     async fn shows_the_silent(&self, at: SocketAddr, budget: &Budget) -> SimulationResult<()> {
         Part::Health
             .piece(async {
                 self.look_until_silent(at, budget.end()).await?;
-                loop {
+                let ask = || async {
                     let truth = states_of(&self.health(&self.cell()));
-                    let asked = async {
-                        Ok(match self.untrue_health().await? {
-                            None => self.untrue_status(&truth).await?,
-                            why => why,
-                        })
-                    };
-                    let why = match Part::Health.piece(asked).await {
-                        Ok(None) => return Ok(()),
-                        Ok(Some(why)) => why,
-                        // The run is red, and goes on to its real end.
-                        Err(SimulationError::InvalidState(why)) => {
-                            self.record.red(why.clone());
-                            why
-                        }
-                        Err(error) => return Err(error),
-                    };
-                    if budget.is_spent(&self.ctx) {
-                        return Err(failed(why));
-                    }
-                    self.sleep_up_to(POLL).await?;
-                }
+                    Ok(match self.untrue_health().await? {
+                        None => self.untrue_status(&truth).await?,
+                        why => why,
+                    })
+                };
+                let is_spent = || budget.is_spent(&self.ctx);
+                let rest = || self.sleep_up_to(POLL);
+                until_true(&self.record, ask, is_spent, rest).await
             })
             .await
     }
@@ -3070,7 +3098,7 @@ impl Runtime {
                 short: short.clone(),
                 back: back.clone(),
             };
-            self.holds(&budget, Start::Once, kept, too_few).await?;
+            self.holds(&budget, kept, too_few).await?;
             self.counts_who_is_down();
             if !short.is_empty() {
                 budget = self.come_back(&budget, &cell, &back, too_few).await?;
@@ -3105,8 +3133,7 @@ impl Runtime {
         if too_few && self.has_enough_machines() {
             self.places_again(budget.end()).await?;
         }
-        self.holds(&budget, Start::Once, Kept::default(), false)
-            .await?;
+        self.holds(&budget, Kept::default(), false).await?;
         self.record.count("cell settled with its machine back");
         Ok(budget)
     }
@@ -3261,8 +3288,7 @@ impl Runtime {
         ];
         let budget = self.stops_and_starts(what, at, on, &budget, doom).await?;
         // Before another machine stops: a replica is a copy again only then.
-        self.holds(&budget, Start::Once, Kept::default(), false)
-            .await?;
+        self.holds(&budget, Kept::default(), false).await?;
         self.record.count(match task.role {
             Role::Node(_) => "machine came back without the store of a node",
             Role::Replica(_) => "machine came back without the store of a replica",
@@ -3281,9 +3307,7 @@ impl Runtime {
         let budget = self
             .stops("after a stop: two members of one journal", &[], &budget)
             .await?;
-        let ended = self
-            .holds(&budget, Start::Once, Kept::default(), false)
-            .await;
+        let ended = self.holds(&budget, Kept::default(), false).await;
         ended.map_err(|error| past_the_edge(&error, booking.journal, &cause))?;
         Ok(budget)
     }
@@ -3439,8 +3463,7 @@ impl Runtime {
             .count("journal took a write while two machines with its proxy leaders were away");
         let what = "after a return: two machines of proxy leaders";
         let budget = self.returns(what, &two, &budget);
-        self.holds(&budget, Start::Once, Kept::default(), false)
-            .await?;
+        self.holds(&budget, Kept::default(), false).await?;
         Ok(budget)
     }
 
@@ -3524,8 +3547,7 @@ impl Runtime {
             1 => ONE_REPLICA,
             _ => TWO_REPLICAS,
         });
-        self.holds(&budget, Start::Once, Kept::default(), false)
-            .await?;
+        self.holds(&budget, Kept::default(), false).await?;
         Ok(budget)
     }
 
@@ -3832,6 +3854,7 @@ fn refused(error: &CallError) -> SimulationError {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use journal_sim::end::{During, Open, Settled};
@@ -4003,6 +4026,62 @@ mod tests {
     }
 
     #[test]
+    fn the_clock_of_a_machine_counts_from_its_start() {
+        in_a_run(|ctx| {
+            Box::pin(async move {
+                let record = Record::default();
+                assert_eq!(record.runs_for(ctx.my_ip()), None);
+                let passes = async |seconds| ctx.time().sleep(Duration::from_secs(seconds)).await;
+                passes(5).await.map_err(failed)?;
+                record.has_clock(&ctx);
+                passes(2).await.map_err(failed)?;
+                let runs = record.runs_for(ctx.my_ip()).expect("it started");
+                assert!((Duration::from_secs(2)..Duration::from_secs(3)).contains(&runs));
+                Ok(())
+            })
+        });
+    }
+
+    #[test]
+    fn only_an_act_of_the_harness_lets_the_last_work_start_at_one_look() {
+        let record = Record::default();
+        assert_eq!(Start::of(&record), Start::Stays);
+        record.acts("after a stop: one machine", Duration::from_secs(1));
+        assert_eq!(Start::of(&record), Start::Once);
+    }
+
+    #[test]
+    fn a_question_after_a_stop_is_asked_until_one_answer_is_true() {
+        in_a_run(|_| {
+            Box::pin(async move {
+                let asks = async |answers: Vec<SimulationResult<Option<String>>>, is_spent| {
+                    let record = Record::default();
+                    let answers = Mutex::new(answers.into_iter());
+                    let next = || answers.lock().expect("one task").next();
+                    let ask = || std::future::ready(next().expect("no question after the end"));
+                    let ended =
+                        until_true(&record, ask, || is_spent, || std::future::ready(Ok(()))).await;
+                    let left = answers.lock().expect("one task").len();
+                    (ended, record.reds(), left)
+                };
+                let late = || Ok(Some("late".to_owned()));
+                let (ended, reds, left) = asks(vec![late(), Ok(None), late()], false).await;
+                assert_eq!((ended.is_ok(), reds.len(), left), (true, 0, 1));
+                // A red answer does not end the run, and the run stays red.
+                let (ended, reds, _) = asks(vec![Err(failed("wrong")), Ok(None)], false).await;
+                assert!(ended.is_ok());
+                assert!(
+                    matches!(&reds[..], [why] if why.contains("wrong")),
+                    "{reds:?}"
+                );
+                let (ended, _, _) = asks(vec![late(), Ok(None)], true).await;
+                assert!(ended.is_err_and(|why| why.to_string().contains("late")));
+                Ok(())
+            })
+        });
+    }
+
+    #[test]
     fn a_controller_that_changes_during_the_last_work_starts_it_again() {
         in_a_run(|ctx| {
             Box::pin(async move {
@@ -4106,10 +4185,10 @@ mod tests {
             leader: None,
         };
         let states = all.map(|on| (on, MachineState::Answers)).into();
-        let clocks = [460, 463].map(Duration::from_secs);
-        let clock = |at: &SocketAddr| {
+        let run = [460, 463].map(Duration::from_secs);
+        let runs_for = |at: &SocketAddr| {
             let on = all.iter().position(|on| cell.machines()[on].socket == *at);
-            on.map(|on| clocks[on])
+            on.map(|on| run[on])
         };
         let why = |seconds: [u64; 2]| {
             let one = |(on, seconds): (&MachineId, u64)| {
@@ -4125,7 +4204,7 @@ mod tests {
             };
             let said: Vec<_> = all.iter().zip(seconds).map(one).collect();
             let said = serde_json::json!({ "controllers": said });
-            journal.false_wait(&cell, &states, &said, clock)
+            journal.false_wait(&cell, &states, &said, runs_for)
         };
         assert_eq!(why([460, 463]), None);
         assert!(why([461, 0]).is_some_and(|why| why.starts_with("10.0.0.1:4500")));
