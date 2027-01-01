@@ -938,6 +938,18 @@ impl Settle {
             .is_some_and(|(_, report)| report.is_whole_spare(node))
     }
 
+    /// The node `acceptor` gave `report` in the event `seq`.
+    fn reported(&mut self, seq: u64, acceptor: AcceptorId, report: &NodeReport) {
+        // Only a leader names a configuration that a campaign won
+        // (#1718 (a spare stays a spare)).
+        if let Some(lead) = &report.leading {
+            self.used.extend(report.members.iter().copied());
+            self.used.extend(lead.prior.iter().flatten().copied());
+        }
+        self.nodes.insert(acceptor, (seq, report.clone()));
+        self.unsteady_on_change();
+    }
+
     /// The nodes that left: live, named once by a leader, not a member of
     /// the configuration in force, held retired by no matchmaker, and not
     /// asked to retire or to leave. Each
@@ -984,14 +996,7 @@ impl Judge for Settle {
             Event::Poll if self.quiet.is_some() => self.poll(event.time_ms, true),
             Event::Look if self.quiet.is_some() => self.poll(event.time_ms, false),
             Event::NodeReport { acceptor, report } => {
-                // Only a leader names a configuration that a campaign won
-                // (#1718 (a spare stays a spare)).
-                if let Some(lead) = &report.leading {
-                    self.used.extend(report.members.iter().copied());
-                    self.used.extend(lead.prior.iter().flatten().copied());
-                }
-                self.nodes.insert(*acceptor, (event.seq, report.clone()));
-                self.unsteady_on_change();
+                self.reported(event.seq, *acceptor, report);
             }
             Event::MatchmakerReport { matchmaker, report } => {
                 self.released.remove(matchmaker);
