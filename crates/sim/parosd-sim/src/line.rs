@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use election_sim::event::Life;
 use moonpool_sim::{
-    RandomProvider, RebootKind, SimContext, TimeProvider, in_chaos, swarm_op_enabled,
+    ClockError, RandomProvider, RebootKind, SimContext, TimeProvider, in_chaos, swarm_op_enabled,
 };
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
@@ -167,9 +167,13 @@ const ROW: [u8; 3] = [24, 25, 27];
 /// The same odds until one call was late: a healthy cell makes few such calls.
 const FIRST_ODDS: f64 = 0.8;
 
-/// How far the timer of a machine, which measures the lease, is from its clock:
-/// the largest drift of moonpool, and one millisecond for the rounding.
-const DRIFT: Duration = Duration::from_millis(151);
+/// How long a `lease` lasts at most on the clock of its machine, in a run whose clocks
+/// have this error. The machine measures the lease with its timer, which can be ahead of
+/// that clock. The judge reads the clock just after the machine looked at its timer, in the
+/// same poll and before the call is sent, so nothing else is between the two.
+fn longest(lease: Duration, clock: ClockError) -> Duration {
+    lease + clock.timer_ahead()
+}
 
 /// How long a call waits that gets no answer.
 const NO_ANSWER: Duration = Duration::from_millis(500);
@@ -214,7 +218,8 @@ impl<J: Journal> Line<J> {
 
     /// How long a lease of this machine lasts at most, on its own clock.
     fn longest_lease(&self) -> Duration {
-        self.record.pace(&self.ctx).election.lease + DRIFT
+        let clock = self.ctx.clock_error().expect("the simulation runs");
+        longest(self.record.pace(&self.ctx).election.lease, clock)
     }
 
     /// A call that changes the journal leaves now.
@@ -801,5 +806,34 @@ impl<J: Journal> Journal for Line<J> {
         let view = self.cuts(leader, up_to, seen).await;
         self.ended(&view);
         view
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The controller of start 1 has the turn on a call at 0 s, with a lease of 1 s.
+    /// Whether it may change the control journal at `now`.
+    fn may_change(now: Duration, clock: ClockError) -> bool {
+        let lease = longest(Duration::from_secs(1), clock);
+        crate::reigns::tests::led().changes(1, now, lease).is_ok()
+    }
+
+    #[test]
+    fn a_lease_ends_when_its_clock_says_so() {
+        let end = Duration::from_secs(1);
+        let exact = ClockError::default();
+        assert!(may_change(end, exact));
+        assert!(!may_change(end + Duration::from_nanos(1), exact));
+        // The largest error that a seed of moonpool draws. The timer is 149 ms of the world
+        // ahead, and a clock that is 5 % fast counts 156.45 ms in that time.
+        let largest = ClockError {
+            max_drift: Duration::from_millis(149),
+            max_rate_error_ppm: 50_000,
+        };
+        let end = end + Duration::from_micros(156_450);
+        assert!(may_change(end, largest));
+        assert!(!may_change(end + Duration::from_nanos(1), largest));
     }
 }

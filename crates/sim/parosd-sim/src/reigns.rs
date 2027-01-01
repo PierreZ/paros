@@ -1235,6 +1235,13 @@ pub(crate) mod tests {
         (reigns, records)
     }
 
+    /// The start 1 has the turn, on a call at 0 s.
+    pub(crate) fn led() -> Reigns {
+        let (reigns, records) = joined();
+        assert_eq!(reigns.election(Seq(0), &records[..1]), Ok(()));
+        reigns
+    }
+
     const LEASE: Duration = Duration::from_secs(1);
 
     /// A read of two pages at once: the later page shows first.

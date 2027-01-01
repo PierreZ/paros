@@ -33,11 +33,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::SocketAddr;
+use std::ops::RangeInclusive;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use futures::future;
-use moonpool_sim::{LocalTimeProvider, RandomProvider, SimContext, SimProviders};
+use moonpool_sim::{ClockError, LocalTimeProvider, RandomProvider, SimContext, SimProviders};
 use paros_client::{CellId, Client, MachineId, NamespacePath};
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::QuorumSystem;
@@ -62,6 +63,21 @@ pub(crate) const OF_A_STUCK_JOURNAL: &str = "status of a journal whose repair wa
 
 /// The time between two `journal status` of a journal that waits.
 const BETWEEN: Duration = Duration::from_secs(3);
+
+/// By how many whole seconds the wait of a controller grows between two `status` that are
+/// [`BETWEEN`] apart and take `took` in all. A machine counts the wait with `now()` of its
+/// clock, which has no drift, and its two readings come over the network: the first one
+/// before the time between the two `status`, and the second one after it. Each of the two
+/// times is rounded down to a second, so they can show one part of a second more or less.
+fn grows_by(clock: ClockError, took: Duration) -> RangeInclusive<u64> {
+    let clock = ClockError {
+        max_drift: Duration::ZERO,
+        ..clock
+    };
+    let least = clock.measured(BETWEEN).start().as_secs();
+    let most = *clock.measured(took).end();
+    least..=most.as_secs() + u64::from(most.subsec_nanos() > 0)
+}
 
 /// A person who runs `parosctl cell status` again and again.
 pub(crate) struct Looker {
@@ -219,19 +235,21 @@ impl Looker {
             return Err("the run ended".to_owned());
         }
         let second = self.waits_of(client, cell, journal, states).await?;
-        // A time is in whole seconds, and the timer of a machine can be a little ahead.
-        let least = BETWEEN.as_secs() - 1;
-        let most = time.now().saturating_sub(began).as_secs() + 2;
+        let clock = self.ctx.clock_error().expect("the simulation runs");
+        let took = time.now().saturating_sub(began);
+        let more = grows_by(clock, took);
         let grows = first.iter().zip(&second).all(|(first, second)| {
             let grown = second.checked_sub(*first);
-            grown.is_some_and(|grown| (least..=most).contains(&grown))
+            grown.is_some_and(|grown| more.contains(&grown))
         });
         if first.len() == second.len() && grows {
             return Ok(());
         }
         Err(format!(
-            "the wait of {}: its controllers wait since {first:?} s, and {least} to {most} s later since {second:?} s",
-            journal.name
+            "the wait of {}: its controllers wait since {first:?} s, and {} to {} s later since {second:?} s",
+            journal.name,
+            more.start(),
+            more.end()
         ))
     }
 
@@ -1161,4 +1179,30 @@ pub(crate) fn untrue(said: &Report, truth: &Report) -> Option<String> {
 /// What a person sees of `report`, and each fact of it.
 fn text(report: &Report) -> String {
     format!("{}\n{report:#?}", cell(report, None).text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_grows_as_the_clock_of_its_machine() {
+        let took = |millis| Duration::from_millis(millis);
+        let exact = ClockError::default();
+        assert_eq!(grows_by(exact, took(3_000)), 3..=3);
+        assert_eq!(grows_by(exact, took(3_400)), 3..=4);
+        // The wait runs on `now()`, so a drift alone changes nothing.
+        let drifts = ClockError {
+            max_drift: Duration::from_millis(149),
+            ..exact
+        };
+        assert_eq!(grows_by(drifts, took(3_000)), 3..=3);
+        // The largest error that a seed of moonpool draws: 2.85 s, and 3.99 s or 4.01 s.
+        let largest = ClockError {
+            max_rate_error_ppm: 50_000,
+            ..drifts
+        };
+        assert_eq!(grows_by(largest, took(3_800)), 2..=4);
+        assert_eq!(grows_by(largest, took(3_820)), 2..=5);
+    }
 }
