@@ -151,6 +151,9 @@ impl Names {
             Kind::Adopt => {
                 format!("tells the acceptor of {acceptors} with which acceptors to start")
             }
+            Kind::Release => {
+                format!("lets the old matchmaker of {matchmakers} go, because it left")
+            }
             Kind::NoLeader => "waits for a leader".to_owned(),
             Kind::LeadershipMoves => "waits for the end of an election".to_owned(),
             Kind::Matchmakers if self.matchmakers.is_empty() => {

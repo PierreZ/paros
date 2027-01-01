@@ -235,8 +235,8 @@ machines, one after the other, while enough of them are left.
 - **The old seat is left first** (`Seats::left`), and the cell withdraws the node later (the
   next section). The old node can still be a member in force, or hold a vote that a later election
   needs. So a machine that comes back goes on with it until then. The machine takes no second
-  node of that journal while it has this one. The old matchmaker stays for ever: #2451 (a
-  matchmaker that works can leave).
+  node of that journal while it has this one. The old matchmaker goes in the same way ("A
+  matchmaker that works leaves").
 - **The controllers of the journal learn it from the record too**
   (`JournalConfig::add_task`). A new node also announces itself, but its machine can die
   before that. A controller that never heard of the node would never call it silent, and the
@@ -281,6 +281,35 @@ the cell took out, then or later (the control is `Break::TakesOutTooEarly`). In 
 walk asks a member that works to leave: "settle" wants it out and stopped at the end
 (`Break::DeafToLeaves`), and the check of the offers wants every other member to answer when it
 goes (`Break::HearsTheSilent`).
+
+## A matchmaker that works leaves
+
+A matchmaker whose seat another machine has goes in the same four steps as an acceptor. Matchmaker
+Paxos says when its store has no use: a handover stops the old set and gives the new set the state
+of the old one whole, and the old matchmakers then shut down (§5 of the paper).
+
+1. **The journal replaces it.** `Seats::left` tells the controllers of the journal which
+   matchmakers must leave (`JournalConfig::leave_matchmaker`). A controller hands the set in force
+   over to the set with a spare in the place of such a member (item M4 of
+   `docs/design/journal-controller.md`). The set must be whole (every member serves it), the
+   journal steady, and no node may wait for its retirement check, because such a check needs every
+   member of the set in force. A matchmaker that leaves is never a spare again.
+2. **The matchmaker ends.** Once it serves neither the set in force nor a later set, and every
+   member of the set in force serves that set, a controller releases it (item M5). Each member of the
+   set in force then holds its bootstrap, so no handover needs an older set again. A member of an
+   older set that missed its stop still serves that set, but no quorum of it is left, so it goes
+   too. The task ends, and the machine says so in its health report (`TaskHealth::Retired`). A
+   machine that restarts runs it again, and a controller releases it again.
+3. **The cell withdraws it** in the same record as a node (`Command::Withdraw`, which names the
+   role).
+4. **The machine deletes the store**, as for a node.
+
+A first matchmaker that is withdrawn keeps its line in the booking, because the first set of the
+journal names its address for ever. A matchmaker whose store is lost stays in the booking.
+
+The test `a_machine_that_comes_back_deletes_the_stores_of_its_old_nodes_and_matchmakers` of parosd
+brings a machine back after the cell gave its seats away, and waits until the disk holds no store
+of an old node or matchmaker.
 
 ## The balance of a cell
 
@@ -697,10 +726,10 @@ library in its own machine, and the journal of the election is the only server.
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.
 - The cell deletes and moves no journal and no tenant.
-- No task leaves a machine that works, except an acceptor whose seat another machine has ("An
-  acceptor that works leaves"). So a new machine stays empty until a new journal or a heal gives it
+- No task leaves a machine that works, except an acceptor or a matchmaker whose seat another
+  machine has ("An acceptor that works leaves", "A matchmaker that works leaves"). So a new machine stays empty until a new journal or a heal gives it
   a task: see "The balance of a cell".
-- The format of the bytes is version 5. It is not frozen.
+- The format of the bytes is version 6. It is not frozen.
 - **A newer version stops the older machines of its cell.** A machine that meets a
   record of the control journal that it cannot read stops, and names its position
   (`Cell::READS_ALL`). So after the first such record of a newer controller, the older

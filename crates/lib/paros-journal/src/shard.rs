@@ -247,6 +247,9 @@ pub(crate) struct Ledger {
     /// How many clean copies the matchmaker pool needs, once a controller
     /// declared it ([`declare_matchmaker_pool`]).
     matchmakers_needed: Option<usize>,
+    /// The matchmakers that the program wants out, as the pool last left them out
+    /// ([`matchmakers_leave`]).
+    matchmakers_leaving: BTreeSet<MatchmakerId>,
 }
 
 /// A task whose store is a copy of a shard.
@@ -1656,6 +1659,23 @@ pub fn join_matchmaker(
     }
 }
 
+/// The program wants the matchmakers of
+/// [`JournalConfig::matchmakers_leaving`] out of the journal: the matchmaker pool
+/// never counts them again, since no rule takes them as spares. A controller calls
+/// it at each beat, and a program may call it at once; it declares the pool again
+/// only when the list changed. It does nothing outside a simulation.
+pub fn matchmakers_leave(config: &JournalConfig, host: impl Fn(&Address) -> String) {
+    let leaving = config.matchmakers_leaving();
+    let need = with_ledger(config.journal, |ledger| {
+        let news = ledger.matchmakers_leaving != leaving;
+        ledger.matchmakers_leaving.clone_from(&leaving);
+        ledger.matchmakers_needed.filter(|_| news)
+    });
+    if let Some(need) = need.flatten() {
+        declare_matchmaker_pool(config, need, &host);
+    }
+}
+
 /// Declares the shard of the registration of `members` by `node`: it must
 /// keep as many copies as [`keep_of`] the journal asks of `members`. `host`
 /// names the process of an address.
@@ -1963,7 +1983,8 @@ pub fn matchmaker_pool(journal: JournalId) -> String {
 /// matchmaker of the pool keeps at least `need` clean copies, the size of
 /// the set that the owner chose. The pool is the matchmakers of `config`
 /// and each one that joined under a new id ([`join_matchmaker`]), less the
-/// ones whose store is lost ([`lose_matchmaker`]). `host` names the process
+/// ones whose store is lost ([`lose_matchmaker`]) and the ones that the program
+/// wants out ([`matchmakers_leave`]). `host` names the process
 /// of an address.
 pub(crate) fn declare_matchmaker_pool(
     config: &JournalConfig,
@@ -1976,7 +1997,11 @@ pub(crate) fn declare_matchmaker_pool(
     })
     .unwrap_or_default();
     // A matchmaker that joined can be in `config` too.
-    let pool: BTreeSet<MatchmakerId> = config.matchmakers.keys().copied().chain(joined).collect();
+    let mut pool: BTreeSet<MatchmakerId> =
+        config.matchmakers.keys().copied().chain(joined).collect();
+    for leaving in config.matchmakers_leaving() {
+        pool.remove(&leaving);
+    }
     let pool: Vec<MatchmakerId> = pool.into_iter().collect();
     let listed = Listed::matchmakers(config, Keep::AtLeast(need), [pool.as_slice()], host);
     declare(config, matchmaker_pool(config.journal), listed);

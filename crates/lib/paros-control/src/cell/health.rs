@@ -60,7 +60,9 @@ pub enum TaskHealth {
     /// Its store is gone: the machine answers for it that it is lost.
     Lost,
     /// It is a node that retired: it was outside every configuration in force, and
-    /// every matchmaker agreed that no later one names it. That is true for ever, so an
+    /// every matchmaker agreed that no later one names it. Or it is a matchmaker that
+    /// a journal controller released: it served no set, the cell wants it out, and
+    /// every member of the set in force served that set. That is true for ever, so an
     /// old report still says it.
     Retired,
 }

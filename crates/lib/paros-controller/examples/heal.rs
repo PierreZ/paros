@@ -162,6 +162,7 @@ fn main() {
         nodes: vec![NodeId(4)],
         waiting: Vec::new(),
         leaving: BTreeSet::new(),
+        matchmakers_leaving: BTreeSet::new(),
         matchmakers: Vec::new(),
     };
     let Decision::Order(Order::Configure {

@@ -16,6 +16,7 @@ use paros_client::{
 };
 use paros_consensus::journal::JournalId;
 use paros_control::cell::{Command, MachineId, Move, TenantId};
+use paros_journal::config::Role;
 use paros_protocol::MachinesRequest;
 use paros_replicated_state_machine::record::Record;
 use serde_json::{Value as Json, json};
@@ -232,15 +233,21 @@ fn decisions(command: Option<&Command>, names: &Names) -> Vec<(String, Json)> {
                 json!({"what": "roles_given_back", "journal": journal, "node": on, "roles": roles}),
             )
         }
-        Command::Withdraw { journal, on, .. } => {
+        Command::Withdraw {
+            journal, role, on, ..
+        } => {
             let (journal, on) = (names.journal(*journal), names.node(*on));
+            let (kind, what) = match role {
+                Role::Matchmaker(_) => ("matchmaker", "matchmaker_left"),
+                _ => ("acceptor", "acceptor_left"),
+            };
             (
                 format!(
-                    "Journal {}: the old acceptor on {} is gone, because another node has its place",
+                    "Journal {}: the old {kind} on {} is gone, because another node has its place",
                     or_unknown(journal.cloned()),
                     or_unknown(on.clone())
                 ),
-                json!({"what": "acceptor_left", "journal": journal, "node": on}),
+                json!({"what": what, "journal": journal, "node": on}),
             )
         }
     };

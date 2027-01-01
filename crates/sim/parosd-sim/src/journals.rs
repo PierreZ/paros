@@ -5,7 +5,9 @@
 //! - **stores**: a store does not read back what it wrote;
 //! - **agreement**: two tasks hold two things where the protocol allows one. A
 //!   client may never see it, because a read asks one node;
-//! - **taken out**: a configuration in force names a node that the cell took out.
+//! - **taken out**: a configuration in force names a node that the cell took out;
+//! - **released**: a chosen set names a matchmaker that the cell took out, at the
+//!   withdraw or later.
 //!
 //! The judges of journal-sim that read the calls get them from the machines
 //! ([`crate::calls`]): the fence, the views and the writers. The clients of the cell
@@ -15,7 +17,8 @@ use std::io;
 
 use journal_sim::event::Registry;
 use journal_sim::judge::{
-    Judge, Verdict, agreement::Agreement, judge, stores::Stores, taken_out::TakenOut, votes::Votes,
+    Judge, Verdict, agreement::Agreement, judge, released::Released, stores::Stores,
+    taken_out::TakenOut, votes::Votes,
 };
 use moonpool_sim::{RandomProvider, SimContext};
 use paros_consensus::contract::AcceptorWrite;
@@ -35,6 +38,7 @@ fn judges() -> Vec<Box<dyn Judge>> {
         Box::new(Stores::default()),
         Box::new(Agreement::default()),
         Box::new(TakenOut::default()),
+        Box::new(Released::default()),
     ]
 }
 

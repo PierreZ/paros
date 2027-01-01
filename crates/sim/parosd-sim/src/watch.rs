@@ -318,6 +318,10 @@ impl Watch for Watched {
         self.record.leaves_store(task, &self.ctx);
     }
 
+    fn released(&self, task: Task) {
+        self.record.released(task, &self.ctx);
+    }
+
     fn hears(&self, machine: MachineId, heard: &Heard, view: &View) {
         let seen = view.machines().get(&machine);
         let trusts = self.planted == Some(Break::HealthTrustsAddress);
@@ -461,6 +465,17 @@ fn asks_to_retire(packet: &Packet) -> bool {
     )
 }
 
+/// Whether `packet` releases a matchmaker that left.
+fn releases(packet: &Packet) -> bool {
+    matches!(
+        packet,
+        Packet::Call {
+            call: ClientCall::Release { .. },
+            ..
+        }
+    )
+}
+
 impl<N: Network> Running<N> {
     async fn send(&self, to: &Address, mut packet: Packet) -> io::Result<()> {
         if self.forgets && self.record.is_quiet() && forgets(&mut packet) {
@@ -477,7 +492,9 @@ impl<N: Network> Running<N> {
             self.record.count("planted break");
             return Ok(());
         }
-        if self.planted == Some(Break::NeverLetsGo) && asks_to_retire(&packet) {
+        if self.planted == Some(Break::NeverLetsGo) && asks_to_retire(&packet)
+            || self.planted == Some(Break::NeverReleases) && releases(&packet)
+        {
             self.record.count("planted break");
             return Ok(());
         }

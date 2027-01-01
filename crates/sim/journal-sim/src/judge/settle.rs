@@ -127,6 +127,12 @@
 //!     configuration in force, and retired. It stays a member only while no spare can
 //!     take its place: each live node outside is lost, held retired, or must go too.
 //!
+//! 12. Each matchmaker that must leave although it works ([`Event::MatchmakerLeaves`])
+//!     is out of the set in force, and ended on a release ([`Event::MatchmakerReleased`])
+//!     since it last reported. It stays a member only while no spare matchmaker can
+//!     take its place: each one outside the set that reports is lost, or must go too. A
+//!     matchmaker that lost its store, or that is held down, is never released.
+//!
 //! **Steady.** Settled at one moment is not a stable state: a journal that
 //! keeps electing new leaders is settled whenever two polls land in calm
 //! moments. So the journal must stay settled, with the same leader, the
@@ -188,6 +194,13 @@ pub struct Settle {
     decommissioned: BTreeSet<AcceptorId>,
     /// The nodes that must leave although they work ([`Event::Leaves`]).
     leaving: BTreeSet<AcceptorId>,
+    /// The matchmakers that must leave although they work
+    /// ([`Event::MatchmakerLeaves`]).
+    matchmakers_leaving: BTreeSet<MatchmakerRef>,
+    /// The matchmakers whose last event is a release ([`Event::MatchmakerReleased`]).
+    released: BTreeSet<MatchmakerRef>,
+    /// The matchmakers that lost their store ([`Event::MatchmakerLost`]).
+    lost_matchmakers: BTreeSet<MatchmakerRef>,
     /// The nodes that a leader named in a configuration in force, or that
     /// sent a vote.
     used: BTreeSet<AcceptorId>,
@@ -817,6 +830,63 @@ impl Settle {
             }
         }
         why.extend(self.matchmakers_not_serving());
+        self.judge_matchmaker_leaves(set, why);
+    }
+
+    /// Reads an event of rule 12.
+    fn matchmaker_leaves(&mut self, event: &Event) {
+        match event {
+            Event::MatchmakerLeaves { matchmaker } => {
+                self.matchmakers_leaving.insert(*matchmaker);
+            }
+            Event::MatchmakerReleased { matchmaker } => {
+                self.released.insert(*matchmaker);
+            }
+            Event::MatchmakerLost { matchmaker } => {
+                self.lost_matchmakers.insert(*matchmaker);
+            }
+            _ => {}
+        }
+    }
+
+    /// Rule 12: each matchmaker that must leave is out of the set in force and ended,
+    /// unless no spare matchmaker can take its place.
+    fn judge_matchmaker_leaves(&self, set: &MatchmakerReport, why: &mut Vec<String>) {
+        let lost = |id: &MatchmakerRef| self.lost_matchmakers.contains(id);
+        let live = |id: &&MatchmakerRef| !lost(id) && !self.down_matchmakers.contains(*id);
+        let (stay, out): (Vec<u64>, Vec<u64>) = {
+            let leaving = self.matchmakers_leaving.iter().filter(live);
+            let (stay, out): (Vec<&MatchmakerRef>, Vec<&MatchmakerRef>) =
+                leaving.partition(|id| set.members.contains(id));
+            let out = out.into_iter().filter(|id| !self.released.contains(id));
+            (
+                stay.iter().map(|id| id.0).collect(),
+                out.map(|id| id.0).collect(),
+            )
+        };
+        let spares: Vec<u64> = self
+            .matchmakers
+            .iter()
+            .filter(|(id, (at, _))| {
+                self.fresh(*at)
+                    && !set.members.contains(id)
+                    && !self.matchmakers_leaving.contains(id)
+                    && !lost(id)
+                    && !self.down_matchmakers.contains(id)
+            })
+            .map(|(id, _)| id.0)
+            .collect();
+        if !stay.is_empty() && !spares.is_empty() {
+            why.push(format!(
+                "matchmakers {stay:?} must leave, and spare matchmakers {spares:?} can take \
+                 their place"
+            ));
+        }
+        if !out.is_empty() {
+            why.push(format!(
+                "matchmakers {out:?} had to leave, and did not end on a release"
+            ));
+        }
     }
 
     /// Why a matchmaker of the set in force does not serve it, one text for
@@ -924,6 +994,7 @@ impl Judge for Settle {
                 self.unsteady_on_change();
             }
             Event::MatchmakerReport { matchmaker, report } => {
+                self.released.remove(matchmaker);
                 self.matchmakers
                     .insert(*matchmaker, (event.seq, report.clone()));
                 self.down_matchmakers.remove(matchmaker);
@@ -996,7 +1067,7 @@ impl Judge for Settle {
                     self.acknowledges();
                 }
             }
-            _ => {}
+            other => self.matchmaker_leaves(other),
         }
         Verdict::Green
     }

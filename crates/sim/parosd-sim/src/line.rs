@@ -451,12 +451,17 @@ impl<J: Journal> Line<J> {
 
     /// The record that the planted break adds to the control write `records` at `seq`.
     fn early_record(&self, seq: Seq, records: &[Value]) -> Option<Value> {
-        if self.planted != Some(Break::TakesOutTooEarly) || !self.is_control() {
+        let matchmaker = match self.planted {
+            Some(Break::TakesOutTooEarly) => false,
+            Some(Break::TakesOutMatchmakerTooEarly) => true,
+            _ => return None,
+        };
+        if !self.is_control() {
             return None;
         }
         let cell = self.record.reigns().cell()?;
         let mut early = records.iter();
-        let early = early.find_map(|one| takes_out_at_once(seq, one.as_bytes(), &cell));
+        let early = early.find_map(|one| takes_out_at_once(seq, one.as_bytes(), &cell, matchmaker));
         early.map(Value::from)
     }
 

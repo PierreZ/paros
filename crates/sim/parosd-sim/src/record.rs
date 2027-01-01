@@ -29,7 +29,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use journal_sim::event::{AcceptorId, Event, JournalRef, Registry};
+use journal_sim::event::{AcceptorId, Event, JournalRef, MatchmakerRef, Registry};
 use journal_sim::longest::Longest;
 use journal_sim::runner::{Recorder, disk_failed};
 use journal_sim::topology::TaskId;
@@ -73,6 +73,13 @@ pub(crate) const FORMER_STORE: &str = "former store of a replica deleted";
 
 /// The count of the nodes that the cell took out.
 pub(crate) const TAKEN_OUT: &str = "cell took a node out";
+
+/// The count of the matchmakers that the cell took out.
+pub(crate) const MATCHMAKER_TAKEN_OUT: &str = "cell took a matchmaker out";
+
+/// The count of the stores of matchmakers that a machine deleted after the cell took
+/// them out.
+pub(crate) const FORMER_MATCHMAKER: &str = "store of a matchmaker taken out deleted";
 
 /// The count of the stores of nodes that a machine deleted after the cell took them out.
 pub(crate) const FORMER_NODE: &str = "store of a node taken out deleted";
@@ -1323,11 +1330,11 @@ impl Record {
     }
 
     /// The machine of `ctx` deletes its store of `task`: a replica whose place another
-    /// machine has, or a node that the cell took out.
+    /// machine has, or a node or a matchmaker that the cell took out.
     pub(crate) fn leaves_store(&self, task: Task, ctx: &SimContext) {
         self.note(ctx, format_args!("deletes the store of {}", task.name()));
-        if matches!(task.role, Role::Node(_)) {
-            if self.reigns().books_node(task) {
+        if matches!(task.role, Role::Node(_) | Role::Matchmaker(_)) {
+            if self.reigns().books_voter(task) {
                 self.red(format!(
                     "withdraw: the machine deletes the store of {}, and the cell did not take it out",
                     task.name()
@@ -1341,20 +1348,46 @@ impl Record {
                 // It stopped before its manifest named the delete.
                 *inner.counts.entry(FORMER_NODE_AGAIN).or_default() += 1;
             }
-            *inner.counts.entry(FORMER_NODE).or_default() += 1;
+            let former = match task.role {
+                Role::Node(_) => FORMER_NODE,
+                _ => FORMER_MATCHMAKER,
+            };
+            *inner.counts.entry(former).or_default() += 1;
         } else {
             self.deletes(task, ctx.my_ip());
         }
     }
 
-    /// The journals of the nodes that the cell took out hear it.
+    /// The journals of the nodes that the cell took out hear it, and of each matchmaker
+    /// whose seat the cell gave to another machine: it must leave.
     pub(crate) fn hears_taken_out(&self, ctx: &SimContext) {
-        for (journal, node) in self.reigns().taken_out() {
-            let acceptor = AcceptorId(node_task(node).0.into());
-            let event = Event::TakenOut { acceptor };
-            self.journal(journal, ctx).record(now_ms(ctx), event);
-            self.count(TAKEN_OUT);
+        for (journal, role) in self.reigns().taken_out() {
+            match role {
+                Role::Node(node) => {
+                    let acceptor = AcceptorId(node_task(node).0.into());
+                    let event = Event::TakenOut { acceptor };
+                    self.journal(journal, ctx).record(now_ms(ctx), event);
+                    self.count(TAKEN_OUT);
+                }
+                Role::Matchmaker(_) => self.count(MATCHMAKER_TAKEN_OUT),
+                role => panic!("the cell takes out no {}", role.name()),
+            }
         }
+        for (journal, id) in self.reigns().matchmakers_left() {
+            let matchmaker = MatchmakerRef(matchmaker_task(id).0.into());
+            let event = Event::MatchmakerLeaves { matchmaker };
+            self.journal(journal, ctx).record(now_ms(ctx), event);
+        }
+    }
+
+    /// The matchmaker `task` of the machine of `ctx` ended on a release.
+    pub(crate) fn released(&self, task: Task, ctx: &SimContext) {
+        let Role::Matchmaker(id) = task.role else {
+            panic!("only a matchmaker ends on a release");
+        };
+        let matchmaker = MatchmakerRef(matchmaker_task(id).0.into());
+        let event = Event::MatchmakerReleased { matchmaker };
+        self.journal(task.journal, ctx).record(now_ms(ctx), event);
     }
 
     /// The replica `task` on the machine at `ip` says to the former one that it holds
@@ -1544,9 +1577,10 @@ impl Record {
         })
     }
 
-    /// Each node of `cell` on a machine that can run, with its store, although another node
-    /// has its seat. The journal must give it up, and the cell take it out. It can stay
-    /// only when the other nodes, or the matchmakers, are fewer than the journal needs.
+    /// Each node or matchmaker of `cell` on a machine that can run, with its store,
+    /// although another one has its seat. The journal must give it up, and the cell take it
+    /// out. It can stay only when the other nodes, or the matchmakers, are fewer than the
+    /// journal needs.
     #[must_use]
     pub fn overdue(&self, cell: &Cell) -> Vec<Task> {
         let away: BTreeSet<MachineId> = {
@@ -1560,12 +1594,19 @@ impl Record {
         let all = cell.bookings().flat_map(|booking| {
             let may_go = self.keeps_nodes_without(booking, away)
                 && self.keeps_matchmakers_without(booking, away);
-            let nodes = booking.nodes.all().filter(move |(id, on)| {
-                may_go
-                    && booking.nodes.left.contains(id)
-                    && self.stays(booking, Role::Node(*id), *on, away)
-            });
-            nodes.map(|(id, _)| task(booking, Role::Node(id)))
+            let nodes = booking
+                .nodes
+                .all()
+                .filter(move |(id, _)| booking.nodes.left.contains(id));
+            let nodes = nodes.map(|(id, on)| (Role::Node(id), on));
+            let matchmakers = booking.matchmakers.all();
+            let matchmakers =
+                matchmakers.filter(move |(id, _)| booking.matchmakers.left.contains(id));
+            let matchmakers = matchmakers.map(|(id, on)| (Role::Matchmaker(id), on));
+            let left = nodes.chain(matchmakers);
+            let left =
+                left.filter(move |(role, on)| may_go && self.stays(booking, *role, *on, away));
+            left.map(|(role, _)| task(booking, role))
         });
         all.collect()
     }

@@ -52,6 +52,8 @@ kinds! {
     Publish = "publish",
     /// [`Order::Adopt`]
     Adopt = "adopt",
+    /// [`Order::Release`]
+    Release = "release",
     /// [`HoldReason::NoLeader`]
     NoLeader = "no_leader",
     /// [`HoldReason::LeadershipMoves`]
@@ -93,7 +95,8 @@ impl Kind {
             | Kind::StepDown
             | Kind::RunHandover
             | Kind::Publish
-            | Kind::Adopt => false,
+            | Kind::Adopt
+            | Kind::Release => false,
             Kind::NoLeader
             | Kind::LeadershipMoves
             | Kind::Matchmakers
@@ -141,6 +144,7 @@ impl Decision {
             Decision::Order(Order::RunHandover { .. }) => Kind::RunHandover,
             Decision::Order(Order::Publish { .. }) => Kind::Publish,
             Decision::Order(Order::Adopt { .. }) => Kind::Adopt,
+            Decision::Order(Order::Release { .. }) => Kind::Release,
             Decision::Hold(reason) => reason.kind(),
         }
     }
@@ -169,7 +173,9 @@ impl Decision {
                 HoldReason::Phase1Lost { missing, .. } | HoldReason::GcNotEffective { missing, .. },
             ) => missing.clone(),
             Decision::Steady
-            | Decision::Order(Order::RunHandover { .. } | Order::Publish { .. })
+            | Decision::Order(
+                Order::RunHandover { .. } | Order::Publish { .. } | Order::Release { .. },
+            )
             | Decision::Hold(
                 HoldReason::NoLeader
                 | HoldReason::LeadershipMoves
@@ -187,10 +193,13 @@ impl Decision {
     pub fn matchmakers(&self) -> Vec<MatchmakerId> {
         match self {
             Decision::Order(Order::RunHandover { target, .. }) => target.clone(),
-            Decision::Order(Order::Publish {
-                to: Learner::Matchmaker(matchmaker),
-                ..
-            })
+            Decision::Order(
+                Order::Publish {
+                    to: Learner::Matchmaker(matchmaker),
+                    ..
+                }
+                | Order::Release { matchmaker, .. },
+            )
             | Decision::Hold(HoldReason::NoSpareMatchmaker { matchmaker }) => vec![*matchmaker],
             Decision::Hold(HoldReason::Matchmakers { missing, .. }) => missing.clone(),
             Decision::Steady | Decision::Order(_) | Decision::Hold(_) => Vec::new(),

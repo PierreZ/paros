@@ -143,6 +143,12 @@ impl Description {
         for node in &self.booking.nodes.left {
             config.leave_node(*node);
         }
+        // A withdrawn first matchmaker keeps its address: it stays out, so that no
+        // controller takes it for a spare.
+        let matchmakers = &self.booking.matchmakers;
+        for matchmaker in matchmakers.left.iter().chain(&matchmakers.withdrawn) {
+            config.leave_matchmaker(*matchmaker);
+        }
     }
 
     /// The generation of the place of the task `role`. A task with an id has one

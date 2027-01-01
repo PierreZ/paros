@@ -1169,6 +1169,39 @@ async fn serve_matchmaker(
     beside(driver, matchmaker).await
 }
 
+/// `serve`, the run of matchmaker `task`. With [`Break::EndsWhenAsked`], it ends
+/// with no error once the program wants the matchmaker out.
+async fn ends_when_asked<T>(
+    planted: Option<Break>,
+    ctx: &SimContext,
+    config: &JournalConfig,
+    task: &Task,
+    serve: impl Future<Output = Result<Result<(), T>, io::Error>>,
+) -> Result<Result<(), T>, io::Error> {
+    if planted != Some(Break::EndsWhenAsked) {
+        return serve.await;
+    }
+    let asked = asked_to_leave(ctx, config, matchmaker_id(task.id));
+    match future::select(pin!(serve), pin!(asked)).await {
+        Either::Left((ran, _)) => ran,
+        Either::Right(((), _)) => Ok(Ok(())),
+    }
+}
+
+/// How often a matchmaker of [`Break::EndsWhenAsked`] looks whether its program wants
+/// it out: much less than a beat of its controllers, so that it ends before they act.
+const ASKED_LOOK: Duration = Duration::from_millis(50);
+
+/// Ends once the program wants `matchmaker` out of the journal
+/// ([`Break::EndsWhenAsked`]).
+async fn asked_to_leave(ctx: &SimContext, config: &JournalConfig, matchmaker: MatchmakerId) {
+    while !config.matchmakers_leaving().contains(&matchmaker) {
+        if ctx.time().sleep(ASKED_LOOK).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
 /// The key of [`Joined`] in the state of the iteration.
 const JOINED: &str = "journal-sim joined";
 
@@ -2348,17 +2381,11 @@ impl ParosJournal {
             let stateless = self.stateless(ctx, &config, task, topology, network, &recorder);
             Box::pin(beside(driver, stateless)).await
         } else if matchmaker {
-            let lost = disks.blank(task.id);
-            let store = disks.matchmaker(ctx, task.id).await.map_err(disk)?;
-            let store = Lossy::new(store, self.loss);
-            let ran = serve_matchmaker(ctx, &config, task, store, driver, network, &recorder).await;
-            if lost {
-                // A matchmaker must refuse its blank disk, and nothing else:
-                // then it never runs again under its id.
-                refused_blank_store(ran.map_err(stopped)?, task)?;
-                return Ok(Ended::Lost);
+            let ran = self.matchmaker_runs(ctx, &config, task, driver, network, &recorder);
+            match Box::pin(ran).await? {
+                Some(ran) => ran,
+                None => return Ok(Ended::Lost),
             }
-            ran
         } else {
             let config = self.config_of_node(config);
             let id = node_id(task.id);
@@ -2436,6 +2463,38 @@ impl ParosJournal {
             return ran.map_err(task_stopped).map(|()| Ended::Rests);
         }
         Ok(Ended::lost_if(node || matchmaker))
+    }
+
+    /// Runs matchmaker `task` under `config` until it ends. `None` when its store was
+    /// blank: it refused it, and it never runs again under its id. A matchmaker that
+    /// ends with no error ended on a release.
+    async fn matchmaker_runs(
+        &self,
+        ctx: &SimContext,
+        config: &JournalConfig,
+        task: &Task,
+        driver: Runtime,
+        network: SimNetwork,
+        recorder: &Recorder,
+    ) -> Result<Option<Result<Result<(), TaskError>, io::Error>>, Stop> {
+        let disks = self.disks(ctx);
+        let lost = disks.blank(task.id);
+        let store = disks.matchmaker(ctx, task.id).await.map_err(disk)?;
+        let store = Lossy::new(store, self.loss);
+        let serve = Box::pin(serve_matchmaker(
+            ctx, config, task, store, driver, network, recorder,
+        ));
+        let ran = ends_when_asked(self.planted, ctx, config, task, serve).await;
+        if matches!(ran, Ok(Ok(()))) {
+            recorder.released();
+        }
+        if lost {
+            // A matchmaker must refuse its blank disk, and nothing else: then it never
+            // runs again under its id.
+            refused_blank_store(ran.map_err(stopped)?, task)?;
+            return Ok(None);
+        }
+        Ok(Some(ran))
     }
 
     /// The store of node `task`, recorded, with the planted break of the
@@ -2994,6 +3053,22 @@ impl System for ParosJournal {
         let host = host.expect("the operator names a node of the pool");
         paros_journal::shard::asked_to_retire(&config, (host, node));
         Booked::of(ctx.state(), self.journal).wants_out(node);
+    }
+
+    /// The matchmaker pool of the fault engine drops the matchmaker at once, as the
+    /// node pool drops a node that leaves.
+    fn leave_matchmaker(&self, ctx: &SimContext, matchmaker: TaskId) {
+        if self.planted == Some(Break::DeafToMatchmakerLeaves) {
+            return;
+        }
+        let config = self.config(ctx, &runner::topology(ctx, self).of_journal(self.journal));
+        let matchmaker = matchmaker_id(matchmaker);
+        let booked = Booked::of(ctx.state(), self.journal);
+        booked.wants_matchmaker_out(matchmaker);
+        for one in booked.matchmakers_leaving() {
+            config.leave_matchmaker(one);
+        }
+        paros_journal::shard::matchmakers_leave(&config, paros_journal_moonpool::address::host);
     }
 
     fn controllers(&self, ctx: &SimContext) -> Controllers {

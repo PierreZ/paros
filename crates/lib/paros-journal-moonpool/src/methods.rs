@@ -133,7 +133,8 @@ impl Kind {
                 | ClientCall::HandOver { .. }
                 | ClientCall::StepDown { .. }
                 | ClientCall::Publish { .. }
-                | ClientCall::Adopt { .. } => Self::Operate,
+                | ClientCall::Adopt { .. }
+                | ClientCall::Release { .. } => Self::Operate,
             },
             Packet::Answer { .. } => Self::CallAnswer,
             Packet::AskFeedback { .. } => Self::AskFeedback,
