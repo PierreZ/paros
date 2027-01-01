@@ -309,8 +309,9 @@ fn core_limits(ctx: &SimContext) -> Limits {
     limits
 }
 
-/// How long a task keeps a learned record in memory at most: it writes the
-/// record at the first of its own beats after
+/// How long a task keeps a learned record in memory at most, while it does not
+/// wait for its disk (the time of the disk is not in it): it writes the record
+/// at the first of its own beats after
 /// [`Tunables::learned_wait`](paros_journal::config::Tunables::learned_wait).
 /// A report of a learner writes it sooner, but no time bounds the next
 /// report: a leader that waits for its disk repeats the same beat, and a

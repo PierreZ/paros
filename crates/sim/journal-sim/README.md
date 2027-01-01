@@ -136,7 +136,8 @@ last, the workload waits until the journal settles, by the rules of the
 settle judge, within the shortest gap; the next window then starts on the
 journal that settled. The clients still write in a gap, so the judge lets a disk
 be late there by the time that the code keeps a learned record in memory
-(`System::learned_late`: 1.05 s, the wait of the code and one beat; a report
+(`System::learned_late`: 1.05 s, the wait of the code and one beat, with no
+time of the disk in it; a report
 of a learner comes sooner only while the beats of the leader move). The last write,
 the many writers and the last reads run only in the tail of the last
 window, which is the one of every run ("The end of a run"). The walk `the_journal_settles_between_waves_of_faults` runs the
