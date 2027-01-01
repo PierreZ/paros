@@ -830,7 +830,15 @@ async fn converges<F: Future<Output = Option<String>>>(
     ctx: &SimContext,
     missing: impl Fn() -> F,
 ) -> SimulationResult<()> {
-    let end = ctx.time().now() + NEVER;
+    converges_by(ctx, ctx.time().now() + NEVER, missing).await
+}
+
+/// [`converges`], with `end` as its limit: several states in a row share one.
+async fn converges_by<F: Future<Output = Option<String>>>(
+    ctx: &SimContext,
+    end: Duration,
+    missing: impl Fn() -> F,
+) -> SimulationResult<()> {
     while let Some(missing) = missing().await {
         wait_until(ctx, end, || format!("the cell never converges: {missing}")).await?;
     }
@@ -1345,6 +1353,7 @@ async fn settles(
     };
     machines.start(ctx, one, new_disk).await?;
     machines.found(ctx, one).await?;
+    let end = ctx.time().now() + NEVER;
     // The new machine is empty: the balancer of the cell waits until it answers for
     // long enough, and says so.
     let waits = async || {
@@ -1358,8 +1367,8 @@ async fn settles(
         }
         Some("no balancer says that a move waits".to_owned())
     };
-    converges(ctx, waits).await?;
-    converges(ctx, all_settle).await
+    converges_by(ctx, end, waits).await?;
+    converges_by(ctx, end, all_settle).await
 }
 
 /// What `machine` says of its services, once that `is_enough`.

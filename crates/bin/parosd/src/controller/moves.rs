@@ -24,7 +24,7 @@ use paros_control::cell::{Answer, Cell, Command, Done, Step, View};
 use paros_journal::config::Role;
 use paros_replicated_state_machine::journal::Journal;
 
-use super::Reigning;
+use super::{Reigning, in_office};
 use crate::events;
 use crate::machine::MachineError;
 use crate::watch::Watch;
@@ -43,12 +43,10 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
         if !self.still_at.is_none_or(again) {
             return None;
         }
-        // A clone: the reign keeps the part, and the copy drops at the end of this look.
-        let on = self.on;
-        let health = self
-            .balance
-            .get_or_insert_with(|| on.health.child("cell balancer"))
-            .clone();
+        // A clone: the office keeps the part, and the copy drops at the end of this look.
+        let health = in_office(&self.office)
+            .as_ref()
+            .map(|office| office.balance().clone());
         let cell = self.cell()?;
         // A record, or what the balance does when there is none.
         let next = |view: &View| {
@@ -65,10 +63,15 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
             }
         };
         let looked = self.checks.look(next);
-        match &looked {
-            None => health.working("waits for the reports", "it did not hear every machine yet"),
-            Some(Ok(_)) => health.working("moves tasks", "the next record moves tasks"),
-            Some(Err(balance)) => tell(&health, cell, balance),
+        match (&health, &looked) {
+            (None, _) => {}
+            (Some(health), None) => {
+                health.working("waits for a view", "it did not read the cell yet");
+            }
+            (Some(health), Some(Ok(_))) => {
+                health.working("moves tasks", "the next record moves tasks");
+            }
+            (Some(health), Some(Err(balance))) => tell(health, cell, balance),
         }
         let command = looked.and_then(Result::ok);
         if command.is_none() {
@@ -157,10 +160,7 @@ fn tell(health: &Health, cell: &Cell, balance: &Balance) {
                 |at| format!("the machine at {at}"),
             );
             let name = events::journal_name(cell, journal.1);
-            let detail = format!(
-                "the {} of {name} goes to {at} once it answers for long enough and the journal is whole",
-                role.name()
-            );
+            let detail = format!("the {} of {name} goes to {at} later", role.name());
             health.working("a move waits", detail);
         }
         Balance::Waits(Move::Journal { journal, .. }) => {

@@ -2,6 +2,7 @@
 //! addresses. The machine calls these functions, and the program prints the
 //! lines (`src/main.rs`).
 
+use moonpool_health::Health;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
@@ -237,12 +238,22 @@ pub(crate) fn truncated(first: Seq) {
 /// being it: the value goes away with the reign, and gives back what it `counts`.
 pub(crate) struct Office<H> {
     _counts: H,
+    /// What the balance of the cell does: only the controller in office speaks for the cell.
+    balance: Health,
 }
 
 impl<H> Office<H> {
-    pub(crate) fn take(counts: H) -> Self {
+    pub(crate) fn take(counts: H, balance: Health) -> Self {
         tracing::info!("this machine is now the controller of the cell");
-        Self { _counts: counts }
+        Self {
+            _counts: counts,
+            balance,
+        }
+    }
+
+    /// The part `cell balancer` of the health of the machine, while it is in office.
+    pub(crate) fn balance(&self) -> &Health {
+        &self.balance
     }
 }
 

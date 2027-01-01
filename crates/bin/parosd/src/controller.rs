@@ -49,7 +49,6 @@ use futures::future::{self, Either};
 use futures::stream::StreamExt;
 use moonpool_buggify::hint;
 use moonpool_core::{LocalProviders, LocalTimeProvider, RandomProvider, TimeError};
-use moonpool_health::Health;
 use moonpool_rpc::{AccessClass, RpcHandle, RpcProviders};
 use paros_client::election::{Error as ElectionError, Leader, Lost, Registers, RpcRegisters};
 use paros_client::{Calls, Election, forming};
@@ -94,7 +93,7 @@ pub struct Machinery<'a, P: RpcProviders, W> {
     /// What sees the calls of the controller.
     pub watch: &'a W,
     /// The top of the health of the machine.
-    pub(crate) health: &'a Health,
+    pub(crate) health: &'a moonpool_health::Health,
 }
 
 /// A caller that waits for its answer from this machine.
@@ -109,7 +108,8 @@ impl<'a, P: RpcProviders, W: Watch> Machinery<'a, P, W> {
     /// This machine says that it is the controller, until the value goes away.
     fn takes_office(&self) -> Office<paros_metrics::Held<&'a W::Metrics>> {
         let watch: &'a W = self.watch;
-        Office::take(CONTROLLER.hold(watch.metrics(), [], 1))
+        let balance = self.health.child("cell balancer");
+        Office::take(CONTROLLER.hold(watch.metrics(), [], 1), balance)
     }
 }
 
@@ -351,7 +351,7 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
 /// first time that it serves, while it has the lease.
 type InOffice<'a, M> = Option<Office<paros_metrics::Held<&'a M>>>;
 
-fn in_office<T>(office: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn in_office<T>(office: &Mutex<T>) -> MutexGuard<'_, T> {
     office.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -399,9 +399,6 @@ struct Reigning<'a, P: RpcProviders, W: Watch, J> {
     gave_a_seat: bool,
     /// Where the last checkpoint starts, and about how many records it has.
     last_run: Option<(Seq, u64)>,
-    /// What the balance of the cell does, from the first look of this reign until it gives
-    /// its turn up: only the controller that reigns speaks for the cell.
-    balance: Option<Health>,
 }
 
 impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
@@ -439,7 +436,6 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             seated: BTreeSet::new(),
             gave_a_seat: false,
             last_run: None,
-            balance: None,
         }
     }
 
@@ -558,7 +554,6 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     /// This controller stops for now: the requests that wait go to the next
     /// one.
     fn give_up(&mut self) {
-        self.balance = None;
         if let Some(asked) = self.asked.take() {
             asked.not_ready();
         }

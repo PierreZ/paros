@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, Seq};
-use paros_control::cell::balance::{Balance, EvenHelpers, Move as BalanceMove};
+use paros_control::cell::balance::{
+    Balance, Balancer, EvenHelpers, JournalKey, Move as BalanceMove, Snapshot, Team,
+};
 use paros_control::cell::health::{Heard, TaskHealth};
 use paros_control::cell::placement::Fault;
 use paros_control::cell::{
@@ -245,6 +247,28 @@ fn the_balance_says_why_it_has_no_record() {
     let (cell, mut view) = steady();
     all_answer(&mut view, &cell, Kind::Configure, STEADY);
     assert!(matches!(balance(&cell, &view, STEADY), Balance::Waits(_)));
+
+    // A first move that no record carries waits too.
+    let (cell, view) = steady();
+    let journal = (cell.control().tenant, cell.control().journal);
+    let to = Team::new(vec![MachineId(1), MachineId(2), MachineId(3)], Vec::new());
+    let carried = cell.balance(&Carries(journal, to.clone()), &view, STEADY);
+    assert_eq!(
+        carried,
+        Balance::Waits(BalanceMove::Journal { journal, to })
+    );
+}
+
+/// A balancer that always carries one journal to one team: a move that no record has yet.
+struct Carries(JournalKey, Team);
+
+impl Balancer for Carries {
+    fn next(&self, _: &Snapshot) -> Option<BalanceMove> {
+        Some(BalanceMove::Journal {
+            journal: self.0,
+            to: self.1.clone(),
+        })
+    }
 }
 
 #[test]

@@ -358,7 +358,9 @@ their rules, and #2453 (the controller carries a journal to its target) uses the
   nothing left (`Even`). A move waits when the balancer gives it on `Snapshot::settled`, the same
   cell with each machine that answers steady and each journal whole, and not on the real one.
   The controller that reigns puts this in the part `cell balancer` of the `Health` of its
-  machine, and the report of the machine carries it (#2460). Only `Even` is settled.
+  machine while it is in office, and the report of the machine carries it (#2460). Only `Even`
+  is settled, and a controller whose balance is off (the planted break `never-balances`) says
+  `Even` too.
 
 The nodes, the matchmakers and the replicas have a store. `EvenStores` evens them out, spares
 included, by the count of stores on each machine:

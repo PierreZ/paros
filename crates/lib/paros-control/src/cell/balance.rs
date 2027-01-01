@@ -274,7 +274,9 @@ impl Snapshot {
     }
 
     /// The cell once each machine that answers is steady, and each journal is whole. A
-    /// move that a balancer gives here and not in `self` waits for that.
+    /// move that a balancer gives here and not in `self` waits for that. Its time is
+    /// [`Duration::MAX`]: only [`Snapshot::steady`] reads the time, with a subtraction that
+    /// saturates.
     #[must_use]
     pub fn settled(&self) -> Self {
         let journals = self.journals.values().cloned();
