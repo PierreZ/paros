@@ -388,6 +388,7 @@ impl Looker {
         let theirs = self.theirs();
         let written = self.record.written();
         let was_over = self.record.is_over();
+        let asked = self.ctx.time().now();
         let facts_for = match self.planted {
             Some(Break::StatusHasNoLimit) => Duration::from_secs(3_600),
             _ => LONGEST,
@@ -468,7 +469,7 @@ impl Looker {
             self.record.count("status with no answer");
         }
         let machines = said.machines.as_deref().unwrap_or_default();
-        load::judge_status(&self.ctx, &self.record, machines, was_over);
+        load::judge_status(&self.ctx, &self.record, machines, was_over.then_some(asked));
         let after = self.record.presence();
         let cell = self.record.reigns().cell();
         for why in lies(&said, &before, &after, cell.as_ref()) {

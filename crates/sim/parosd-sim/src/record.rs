@@ -50,7 +50,7 @@ use parosd::Found;
 use crate::calls::Calls;
 use crate::creator::{Asks, journals};
 use crate::ledger::Ledger;
-use crate::load::Lives;
+use crate::load::{HeardLoads, Lives};
 use crate::machine::Pace;
 use crate::neighbour::{self, NEIGHBOUR};
 use crate::newer::Newer;
@@ -152,6 +152,9 @@ struct Inner {
     pace: Option<Pace>,
     /// See [`Record::silent_windows`].
     silent_windows: u64,
+    heard: HeardLoads,
+    /// The clock of the program: it reads the time of the world.
+    world: Option<SimTimeProvider>,
     phase: Phase,
     /// Do the faults come in waves?
     waves: bool,
@@ -1102,6 +1105,23 @@ impl Record {
         if matches!(found, Found::New { damaged: true, .. }) {
             *inner.counts.entry("damaged manifest").or_default() += 1;
         }
+    }
+
+    /// The program of `ctx` starts: its clock reads the time of the world.
+    pub(crate) fn has_world(&self, ctx: &SimContext) {
+        self.lock().world = Some(ctx.time().clone());
+    }
+
+    /// The time of the world, which the clock of a machine does not read. It is zero until the
+    /// program starts, with the first machines.
+    pub(crate) fn world(&self) -> Duration {
+        let world = self.lock().world.clone();
+        world.map_or(Duration::ZERO, |clock| clock.now())
+    }
+
+    /// Runs `look` on the loads that the controllers heard.
+    pub(crate) fn with_heard<T>(&self, look: impl FnOnce(&mut HeardLoads) -> T) -> T {
+        look(&mut self.lock().heard)
     }
 
     /// Gives the lives of the machines to `look`.

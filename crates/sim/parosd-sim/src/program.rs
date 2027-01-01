@@ -398,6 +398,7 @@ impl Workload for Program {
     }
 
     async fn setup(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        Record::of(ctx).has_world(ctx);
         // The controller dies between its write and its answer, or its answer is
         // lost. By chance alone, most campaigns miss these moments.
         for moment in [DIES_BEFORE_ITS_ANSWER, LOSES_ITS_ANSWER] {

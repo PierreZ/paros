@@ -196,8 +196,8 @@ that a file grows past 1 MiB, which no small store writes.
 - **Ready**: after the faults, when each journal settled, `cell init` refuses the
   cell: also a journal that moved away from all of its first machines answers
   then. Or it says "ready", also while faults run, but a journal of the cell lost
-  the stores of more nodes or matchmakers in force than it can lose, and the
-  harness knows nothing newer for 20 seconds. The faults of a run never bring a
+  the stores of more nodes or matchmakers in force than it can lose, both when `cell init`
+  began and when it ended. When only the end shows it, the harness asks `cell init` again. The faults of a run never bring a
   cell that far, so only the control shows that second half red. It reads the
   newest configuration alone, not the older ones that a move still needs: the
   tests of `parosd` judge those (`init_never_says_ready_for_a_cell_that_healed_by_half`).
@@ -299,7 +299,9 @@ that a file grows past 1 MiB, which no small store writes.
   the judge of the waits is off, because it takes time until the numbers are true.
 - **Load** (`src/load.rs`): the load that a machine reports is not the one between two
   readings of its host, one after the other, in one life. A number that the host does not
-  tell is there, or once the faults stopped, `parosctl <thing> status` gives an old load, or none.
+  tell is there. Once the faults stopped, a report has a load that the machine did not have while
+  the controller asked for it, or `parosctl <thing> status` gives none, or one that the controller did
+  not have while `status` ran. Or the controller of a settled cell takes no new report of a machine.
   Or the control journal grows while nobody uses a whole cell.
 - **Stop**: a machine stops with no fault of its disk, or an assert fails. Any fault of its
   disk since its start, or damage that is there, explains a stop: the judge does

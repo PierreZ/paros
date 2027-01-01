@@ -8,18 +8,21 @@
 //! - **A share is true.** The part times the window gives it, to one thousandth.
 //! - **An unknown number is unknown.** The simulator models no memory and, at most
 //!   levels, no CPU. A disk has a size on half of the seeds ([`DiskSizes`]). These numbers must be absent: a zero would be a lie.
-//! - **The load is new.** Once the faults stopped, it is the one of the last
-//!   readings. While they run, a report can be late.
+//! - **The load is new.** Once the faults stopped, the machine had it at some time between
+//!   the ask of the controller and its answer ([`HeardLoads`]). While they run, a report can
+//!   be late.
 //!
-//! `parosctl <thing> status` must give one of these loads too, and once the cell is whole, one
+//! `parosctl <thing> status` must give one of these loads too. After the last fault, it is one
+//! that the controller had while `status` ran. Once the cell is whole, `status` gives one
 //! for each machine that answers. The load is in the memory of the controller only: a whole
 //! cell that nobody uses writes nothing in the control journal ([`IDLE`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use election_sim::event::Life;
 use moonpool_sim::{
     DiskCapacity, FaultContext, FaultInjector, RandomProvider, SimContext, SimulationResult,
     SystemSample,
@@ -72,41 +75,102 @@ impl FaultInjector for DiskSizes {
     }
 }
 
-/// How many of the last loads of a machine are new. A machine that starts again
-/// in a round has two of them before its first window.
-const NEW: usize = 4;
-
-/// When each life of each machine began: the time of the last reading before it.
+/// The loads that the controllers of the cell heard. A controller has one ask at a time for
+/// a machine, and keeps the load of the last report.
 #[derive(Default)]
-pub(crate) struct Lives(BTreeMap<String, BTreeSet<Option<Duration>>>);
+pub(crate) struct HeardLoads {
+    /// When the last ask of each machine by each controller ended, in its reign now.
+    ended: BTreeMap<(Life, MachineId), Duration>,
+    /// The term of the last reign of each controller, and when it did its first step: it asks
+    /// nobody before.
+    began: BTreeMap<Life, (u64, Duration)>,
+    /// When each machine first ran with its id: it gave no report before.
+    born: BTreeMap<MachineId, Duration>,
+    /// The load of each report of a machine, and when a controller took it. The oldest is
+    /// first.
+    taken: BTreeMap<MachineId, Vec<(Duration, Load)>>,
+}
 
-impl Lives {
-    /// A life begins on the machine of `ctx`.
-    pub(crate) fn begins(&mut self, ctx: &SimContext) {
-        let last = readings(ctx, ctx.my_ip()).last().map(|last| last.at);
-        let lives = self.0.entry(ctx.my_ip().to_owned()).or_default();
-        lives.insert(last);
+impl HeardLoads {
+    /// A machine starts with the id `machine` at `now`.
+    pub(crate) fn runs(&mut self, machine: MachineId, now: Duration) {
+        self.born.entry(machine).or_insert(now);
     }
 
-    /// What the machine at `ip` knew after each reading of `kept`, the oldest first.
-    fn states<'a>(&self, ip: &str, kept: &'a [SystemSample]) -> Vec<State<'a>> {
-        let empty = BTreeSet::new();
+    /// The controller of `life` does a step at `now`, and has the turn of `term`. The asks of
+    /// an earlier reign ended with it.
+    pub(crate) fn steps(&mut self, life: Life, term: u64, now: Duration) {
+        if self.began.get(&life).is_none_or(|(last, _)| *last != term) {
+            self.began.insert(life, (term, now));
+            self.ended.retain(|(of, _), _| *of != life);
+        }
+    }
+
+    /// An ask of `machine` by the controller of `life` ends at `now`, with `load` when it
+    /// brought a report. Returns a time at or before the start of the ask.
+    pub(crate) fn hears(
+        &mut self,
+        life: Life,
+        machine: MachineId,
+        now: Duration,
+        load: Option<&Load>,
+    ) -> Duration {
+        let taken = load.map(|load| (now, load.clone()));
+        self.taken.entry(machine).or_default().extend(taken);
+        let before = self.ended.insert((life, machine), now);
+        let began = self.began.get(&life).map(|(_, at)| *at);
+        let born = self.born.get(&machine).copied();
+        before.or(began.max(born)).unwrap_or_default()
+    }
+
+    /// When a controller took the last report of `machine`.
+    pub(crate) fn last(&self, machine: MachineId) -> Option<Duration> {
+        let taken = self.taken.get(&machine)?;
+        taken.last().map(|(at, _)| *at)
+    }
+
+    /// Whether a controller had `load` of `machine` at some time since `asked`: it took the
+    /// report since then, or it was the last one before.
+    fn had(&self, machine: MachineId, load: &Load, asked: Duration) -> bool {
+        let taken = self.taken.get(&machine).map_or(&[][..], Vec::as_slice);
+        let first = taken.partition_point(|(at, _)| *at <= asked);
+        let had = &taken[first.saturating_sub(1)..];
+        had.iter().any(|(_, one)| one == load)
+    }
+}
+
+/// When each life of each machine began, by the time of the last reading before it.
+#[derive(Default)]
+pub(crate) struct Lives(BTreeMap<String, BTreeMap<Option<Duration>, Duration>>);
+
+impl Lives {
+    /// A life begins on the machine of `ctx` at `now`.
+    pub(crate) fn begins(&mut self, ctx: &SimContext, now: Duration) {
+        let last = readings(ctx, ctx.my_ip()).last().map(|last| last.at);
+        let lives = self.0.entry(ctx.my_ip().to_owned()).or_default();
+        lives.entry(last).or_insert(now);
+    }
+
+    /// What the machine at `ip` knew after each reading of `kept`, the oldest first, and
+    /// since when.
+    fn states<'a>(&self, ip: &str, kept: &'a [SystemSample]) -> Vec<(Duration, State<'a>)> {
+        let empty = BTreeMap::new();
         let lives = self.0.get(ip).unwrap_or(&empty);
         let mut states = Vec::new();
-        if lives.contains(&None) {
-            states.push(State::Nothing);
+        if let Some(began) = lives.get(&None) {
+            states.push((*began, State::Nothing));
         }
-        let mut before = states.last().copied();
+        let mut before = states.last().map(|(_, state)| *state);
         for now in kept {
             let state = match before {
                 Some(State::One(last) | State::Window(_, last)) => State::Window(last, now),
                 // The world forgot what came before the first one that it keeps.
                 Some(State::Nothing) | None => State::One(now),
             };
-            states.extend(before.map(|_| state));
+            states.extend(before.map(|_| (now.at, state)));
             before = Some(state);
-            if lives.contains(&Some(now.at)) {
-                states.push(State::Nothing);
+            if let Some(began) = lives.get(&Some(now.at)) {
+                states.push((*began, State::Nothing));
                 before = Some(State::Nothing);
             }
         }
@@ -187,14 +251,14 @@ fn planted(planted: Option<Break>, load: &Load) -> Load {
     load
 }
 
-/// Why `load`, which the machine `id` gave a short time before, is not the truth.
-/// `is_new` asks for one of its last loads.
+/// Why `load`, which the machine `id` gave, is not the truth: the machine had it at no time
+/// since `asked`, or never when that is `None`.
 fn lie(
     ctx: &SimContext,
     record: &Record,
     id: MachineId,
     load: &Load,
-    is_new: bool,
+    asked: Option<Duration>,
 ) -> Option<String> {
     let Some(ip) = record.home_of(id) else {
         return Some(format!("load: no machine ever was {:x}", id.0));
@@ -202,17 +266,31 @@ fn lie(
     let kept = readings(ctx, &ip);
     let is_told = record.with_lives(|lives| {
         let states = lives.states(&ip, &kept);
-        let new = if is_new { NEW } else { states.len() };
-        let mut new = states.iter().rev().take(new);
-        new.any(|state| state.is_told_by(load))
+        let new = asked.map_or(0, |asked| had_since(&states, asked));
+        let mut new = states[new..].iter();
+        new.any(|(_, state)| state.is_told_by(load))
     });
     (!is_told).then(|| format!("load: {ip} says {load:?}, and its readings do not"))
 }
 
-/// Judges the load in a report that the controller took.
-pub(crate) fn judge(ctx: &SimContext, record: &Record, report: &Report, wrong: Option<Break>) {
+/// The first of `states` that the machine still had at `asked`, or after it.
+fn had_since(states: &[(Duration, State<'_>)], asked: Duration) -> usize {
+    // A life that begins has two of them at one time: nothing, until its first reading.
+    let before = states.partition_point(|(since, _)| *since < asked);
+    before.saturating_sub(1)
+}
+
+/// Judges the load in a report that the controller took. It asked for it after `asked`.
+pub(crate) fn judge(
+    ctx: &SimContext,
+    record: &Record,
+    report: &Report,
+    asked: Duration,
+    wrong: Option<Break>,
+) {
     let load = planted(wrong, &report.load);
-    if let Some(why) = lie(ctx, record, report.machine, &load, record.is_quiet()) {
+    let asked = record.is_quiet().then_some(asked);
+    if let Some(why) = lie(ctx, record, report.machine, &load, asked) {
         record.red(why);
         return;
     }
@@ -229,15 +307,32 @@ pub(crate) fn judge(ctx: &SimContext, record: &Record, report: &Report, wrong: O
 }
 
 /// Judges the loads that a `status` gives of the machines that the controller hears.
-/// `is_new` when the last fault ended before the `status`: then they are new too.
-pub(crate) fn judge_status(ctx: &SimContext, record: &Record, said: &[MachineLine], is_new: bool) {
+/// `asked` is the start of the `status`, when the last fault ended before it: then each load is
+/// one that the controller had since.
+pub(crate) fn judge_status(
+    ctx: &SimContext,
+    record: &Record,
+    said: &[MachineLine],
+    asked: Option<Duration>,
+) {
     for line in said {
         let load = line.load.as_ref();
         // The numbers of another one are old, and the world can have forgotten them.
         let Some(load) = load.filter(|_| line.heard == Some(true)) else {
             continue;
         };
-        if let Some(why) = lie(ctx, record, line.id, load, is_new) {
+        // The judge of the reports found each load that the controller took true.
+        let lie = match asked {
+            None => lie(ctx, record, line.id, load, None),
+            Some(asked) => {
+                let had = record.with_heard(|heard| heard.had(line.id, load, asked));
+                (!had).then(|| {
+                    let at = line.socket;
+                    format!("load: {at} has {load:?}, and the controller had no such load")
+                })
+            }
+        };
+        if let Some(why) = lie {
             record.red(format!("status: {why}"));
         }
     }
@@ -288,6 +383,10 @@ mod tests {
         }
     }
 
+    fn secs(seconds: u64) -> Duration {
+        Duration::from_secs(seconds)
+    }
+
     fn says(share: Option<u32>) -> Load {
         Load {
             disk_busy: share,
@@ -299,7 +398,7 @@ mod tests {
     #[test]
     fn a_window_never_crosses_a_life() {
         // The second life begins after the reading at 10.
-        let begun = BTreeSet::from([None, Some(Duration::from_secs(10))]);
+        let begun = BTreeMap::from([(None, secs(1)), (Some(secs(10)), secs(18))]);
         let lives = Lives(BTreeMap::from([("m".to_owned(), begun)]));
         let kept = [
             reading(5, 0),
@@ -310,9 +409,12 @@ mod tests {
         let states = lives.states("m", &kept);
         let told = |load: &Load| {
             let states = states.iter().enumerate();
-            let told = states.filter(|(_, state)| state.is_told_by(load));
+            let told = states.filter(|(_, (_, state))| state.is_told_by(load));
             told.map(|(n, _)| n).collect::<Vec<_>>()
         };
+        // The old life had its last load until the new one began.
+        assert_eq!(had_since(&states, secs(17)), 2);
+        assert_eq!(had_since(&states, secs(19)), 3);
         assert_eq!(told(&Load::default()), [0, 3]);
         assert_eq!(told(&says(None)), [1, 4]);
         assert_eq!(told(&says(Some(100))), [2]);
@@ -325,16 +427,68 @@ mod tests {
     }
 
     #[test]
+    fn a_report_has_a_load_of_the_time_of_its_ask() {
+        let kept = [
+            reading(5, 0),
+            reading(10, 500),
+            reading(15, 2500),
+            reading(20, 2500),
+        ];
+        let lives = Lives(BTreeMap::from([(
+            "m".to_owned(),
+            BTreeMap::from([(None, secs(1))]),
+        )]));
+        let states = lives.states("m", &kept);
+        let told = |share, asked| {
+            let mut new = states[had_since(&states, secs(asked))..].iter();
+            new.any(|(_, state)| state.is_told_by(&says(Some(share))))
+        };
+        // The machine had 400 thousandths from 15 to 20.
+        assert!(told(400, 16) && told(400, 20));
+        assert!(!told(400, 21), "a reading came before the ask");
+        assert!(!told(100, 16), "two readings came before the ask");
+        assert!(told(0, 16) && told(0, 21));
+    }
+
+    #[test]
+    fn a_status_gives_a_load_that_the_controller_had_while_it_ran() {
+        let (one, other, m) = (Life::default(), says(Some(2)), MachineId(7));
+        let mut heard = HeardLoads::default();
+        heard.runs(m, Duration::ZERO);
+        heard.steps(one, 1, secs(1));
+        assert_eq!(heard.hears(one, m, secs(2), Some(&says(Some(1)))), secs(1));
+        assert_eq!(heard.hears(one, m, secs(3), Some(&other)), secs(2));
+        assert_eq!(heard.hears(one, m, secs(4), None), secs(3));
+        assert_eq!(heard.hears(one, m, secs(6), Some(&says(Some(3)))), secs(4));
+        // A new reign of the same life, and a machine that is younger than the reign.
+        let mut again = HeardLoads::default();
+        again.steps(one, 1, secs(1));
+        again.hears(one, m, secs(2), None);
+        again.steps(one, 2, secs(9));
+        again.steps(one, 2, secs(10));
+        assert_eq!(again.hears(one, m, secs(11), None), secs(9));
+        again.runs(MachineId(8), secs(20));
+        assert_eq!(again.hears(one, MachineId(8), secs(21), None), secs(20));
+        let had = |share, asked| heard.had(m, &says(Some(share)), secs(asked));
+        // The last one before the start, and each one after it.
+        assert!(had(2, 5) && had(3, 5));
+        assert!(!had(1, 5), "a newer one came before the start");
+        assert!(!had(2, 7));
+        assert!(!heard.had(MachineId(8), &other, secs(5)), "nobody heard it");
+        assert_eq!(heard.last(m), Some(secs(6)));
+    }
+
+    #[test]
     fn the_first_reading_that_the_world_keeps_has_no_window() {
         let kept = [reading(5, 0), reading(10, 500)];
         let lives = Lives::default();
         let states = lives.states("m", &kept);
         assert_eq!(states.len(), 1);
-        assert!(states[0].is_told_by(&says(Some(100))));
+        assert!(states[0].1.is_told_by(&says(Some(100))));
         let zero = Load {
             process_cpu: Some(0),
             ..says(Some(100))
         };
-        assert!(!states[0].is_told_by(&zero), "nobody knows the CPU");
+        assert!(!states[0].1.is_told_by(&zero), "nobody knows the CPU");
     }
 }

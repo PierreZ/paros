@@ -531,6 +531,14 @@ impl Reigns {
         self.lock().steps.get(&life) == Some(&Step::Resign)
     }
 
+    /// The term of the turn that the start `life` has.
+    #[must_use]
+    pub fn term_of(&self, life: Life) -> Option<u64> {
+        let turn = self.lock().turn();
+        turn.filter(|(_, holder)| *holder == life)
+            .map(|(term, _)| term)
+    }
+
     /// Does the start `life` have the turn?
     #[must_use]
     pub fn has_turn(&self, life: Life) -> bool {

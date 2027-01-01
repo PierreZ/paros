@@ -174,7 +174,9 @@ impl Watch for Watched {
         let what = format_args!("is {:x}, found {found:?}", machine.0);
         self.record.note(&self.ctx, what);
         self.record.finds(&self.ctx, machine, found);
-        self.record.with_lives(|lives| lives.begins(&self.ctx));
+        let now = self.record.world();
+        self.record.with_lives(|lives| lives.begins(&self.ctx, now));
+        self.record.with_heard(|all| all.runs(machine, now));
         if matches!(found, Found::New { .. }) {
             if self.record.plan().is_some() && !neighbour::others(&self.ctx).is_empty() {
                 self.record.count(neighbour::EMPTY_AMONG_BOTH);
@@ -278,6 +280,11 @@ impl Watch for Watched {
     }
 
     fn step(&self, step: Step) {
+        let now = self.record.world();
+        if let Some(term) = self.record.reigns().term_of(self.life) {
+            self.record
+                .with_heard(|all| all.steps(self.life, term, now));
+        }
         if step == Step::Resign {
             self.record.count("controller gave its turn up");
         }
@@ -319,8 +326,15 @@ impl Watch for Watched {
             self.record
                 .hears(self.ctx.my_ip(), machine, heard, is_silent);
         }
-        if let Heard::Report(report) = heard {
-            load::judge(&self.ctx, &self.record, report, self.planted);
+        let report = match heard {
+            Heard::Report(report) => Some(report),
+            _ => None,
+        };
+        let now = self.record.world();
+        let load = report.map(|report| &report.load);
+        let asked = (self.record).with_heard(|all| all.hears(self.life, machine, now, load));
+        if let Some(report) = report {
+            load::judge(&self.ctx, &self.record, report, asked, self.planted);
         }
     }
 

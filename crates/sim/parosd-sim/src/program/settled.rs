@@ -13,7 +13,8 @@
 //!   machine that is gone.
 //! - **One state**: each machine that runs gives the plan, the tenants and the journals of the
 //!   cell.
-//! - **True health**: the controller, `status` and the numbers of the machines say the truth.
+//! - **True health**: the controller, `status` and the numbers of the machines say the truth,
+//!   and the controller takes a report of each machine that runs between two looks that count.
 //!
 //! A look first reads what the harness knows itself, and this takes no time. Only when nothing
 //! is open there, and the numbers of the machines are true, does it ask the machines, for some
@@ -84,6 +85,9 @@ pub(super) struct Whole<'a> {
     journals: BTreeMap<JournalId, Journal>,
     /// What the last look found.
     last: Option<Served>,
+    /// Since when each machine owes the controller one more report: the start of a look that
+    /// found nothing open. `None` after a look that found something.
+    reports_since: Option<Duration>,
     /// What the story of the run last said to be open.
     told: String,
 }
@@ -98,6 +102,7 @@ impl<'a> Whole<'a> {
             kept,
             journals: BTreeMap::new(),
             last: None,
+            reports_since: None,
             told: String::new(),
         }
     }
@@ -154,6 +159,7 @@ impl<'a> Whole<'a> {
             .map(|why| Open::new(Part::Journals.line(), why))
             .collect();
         open.extend(self.changed(cell));
+        open.extend(self.unheard(cell));
         for booking in cell.bookings() {
             let why = self.unsettled(cell, booking, during);
             if why.is_empty() || self.kept.short.contains(&booking.journal) {
@@ -195,6 +201,28 @@ impl<'a> Whole<'a> {
         let open = why.into_iter();
         open.map(|why| Open::new(Part::Controller.line(), why))
             .collect()
+    }
+
+    /// The machines whose report no controller took for a whole [`Settled::pace`] of a settled
+    /// cell. The controller asks each machine for it again and again, also while nothing
+    /// changes.
+    fn unheard(&self, cell: &Cell) -> Vec<Open> {
+        let now = self.of.ctx.time().now();
+        let since = self.reports_since;
+        let Some(since) = since.filter(|since| now >= *since + self.pace()) else {
+            return Vec::new();
+        };
+        let up = self.of.up();
+        let machines = cell.machines().iter();
+        let machines = machines.filter(|(_, one)| one.in_service && up.contains(&one.socket));
+        self.of.record.with_heard(|heard| {
+            let silent = machines.filter(|(id, _)| heard.last(**id).is_none_or(|at| at < since));
+            let why = silent.map(|(_, one)| {
+                let why = format!("load: no controller took a report of {}", one.socket);
+                Open::new(Part::Health.line(), why)
+            });
+            why.collect()
+        })
     }
 
     /// Looks at the journal of `booking`: why it is not settled.
@@ -354,7 +382,12 @@ fn window(config: &JournalConfig) -> Duration {
 #[async_trait]
 impl Settled for Whole<'_> {
     async fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
+        let now = ctx.time().now();
         let open = self.finds(ctx, during).await;
+        let owed = self
+            .reports_since
+            .filter(|since| now < *since + self.pace());
+        self.reports_since = open.is_empty().then_some(owed.unwrap_or(now));
         self.tells(ctx, &open);
         open
     }
