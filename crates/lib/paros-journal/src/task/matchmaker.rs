@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use moonpool_buggify::hint;
 use paros_consensus::Matchmaker;
 use paros_consensus::matchmaker::{
-    FromMatchmaker, MatchmakerPhase, MatchmakerWriteOp, ReconfigureOutcome, ReconfigureReply,
-    RegistryStorage,
+    FromMatchmaker, MatchmakerPhase, MatchmakerWriteOp, ReconfigureOutcome, ReconfigurePurpose,
+    ReconfigureReply, ReconfigureRequest, RegistryStorage, ToMatchmaker,
 };
 use paros_consensus::membership::{MatchmakerId, MatchmakerSet};
 
@@ -101,6 +101,14 @@ where
         // reaches a matchmaker. Anything else is not for it: a correct peer
         // does not send it here.
         let (request, reply_to) = match packet {
+            // A matchmaker that the program wants out never joins a set again: a
+            // controller that did not learn the leave yet may offer it as a spare,
+            // and its machine deletes its store once it is released.
+            Packet::ToMatchmaker { request, .. }
+                if is_bootstrap(&request) && config.matchmakers_leaving().contains(&id) =>
+            {
+                continue;
+            }
             Packet::ToMatchmaker { request, reply_to } => (request, reply_to),
             Packet::Call {
                 call: ClientCall::Release { set },
@@ -162,6 +170,17 @@ where
             let _ = network.send(&reply_to, Packet::FromMatchmaker(reply)).await;
         }
     }
+}
+
+/// Whether `request` hands a page of a bootstrap to the matchmaker.
+fn is_bootstrap(request: &ToMatchmaker) -> bool {
+    matches!(
+        request,
+        ToMatchmaker::Reconfigure(ReconfigureRequest {
+            purpose: ReconfigurePurpose::Bootstrap { .. },
+            ..
+        })
+    )
 }
 
 /// Whether `matchmaker` ends on a release that names the set in force `set`
@@ -653,5 +672,47 @@ mod tests {
             ends(&config, 0, later),
             "a member of an older set that missed its stop"
         );
+    }
+
+    /// A matchmaker that the program wants out takes no bootstrap: a controller that
+    /// did not learn the leave yet offers it as a spare, and the store of a member
+    /// must not be deleted. The same page gets an answer from a spare that stays.
+    #[test]
+    fn a_matchmaker_that_leaves_takes_no_bootstrap() {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers)
+            .with_matchmaker_members([0, 1, 2].map(MatchmakerId));
+        let answers = |config: &JournalConfig| {
+            let set = MatchmakerSet::new(
+                paros_consensus::membership::MatchmakerGeneration(1),
+                [0, 1, 3].map(MatchmakerId).to_vec(),
+            );
+            let page = paros_consensus::matchmaker::JournalRegistry::default().page(None, 16);
+            let network = Queued::default();
+            network.inbox.borrow_mut().push_back(Packet::ToMatchmaker {
+                request: ToMatchmaker::Reconfigure(ReconfigureRequest {
+                    from: NodeId(1),
+                    purpose: ReconfigurePurpose::Bootstrap { set, page },
+                }),
+                reply_to: Address::from("ctl-100"),
+            });
+            let clock = Ticking {
+                now: std::cell::Cell::new(std::time::Duration::ZERO),
+                left: std::cell::Cell::new(0),
+            };
+            let run = run_matchmaker(config, MatchmakerId(3), Formatted, &network, &clock);
+            let polled = pin!(run)
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()));
+            assert!(polled.is_pending(), "the matchmaker runs on");
+            let packets = network.sent.0.borrow();
+            packets
+                .iter()
+                .any(|(_, packet)| matches!(packet, Packet::FromMatchmaker(_)))
+        };
+        assert!(answers(&config), "a spare takes the bootstrap");
+        config.leave_matchmaker(MatchmakerId(3));
+        assert!(!answers(&config), "a matchmaker that leaves takes none");
     }
 }

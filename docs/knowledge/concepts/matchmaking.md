@@ -14,7 +14,7 @@ in `H_b`, and Phase 2 addresses `C_b` alone ([MMP §3.1–§3.2]).
 Flexible Paxos needs every Phase-1 quorum of round `i` to meet the Phase-2 quorums of the rounds
 below `i`. If those rounds used other acceptors, the candidate must reach them too, and it must
 know who they were. A log-based answer (choose the next configuration at log index `i`) needs a
-log and an `α` window ([MMP §5]). In Matchmaker Paxos, leaders "query the past and update the present" in
+log and an `α` window ([MMP §6]). In Matchmaker Paxos, leaders "query the past and update the present" in
 one round trip, only at a round change ([MMP §1]).
 
 ## 2. Model
@@ -196,5 +196,5 @@ M6 (Phase 1 bypassing seals the old configurations) and M10 (answers come in pag
 [MMP §4.3]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §4.4]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §4.5]: ../../references/papers/matchmaker-paxos/transcript.md
-[MMP §5]: ../../references/papers/matchmaker-paxos/transcript.md
+[MMP §6]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §7.2]: ../../references/papers/matchmaker-paxos/transcript.md

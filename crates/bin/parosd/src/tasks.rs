@@ -85,7 +85,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 (task, ended) = running.select_next_some() => match ended {
                     Ok(Err(error)) => return error,
                     // The machine deletes the store once nothing uses it any more.
-                    Err(Aborted) if matches!(task.role, Role::Node(_)) => {
+                    Err(Aborted) if matches!(task.role, Role::Node(_) | Role::Matchmaker(_)) => {
                         self.tell(task, Ended::Withdrawn);
                     }
                     Ok(Ok(())) | Err(Aborted) => {}
@@ -95,7 +95,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
     }
 
     /// Runs one task. It returns when the task has nothing more to do: a
-    /// node that retired, or a replica that has another machine now. A replica whose store is lost runs again.
+    /// node or a matchmaker that retired, or a replica that has another machine now. A replica whose store is lost runs again.
     fn one(
         &self,
         job: Job,

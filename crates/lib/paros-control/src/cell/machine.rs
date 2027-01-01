@@ -549,7 +549,8 @@ pub enum Open {
     /// Tasks that the cell books on the machine and that do not run: their store is
     /// not made yet, or it is lost.
     Stopped(Vec<Task>),
-    /// Nodes that retired, until the cell withdrew them and their store is deleted.
+    /// Nodes and matchmakers that retired, until the cell withdrew them and their store is
+    /// deleted.
     Leaves(Vec<Task>),
     /// Replicas that another machine took, and that this one still gives what they
     /// hold.

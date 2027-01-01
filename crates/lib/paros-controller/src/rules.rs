@@ -280,7 +280,8 @@
 //! only while the set is whole and the journal is steady, and never for a spare that
 //! leaves too. Item M5 then releases the matchmaker: once every member of the set in
 //! force serves it, each one holds its bootstrap, so no handover needs an older set
-//! again, and the paper shuts the old matchmakers down. A member of an older set that
+//! again, and the paper shuts the old matchmakers down (MMP §5). Item M3 then tells a
+//! node that believes an older set where the set in force is (departure M7). A member of an older set that
 //! missed its stop still serves that set, but no quorum of it is left, so it is released
 //! too. The matchmaker ends its task, and its caller deletes the store. Item M5 comes
 //! first, then rule 15, then item M4: a release finishes an earlier leave, and one

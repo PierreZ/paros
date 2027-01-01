@@ -173,7 +173,7 @@ pub(crate) fn moved(cell: &Cell, journal: JournalId, gone: MachineId, roles: &[&
     tracing::info!("the machine{gone} is silent: other machines run its tasks for {name}: {roles}");
 }
 
-/// This controller took a node of `journal` on the machine `on` out: another machine has its
+/// This controller took `role` of `journal` on the machine `on` out: another machine has its
 /// seat, and no leader needs its votes any more.
 pub(crate) fn withdrew(cell: &Cell, journal: JournalId, role: Role, on: MachineId) {
     let on = cell.machines().get(&on);

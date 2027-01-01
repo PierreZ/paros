@@ -596,7 +596,11 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   no target, each run draws a run id for its decree ballots, and the first write closes at a
   majority of the target (frankenpaxos writes to every member); the owner sends the bootstrap to the
   other members until each serves the set. The frozen matchmakers keep the link to the successor,
-  and no name service keeps it. A matchmaker store keeps an identity mark, so a lost store never
+  and no name service keeps it, until a frozen matchmaker that the cell wants out is released: the
+  controller releases it once every member of the set in force serves that set (item M5 of
+  `paros-controller`, #2451 (a matchmaker that works can leave)). From then on, the publication of
+  the set in force (item M3) tells a node or a matchmaker that believes an older set where the set
+  in force is: the controller is the discovery service that the paper assumes (MMP §2.1). A matchmaker store keeps an identity mark, so a lost store never
   serves under its id again. A later owner gives the members of a chosen set the bootstrap again
   from a frozen majority of the set before, when no majority serves it: a refusal that names the chosen set turns
   the run to it, and a run whose decree adopts another owner's set sends its own reconstruction as
