@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 
 use moonpool_walk::{Cx, Model, sometimes};
 use paros_consensus::membership::QuorumSystem;
-use paros_consensus::node::Delegation;
+use paros_consensus::node::{Delegation, LATE_BEATS};
 use paros_consensus::{Ballot, Message, NodeId, Slot};
 
 use super::{
@@ -55,12 +55,8 @@ pub const GRID_ADVANCES: &str = "the writes advance past a member that no proxy 
 pub const NO_LOST_COLUMN: &str = "a leader gives no write to a column that it knows is lost";
 
 /// The beats after which a leader knows that a member is down: it counts the member
-/// from the first one, and each other member answered the second one after it.
-const KNOWS_BEATS: u64 = 3;
-
-/// The ticks from a beat to its answer at the leader, for a slow member of the other
-/// column.
-const ANSWER_TICKS: u64 = SLOW + 1;
+/// from the first one, and each other member answered the one that makes the column late.
+const KNOWS_BEATS: u64 = LATE_BEATS + 1;
 
 /// The slots that the journal must choose past such a member: each pair of a
 /// proxy leader and a column comes two times. The settle rounds leave room for
@@ -105,6 +101,19 @@ struct Beats {
     answered: u64,
 }
 
+impl Beats {
+    /// The leader sends one more beat, after `ticks` of them at its ballot. The answer
+    /// to a beat is at the leader after `answer_ticks`. Returns whether the leader knows
+    /// that a member that answered none of them is down.
+    fn sends(&mut self, ticks: u64, answer_ticks: u64) -> bool {
+        if ticks > answer_ticks {
+            self.answered = self.sent - answer_ticks;
+        }
+        self.sent += 1;
+        self.answered >= KNOWS_BEATS
+    }
+}
+
 /// The messages to a slow member: each one takes `ticks` ticks.
 #[derive(Clone, Debug)]
 struct Slow {
@@ -112,6 +121,14 @@ struct Slow {
     ticks: u64,
     /// The messages on their way, and the ticks each still takes.
     held: Vec<(u64, Envelope)>,
+}
+
+impl LostMember {
+    /// The ticks from a beat to the answer of the slowest member that runs: the ones
+    /// that this walk draws for a message to its slow member, if it has one, and one.
+    fn answer_ticks(&self) -> u64 {
+        self.slow.as_ref().map_or(0, |slow| slow.ticks) + 1
+    }
 }
 
 /// The writes of a walk.
@@ -264,12 +281,9 @@ impl Cluster {
         };
         // The leader sends a beat after the write of each tick: `ticks` of them at
         // this ballot so far.
+        let answer_ticks = self.lost_member.answer_ticks();
         let beats = self.lost_member.beats.entry(leader).or_default();
-        if ticks > ANSWER_TICKS {
-            beats.answered = beats.sent - ANSWER_TICKS;
-        }
-        beats.sent += 1;
-        let knows = beats.answered >= KNOWS_BEATS;
+        let knows = beats.sends(ticks, answer_ticks);
         let id = self.lost_member.id.expect("the member is drawn");
         if knows && self.flavor.proxies == 0 && self.control.dead.contains(&id) {
             assert!(
@@ -498,5 +512,33 @@ impl Cluster {
                 ))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The beat at which the leader of `walk` knows that a silent member is down, when
+    /// it leads at one ballot all the time.
+    fn knows_at(walk: &LostMember) -> Option<u64> {
+        let mut beats = Beats::default();
+        (0..STEADY_TICKS).find(|ticks| beats.sends(*ticks, walk.answer_ticks()))
+    }
+
+    #[test]
+    fn the_judge_waits_for_the_answers_of_the_slow_member_of_the_walk() {
+        let slow = |ticks| LostMember {
+            slow: Some(Slow {
+                id: NodeId(1),
+                ticks,
+                held: Vec::new(),
+            }),
+            ..LostMember::default()
+        };
+        // The answer to a beat is there at the next tick, and no member is slow.
+        assert_eq!(knows_at(&LostMember::default()), Some(LATE_BEATS + 2));
+        assert_eq!(knows_at(&slow(SLOW)), Some(LATE_BEATS + 2 + SLOW));
+        assert_eq!(knows_at(&slow(5)), Some(LATE_BEATS + 2 + 5));
     }
 }

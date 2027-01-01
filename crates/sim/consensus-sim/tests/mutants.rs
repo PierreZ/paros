@@ -30,6 +30,11 @@ const SEEDS: u64 = 100;
 /// failure that names `oracle`. An assertion of the core or another oracle can stop
 /// a walk first: it says nothing of `oracle`, and the next seed runs.
 fn caught(flavor: Flavor, mutant: Mutant, oracle: &str) {
+    caught_where(flavor, mutant, oracle, |_| true);
+}
+
+/// [`caught`], by a failure whose message `fits` too.
+fn caught_where(flavor: Flavor, mutant: Mutant, oracle: &str, fits: impl Fn(&str) -> bool) {
     let flavor = flavor.with(mutant);
     let walk = Walk::<Cluster>::new()
         .env_prefix(None)
@@ -41,7 +46,7 @@ fn caught(flavor: Flavor, mutant: Mutant, oracle: &str) {
         let Err(failure) = walk.replay(seed) else {
             continue;
         };
-        if failure.message.contains(oracle) {
+        if failure.message.contains(oracle) && fits(&failure.message) {
             return;
         }
         others.push(format!("seed {seed}: {}", failure.message));
@@ -201,6 +206,25 @@ fn a_removed_leader_that_never_drains_is_caught_by_the_judge_of_the_move() {
         Flavor::removed_leader(),
         Mutant::UndrainedLeader,
         REMOVED_LEADER_ENDS,
+    );
+}
+
+/// The judge follows the election timeout that the leader drew, from 3 to 8 ticks: a leader
+/// with a shorter one than the longest is red one tick after its own.
+#[test]
+fn a_removed_leader_has_no_more_than_its_own_election_timeout() {
+    let is_red_at = |message: &str, timeout: u64| {
+        let why = format!(
+            "still leads {} ticks after its move settled, and its election timeout is {timeout}",
+            timeout + 1
+        );
+        message.contains(&why)
+    };
+    caught_where(
+        Flavor::removed_leader(),
+        Mutant::UndrainedLeader,
+        REMOVED_LEADER_ENDS,
+        |message| (3..8).any(|timeout| is_red_at(message, timeout)),
     );
 }
 
