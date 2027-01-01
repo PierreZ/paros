@@ -471,7 +471,7 @@ pub(crate) fn can_end(metrics: &impl Metrics, role: &'static str) {
 /// A task of `role` ended, and its machine goes on.
 pub(crate) fn ended(metrics: &impl Metrics, role: &'static str, why: Ended) {
     let reason = match why {
-        Ended::Retired => "retired",
+        Ended::Retired | Ended::Withdrawn => "retired",
         Ended::Moved | Ended::Left { lost: false } => "moved",
         Ended::Left { lost: true } | Ended::Lost | Ended::StartsEmpty { damaged: false } => "lost",
         Ended::Damaged | Ended::StartsEmpty { damaged: true } => "damaged",

@@ -2,7 +2,7 @@
 //!
 //! Each command is judged at its place in the journal, so every machine
 //! holds the same cell at the same position. An id is never used again,
-//! and a booking is never withdrawn.
+//! and a journal stays for ever.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -488,8 +488,10 @@ impl Cell {
         let formers = booking.formers().map(|(_, on)| on);
         let formers = formers.filter(|on| self.machines[on].in_service);
         let machines = booking.tasks().map(|(_, on)| on).chain(formers);
+        let machines = machines.chain(booking.former_members());
         let sockets = machines.map(|on| (on, self.machines[&on].socket));
         let gone = booking.tasks().map(|(_, on)| on);
+        let gone = gone.chain(booking.former_members());
         let gone = gone.filter(|on| !self.machines[on].in_service);
         Description::new(booking.clone(), sockets.collect(), self.limits)
             .expect("the cell knows each machine of a booking")
@@ -753,6 +755,21 @@ impl Cell {
         Ok(())
     }
 
+    /// Takes `node`, which the machine `on` runs, out of the booking of `journal` of
+    /// `tenant`.
+    fn take_out(
+        &mut self,
+        (tenant, journal): (TenantId, JournalId),
+        node: NodeId,
+        on: MachineId,
+    ) -> Result<Done, Refusal> {
+        let booking = self.booking_mut(tenant, journal);
+        let booking = booking.ok_or(Refusal::UnknownJournal)?;
+        let runs = booking.nodes.all().any(|one| one == (node, on));
+        let is_out = runs && booking.withdraw(node);
+        is_out.then_some(Done::Withdrawn).ok_or(Refusal::Stale)
+    }
+
     /// Whether the addresses of `booking` keep the rules of the placement: one
     /// for each first member, for each controller and for each task with an index,
     /// and at most [`Shape::SPARES`] more for the spares. A seat that comes later
@@ -912,6 +929,12 @@ impl StateMachine for Cell {
                 places,
             } => self.take_seats((tenant, journal), on, node, matchmaker, controller, &places),
             Command::Replace { moves } => self.take_all_places(&moves),
+            Command::Withdraw {
+                tenant,
+                journal,
+                node,
+                on,
+            } => self.take_out((tenant, journal), node, on),
         }?;
         self.last = Some(at);
         Ok(done)

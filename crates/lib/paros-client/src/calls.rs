@@ -201,6 +201,8 @@ fn report_of(reply: &ReportReply) -> Report {
     let health = |task: &TaskReport| {
         if task.lost {
             TaskHealth::Lost
+        } else if task.retired {
+            TaskHealth::Retired
         } else {
             TaskHealth::Runs
         }

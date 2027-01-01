@@ -93,7 +93,8 @@ impl<M: Metrics> Observer<M, fn(&Decision, &Silent)> {
 /// (departure M3 of `docs/design/paper-departures.md`). So the rules retire
 /// no node that left: rule 6 of `paros_controller::rules` never retires a
 /// spare that the controller offers, or one that waits until its machine holds
-/// no member. A belief below the ballot of a fresh leader and a node's
+/// no member. The exception is a node that the program wants out
+/// ([`JournalConfig::leave_node`]): rule 15 replaces it, and rule 6 retires it. A belief below the ballot of a fresh leader and a node's
 /// registration fence do not keep a node out for good: a campaign that lost
 /// can register a target and leave it in the belief of its candidate, and
 /// the node is a spare again once a leader above that campaign reports
@@ -686,9 +687,17 @@ impl<'a, N: Network> Controller<'a, N> {
         let spares = self.spares();
         if moonpool_buggify::shard::is_active() {
             let host = |address: &Address| self.network.host(address);
-            let (pool, gone) = self.pool_offer(&spares.nodes);
+            let stays = |id: &NodeId| !spares.leaving.contains(id);
+            let staying: Vec<NodeId> = spares.nodes.iter().copied().filter(stays).collect();
+            let (pool, gone) = self.pool_offer(&staying);
             let pool = shard::placed(&self.addresses, &pool, &host);
             let gone = shard::placed(&self.addresses, &gone, &host);
+            // Rule 6 can retire a node that leaves at any beat, so it is no slack
+            // from now on.
+            let leaving: Vec<NodeId> = spares.leaving.iter().copied().collect();
+            for node in shard::placed(&self.addresses, &leaving, &host) {
+                shard::asked_to_retire(self.config, node);
+            }
             shard::offer_pool(self.config, &self.me, &pool, &gone);
         }
         let decision = evaluate(&self.view, &spares, &self.policy);
@@ -747,6 +756,7 @@ impl<'a, N: Network> Controller<'a, N> {
         Spares {
             nodes,
             waiting,
+            leaving: self.config.leaving(),
             matchmakers,
         }
     }
@@ -754,8 +764,8 @@ impl<'a, N: Network> Controller<'a, N> {
     /// What the controller tells the node pool of a simulation
     /// ([`shard::node_pool`]): the spares of `spares` that sent a fresh
     /// feedback (the rules take only those; the caller passes only the
-    /// spares with a whole store, so a spare that waits for its scrub is
-    /// not counted), and the nodes it knows gone
+    /// spares with a whole store that stay, so a spare that waits for its scrub, or
+    /// that rule 6 can retire at any beat, is not counted), and the nodes it knows gone
     /// for good: a lost store, a checked retirement, or a node that a
     /// matchmaker holds retired. A controller that restarts knows none of
     /// it yet, so it offers no spare until the spares answer, and the pool
@@ -2163,6 +2173,49 @@ mod tests {
             panic!("{:?}", decision(&controller));
         };
         assert_eq!(config.members(), [1, 2, 9].map(NodeId), "no other answers");
+    }
+
+    /// The program wants member 3 out while the controller runs: a spare takes its
+    /// place, and the node retires once it is outside.
+    #[test]
+    fn a_node_that_the_program_wants_out_is_replaced_then_retired() {
+        let config = journal();
+        let mut controller = fresh_controller(&config);
+        let floor = Ballot::zero();
+        let led = |members| {
+            let mut led = leader(&config, 1, members);
+            let leading = led.leading.as_mut().expect("a leader");
+            leading.gc_effective = Some(floor);
+            led
+        };
+        let decision = |controller: &Controller<'_, Recording>| {
+            evaluate(&controller.view, &controller.spares(), &controller.policy)
+        };
+        for id in [0, 1, 2] {
+            take(&mut controller, matchmaker_packet(id, &[]));
+        }
+        // The spare says that its store is whole before it is one that can join.
+        for id in [2, 3, 4] {
+            take(&mut controller, node_packet(feedback(&config, id)));
+        }
+        take(&mut controller, node_packet(led([1, 2, 3])));
+        controller.whole.insert(NodeId(4));
+        assert_eq!(decision(&controller), Decision::Steady);
+        config.leave_node(NodeId(3));
+        let Decision::Order(Order::Configure { config: next, .. }) = decision(&controller) else {
+            panic!("{:?}", decision(&controller));
+        };
+        assert_eq!(next.members(), [1, 2, 4].map(NodeId));
+        let mut left = feedback(&config, 3);
+        left.acceptors = next;
+        left.retirement_unchecked = Some(floor);
+        take(&mut controller, node_packet(led([1, 2, 4])));
+        take(&mut controller, node_packet(left));
+        let retires = Order::Retire {
+            node: NodeId(3),
+            watermark: floor,
+        };
+        assert_eq!(decision(&controller), Decision::Order(retires));
     }
 
     #[test]

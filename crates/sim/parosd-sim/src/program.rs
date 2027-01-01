@@ -2599,7 +2599,8 @@ impl Runtime {
     /// Every machine runs each task of the cell that keeps nothing on disk, or is a
     /// replica, and that is booked on its id. Each task that keeps nothing on disk is
     /// booked on a machine that runs, and on no other machine it still runs. A replica
-    /// that lost its store holds again what it reported. Each journal has its spares again.
+    /// that lost its store holds again what it reported. Each journal has its spares again,
+    /// and gave up each node that the cell replaced and that works.
     /// A journal also answers
     /// without some of them, so no other judge sees one that never ran again.
     async fn whole_again(&self, end: Duration) -> SimulationResult<()> {
@@ -2620,6 +2621,10 @@ impl Runtime {
                     self.record.left_over(cell),
                 ),
                 (
+                    "keeps its store, and another node has its seat",
+                    self.record.overdue(cell),
+                ),
+                (
                     "does not hold again what it reported",
                     self.record.behind(cell),
                 ),
@@ -2629,7 +2634,8 @@ impl Runtime {
                 Some(format!("{name} {what}, {} in all", tasks.len()))
             });
             let Some(why) = short.into_iter().next().or(wrong) else {
-                if cell.bookings().any(|one| !one.nodes.left.is_empty()) {
+                let has_new = |one: &Booking| one.withdrawals > 0 || !one.nodes.left.is_empty();
+                if cell.bookings().any(has_new) {
                     self.record.count(seats::NEW_SPARE);
                 }
                 return Ok(());

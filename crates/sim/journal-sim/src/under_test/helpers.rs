@@ -26,6 +26,9 @@
 //!   `JournalConfig::move_task`. No task restarts for it. An old task stops
 //!   when its own program reads the booking.
 //!
+//! The booking also names the nodes that the cell wants out of the journal although
+//! they work ([`Booked::wants_out`]), and the programs read it with the places.
+//!
 //! A replica moves in the same way, at once when it is silent for the window of the seed, and
 //! no replica is lost for good here. Its new place is a store of its own on the same
 //! process. The old one runs until the new one holds as much.
@@ -43,8 +46,8 @@ use std::time::Duration;
 use moonpool_sim::{
     RandomProvider, SimContext, StateHandle, TimeProvider, assert_sometimes, chaos_ended_at,
 };
-use paros_consensus::Message;
 use paros_consensus::membership::ProxyId;
+use paros_consensus::{Message, NodeId};
 use paros_journal::config::{Address, JournalConfig, Place, Role, replica_node_id};
 use paros_journal::ports::Network;
 use paros_journal::task::Silent;
@@ -171,6 +174,8 @@ struct Ledger {
     /// The generations of the replicas whose store is gone: the new one held as much,
     /// or a fault took it.
     left: BTreeSet<(Role, u64)>,
+    /// The nodes that must leave the journal ([`Booked::wants_out`]).
+    leaving: BTreeSet<NodeId>,
     /// How many programs ran.
     programs: u64,
     /// How many tasks of proxy leaders run now. An old one beside the new one of its
@@ -261,6 +266,17 @@ impl Booked {
                 assert_sometimes!(true, "journal-sim: a replica gets a new place");
             }
         }
+    }
+
+    /// The cell wants `node` out of the journal: each program reads it with the
+    /// bookings.
+    pub(super) fn wants_out(&self, node: NodeId) {
+        self.lock().leaving.insert(node);
+    }
+
+    /// The nodes that must leave.
+    fn leaving(&self) -> BTreeSet<NodeId> {
+        self.lock().leaving.clone()
     }
 
     /// The store of the replica `role` at its place of `generation` is gone.
@@ -550,6 +566,9 @@ impl Program {
                 // The message of a proxy leader can have told the tasks first.
                 let _news = self.config.move_task(role, place);
                 self.tells(role, generation);
+            }
+            for node in self.booked.leaving() {
+                self.config.leave_node(node);
             }
         }
     }

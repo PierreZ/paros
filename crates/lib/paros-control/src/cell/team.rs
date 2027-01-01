@@ -181,9 +181,10 @@ impl Loads {
                     load.tasks += 1;
                 }
             }
-            let members = booking.nodes.members.values();
-            for machine in members.chain(booking.matchmakers.members.values()) {
-                if let Some(load) = loads.get_mut(&now.at(*machine)) {
+            let members = booking.nodes.first().map(|(_, on)| on);
+            let matchmakers = booking.matchmakers.first().map(|(_, on)| on);
+            for machine in members.chain(matchmakers) {
+                if let Some(load) = loads.get_mut(&now.at(machine)) {
                     load.members += 1;
                 }
             }

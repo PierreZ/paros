@@ -80,6 +80,12 @@ pub trait System: Send + Sync + 'static {
         BTreeSet::new()
     }
 
+    /// The program wants `node` out of the journal, for ever: each journal
+    /// controller learns it. A system with no controller does nothing.
+    fn leave(&self, ctx: &SimContext, node: TaskId) {
+        let _ = (ctx, node);
+    }
+
     /// The journal controllers of the run, for the coverage marks of the
     /// quiet tail. A system with no controller gives none.
     fn controllers(&self, ctx: &SimContext) -> Controllers {

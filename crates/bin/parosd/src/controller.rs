@@ -387,7 +387,7 @@ struct Reigning<'a, P: RpcProviders, W: Watch, J> {
     compact_at: Option<Duration>,
     /// The state at this position misses no seat.
     whole_at: Option<Seq>,
-    /// The state at this position moved no task at this time.
+    /// The state at this position moved no task and withdrew none at this time.
     still_at: Option<(Seq, Duration)>,
     /// The journals that got the seats that they missed, since the last time
     /// that none missed any.

@@ -97,6 +97,9 @@ What the contract promises for the whole journal:
 - **A machine that returns before the move is taken back** as soon as it answers. A machine that
   returns after the move is a spare again, unless a matchmaker holds its node retired (M3 of
   `paper-departures.md`). A lost store comes back under a new id.
+- **A machine that returns after the cell gave its seat to another one** loses its acceptor. The
+  journal replaces it although it works, only while every member answers, and the cell
+  withdraws it once no leader can need its votes (`cell.md`, "An acceptor that works leaves").
 - **A second loss in the same class before the heal** is inside the contract only when the
   shape tolerates it. Else the journal holds, and `journal status` names the reason, a
   member that it waits for when the reason has one, and since how long.

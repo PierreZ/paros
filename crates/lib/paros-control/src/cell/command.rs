@@ -105,6 +105,20 @@ pub enum Command {
         /// before it.
         moves: Vec<Move>,
     },
+    /// A node that another machine replaced leaves the booking of its journal: its
+    /// machine stops it and deletes its store. The controller builds it with
+    /// [`Cell::withdraw`](super::Cell::withdraw), once the node said that it retired: no
+    /// leader needs its votes, then or later.
+    Withdraw {
+        /// The tenant of the journal.
+        tenant: TenantId,
+        /// The journal.
+        journal: JournalId,
+        /// The node. The fold refuses the record when no other machine has its seat.
+        node: NodeId,
+        /// The machine that runs it. The fold refuses the record when it is another one.
+        on: MachineId,
+    },
 }
 
 /// Other machines take the seats of the machine `gone`, in one journal. `gone` does not
@@ -164,6 +178,8 @@ pub enum Done {
     Seated,
     /// The seats have their new machines.
     Moved,
+    /// The node is out of the booking.
+    Withdrawn,
 }
 
 /// Why a command changed nothing.
@@ -235,6 +251,7 @@ const CREATE_TENANT: u8 = 3;
 const SEAT: u8 = 4;
 const CREATE_NAMESPACE: u8 = 5;
 const REPLACE: u8 = 6;
+const WITHDRAW: u8 = 7;
 
 impl Command {
     /// The bytes of the command in a record.
@@ -315,6 +332,18 @@ impl Command {
                     out.seat(one.controller);
                 }
             }
+            Self::Withdraw {
+                tenant,
+                journal,
+                node,
+                on,
+            } => {
+                out.u8(WITHDRAW);
+                out.u64(tenant.0);
+                out.u64(journal.0);
+                out.u64(node.0);
+                out.u64(on.0);
+            }
         }
         out.finish()
     }
@@ -366,6 +395,12 @@ impl Command {
                         controller: input.seat()?,
                     })
                 })?,
+            },
+            WITHDRAW => Self::Withdraw {
+                tenant: TenantId(input.u64()?),
+                journal: JournalId(input.u64()?),
+                node: NodeId(input.u64()?),
+                on: MachineId(input.u64()?),
             },
             _ => return None,
         };

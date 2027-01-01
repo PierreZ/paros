@@ -50,6 +50,7 @@
 //!   `names-no-cell`, `status-mistakes-the-cell`,
 //!   `status-forgets-another-cell`,
 //!   `takes-again-at-once`, `never-settles`, `never-resigns`, `two-records`,
+//!   `takes-out-too-early`, `never-lets-go`, `deletes-retired-stores`,
 //!   `shares-names`, `places-too-early`, `leaves-declared`,
 //!   `forgets-a-store`, `keeps-a-call`, `keeps-a-lead`, `hides-a-wait`,
 //!   `hides-the-controller`, `load-of-two-windows`, `load-says-zero`,
@@ -112,7 +113,7 @@ fn main() -> ExitCode {
              |forgets-the-namespace|serves-any-owner|writes-to-any-owner\
              |status-mistakes-the-cell|status-forgets-another-cell\
              |takes-again-at-once|never-settles\
-             |never-resigns|two-records|shares-names|places-too-early|leaves-declared\
+             |never-resigns|two-records|takes-out-too-early|never-lets-go|deletes-retired-stores|shares-names|places-too-early|leaves-declared\
              |forgets-a-store|keeps-a-call|keeps-a-lead|hides-a-wait|hides-the-controller\
              |load-of-two-windows|load-says-zero|status-hides-the-load|status-keeps-the-load|writes-the-load \
              <level> <seeds> [<machines>] \
@@ -297,6 +298,9 @@ fn planted(name: &str) -> Option<Break> {
         "never-settles" => Break::NeverSettles,
         "never-resigns" => Break::NeverResigns,
         "two-records" => Break::TwoRecords,
+        "takes-out-too-early" => Break::TakesOutTooEarly,
+        "never-lets-go" => Break::NeverLetsGo,
+        "deletes-retired-stores" => Break::DeletesRetiredStores,
         "shares-names" => Break::SharesNames,
         "places-too-early" => Break::PlacesTooEarly,
         "leaves-declared" => Break::LeavesDeclared,

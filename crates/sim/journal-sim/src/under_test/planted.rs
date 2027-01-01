@@ -11,7 +11,7 @@
 //! rule ([`past_the_edge`]), and [`Break::EmptyReplica`], change only what the
 //! fault engine protects.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::net::IpAddr;
 use std::sync::{Mutex, PoisonError};
@@ -81,6 +81,50 @@ pub enum Break {
     /// (`Feedback::ReplicaAnnounce`): a leader whose program did not read the
     /// move beats to the old place.
     KeepsOldReplicas,
+    /// No journal controller hears that a node must leave
+    /// ([`JournalConfig::leave_node`](paros_journal::config::JournalConfig::leave_node)):
+    /// it stays a member for ever.
+    DeafToLeaves,
+    /// A controller takes the last report of a silent node for a new one, so it
+    /// replaces a node that works while another one does not answer.
+    HearsTheSilent,
+}
+
+/// The reports that a controller hears again ([`Break::HearsTheSilent`]): each time
+/// that a node answers an ask, the last report of every other node answers it too.
+#[derive(Debug, Default)]
+pub struct Echoes {
+    /// The last report of each node, and the ask that it answered.
+    last: BTreeMap<NodeId, (u64, Packet)>,
+    /// The copies that the controller did not take yet.
+    waiting: VecDeque<Packet>,
+}
+
+impl Echoes {
+    /// The controller received `packet`.
+    pub fn hears(&mut self, packet: &Packet) {
+        let Packet::Feedback {
+            ask,
+            feedback: Feedback::Node { node, .. },
+        } = packet
+        else {
+            return;
+        };
+        self.last.insert(node.id, (*ask, packet.clone()));
+        for (answered, report) in self.last.values_mut() {
+            if *answered < *ask
+                && let Packet::Feedback { ask: again, .. } = report
+            {
+                (*answered, *again) = (*ask, *ask);
+                self.waiting.push_back(report.clone());
+            }
+        }
+    }
+
+    /// The next copy that the controller takes.
+    pub fn copy(&mut self) -> Option<Packet> {
+        self.waiting.pop_front()
+    }
 }
 
 /// The latest configuration that the reports to a controller named

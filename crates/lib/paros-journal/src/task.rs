@@ -60,7 +60,7 @@ pub use controller::{Observer, Silent, run_controller};
 pub use lost::run_lost;
 pub use matchmaker::run_matchmaker;
 pub use node::run_node;
-pub use paros_controller::{Decision, HoldReason, Kind, Policy};
+pub use paros_controller::{Decision, HoldReason, Kind, Order, Policy};
 pub use proxy_leader::run_proxy_leader;
 pub use replica::run_replica;
 pub use unbatcher::run_unbatcher;

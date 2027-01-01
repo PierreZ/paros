@@ -4,7 +4,10 @@
 //! the control journal, and starts what [`work`] names and it does not run
 //! yet. A node or a matchmaker that started once stays, also when another machine has
 //! its seat ([`Seats::left`](super::placement::Seats::left)): it can still be a member in
-//! force. A helper or a controller of a
+//! force. A node goes only when the cell withdraws it
+//! ([`Command::Withdraw`](super::Command::Withdraw)): the machine stops it, deletes its
+//! store, then writes that in the manifest ([`Manifest::left`]). A crash between the two
+//! deletes it again ([`Manifest::withdrawn`]). A helper or a controller of a
 //! journal that `work` does not name any more has another machine now
 //! ([`Command::Replace`](super::Command::Replace)): the machine stops it. A replica
 //! that has another machine now ends by itself, once its store has no use any more
@@ -95,16 +98,9 @@ pub enum Entry {
     },
     /// The newest description of a journal: its booking grew.
     Seats(Description),
-    /// The store of a replica is deleted: another machine has its place, and
-    /// holds as much.
-    Left {
-        /// The tenant of the journal.
-        tenant: TenantId,
-        /// The journal.
-        journal: JournalId,
-        /// The replica.
-        replica: u32,
-    },
+    /// The store of a task is deleted: another machine has the place of the replica, and
+    /// holds as much, or the cell withdrew the node.
+    Left(Task),
 }
 
 impl Entry {
@@ -123,33 +119,19 @@ impl Entry {
                 out.bytes(&plan.to_bytes());
             }
             Self::Formatted { role, journal } => {
-                let kind = match role {
-                    Role::Node(_) => 0,
-                    Role::Matchmaker(_) => 1,
-                    Role::Controller(_) => 2,
-                    Role::Replica(_) => 3,
-                    Role::ProxyLeader(_) => 4,
-                    Role::Batcher(_) => 5,
-                    Role::Unbatcher(_) => 6,
-                };
                 out.u8(2);
-                out.u8(kind);
-                out.u64(role.number());
+                write_role(&mut out, *role);
                 out.bytes(&journal.to_bytes());
             }
             Self::Seats(journal) => {
                 out.u8(3);
                 out.bytes(&journal.to_bytes());
             }
-            Self::Left {
-                tenant,
-                journal,
-                replica,
-            } => {
+            Self::Left(task) => {
                 out.u8(4);
-                out.u64(tenant.0);
-                out.u64(journal.0);
-                out.u32(*replica);
+                out.u64(task.tenant.0);
+                out.u64(task.journal.0);
+                write_role(&mut out, task.role);
             }
         }
         out.finish()
@@ -166,31 +148,49 @@ impl Entry {
             },
             1 => Self::Plan(Box::new(Plan::from_bytes(input.bytes()?)?)),
             2 => {
-                let (kind, id) = (input.u8()?, input.u64()?);
-                let role = match kind {
-                    0 => Role::Node(NodeId(id)),
-                    1 => Role::Matchmaker(MatchmakerId(id)),
-                    2 => Role::Controller(NodeId(id)),
-                    3 => Role::Replica(usize::try_from(id).ok()?),
-                    4 => Role::ProxyLeader(usize::try_from(id).ok()?),
-                    5 => Role::Batcher(usize::try_from(id).ok()?),
-                    6 => Role::Unbatcher(usize::try_from(id).ok()?),
-                    _ => return None,
-                };
+                let role = read_role(&mut input)?;
                 let journal = Description::from_bytes(input.bytes()?)?;
                 Self::Formatted { role, journal }
             }
             3 => Self::Seats(Description::from_bytes(input.bytes()?)?),
-            4 => Self::Left {
+            4 => Self::Left(Task {
                 tenant: TenantId(input.u64()?),
                 journal: JournalId(input.u64()?),
-                replica: input.u32()?,
-            },
+                role: read_role(&mut input)?,
+            }),
             _ => return None,
         };
         input.end()?;
         Some(entry)
     }
+}
+
+fn write_role(out: &mut Writer, role: Role) {
+    out.u8(match role {
+        Role::Node(_) => 0,
+        Role::Matchmaker(_) => 1,
+        Role::Controller(_) => 2,
+        Role::Replica(_) => 3,
+        Role::ProxyLeader(_) => 4,
+        Role::Batcher(_) => 5,
+        Role::Unbatcher(_) => 6,
+    });
+    out.u64(role.number());
+}
+
+fn read_role(input: &mut Reader<'_>) -> Option<Role> {
+    let (kind, id) = (input.u8()?, input.u64()?);
+    let index = usize::try_from(id).ok();
+    Some(match kind {
+        0 => Role::Node(NodeId(id)),
+        1 => Role::Matchmaker(MatchmakerId(id)),
+        2 => Role::Controller(NodeId(id)),
+        3 => Role::Replica(index?),
+        4 => Role::ProxyLeader(index?),
+        5 => Role::Batcher(index?),
+        6 => Role::Unbatcher(index?),
+        _ => return None,
+    })
 }
 
 /// What a machine keeps on its disk, in the same place as its random id:
@@ -267,17 +267,7 @@ impl Manifest {
                     manifest.formatted(role, journal);
                 }
                 Entry::Seats(journal) => manifest.grew(journal),
-                Entry::Left {
-                    tenant,
-                    journal,
-                    replica,
-                } => {
-                    let role = Role::Replica(usize::try_from(replica).ok()?);
-                    let task = Task {
-                        tenant,
-                        journal,
-                        role,
-                    };
+                Entry::Left(task) => {
                     if !manifest.left(&task) {
                         return None;
                     }
@@ -317,8 +307,8 @@ impl Manifest {
         self.tasks.entry(task).or_insert(journal);
     }
 
-    /// Records that the store of `task`, a replica, is deleted: when this machine
-    /// gets its place again, it formats a new one. The caller writes
+    /// Records that the store of `task` is deleted: when this machine gets the place of
+    /// a replica again, it formats a new one, and a new node has a new id. The caller writes
     /// [`Entry::Left`] first. `false` when the manifest does not name `task`.
     pub fn left(&mut self, task: &Task) -> bool {
         let Some(journal) = self.tasks.remove(task) else {
@@ -381,6 +371,24 @@ impl Manifest {
             }
         }
         newest
+    }
+
+    /// The nodes whose store this machine must delete, because the cell withdrew them:
+    /// the newest description of the journal, from the disk or from `cell`, does not
+    /// have them any more. The machine stops such a node first.
+    #[must_use]
+    pub fn withdrawn(&self, cell: Option<&Cell>) -> Vec<Task> {
+        let newest = self.newest(cell);
+        let nodes = self.tasks.keys();
+        let nodes = nodes.filter(|task| matches!(task.role, Role::Node(_)));
+        let is_out = |task: &&Task| {
+            let journal = newest.get(&(task.tenant, task.journal));
+            journal.is_some_and(|journal| {
+                let mut tasks = journal.booking().tasks();
+                !tasks.any(|one| one == (task.role, self.machine))
+            })
+        };
+        nodes.filter(is_out).copied().collect()
     }
 
     /// The id of the machine.
@@ -480,7 +488,8 @@ pub struct Work {
 /// did not read it yet: the machine then runs what its own disk names, so
 /// a cell that restarts as a whole comes back. A task that the manifest
 /// names is always in the answer, unless it keeps nothing on disk and the newest
-/// description gives it to another machine. A replica with another machine is there as
+/// description gives it to another machine, or the cell withdrew it
+/// ([`Manifest::withdrawn`]). A replica with another machine is there as
 /// [`Start::Former`]. Each task has the newest description of
 /// its journal: a journal keeps its quorum system and its first members, so a task
 /// that starts again runs the same journal.
@@ -540,6 +549,8 @@ pub enum Open {
     /// Tasks that the cell books on the machine and that do not run: their store is
     /// not made yet, or it is lost.
     Stopped(Vec<Task>),
+    /// Nodes that retired, until the cell withdrew them and their store is deleted.
+    Leaves(Vec<Task>),
     /// Replicas that another machine took, and that this one still gives what they
     /// hold.
     HandsOver(Vec<Task>),
@@ -564,27 +575,40 @@ pub fn open(
         return Some(Open::NotTaken);
     }
     let work = work(manifest, Some(cell));
-    let runs = |task: &Task| running.get(task) == Some(&TaskHealth::Runs);
+    let retired = |task: &Task| running.get(task) == Some(&TaskHealth::Retired);
+    let runs = |task: &Task| retired(task) || running.get(task) == Some(&TaskHealth::Runs);
     let stopped: Vec<Task> = work.keys().filter(|task| !runs(task)).copied().collect();
     if !stopped.is_empty() {
         return Some(Open::Stopped(stopped));
+    }
+    let booked = work.keys().filter(|task| retired(task)).copied();
+    let leaves: Vec<Task> = booked.chain(manifest.withdrawn(Some(cell))).collect();
+    if !leaves.is_empty() {
+        return Some(Open::Leaves(leaves));
     }
     let formers = work.iter().filter(|(_, work)| work.start == Start::Former);
     let formers: Vec<Task> = formers.map(|(task, _)| *task).collect();
     (!formers.is_empty()).then_some(Open::HandsOver(formers))
 }
 
-/// Whether a machine that must run `work` now stops `task`, which it runs with
-/// `generation` of its place.
+/// Whether a machine that must run `work` now, and answers for the tasks `lost`
+/// ([`lost`]), stops `task`, which it runs with `generation` of its place.
 ///
-/// Only a task that keeps nothing on disk stops. A replica that has another machine
+/// A node stops when the cell withdrew it, and a matchmaker never. Else only a task that
+/// keeps nothing on disk stops. A replica that has another machine
 /// goes on as a former one, and ends by itself. A task that keeps nothing stops when
 /// it is not in `work`, or when its place has another generation. It reads its
 /// generation at its start, so the machine then runs it again.
 #[must_use]
-pub fn stops(work: &BTreeMap<Task, Work>, task: &Task, generation: u64) -> bool {
+pub fn stops(
+    work: &BTreeMap<Task, Work>,
+    lost: &BTreeMap<Task, Description>,
+    task: &Task,
+    generation: u64,
+) -> bool {
     match task.role {
-        Role::Node(_) | Role::Matchmaker(_) | Role::Replica(_) => false,
+        Role::Node(_) => !work.contains_key(task) && !lost.contains_key(task),
+        Role::Matchmaker(_) | Role::Replica(_) => false,
         Role::Controller(_) | Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
             let now = work.get(task).map(|one| one.journal.generation(task.role));
             now != Some(generation)

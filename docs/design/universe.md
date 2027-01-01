@@ -175,7 +175,7 @@ id that it replaces, and the record `Live` names the id that the cell placed. Th
 either one when the name is not `Creating` with that id. So two tasks that finish one creation
 never leave a booking with no name.
 
-The name comes first because a booking is never withdrawn
+The name comes first because the booking of a journal is never withdrawn
 (`crates/lib/paros-control/src/cell/state.rs`): a booking with no name would stay for ever.
 
 **A delete** ([#1426](https://github.com/PierreZ/paros/issues/1426)) goes the same way: the upper

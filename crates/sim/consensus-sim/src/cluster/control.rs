@@ -210,6 +210,7 @@ impl Cluster {
         Spares {
             nodes: self.spare_nodes(),
             waiting: Vec::new(),
+            leaving: BTreeSet::new(),
             matchmakers: self.matchmaker_ids(),
         }
     }

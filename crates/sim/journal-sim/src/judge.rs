@@ -22,6 +22,7 @@
 //! | [`places::Places`] | a task sends work or an ask to an old place of a batcher, an unbatcher or a proxy leader, once it knows the new one |
 //! | [`silent_batchers::SilentBatchers`] | a handle sends a copy to a batcher that just left one with no reply, while another batcher answers |
 //! | [`answered::Answered`] | a write or a read sent while the journal is settled in one leadership gets no answer before the call timeout, or before the run ends |
+//! | [`taken_out::TakenOut`] | a configuration in force names a node that the cell took out of the journal. Only a cell takes a node out, so parosd-sim runs it, and [`all`] does not hold it |
 //!
 //! Each judge has tests on hand-written histories (`tests/judges.rs`, `tests/stores.rs`): a
 //! correct history stays green, and each planted break turns its judge red
@@ -56,6 +57,7 @@ pub mod places;
 pub mod settle;
 pub mod silent_batchers;
 pub mod stores;
+pub mod taken_out;
 pub mod views;
 pub mod votes;
 pub mod writers;
@@ -100,7 +102,7 @@ pub trait Judge: Send {
     fn finish(&mut self) -> Verdict;
 }
 
-/// Every judge, fresh, in the order of the table above.
+/// Every judge of a journal alone, fresh, in the order of the table above.
 #[must_use]
 pub fn all() -> Vec<Box<dyn Judge>> {
     vec![

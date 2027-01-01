@@ -26,9 +26,12 @@ use std::time::Duration;
 use election_sim::event::{Act, Life, Turn};
 use election_sim::line::act;
 use election_sim::truth::Truth;
-use paros_consensus::Value;
 use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
-use paros_control::cell::{Cell, Command, Description, MachineId, Move, Plan, RequestId, Step};
+use paros_consensus::{NodeId, Value};
+use paros_control::cell::{
+    Booking, Cell, Command, Description, MachineId, Move, Plan, RequestId, Step, Task,
+};
+use paros_journal::config::Role;
 use paros_replicated_state_machine::StateMachine;
 use paros_replicated_state_machine::record::Record;
 
@@ -69,6 +72,8 @@ struct Inner {
     cell: Option<Cell>,
     /// The requests whose record created something in `cell`.
     made: BTreeSet<RequestId>,
+    /// The nodes that `cell` took out, and that [`Reigns::taken_out`] did not give yet.
+    taken_out: Vec<(JournalId, NodeId)>,
     /// Why a journal of `cell` was born wrong.
     born_wrong: Option<String>,
     /// The position after the last record of `cell`.
@@ -208,11 +213,16 @@ impl Inner {
                     Command::Create { booking, .. } => seats::few_spares(cell, booking),
                     _ => None,
                 };
+                let takes = match &command {
+                    Command::Withdraw { journal, node, .. } => Some((*journal, *node)),
+                    _ => None,
+                };
                 // The machines and the program judge what else it did.
                 let did = cell.apply(Seq(self.next), command);
                 self.born_wrong = self.born_wrong.take().or(born.filter(|_| did.is_ok()));
                 if did.is_ok() {
                     self.made.extend(request(record));
+                    self.taken_out.extend(takes);
                 }
                 for created in journals(cell) {
                     let now = cell.describe(&created.entry.booking);
@@ -368,6 +378,33 @@ impl Reigns {
         }
         inner.fold();
         inner.born_wrong.clone().map_or(Ok(()), Err)
+    }
+
+    /// The nodes that the cell took out since the last call.
+    pub(crate) fn taken_out(&self) -> Vec<(JournalId, NodeId)> {
+        std::mem::take(&mut self.lock().taken_out)
+    }
+
+    /// Whether the cell has the node `task` in the booking of its journal: it did not
+    /// take the node out. `true` when the harness read no such booking.
+    pub(crate) fn books_node(&self, task: Task) -> bool {
+        self.asks_booking(task, |booking| {
+            let mut nodes = booking.nodes.all();
+            nodes.any(|(id, _)| Role::Node(id) == task.role)
+        })
+    }
+
+    /// Whether the node `task` has its seat: no other node took it.
+    pub(crate) fn has_seat(&self, task: Task) -> bool {
+        self.books_node(task) && self.asks_booking(task, |one| !one.was_left(task.role))
+    }
+
+    /// Asks `what` of the booking of the journal of `task`. `true` when there is none.
+    fn asks_booking(&self, task: Task, what: impl Fn(&Booking) -> bool) -> bool {
+        let inner = self.lock();
+        let mut bookings = inner.cell.iter().flat_map(Cell::bookings);
+        let booking = bookings.find(|one| one.journal == task.journal);
+        booking.is_none_or(what)
     }
 
     /// A read of the journal of the election showed `records` from `from`.
@@ -947,6 +984,29 @@ pub fn gives_a_spare_alone(record: &[u8]) -> bool {
         command(record),
         Some(Command::Replace { moves }) if moves.iter().all(|one| !has_a_helper(one))
     )
+}
+
+/// The record that takes out the first node whose place `record` gives to another machine
+/// of `cell`. No matchmaker agreed to it yet. `None` when `record` replaces no node.
+#[must_use]
+pub fn takes_out_at_once(at: Seq, record: &[u8], cell: &Cell) -> Option<Vec<u8>> {
+    let command = command(record)?;
+    let Command::Replace { .. } = &command else {
+        return None;
+    };
+    let mut cell = cell.clone();
+    cell.apply(at, command).ok()?;
+    let early = cell.bookings().find_map(|booking| {
+        let mut nodes = booking.nodes.all();
+        let (node, on) = nodes.find(|(id, _)| booking.nodes.left.contains(id))?;
+        Some(Command::Withdraw {
+            tenant: booking.tenant,
+            journal: booking.journal,
+            node,
+            on,
+        })
+    });
+    Some(encoded(&early?))
 }
 
 /// Whether `one` gives another machine a task with no vote.

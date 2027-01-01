@@ -82,7 +82,9 @@ impl Names {
         let of = |command: &Command| -> Vec<JournalId> {
             match command {
                 Command::Create { booking, .. } => vec![booking.journal],
-                Command::Seat { journal, .. } => vec![*journal],
+                Command::Seat { journal, .. } | Command::Withdraw { journal, .. } => {
+                    vec![*journal]
+                }
                 Command::Replace { moves } => moves.iter().map(|one| one.journal).collect(),
                 Command::Register { .. }
                 | Command::CreateTenant { .. }
@@ -228,6 +230,17 @@ fn decisions(command: Option<&Command>, names: &Names) -> Vec<(String, Json)> {
                     roles.join(", ")
                 ),
                 json!({"what": "roles_given_back", "journal": journal, "node": on, "roles": roles}),
+            )
+        }
+        Command::Withdraw { journal, on, .. } => {
+            let (journal, on) = (names.journal(*journal), names.node(*on));
+            (
+                format!(
+                    "Journal {}: the old acceptor on {} is gone, because another node has its place",
+                    or_unknown(journal.cloned()),
+                    or_unknown(on.clone())
+                ),
+                json!({"what": "acceptor_left", "journal": journal, "node": on}),
             )
         }
     };

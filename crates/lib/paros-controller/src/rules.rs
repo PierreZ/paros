@@ -16,7 +16,7 @@
 //! | M2 | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6, and in rules 1 and 2, where only its order counts | Order: [`Order::RunHandover`] of `S` to `S` with the first spare matchmaker outside `S` that answers and whose store is not lost, in place of the lowest such member; else, when a member that does not serve `S` sends a fresh feedback and its store is not lost ([`MatchmakerFeedback::lost`]), [`Order::RunHandover`] of `S` to `S` itself; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`], with `C` and its members that are not fresh |
 //! | 5 | A column of `C` has no Phase-2 quorum of fresh members | No hold by itself: a lost column is a hold only when Phase 1 is lost too, which is rule 4 (Pierre, 2026-11-26) |
-//! | 6 | `L` made the GC floor `w` effective, a fresh node outside `C` that is not a spare of the caller may retire at `w` and the matchmakers have not checked it at `w`, and rules 7 to 14 give no [`Order::Configure`] | Order: [`Order::Retire`] |
+//! | 6 | `L` made the GC floor `w` effective, a fresh node outside `C` that is not a spare of the caller (or that the caller wants out, [`Spares::leaving`], when rule 7 holds) may retire at `w` and the matchmakers have not checked it at `w`, and rules 7 to 14 give no [`Order::Configure`] | Order: [`Order::Retire`] |
 //! | 7 | No member of `C` has a lost store (a fresh answer that it holds no identity mark: [`View::lost`]), and no member of `C` is both silent for the leader and without fresh feedback | [`Decision::Steady`] |
 //! | 8 | `L` is not settled | Hold: [`HoldReason::Unsettled`] |
 //! | 9 | A configuration other than `C` is still in force | Hold: [`HoldReason::GcNotEffective`], with these configurations and their members that are not fresh |
@@ -25,6 +25,7 @@
 //! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system, `f` and counts. When rules 10 to 13 keep no such `C'` and several members are silent, `C'` replaces all of them with the first choice of spares that rule 11 admits together | An assertion, never a hold: such a `C'` is always well formed |
 //! | 13 | For no `C'` of rule 12 are the fresh nodes a Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'` | Hold: [`HoldReason::NewConfigurationLost`] |
 //! | 14 | Else | Order: [`Order::Configure`] to the first `C'` that rule 13 keeps |
+//! | 15 | Rule 7 holds, items M2 and M3 and rule 6 give nothing, `L` is settled, no configuration other than `C` is in force, every member of `C` is fresh, and rules 10 to 13 keep a `C'` with a spare that stays in place of a member that the caller wants out ([`Spares::leaving`]), the lowest one first; read last | Order: [`Order::Configure`] to the first such `C'` |
 //! | M3 | `S` is the set of the latest generation (above 0) that a fresh, active member of `S` reports, or that a fresh member of the set before `S` reports as its recorded successor ([`MatchmakerFeedback::successor`]), and a fresh matchmaker or node missed it: a member of `S` that reports an older set, or `S` and inactive and not stopped, or a member of the set before `S` that froze and knows no successor, or a node that believes an older set (a lost store never counts); and rules 3 to 14 give no order, or rule 1 or rule 2 holds, or rule 6 orders a [`Order::Retire`] and the turn is of a member of `S` (the check needs every member of `S`) | Order: [`Order::Publish`] of `S` to a matchmaker that missed it, each in turn (the first at or after the matchmaker of the view at position [`View::known_for`] `S` modulo their count; the lowest when `S` is not the latest generation reported), else to the lowest node that missed it |
 //!
 //! A node is **stranded** above `L` when it reports a ballot above the
@@ -257,6 +258,18 @@
 //! member that would stay: with rule 4 it has a quorum of `C`, and one fresh
 //! spare keeps a quorum of `C'`. With fewer spares than silent members a
 //! grid holds ([`HoldReason::NoSpare`]).
+//!
+//! **A member that works leaves** by rule 15, with the same order as a member
+//! that is silent. No repair waits for it: it is read last, only in place of
+//! a [`Decision::Steady`], and it asks for more than a repair does. Every
+//! member of `C` is fresh, so the journal never gives up a member that works
+//! while it already misses another one. A leave that cannot start is no hold:
+//! the journal is whole, and the next rounds look again. The member that left
+//! is outside `C`, and rule 6 retires it at the next effective floor, which is
+//! the garbage collection of Matchmaker Paxos (§3.5) for the old
+//! configuration. Rule 6 waits while a member is silent: a node that leaves
+//! may then be the only spare that can replace it, so rules 10 to 14 take it
+//! after every spare that stays.
 //!
 //! A spare that another controller (with an older view) started to retire
 //! may be recorded as retired at some matchmakers. The campaign of its
@@ -979,6 +992,7 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
     // `Retire`, when it goes to a member of the chosen set. The retirement
     // check needs every member, so it cannot end before that one is told.
     let decision = rules_3_to_14(view, policy, leader, leading, spares);
+    // Rule 15 takes the place of a `Steady` that item M3 leaves.
     match (&decision, lagging(view, policy)) {
         (Decision::Order(Order::Retire { .. }), Some((set, Learner::Matchmaker(member))))
             if set.contains(member) =>
@@ -990,6 +1004,9 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
         }
         (Decision::Steady | Decision::Hold(_), Some((set, to))) => {
             Decision::Order(Order::Publish { set, to })
+        }
+        (Decision::Steady, None) => {
+            leave(view, policy, leader, leading, spares).map_or(decision, Decision::Order)
         }
         _ => decision,
     }
@@ -1138,8 +1155,11 @@ fn rules_3_to_14(
         });
     }
     // Rules 7 to 14, then item M2, then rule 6: a handover or a `Retire`
-    // never takes the place of a `Configure`.
-    let healing = heal(view, policy, leader, leading, &fresh, &spares.nodes);
+    // never takes the place of a `Configure`. A repair takes a spare that
+    // leaves after every spare that stays.
+    let (last, first) = spares.leave_and_stay();
+    let usable = [first, last].concat();
+    let healing = heal(view, policy, leader, leading, &fresh, &usable);
     if matches!(healing, Decision::Order(Order::Configure { .. })) {
         return healing;
     }
@@ -1147,11 +1167,14 @@ fn rules_3_to_14(
     if let Some(order @ Decision::Order(_)) = stuck {
         return order;
     }
+    // While rules 7 to 13 hold, a node that leaves is still a spare.
+    let is_whole = healing == Decision::Steady;
     let kept: Vec<NodeId> = spares
         .nodes
         .iter()
         .chain(&spares.waiting)
         .copied()
+        .filter(|id| !(is_whole && spares.leaving.contains(id)))
         .collect();
     match retirable(view, policy, config, leading, &kept) {
         Some(order) => Decision::Order(order),
@@ -1229,16 +1252,7 @@ fn heal(
     match healed {
         Ok(next) => {
             // Rule 14.
-            assert!(
-                next != *config,
-                "a reconfiguration changes the configuration"
-            );
-            Decision::Order(Order::Configure {
-                leader: leader.id,
-                ballot: leader.ballot,
-                since: leader.since,
-                config: next,
-            })
+            Decision::Order(configure(leader, next))
         }
         Err(reason) => {
             assert!(
@@ -1250,7 +1264,48 @@ fn heal(
     }
 }
 
-/// Rules 10 to 13 for the silent member `node`: the first `C'` that
+/// Rule 15: the order that replaces the lowest member of `C` that the caller
+/// wants out and that a spare that stays can replace, while every member of
+/// `C` answers. The caller of this function read every other rule before it.
+fn leave(
+    view: &View,
+    policy: &Policy,
+    leader: &NodeFeedback,
+    leading: &LeaderFeedback,
+    spares: &Spares,
+) -> Option<Order> {
+    let config = &leader.acceptors;
+    let fresh = fresh_nodes(view, policy);
+    if !leading.settled || !leading.prior.is_empty() || !missing(config, &fresh).is_empty() {
+        return None;
+    }
+    let (_, staying) = spares.leave_and_stay();
+    let members = config.members().iter();
+    let next = members
+        .filter(|member| spares.leaving.contains(member))
+        .find_map(|member| replacement(view, policy, leader, &fresh, *member, &staying).ok())?;
+    assert!(
+        missing(&next, &fresh).is_empty(),
+        "a leave gives a configuration whose members all answer"
+    );
+    Some(configure(leader, next))
+}
+
+/// Rule 14: the order that moves `leader` onto `next`.
+fn configure(leader: &NodeFeedback, next: AcceptorConfig) -> Order {
+    assert!(
+        next != leader.acceptors,
+        "a reconfiguration changes the configuration"
+    );
+    Order::Configure {
+        leader: leader.id,
+        ballot: leader.ballot,
+        since: leader.since,
+        config: next,
+    }
+}
+
+/// Rules 10 to 13 for the member `node` that goes: the first `C'` that
 /// replaces it, or the reason none does.
 fn replacement(
     view: &View,

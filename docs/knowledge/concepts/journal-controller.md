@@ -73,7 +73,7 @@ sequenceDiagram
     D->>R: check_retirement(watermark), then may_retire(watermark)
 ```
 
-The rules are one ordered table (`rules.rs` of `paros-controller`, rules 1 to 14); the first rule that
+The rules are one ordered table (`rules.rs` of `paros-controller`, rules 1 to 15); the first rule that
 applies gives the decision. Rules 1 to 4 hold when the view cannot judge: no fresh leader, a
 higher ballot, no majority of matchmakers (or a matchmaker reports a configuration in force
 above the leader's), no Phase-1 quorum of fresh members. With no leader, or while rule 2 holds
@@ -123,6 +123,12 @@ configuration is live at once (13). Rule 12 builds the new configuration: a spar
 one silent member, or, when rules 10 to 13 keep no such configuration, a spare in place of each
 silent member at once, where the spares know each other. A grid needs that: each column needs all its members, so with two silent
 members a swap of one leaves a column that cannot write. Rule 14 orders the replacement.
+Rule 15 is read last, in the place of a `Steady`: the caller can name nodes that must leave
+although they work (`Spares::leaving`), and when every member is fresh, the leadership is settled and
+no other configuration is in force, a spare that stays takes the place of the lowest such member.
+The garbage collection of the paper then frees the old configuration [MMP §3.5], and rule 6
+retires the node that left. A cell uses this to move an acceptor to another machine (#2450 (an acceptor
+that works can leave)).
 
 ## 5. Recovery flow
 
@@ -149,7 +155,7 @@ judges:
 - A `Configure` is a round change of Matchmaker Paxos [MMP §3.1–§3.3, §4.2, §4.3]: the new leader
   registers `(b, C_new)` at the matchmakers and runs Phase 1 over every configuration of `H_b`.
   Any `C_new` is safe [MMP §3.3]. A `C_new` with no live Phase-1 quorum can stall the journal,
-  so rules 13 and 14 give an order only for a `C'` whose fresh nodes can run both phases.
+  so rules 13 to 15 give an order only for a `C'` whose fresh nodes can run both phases.
 - A `Retire` passes the six legs of `ColocatedNode::may_retire` (`node/gc.rs`). The GC floor is
   the one of the paper [MMP §3.4–§3.5]. The sixth leg is a rule of paros, not of the paper:
   every matchmaker agrees that no registration at or above the floor names the node (#1002
@@ -172,6 +178,8 @@ judges:
   never runs again under its id, and its own answer (`Feedback::Lost`, `View::observe_lost`) is
   enough. Rule 7 names such members first, so the controller heals a lost member before a member
   that may only restart, and it never offers a lost node as a spare.
+- A member that works leaves only while every member answers (rule 15), so a leave never
+  takes a journal below what one failure needs. A leave with no spare waits and holds nothing.
 - A replacement waits for the GC of earlier configurations (rule 9), so the configurations in
   force are one when it starts.
 - The `healing` walk of `consensus-sim` judges liveness as Paxos Made Live tests it: faults
@@ -193,7 +201,7 @@ judges:
 - The crate `paros-controller` (`crates/lib/paros-controller`, layer 1 of `scripts/layers.sh`):
   `lib.rs` (`Policy`, `Decision`, `Order`, `HoldReason`), `kind.rs` (`Kind`, the name of a
   decision), `view.rs` (`View`), `rules.rs`
-  (`evaluate`, rules 1 to 14), and the example `heal`. It reads only the feedback types, the
+  (`evaluate`, rules 1 to 15), and the example `heal`. It reads only the feedback types, the
   membership and the scalars of `paros-consensus`. The facade re-exports it as
   `paros::controller`.
 - `contract/feedback.rs` of `paros-consensus`: `NodeFeedback`, `LeaderFeedback`, `ProxyFeedback`,
@@ -201,7 +209,7 @@ judges:
   `feedback(&self)`.
 - `proposer/authority.rs`: `Authority::missed`, the windows in a row that each member missed.
 - Judges: the table tests of `rules.rs`; the reach points `CONTROL_RETIRE` and
-  `CONTROL_RECONFIGURE` of the walk (an order of rule 6 and of rule 14); the `healing` flavor of `consensus-sim` (`cluster/control.rs`), where a
+  `CONTROL_RECONFIGURE` of the walk (an order of rule 6 and of rule 14 or 15); the `healing` flavor of `consensus-sim` (`cluster/control.rs`), where a
   member stops for good when the faults stop (in the `healing_grid` flavor two members of a grid,
   with the reach point `CONTROL_HEAL_SEVERAL`; in `healing_grid_handover` the matchmaker set moves
   during the heal; in `retiring` the operator retires nodes that a move names, so the

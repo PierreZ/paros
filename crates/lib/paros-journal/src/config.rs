@@ -976,6 +976,24 @@ impl JournalConfig {
         }
     }
 
+    /// Tells every controller that got a clone of this configuration that the program
+    /// wants the node `node` out of the journal, for ever, although it works. The
+    /// controller replaces it when it is a member (rule 15 of
+    /// `paros_controller::rules`), with a spare that stays, and only while every
+    /// member answers. Then it retires the node, once no leader can need its votes
+    /// any more. Until then the node goes on, and it still replaces a silent member
+    /// when no other spare can. A journal of one node ([`Replication::Single`]) never moves,
+    /// so its node stays.
+    pub fn leave_node(&self, node: NodeId) {
+        self.places.leave(node);
+    }
+
+    /// The nodes of [`JournalConfig::leave_node`].
+    #[must_use]
+    pub fn leaving(&self) -> BTreeSet<NodeId> {
+        self.places.leaving()
+    }
+
     /// Each node and each matchmaker of [`JournalConfig::add_task`].
     pub(crate) fn voters(&self) -> Vec<(Role, Address)> {
         self.places.voters()
