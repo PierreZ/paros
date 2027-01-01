@@ -166,7 +166,10 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                     let ended = Box::pin(matchmaker).await;
                     drop(runs);
                     if !self.is_lost(task, &journal, &dir, &ended).await? {
-                        return Ok(ended?);
+                        // A journal controller released it: no set needs its store.
+                        ended?;
+                        self.tell(task, Ended::Retired);
+                        return Ok(());
                     }
                 }
                 // It never serves again, and the journal replaces it.

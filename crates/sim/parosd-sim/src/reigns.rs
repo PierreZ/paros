@@ -214,7 +214,11 @@ impl Inner {
                     _ => None,
                 };
                 let takes = match &command {
-                    Command::Withdraw { journal, node, .. } => Some((*journal, *node)),
+                    Command::Withdraw {
+                        journal,
+                        role: Role::Node(node),
+                        ..
+                    } => Some((*journal, *node)),
                     _ => None,
                 };
                 // The machines and the program judge what else it did.
@@ -1002,7 +1006,7 @@ pub fn takes_out_at_once(at: Seq, record: &[u8], cell: &Cell) -> Option<Vec<u8>>
         Some(Command::Withdraw {
             tenant: booking.tenant,
             journal: booking.journal,
-            node,
+            role: Role::Node(node),
             on,
         })
     });

@@ -4,7 +4,7 @@
 //! the control journal, and starts what [`work`] names and it does not run
 //! yet. A node or a matchmaker that started once stays, also when another machine has
 //! its seat ([`Seats::left`](super::placement::Seats::left)): it can still be a member in
-//! force. A node goes only when the cell withdraws it
+//! force. A node or a matchmaker goes only when the cell withdraws it
 //! ([`Command::Withdraw`](super::Command::Withdraw)): the machine stops it, deletes its
 //! store, then writes that in the manifest ([`Manifest::left`]). A crash between the two
 //! deletes it again ([`Manifest::withdrawn`]). A helper or a controller of a
@@ -165,7 +165,7 @@ impl Entry {
     }
 }
 
-fn write_role(out: &mut Writer, role: Role) {
+pub(super) fn write_role(out: &mut Writer, role: Role) {
     out.u8(match role {
         Role::Node(_) => 0,
         Role::Matchmaker(_) => 1,
@@ -178,7 +178,7 @@ fn write_role(out: &mut Writer, role: Role) {
     out.u64(role.number());
 }
 
-fn read_role(input: &mut Reader<'_>) -> Option<Role> {
+pub(super) fn read_role(input: &mut Reader<'_>) -> Option<Role> {
     let (kind, id) = (input.u8()?, input.u64()?);
     let index = usize::try_from(id).ok();
     Some(match kind {
@@ -373,14 +373,14 @@ impl Manifest {
         newest
     }
 
-    /// The nodes whose store this machine must delete, because the cell withdrew them:
-    /// the newest description of the journal, from the disk or from `cell`, does not
-    /// have them any more. The machine stops such a node first.
+    /// The nodes and the matchmakers whose store this machine must delete, because the
+    /// cell withdrew them: the newest description of the journal, from the disk or from
+    /// `cell`, does not have them any more. The machine stops such a task first.
     #[must_use]
     pub fn withdrawn(&self, cell: Option<&Cell>) -> Vec<Task> {
         let newest = self.newest(cell);
         let nodes = self.tasks.keys();
-        let nodes = nodes.filter(|task| matches!(task.role, Role::Node(_)));
+        let nodes = nodes.filter(|task| matches!(task.role, Role::Node(_) | Role::Matchmaker(_)));
         let is_out = |task: &&Task| {
             let journal = newest.get(&(task.tenant, task.journal));
             journal.is_some_and(|journal| {
@@ -594,7 +594,7 @@ pub fn open(
 /// Whether a machine that must run `work` now, and answers for the tasks `lost`
 /// ([`lost`]), stops `task`, which it runs with `generation` of its place.
 ///
-/// A node stops when the cell withdrew it, and a matchmaker never. Else only a task that
+/// A node or a matchmaker stops when the cell withdrew it. Else only a task that
 /// keeps nothing on disk stops. A replica that has another machine
 /// goes on as a former one, and ends by itself. A task that keeps nothing stops when
 /// it is not in `work`, or when its place has another generation. It reads its
@@ -607,8 +607,8 @@ pub fn stops(
     generation: u64,
 ) -> bool {
     match task.role {
-        Role::Node(_) => !work.contains_key(task) && !lost.contains_key(task),
-        Role::Matchmaker(_) | Role::Replica(_) => false,
+        Role::Node(_) | Role::Matchmaker(_) => !work.contains_key(task) && !lost.contains_key(task),
+        Role::Replica(_) => false,
         Role::Controller(_) | Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
             let now = work.get(task).map(|one| one.journal.generation(task.role));
             now != Some(generation)

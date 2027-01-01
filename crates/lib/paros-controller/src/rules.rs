@@ -7,7 +7,7 @@
 //!
 //! | # | Guard | Decision |
 //! |---|---|---|
-//! | M1 | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped with no successor; read first | Order: [`Order::RunHandover`] of that set toward the controller's own target (below) |
+//! | M1 | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped with no successor; read first | Order: [`Order::RunHandover`] of that set toward the controller's own target (below), without a member that the caller wants out while a spare is left |
 //! | M1b | `S` is the chosen set of item M3 (below), no majority of its members sends a fresh feedback that it serves `S`, `S` was first reported at least [`Policy::install_ticks`] ticks ago ([`View::known_for`]), a fresh member of `S` whose store is not lost does not serve it, and a majority of the set before `S`, with stores that are not lost, sends a fresh feedback that it can close a stop: a member froze (it reports that set stopped, or it recorded `S`), or it still serves the set before, and the stop freezes it; read after item M1 | Order: [`Order::RunHandover`] of the set before `S` toward `S` |
 //! | 1 | No fresh feedback of a leader | The order of item M2, if any; else the order of item M3, if any; else the order of rule 1b, if any; else hold: [`HoldReason::NoLeader`] |
 //! | 1b | Rule 1 holds and items M2 and M3 give no order, or rule 2 would hold on [`HoldReason::LeadershipMoves`] and items M2 and M3 give no order; rule 3 gives a set in force `S`, a fresh node that does not lead and whose retire mark is not checked has a **blocked** campaign configuration (below), and a fresh active member of `S` keeps a registration `(at, c)` that names no node it holds retired ([`MatchmakerFeedback::unretired`]) where `c` is not blocked, is drawn from the pool of that node, is not its campaign configuration, and the fresh nodes are a Phase-1 quorum of `c`, as rule 4 asks of a leader | Order: [`Order::Adopt`] to the lowest such node, of the candidate with the highest `at` |
@@ -25,7 +25,9 @@
 //! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system, `f` and counts. When rules 10 to 13 keep no such `C'` and several members are silent, `C'` replaces all of them with the first choice of spares that rule 11 admits together | An assertion, never a hold: such a `C'` is always well formed |
 //! | 13 | For no `C'` of rule 12 are the fresh nodes a Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'` | Hold: [`HoldReason::NewConfigurationLost`] |
 //! | 14 | Else | Order: [`Order::Configure`] to the first `C'` that rule 13 keeps |
-//! | 15 | Rule 7 holds, items M2 and M3 and rule 6 give nothing, `L` is settled, no configuration other than `C` is in force, every member of `C` is fresh, and rules 10 to 13 keep a `C'` with a spare that stays in place of a member that the caller wants out ([`Spares::leaving`]), the lowest one first; read last | Order: [`Order::Configure`] to the first such `C'` |
+//! | 15 | Rule 7 holds, items M2, M3 and M5 and rule 6 give nothing, `L` is settled, no configuration other than `C` is in force, every member of `C` is fresh, and rules 10 to 13 keep a `C'` with a spare that stays in place of a member that the caller wants out ([`Spares::leaving`]), the lowest one first; read after item M5 | Order: [`Order::Configure`] to the first such `C'` |
+//! | M4 | Rule 7 holds, items M2, M3 and M5 and rules 6 and 15 give nothing, the set in force `S` is **whole** (every member sends a fresh feedback that it serves `S`), a member of `S` is one that the caller wants out ([`Spares::matchmakers_leaving`]), and a spare matchmaker answers that item M2 would take; read last | Order: [`Order::RunHandover`] of `S` to `S` with that spare in place of the lowest such member |
+//! | M5 | Rule 7 holds, items M2 and M3 and rule 6 give nothing, the set in force `S` is whole, and a fresh matchmaker that the caller wants out is outside `S`, serves neither `S` nor a later set, and its store is not lost | Order: [`Order::Release`] of the lowest such matchmaker |
 //! | M3 | `S` is the set of the latest generation (above 0) that a fresh, active member of `S` reports, or that a fresh member of the set before `S` reports as its recorded successor ([`MatchmakerFeedback::successor`]), and a fresh matchmaker or node missed it: a member of `S` that reports an older set, or `S` and inactive and not stopped, or a member of the set before `S` that froze and knows no successor, or a node that believes an older set (a lost store never counts); and rules 3 to 14 give no order, or rule 1 or rule 2 holds, or rule 6 orders a [`Order::Retire`] and the turn is of a member of `S` (the check needs every member of `S`) | Order: [`Order::Publish`] of `S` to a matchmaker that missed it, each in turn (the first at or after the matchmaker of the view at position [`View::known_for`] `S` modulo their count; the lowest when `S` is not the latest generation reported), else to the lowest node that missed it |
 //!
 //! A node is **stranded** above `L` when it reports a ballot above the
@@ -101,7 +103,7 @@
 //! adoption is bound to the ballot of its registration, never an order
 //! (`docs/design/journal-controller.md`, rule 1b).
 //!
-//! **The matchmaker rule** (items M1, M1b, M2 and M3) makes the controller the one
+//! **The matchmaker rule** (items M1 to M5, with M1b) makes the controller the one
 //! owner of the matchmaker set (#1766 (matchmaker failure: one owner), rule
 //! 3), as the `Reconfigurer` role of frankenpaxos: the controller runs each
 //! handover itself, and no node starts or finishes one. Its orders are acts
@@ -271,6 +273,22 @@
 //! may then be the only spare that can replace it, so rules 10 to 14 take it
 //! after every spare that stays.
 //!
+//! **A matchmaker that works leaves** by items M4 and M5. The caller names the
+//! matchmakers that must leave ([`Spares::matchmakers_leaving`]); such a matchmaker is
+//! never a spare of items M1 and M2. Item M4 hands the set in force over, with the
+//! handover of item M2, to the set with a spare in place of such a member (MMP §5):
+//! only while the set is whole and the journal is steady, and never for a spare that
+//! leaves too. Item M5 then releases the matchmaker: once every member of the set in
+//! force serves it, each one holds its bootstrap, so no handover needs an older set
+//! again, and the paper shuts the old matchmakers down. A member of an older set that
+//! missed its stop still serves that set, but no quorum of it is left, so it is released
+//! too. The matchmaker ends its task, and its caller deletes the store. Item M5 comes
+//! first, then rule 15, then item M4: a release finishes an earlier leave, and one
+//! leave goes at a time. All three take only the place of a `Steady` that item M3
+//! leaves, so none starts while rule 6 orders a retirement: the check of a node needs
+//! every member of the set in force, and a handover would drop the records of a check
+//! that is open. A retirement goes first, then the leave.
+//!
 //! A spare that another controller (with an older view) started to retire
 //! may be recorded as retired at some matchmakers. The campaign of its
 //! reconfiguration is then refused and abandoned: a lost campaign, never a
@@ -423,17 +441,19 @@ enum Moves {
 
 /// The spares of items M1 and M2, in the caller's order: each spare
 /// outside `set` that sent a fresh feedback and whose store is not lost
-/// ([`MatchmakerFeedback::lost`]). A matchmaker with a lost store refuses
+/// ([`MatchmakerFeedback::lost`]), and that the caller does not want out
+/// ([`Spares::matchmakers_leaving`]). A matchmaker with a lost store refuses
 /// every bootstrap, so a set that it joins would be one member short, and
 /// the next handover would only bring it back.
 fn free_matchmakers<'v>(
     view: &'v View,
     policy: &'v Policy,
-    spares: &'v [MatchmakerId],
+    spares: &'v Spares,
     set: &'v MatchmakerSet,
 ) -> impl Iterator<Item = MatchmakerId> + 'v {
-    spares.iter().copied().filter(|id| {
+    spares.matchmakers.iter().copied().filter(|id| {
         !set.contains(*id)
+            && !spares.matchmakers_leaving.contains(id)
             && view
                 .matchmakers()
                 .get(id)
@@ -445,7 +465,8 @@ fn free_matchmakers<'v>(
 /// member of the latest generation that the fresh matchmakers report says
 /// it, and the target this controller brings to the finish. A `Stop` names no target (#1766 (matchmaker failure: one
 /// owner), rule 5), so the controller chooses it: each member of the set
-/// that fresh feedback shows still holding it stays, and each other member
+/// that fresh feedback shows still holding it stays, unless the caller wants
+/// it out ([`Spares::matchmakers_leaving`]), and each other member
 /// is replaced by a fresh spare outside the set while one is left, else it
 /// stays too. The size never changes; a target equal to the set itself
 /// brings back a member that holds no bootstrap
@@ -453,7 +474,7 @@ fn free_matchmakers<'v>(
 fn stopped_set(
     view: &View,
     policy: &Policy,
-    spares: &[MatchmakerId],
+    spares: &Spares,
 ) -> Option<(MatchmakerSet, Vec<MatchmakerId>)> {
     let fresh: Vec<_> = view
         .matchmakers()
@@ -479,7 +500,7 @@ fn stopped_set(
         .members()
         .iter()
         .map(|id| {
-            if holds(*id) {
+            if holds(*id) && !spares.matchmakers_leaving.contains(id) {
                 *id
             } else {
                 free.next().unwrap_or(*id)
@@ -775,7 +796,7 @@ fn stuck_matchmaker(
     view: &View,
     policy: &Policy,
     set: &MatchmakerSet,
-    spares: &[MatchmakerId],
+    spares: &Spares,
 ) -> Option<Decision> {
     let served = view.serving_for(set.generation)?;
     if served < policy.install_ticks {
@@ -956,7 +977,7 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
     );
     // Item M1 comes first: a set that a stop froze refuses every election,
     // so no leader may stand, and the controller finishes it itself.
-    if let Some((set, target)) = stopped_set(view, policy, &spares.matchmakers) {
+    if let Some((set, target)) = stopped_set(view, policy, spares) {
         return Decision::Order(Order::RunHandover { set, target });
     }
     // Item M1b: a chosen set with no majority that serves it, as long as
@@ -992,7 +1013,9 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
     // `Retire`, when it goes to a member of the chosen set. The retirement
     // check needs every member, so it cannot end before that one is told.
     let decision = rules_3_to_14(view, policy, leader, leading, spares);
-    // Rule 15 takes the place of a `Steady` that item M3 leaves.
+    // Item M5, rule 15 and item M4, in this order, take the place of a
+    // `Steady` that item M3 leaves. So none of them starts while rule 6 can
+    // order a retirement check: a check needs every member of the set in force.
     match (&decision, lagging(view, policy)) {
         (Decision::Order(Order::Retire { .. }), Some((set, Learner::Matchmaker(member))))
             if set.contains(member) =>
@@ -1005,9 +1028,10 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
         (Decision::Steady | Decision::Hold(_), Some((set, to))) => {
             Decision::Order(Order::Publish { set, to })
         }
-        (Decision::Steady, None) => {
-            leave(view, policy, leader, leading, spares).map_or(decision, Decision::Order)
-        }
+        (Decision::Steady, None) => release(view, policy, spares)
+            .or_else(|| leave(view, policy, leader, leading, spares))
+            .or_else(|| leave_matchmaker(view, policy, spares))
+            .map_or(decision, Decision::Order),
         _ => decision,
     }
 }
@@ -1026,8 +1050,8 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
 /// - Rule 1b: a node whose campaign configuration is blocked campaigns for
 ///   good and never wins.
 fn frees_campaigns(view: &View, spares: &Spares, policy: &Policy) -> Option<Order> {
-    let stuck = set_in_force(view, policy)
-        .and_then(|(set, _)| stuck_matchmaker(view, policy, set, &spares.matchmakers));
+    let stuck =
+        set_in_force(view, policy).and_then(|(set, _)| stuck_matchmaker(view, policy, set, spares));
     if let Some(Decision::Order(order)) = stuck {
         return Some(order);
     }
@@ -1163,7 +1187,7 @@ fn rules_3_to_14(
     if matches!(healing, Decision::Order(Order::Configure { .. })) {
         return healing;
     }
-    let stuck = stuck_matchmaker(view, policy, set, &spares.matchmakers);
+    let stuck = stuck_matchmaker(view, policy, set, spares);
     if let Some(order @ Decision::Order(_)) = stuck {
         return order;
     }
@@ -1289,6 +1313,78 @@ fn leave(
         "a leave gives a configuration whose members all answer"
     );
     Some(configure(leader, next))
+}
+
+/// The set in force, when it is **whole**: every one of its members sends a
+/// fresh feedback that it serves it.
+fn whole_set<'v>(view: &'v View, policy: &Policy) -> Option<&'v MatchmakerSet> {
+    let (set, _) = set_in_force(view, policy)?;
+    let serves = |id: &MatchmakerId| {
+        view.matchmakers().get(id).is_some_and(|aged| {
+            let feedback = &aged.feedback;
+            aged.age <= policy.max_age && feedback.active && feedback.set == *set
+        })
+    };
+    set.members().iter().all(serves).then_some(set)
+}
+
+/// Item M4: the handover of the set in force, while it is whole, to the set with
+/// the first free spare ([`free_matchmakers`]) in place of the lowest member that
+/// the caller wants out. The caller of this function read every other rule and
+/// item before it.
+fn leave_matchmaker(view: &View, policy: &Policy, spares: &Spares) -> Option<Order> {
+    let set = whole_set(view, policy)?;
+    let members = set.members().iter().copied();
+    let leaving = members
+        .clone()
+        .find(|id| spares.matchmakers_leaving.contains(id))?;
+    let spare = free_matchmakers(view, policy, spares, set).next()?;
+    let mut target: Vec<MatchmakerId> = members
+        .filter(|id| *id != leaving)
+        .chain(std::iter::once(spare))
+        .collect();
+    target.sort_unstable();
+    assert!(
+        target.len() == set.members().len() && !target.contains(&leaving),
+        "a leave keeps the size of the set, without the member that leaves"
+    );
+    Some(Order::RunHandover {
+        set: set.clone(),
+        target,
+    })
+}
+
+/// Item M5: the release of the lowest matchmaker that the caller wants out, that
+/// sends a fresh feedback, is outside the set in force, serves neither that set nor a
+/// later one, and whose store is not lost, while the set in force is whole. A member
+/// of an older set that missed its stop still serves that set: no quorum of it is
+/// left, so its store helps nobody. A matchmaker whose store is lost holds nothing,
+/// and stays where the caller keeps it.
+fn release(view: &View, policy: &Policy, spares: &Spares) -> Option<Order> {
+    let set = whole_set(view, policy)?;
+    let matchmaker = spares.matchmakers_leaving.iter().copied().find(|id| {
+        !set.contains(*id)
+            && view.matchmakers().get(id).is_some_and(|aged| {
+                let feedback = &aged.feedback;
+                aged.age <= policy.max_age && is_past(feedback, set) && !feedback.lost
+            })
+    })?;
+    assert!(
+        !set.contains(matchmaker),
+        "a released matchmaker is outside the set in force"
+    );
+    Some(Order::Release {
+        matchmaker,
+        set: set.clone(),
+    })
+}
+
+/// Whether a matchmaker that reports `feedback` serves neither the set in force `set`
+/// nor a later one: it knows an older set, or it knows the generation of `set` and does
+/// not serve it.
+fn is_past(feedback: &MatchmakerFeedback, set: &MatchmakerSet) -> bool {
+    let (mine, now) = (feedback.set.generation, set.generation);
+    mine < now || (mine == now && !feedback.active)
 }
 
 /// Rule 14: the order that moves `leader` onto `next`.

@@ -8,14 +8,16 @@ use std::net::SocketAddr;
 
 use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::{Booking, Cell, MachineId, Manifest, Task};
+use paros_journal::config::Role;
 
 /// Why a task ended while its machine goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ended {
-    /// Its journal replaced it.
+    /// Its journal replaced it: a node retired, or a journal controller released a
+    /// matchmaker.
     Retired,
-    /// It is a node that retired, and the cell withdrew it. The machine deletes its
-    /// store.
+    /// It is a node or a matchmaker that retired, and the cell withdrew it. The machine
+    /// deletes its store.
     Withdrawn,
     /// Another machine has its place. When this machine has it under a new
     /// generation, the task starts again.
@@ -173,19 +175,28 @@ pub(crate) fn moved(cell: &Cell, journal: JournalId, gone: MachineId, roles: &[&
 
 /// This controller took a node of `journal` on the machine `on` out: another machine has its
 /// seat, and no leader needs its votes any more.
-pub(crate) fn withdrew(cell: &Cell, journal: JournalId, on: MachineId) {
+pub(crate) fn withdrew(cell: &Cell, journal: JournalId, role: Role, on: MachineId) {
     let on = cell.machines().get(&on);
     let on = on.map_or_else(String::new, |one| format!(" at {}", one.socket));
     let name = named(cell, |booking| booking.journal == journal);
     let name = name.unwrap_or_else(|| "a journal with no name".to_owned());
-    tracing::info!("the old node of {name}{on} left the journal: the machine can take a new one");
+    let kind = role.name();
+    tracing::info!("the old {kind} of {name}{on} left the journal: the machine can take a new one");
 }
 
-/// This machine deletes the store of the node `task`, which the cell withdrew.
+/// This machine deletes the store of the node or the matchmaker `task`, which the cell
+/// withdrew.
 pub(crate) fn deletes(manifest: &Manifest, cell: Option<&Cell>, task: Task) {
     let name = journal(manifest, cell, task);
     let name = name.unwrap_or_else(|| "a journal whose name it did not read yet".to_owned());
-    tracing::info!("the old store of the node of {name} goes: no leader needs it");
+    let why = match task.role {
+        Role::Matchmaker(_) => "no matchmaker set needs it",
+        _ => "no leader needs it",
+    };
+    tracing::info!(
+        "the old store of the {} of {name} goes: {why}",
+        task.role.name()
+    );
 }
 
 /// This controller truncated the control journal to its last checkpoint, at

@@ -13,17 +13,21 @@ use paros_consensus::matchmaker::{
     FromMatchmaker, MatchmakerPhase, MatchmakerWriteOp, ReconfigureOutcome, ReconfigureReply,
     RegistryStorage,
 };
-use paros_consensus::membership::MatchmakerId;
+use paros_consensus::membership::{MatchmakerId, MatchmakerSet};
 
 use crate::config::{Address, AddressBook, JournalConfig, Role};
 use crate::ports::{Clock, Network, Storage};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::{TaskError, announce_to, next_beat_after};
-use crate::wire::{Feedback, Packet};
+use crate::wire::{ClientCall, Feedback, Packet};
 
 /// Runs matchmaker `id` of the journal until its storage or its network
-/// fails.
+/// fails, or until a journal controller releases it: the program wants it out
+/// ([`JournalConfig::leave_matchmaker`]), and no set needs it any more
+/// ([`ClientCall::Release`]). A release ends the task with `Ok`, and keeps the store:
+/// the program deletes it once it took the matchmaker out. A restart before that runs
+/// the matchmaker again, and a controller releases it again.
 ///
 /// Each request is one batch: the matchmaker steps it, the loop writes the
 /// batch and waits until it is durable, and only then sends the answers. A
@@ -98,6 +102,19 @@ where
         // does not send it here.
         let (request, reply_to) = match packet {
             Packet::ToMatchmaker { request, reply_to } => (request, reply_to),
+            Packet::Call {
+                call: ClientCall::Release { set },
+                ..
+            } => {
+                if is_released(config, &matchmaker, &set) {
+                    probe!(
+                        reachable,
+                        "paros-journal: a matchmaker that leaves ends on a release"
+                    );
+                    return Ok(());
+                }
+                continue;
+            }
             Packet::AskFeedback { reply_to, ask } => {
                 if config.controllers.values().any(|at| *at == reply_to) {
                     asked.insert(reply_to.clone(), ticks);
@@ -145,6 +162,19 @@ where
             let _ = network.send(&reply_to, Packet::FromMatchmaker(reply)).await;
         }
     }
+}
+
+/// Whether `matchmaker` ends on a release that names the set in force `set`
+/// ([`ClientCall::Release`]): the program wants it out, it is outside `set`, and it
+/// knows an older set, or the generation of `set` without serving it. A member of an
+/// older set that missed its stop still serves that set, but no quorum of it is left.
+/// Its store then holds nothing that a set can need: each member of `set` holds the
+/// bootstrap of `set`, and a later handover stops `set`, never an older one (MMP §5).
+fn is_released(config: &JournalConfig, matchmaker: &Matchmaker, set: &MatchmakerSet) -> bool {
+    let id = matchmaker.id();
+    let (mine, now) = (matchmaker.set().generation, set.generation);
+    let is_past = mine < now || (mine == now && matchmaker.phase() != MatchmakerPhase::Active);
+    config.matchmakers_leaving().contains(&id) && !set.contains(id) && is_past
 }
 
 /// Tells each controller of `config` that did not ask matchmaker `id` for
@@ -566,5 +596,62 @@ mod tests {
             }
             other => panic!("matchmaker 0 stopped with {other:?}, not a timed-out load"),
         }
+    }
+
+    /// A release ends the loop of a spare matchmaker that the program wants out,
+    /// and of no other one: a member of the set, a spare that stays, or a release
+    /// that names a set with the matchmaker in it.
+    #[test]
+    fn a_release_ends_only_a_matchmaker_that_leaves_and_serves_no_set() {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers)
+            .with_matchmaker_members([0, 1, 2].map(MatchmakerId));
+        let set = |members: [u64; 3]| {
+            MatchmakerSet::new(
+                paros_consensus::membership::MatchmakerGeneration(0),
+                members.map(MatchmakerId).to_vec(),
+            )
+        };
+        let ends = |config: &JournalConfig, id: u64, named: MatchmakerSet| {
+            let network = Queued::default();
+            network.inbox.borrow_mut().push_back(Packet::Call {
+                reply_to: Address::from("ctl-100"),
+                id: 1,
+                call: ClientCall::Release { set: named },
+            });
+            let clock = Ticking {
+                now: std::cell::Cell::new(std::time::Duration::ZERO),
+                left: std::cell::Cell::new(0),
+            };
+            let run = run_matchmaker(config, MatchmakerId(id), Formatted, &network, &clock);
+            match pin!(run)
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+            {
+                Poll::Ready(ended) => {
+                    assert!(ended.is_ok(), "a release ends the task with Ok");
+                    true
+                }
+                Poll::Pending => false,
+            }
+        };
+        assert!(!ends(&config, 3, set([0, 1, 2])), "the spare stays");
+        config.leave_matchmaker(MatchmakerId(3));
+        config.leave_matchmaker(MatchmakerId(0));
+        assert!(ends(&config, 3, set([0, 1, 2])));
+        assert!(
+            !ends(&config, 3, set([0, 1, 3])),
+            "a set that names it needs it"
+        );
+        assert!(!ends(&config, 0, set([0, 1, 2])), "a member serves its set");
+        let later = MatchmakerSet::new(
+            paros_consensus::membership::MatchmakerGeneration(1),
+            [1, 2, 3].map(MatchmakerId).to_vec(),
+        );
+        assert!(
+            ends(&config, 0, later),
+            "a member of an older set that missed its stop"
+        );
     }
 }

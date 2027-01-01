@@ -7,10 +7,12 @@ use paros_client::{JournalName, NamespaceName};
 use paros_client::{Seq, Value};
 use paros_consensus::NodeId;
 use paros_consensus::journal::JournalId;
+use paros_consensus::membership::MatchmakerId;
 use paros_control::cell::{
     Booking, Command, IndexRole, IndexSeat, MachineId, Move, RequestId, Seats, Shape, TenantId,
     TenantName,
 };
+use paros_journal::config::Role;
 use paros_replicated_state_machine::record::Record;
 use parosctl::history::{Names, commands, report};
 use serde_json::json;
@@ -76,8 +78,14 @@ fn the_history_says_each_move_and_its_reason() {
         record(&Command::Withdraw {
             tenant: TenantId(3),
             journal: JournalId(7),
-            node: NodeId(1),
+            role: Role::Node(NodeId(1)),
             on: MachineId(1),
+        }),
+        record(&Command::Withdraw {
+            tenant: TenantId(3),
+            journal: JournalId(7),
+            role: Role::Matchmaker(MatchmakerId(2)),
+            on: MachineId(2),
         }),
     ];
     let commands = commands(Seq(4), &records);
@@ -97,6 +105,7 @@ POSITION  DECISION
 8         Journal unknown: 10.0.1.1:4500 gets the roles that it lost with its disk: spare acceptor
 9         This version of parosctl does not know this decision
 10        Journal acme/default/orders: the old acceptor on 10.0.1.1:4500 is gone, because another node has its place
+11        Journal acme/default/orders: the old matchmaker on 10.0.1.2:4500 is gone, because another node has its place
 
 The cell keeps no decision before position 4: a checkpoint has their result.
 ";

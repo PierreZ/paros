@@ -1,5 +1,5 @@
 //! The bytes of every value of a cell that leaves a machine: a version,
-//! then little-endian fields. The format is version 5: it is not frozen.
+//! then little-endian fields. The format is version 6: it is not frozen.
 //!
 //! A reader is total: bytes that hold no value give `None`, never a panic.
 
@@ -14,7 +14,7 @@ use super::placement::{Booking, Seats};
 use super::plan::WriteLimits;
 use super::shape::{IndexRole, IndexSeat, Shape};
 
-const VERSION: u8 = 5;
+const VERSION: u8 = 6;
 
 pub(crate) struct Writer(Vec<u8>);
 

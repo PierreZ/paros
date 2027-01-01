@@ -143,6 +143,9 @@ impl Description {
         for node in &self.booking.nodes.left {
             config.leave_node(*node);
         }
+        for matchmaker in &self.booking.matchmakers.left {
+            config.leave_matchmaker(*matchmaker);
+        }
     }
 
     /// The generation of the place of the task `role`. A task with an id has one

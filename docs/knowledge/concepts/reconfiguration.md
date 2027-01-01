@@ -17,7 +17,7 @@ stores, which the owner (the journal controller) orders, and never asks the matc
 Editing the acceptor set under a live ballot breaks every quorum tally in flight, and it makes the
 registry's `ballot → configuration` map a lie (the `node/reconfigure.rs` module doc). A log-based
 reconfiguration chooses the next configuration at a log index, and needs a window `α` of
-commands it can run ahead ([MMP §6]). With matchmakers, a reconfiguration is a round change: no
+commands it can run ahead ([MMP §5]). With matchmakers, a reconfiguration is a round change: no
 log entry, no window. That leaves two questions: which configuration is in force, and which
 configuration does a node that rebooted campaign with?
 
@@ -239,5 +239,5 @@ reconfiguration removed refuses new batches, drains and resigns).
 [MMP §4.2]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §4.3]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §4.4]: ../../references/papers/matchmaker-paxos/transcript.md
-[MMP §6]: ../../references/papers/matchmaker-paxos/transcript.md
+[MMP §5]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §7.1]: ../../references/papers/matchmaker-paxos/transcript.md

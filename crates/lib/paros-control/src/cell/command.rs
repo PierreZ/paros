@@ -15,8 +15,10 @@ use paros_consensus::membership::MatchmakerId;
 
 use super::bytes::{Reader, Writer};
 use super::id::{JournalName, MachineId, NamespaceName, RequestId, TenantId, TenantName};
+use super::machine::{read_role, write_role};
 use super::placement::{Booking, Fault};
 use super::shape::IndexSeat;
+use paros_journal::config::Role;
 
 /// A command of the cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,17 +107,19 @@ pub enum Command {
         /// before it.
         moves: Vec<Move>,
     },
-    /// A node that another machine replaced leaves the booking of its journal: its
-    /// machine stops it and deletes its store. The controller builds it with
-    /// [`Cell::withdraw`](super::Cell::withdraw), once the node said that it retired: no
-    /// leader needs its votes, then or later.
+    /// A node or a matchmaker that another machine replaced leaves the booking of its
+    /// journal: its machine stops it and deletes its store. The controller builds it
+    /// with [`Cell::withdraw`](super::Cell::withdraw), once the machine said that the
+    /// task retired: no leader needs the votes of the node, and no matchmaker set needs
+    /// the store of the matchmaker, then or later.
     Withdraw {
         /// The tenant of the journal.
         tenant: TenantId,
         /// The journal.
         journal: JournalId,
-        /// The node. The fold refuses the record when no other machine has its seat.
-        node: NodeId,
+        /// The node or the matchmaker. The fold refuses the record when no other
+        /// machine has its seat. The bytes hold no other role.
+        role: Role,
         /// The machine that runs it. The fold refuses the record when it is another one.
         on: MachineId,
     },
@@ -335,13 +339,13 @@ impl Command {
             Self::Withdraw {
                 tenant,
                 journal,
-                node,
+                role,
                 on,
             } => {
                 out.u8(WITHDRAW);
                 out.u64(tenant.0);
                 out.u64(journal.0);
-                out.u64(node.0);
+                write_role(&mut out, *role);
                 out.u64(on.0);
             }
         }
@@ -399,7 +403,8 @@ impl Command {
             WITHDRAW => Self::Withdraw {
                 tenant: TenantId(input.u64()?),
                 journal: JournalId(input.u64()?),
-                node: NodeId(input.u64()?),
+                role: read_role(&mut input)
+                    .filter(|role| matches!(role, Role::Node(_) | Role::Matchmaker(_)))?,
                 on: MachineId(input.u64()?),
             },
             _ => return None,

@@ -994,6 +994,23 @@ impl JournalConfig {
         self.places.leaving()
     }
 
+    /// Tells every controller and every matchmaker that got a clone of this
+    /// configuration that the program wants the matchmaker `matchmaker` out of the
+    /// journal, for ever, although it works. A controller hands the set in force over
+    /// to a set with a spare in its place (item M4 of `paros_controller::rules`), and
+    /// never takes it as a spare again. Once it serves no set and every member of the
+    /// set in force serves that set, a controller releases it (item M5), and its task
+    /// ends ([`crate::task::run_matchmaker`]).
+    pub fn leave_matchmaker(&self, matchmaker: MatchmakerId) {
+        self.places.leave_matchmaker(matchmaker);
+    }
+
+    /// The matchmakers of [`JournalConfig::leave_matchmaker`].
+    #[must_use]
+    pub fn matchmakers_leaving(&self) -> BTreeSet<MatchmakerId> {
+        self.places.matchmakers_leaving()
+    }
+
     /// Each node and each matchmaker of [`JournalConfig::add_task`].
     pub(crate) fn voters(&self) -> Vec<(Role, Address)> {
         self.places.voters()

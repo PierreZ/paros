@@ -612,7 +612,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             }
             Some(Open::Leaves(nodes)) => {
                 let detail = listed(manifest, cell, &nodes);
-                self.health.working("a retired node leaves", detail);
+                self.health.working("a retired task leaves", detail);
             }
             Some(Open::HandsOver(formers)) => {
                 let detail = listed(manifest, cell, &formers);
@@ -832,8 +832,8 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 return true;
             }
             one.stop.abort();
-            // A node stays until it ended: its store waits for that.
-            let waits = matches!(task.role, Role::Node(_));
+            // A node or a matchmaker stays until it ended: its store waits for that.
+            let waits = matches!(task.role, Role::Node(_) | Role::Matchmaker(_));
             if !waits {
                 stopped.push(*task);
             }
