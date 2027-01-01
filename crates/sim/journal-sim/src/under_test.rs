@@ -1185,11 +1185,15 @@ async fn ends_when_asked<T>(
     }
 }
 
+/// How often a matchmaker of [`Break::EndsWhenAsked`] looks whether its program wants
+/// it out: much less than a beat of its controllers, so that it ends before they act.
+const ASKED_LOOK: Duration = Duration::from_millis(50);
+
 /// Ends once the program wants `matchmaker` out of the journal
 /// ([`Break::EndsWhenAsked`]).
 async fn asked_to_leave(ctx: &SimContext, config: &JournalConfig, matchmaker: MatchmakerId) {
     while !config.matchmakers_leaving().contains(&matchmaker) {
-        if ctx.time().sleep(Duration::from_millis(50)).await.is_err() {
+        if ctx.time().sleep(ASKED_LOOK).await.is_err() {
             std::future::pending::<()>().await;
         }
     }

@@ -1324,27 +1324,36 @@ impl Record {
         }
     }
 
-    /// The journals of the nodes and the matchmakers that the cell took out hear it. A
-    /// matchmaker that the cell took out counts as one that left and ended on a
-    /// release: its machine deletes the store.
+    /// The journals of the nodes that the cell took out hear it, and of each matchmaker
+    /// whose seat the cell gave to another machine: it must leave.
     pub(crate) fn hears_taken_out(&self, ctx: &SimContext) {
         for (journal, role) in self.reigns().taken_out() {
-            let registry = self.journal(journal, ctx);
             match role {
                 Role::Node(node) => {
                     let acceptor = AcceptorId(node_task(node).0.into());
-                    registry.record(now_ms(ctx), Event::TakenOut { acceptor });
+                    let event = Event::TakenOut { acceptor };
+                    self.journal(journal, ctx).record(now_ms(ctx), event);
                     self.count(TAKEN_OUT);
                 }
-                Role::Matchmaker(id) => {
-                    let matchmaker = MatchmakerRef(matchmaker_task(id).0.into());
-                    registry.record(now_ms(ctx), Event::MatchmakerLeaves { matchmaker });
-                    registry.record(now_ms(ctx), Event::MatchmakerReleased { matchmaker });
-                    self.count(MATCHMAKER_TAKEN_OUT);
-                }
+                Role::Matchmaker(_) => self.count(MATCHMAKER_TAKEN_OUT),
                 role => panic!("the cell takes out no {}", role.name()),
             }
         }
+        for (journal, id) in self.reigns().matchmakers_left() {
+            let matchmaker = MatchmakerRef(matchmaker_task(id).0.into());
+            let event = Event::MatchmakerLeaves { matchmaker };
+            self.journal(journal, ctx).record(now_ms(ctx), event);
+        }
+    }
+
+    /// The matchmaker `task` of the machine of `ctx` ended on a release.
+    pub(crate) fn released(&self, task: Task, ctx: &SimContext) {
+        let Role::Matchmaker(id) = task.role else {
+            panic!("only a matchmaker ends on a release");
+        };
+        let matchmaker = MatchmakerRef(matchmaker_task(id).0.into());
+        let event = Event::MatchmakerReleased { matchmaker };
+        self.journal(task.journal, ctx).record(now_ms(ctx), event);
     }
 
     /// The replica `task` on the machine at `ip` says to the former one that it holds
@@ -1534,9 +1543,10 @@ impl Record {
         })
     }
 
-    /// Each node of `cell` on a machine that can run, with its store, although another node
-    /// has its seat. The journal must give it up, and the cell take it out. It can stay
-    /// only when the other nodes, or the matchmakers, are fewer than the journal needs.
+    /// Each node or matchmaker of `cell` on a machine that can run, with its store,
+    /// although another one has its seat. The journal must give it up, and the cell take it
+    /// out. It can stay only when the other nodes, or the matchmakers, are fewer than the
+    /// journal needs.
     #[must_use]
     pub fn overdue(&self, cell: &Cell) -> Vec<Task> {
         let away: BTreeSet<MachineId> = {

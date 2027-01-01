@@ -168,6 +168,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                     if !self.is_lost(task, &journal, &dir, &ended).await? {
                         // A journal controller released it: no set needs its store.
                         ended?;
+                        self.watch.released(task);
                         self.tell(task, Ended::Retired);
                         return Ok(());
                     }

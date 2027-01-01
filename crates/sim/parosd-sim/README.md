@@ -424,8 +424,9 @@ cell takes no node out. `NeverReleases` loses each call that releases a matchmak
 the cell takes no matchmaker out. `TakesOutMatchmakerTooEarly` takes a matchmaker out in the write
 that gives its place to another machine, before the journal released it. `DeletesRetiredStores` deletes the store
 of a node when it is asked to retire. `NeverResigns` keeps its turn
-while the control journal does not answer. In seven breaks the harness does the wrong step itself, so
+while the control journal does not answer. In nine breaks the harness does the wrong step itself, so
 they show only that the judge sees it: `TakesAgainAtOnce` (after a refusal),
+`TakesOutTooEarly` and `TakesOutMatchmakerTooEarly` (see above),
 `DeletesRetiredStores` (see above),
 `NeverSettles` (serves while a write has no answer), `SharesNames` (a second client gets the
 journal of the first one), `PlacesTooEarly` (a new journal while too few machines

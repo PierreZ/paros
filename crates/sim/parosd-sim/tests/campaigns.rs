@@ -641,7 +641,10 @@ fn a_journal_that_never_releases_a_matchmaker_turns_red() {
         8,
         Level::Calm,
         Break::NeverReleases,
-        &["whole again:", "keeps its store, and another task has its seat"],
+        &[
+            "whole again:",
+            "keeps its store, and another task has its seat",
+        ],
     );
 }
 

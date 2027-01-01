@@ -28,6 +28,7 @@ use election_sim::line::act;
 use election_sim::truth::Truth;
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
+use paros_consensus::membership::MatchmakerId;
 use paros_control::cell::{
     Booking, Cell, Command, Description, MachineId, Move, Plan, RequestId, Step, Task,
 };
@@ -75,6 +76,10 @@ struct Inner {
     /// The nodes and the matchmakers that `cell` took out, and that
     /// [`Reigns::taken_out`] did not give yet.
     taken_out: Vec<(JournalId, Role)>,
+    /// Each matchmaker whose seat the cell gave to another machine.
+    matchmakers_left: BTreeSet<(JournalId, MatchmakerId)>,
+    /// The ones of them that [`Reigns::matchmakers_left`] did not give yet.
+    matchmakers_new: Vec<(JournalId, MatchmakerId)>,
     /// Why a journal of `cell` was born wrong.
     born_wrong: Option<String>,
     /// The position after the last record of `cell`.
@@ -224,6 +229,13 @@ impl Inner {
                 if did.is_ok() {
                     self.made.extend(request(record));
                     self.taken_out.extend(takes);
+                    for booking in cell.bookings() {
+                        for id in &booking.matchmakers.left {
+                            if self.matchmakers_left.insert((booking.journal, *id)) {
+                                self.matchmakers_new.push((booking.journal, *id));
+                            }
+                        }
+                    }
                 }
                 for created in journals(cell) {
                     let now = cell.describe(&created.entry.booking);
@@ -381,6 +393,11 @@ impl Reigns {
         inner.born_wrong.clone().map_or(Ok(()), Err)
     }
 
+    /// The matchmakers whose seat the cell gave to another machine since the last call.
+    pub(crate) fn matchmakers_left(&self) -> Vec<(JournalId, MatchmakerId)> {
+        std::mem::take(&mut self.lock().matchmakers_new)
+    }
+
     /// The nodes and the matchmakers that the cell took out since the last call.
     pub(crate) fn taken_out(&self) -> Vec<(JournalId, Role)> {
         std::mem::take(&mut self.lock().taken_out)
@@ -399,7 +416,7 @@ impl Reigns {
         })
     }
 
-    /// Whether the node `task` has its seat: no other node took it.
+    /// Whether the node or the matchmaker `task` has its seat: no other one took it.
     pub(crate) fn has_seat(&self, task: Task) -> bool {
         self.books_voter(task) && self.asks_booking(task, |one| !one.was_left(task.role))
     }
@@ -993,7 +1010,8 @@ pub fn gives_a_spare_alone(record: &[u8]) -> bool {
 
 /// The record that takes out the first node, or with `matchmaker` the first matchmaker,
 /// whose place `record` gives to another machine of `cell`. No matchmaker agreed to it
-/// yet, or the set in force still names it. `None` when `record` replaces no such task.
+/// yet, or the journal did not release it yet. `None` when `record` replaces no such
+/// task.
 #[must_use]
 pub fn takes_out_at_once(at: Seq, record: &[u8], cell: &Cell, matchmaker: bool) -> Option<Vec<u8>> {
     let command = command(record)?;

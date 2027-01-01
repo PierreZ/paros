@@ -354,6 +354,8 @@ impl<'a> Watch for Watched<'a> {
 
     fn leaves(&self, _: Task) {}
 
+    fn released(&self, _: Task) {}
+
     fn node<S>(&self, _: Task, store: S) -> S
     where
         S: LearnedStorage<Image = Option<NodeImage>>,

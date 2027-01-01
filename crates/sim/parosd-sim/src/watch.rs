@@ -311,6 +311,10 @@ impl Watch for Watched {
         self.record.leaves_store(task, &self.ctx);
     }
 
+    fn released(&self, task: Task) {
+        self.record.released(task, &self.ctx);
+    }
+
     fn hears(&self, machine: MachineId, heard: &Heard, view: &View) {
         let seen = view.machines().get(&machine);
         let trusts = self.planted == Some(Break::HealthTrustsAddress);

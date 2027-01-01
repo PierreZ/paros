@@ -188,8 +188,7 @@ pub enum Break {
     /// A journal never asks a node to retire, so the cell never takes one out.
     NeverLetsGo,
     /// The cell takes a matchmaker out in the write that gives its place to another
-    /// machine, before the set in force went on without it. The harness adds the
-    /// record.
+    /// machine, before the journal released it. The harness adds the record.
     TakesOutMatchmakerTooEarly,
     /// A journal never releases a matchmaker that left, so the cell never takes one
     /// out.
