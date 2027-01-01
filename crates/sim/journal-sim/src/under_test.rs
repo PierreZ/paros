@@ -2988,6 +2988,22 @@ impl System for ParosJournal {
         Booked::of(ctx.state(), self.journal).wants_out(node);
     }
 
+    /// The matchmaker pool of the fault engine drops the matchmaker at once, as the
+    /// node pool drops a node that leaves.
+    fn leave_matchmaker(&self, ctx: &SimContext, matchmaker: TaskId) {
+        if self.planted == Some(Break::DeafToMatchmakerLeaves) {
+            return;
+        }
+        let config = self.config(ctx, &runner::topology(ctx, self).of_journal(self.journal));
+        let matchmaker = matchmaker_id(matchmaker);
+        let booked = Booked::of(ctx.state(), self.journal);
+        booked.wants_matchmaker_out(matchmaker);
+        for one in booked.matchmakers_leaving() {
+            config.leave_matchmaker(one);
+        }
+        paros_journal::shard::matchmakers_leave(&config, paros_journal_moonpool::address::host);
+    }
+
     fn controllers(&self, ctx: &SimContext) -> Controllers {
         let log = ControllerLog::of(ctx.state(), self.journal);
         let records = log.lock();

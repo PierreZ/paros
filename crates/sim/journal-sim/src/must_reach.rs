@@ -966,6 +966,22 @@ pub const MUST_REACH: &[Must] = &[
         "rule 15: every member answers, and a spare takes the place of the member that must leave",
     ),
     mark(
+        "journal-sim: a matchmaker that works must leave",
+        "a program asks a matchmaker of the set in force to leave, while two spare matchmakers stay",
+    ),
+    mark(
+        "journal-sim: a spare matchmaker must leave",
+        "a program asks a spare matchmaker to leave, while two other spares stay",
+    ),
+    mark(
+        "paros-journal: controller: release a matchmaker that left",
+        "item M5: the set in force is whole, and a matchmaker that left serves no set that counts",
+    ),
+    mark(
+        "paros-journal: a matchmaker that leaves ends on a release",
+        "a matchmaker that the program wants out and that serves no set that counts ends its task",
+    ),
+    mark(
         "journal-sim: a node retired",
         "a node that the operator retires stops for good",
     ),

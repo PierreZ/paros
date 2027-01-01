@@ -1662,9 +1662,9 @@ pub fn join_matchmaker(
 /// The program wants the matchmakers of
 /// [`JournalConfig::matchmakers_leaving`] out of the journal: the matchmaker pool
 /// never counts them again, since no rule takes them as spares. A controller calls
-/// it at each beat; it declares the pool again only when the list changed. It does
-/// nothing outside a simulation.
-pub(crate) fn matchmakers_leave(config: &JournalConfig, host: impl Fn(&Address) -> String) {
+/// it at each beat, and a program may call it at once; it declares the pool again
+/// only when the list changed. It does nothing outside a simulation.
+pub fn matchmakers_leave(config: &JournalConfig, host: impl Fn(&Address) -> String) {
     let leaving = config.matchmakers_leaving();
     let need = with_ledger(config.journal, |ledger| {
         let news = ledger.matchmakers_leaving != leaving;
