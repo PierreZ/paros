@@ -2220,3 +2220,48 @@ fn a_decree_does_not_wait_for_a_member_that_never_got_the_old_set() {
     );
     assert!(!runs_after(&mut world, 100), "the handover is given up");
 }
+
+/// The old set is {1, 2, 3}, and 3 holds its bootstrap but missed its `Chosen`. 1 is
+/// down. The stop of the handover to {0, 2, 4} tells 3 the set, 3 serves it and
+/// freezes it, and the stop closes with 2 and 3. The view of the controller still
+/// holds the feedback of 3 from before, with generation 0: the decree waits for 3
+/// all the same, and the handover ends.
+#[test]
+fn a_decree_waits_for_a_member_that_learned_the_old_set_in_its_stop() {
+    let config = journal();
+    let mut world = World::recorded(&config);
+    world.lose = |to, packet| to.0 == "mm-3" && is_chosen(packet);
+    world.boot(100, 1);
+    world.run(100, &first_set(), [1, 2, 3]);
+    while world.deliver(false) {}
+    world.stop(100);
+    let old = handed_over(1, [1, 2, 3]);
+    let feedback = world.matchmakers[&MatchmakerId(3)].feedback();
+    assert_eq!(
+        feedback.set.generation,
+        MatchmakerGeneration(0),
+        "3 missed it"
+    );
+    world.lose = |_, _| false;
+    world.boot(100, 500);
+    world.down.push(MatchmakerId(1));
+    world.report();
+    world.run(100, &old, [0, 2, 4]);
+    for beat in 0.. {
+        let phase = world.controllers[&NodeId(100)].handover.phase();
+        if matches!(phase, ReconfigurerPhase::Deciding { .. }) {
+            break;
+        }
+        assert!(beat < 100, "the stop closes with 2 and 3: {phase:?}");
+        if !world.deliver(false) {
+            let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
+            done(controller.beat_handover(&Counter(std::cell::Cell::new(beat))));
+        }
+    }
+    let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
+    controller.view.observe_matchmaker(feedback);
+    done(controller.beat_handover(&Counter(std::cell::Cell::new(0))));
+    assert!(controller.handover.is_busy(), "the decree waits for 3");
+    while world.deliver(false) {}
+    assert_eq!(world.chosen_at(2), handed_over(2, [0, 2, 4]));
+}
