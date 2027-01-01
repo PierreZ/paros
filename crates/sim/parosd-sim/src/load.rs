@@ -9,11 +9,12 @@
 //! - **An unknown number is unknown.** The simulator models no memory and, at most
 //!   levels, no CPU. A disk has a size on half of the seeds ([`DiskSizes`]). These numbers must be absent: a zero would be a lie.
 //! - **The load is new.** Once the faults stopped, the machine had it at some time between
-//!   the ask of the controller and its answer ([`HeardLoads`]). While they run, a report can
-//!   be late.
+//!   the ask of the controller and its answer ([`HeardLoads`]), and it is one of the last
+//!   [`NEW`] loads of the machine: no value of the run bounds the time of an ask. While the
+//!   faults run, a report can be late.
 //!
 //! `parosctl <thing> status` must give one of these loads too. After the last fault, it is one
-//! that the controller had while `status` ran. Once the cell is whole, `status` gives one
+//! that the controller had while `status` ran, and one of the last [`NEW`] of the machine. Once the cell is whole, `status` gives one
 //! for each machine that answers. The load is in the memory of the controller only: a whole
 //! cell that nobody uses writes nothing in the control journal ([`IDLE`]).
 
@@ -48,6 +49,13 @@ pub(crate) const IDLE: &str = "load: an idle cell wrote nothing";
 
 /// A machine started a short time before, and has no window.
 pub(crate) const NO_WINDOW: &str = "load: no share before two readings";
+
+/// How many of the last loads of a machine are new. A machine that starts again
+/// in a round has two of them before its first window.
+///
+/// It is a fixed bound on the age of a load: a controller may keep the last report, or wait for
+/// an answer, for any time.
+const NEW: usize = 4;
 
 /// Gives a size to each disk, far above what a run writes: with no size, the
 /// simulator tells no space.
@@ -121,12 +129,6 @@ impl HeardLoads {
         let began = self.began.get(&life).map(|(_, at)| *at);
         let born = self.born.get(&machine).copied();
         before.or(began.max(born)).unwrap_or_default()
-    }
-
-    /// When a controller took the last report of `machine`.
-    pub(crate) fn last(&self, machine: MachineId) -> Option<Duration> {
-        let taken = self.taken.get(&machine)?;
-        taken.last().map(|(at, _)| *at)
     }
 
     /// Whether a controller had `load` of `machine` at some time since `asked`: it took the
@@ -251,8 +253,8 @@ fn planted(planted: Option<Break>, load: &Load) -> Load {
     load
 }
 
-/// Why `load`, which the machine `id` gave, is not the truth: the machine had it at no time
-/// since `asked`, or never when that is `None`.
+/// Why `load`, which the machine `id` gave, is not the truth: it is no load that is new since
+/// `asked` ([`new_since`]), or the machine never had it when that is `None`.
 fn lie(
     ctx: &SimContext,
     record: &Record,
@@ -266,11 +268,17 @@ fn lie(
     let kept = readings(ctx, &ip);
     let is_told = record.with_lives(|lives| {
         let states = lives.states(&ip, &kept);
-        let new = asked.map_or(0, |asked| had_since(&states, asked));
+        let new = asked.map_or(0, |asked| new_since(&states, asked));
         let mut new = states[new..].iter();
         new.any(|(_, state)| state.is_told_by(load))
     });
     (!is_told).then(|| format!("load: {ip} says {load:?}, and its readings do not"))
+}
+
+/// The first of `states` that is new for an ask after `asked`: the machine still had it then,
+/// and it is one of the last [`NEW`].
+fn new_since(states: &[(Duration, State<'_>)], asked: Duration) -> usize {
+    had_since(states, asked).max(states.len().saturating_sub(NEW))
 }
 
 /// The first of `states` that the machine still had at `asked`, or after it.
@@ -308,7 +316,7 @@ pub(crate) fn judge(
 
 /// Judges the loads that a `status` gives of the machines that the controller hears.
 /// `asked` is the start of the `status`, when the last fault ended before it: then each load is
-/// one that the controller had since.
+/// one that the controller had since, and one of the last [`NEW`] of its machine.
 pub(crate) fn judge_status(
     ctx: &SimContext,
     record: &Record,
@@ -321,18 +329,15 @@ pub(crate) fn judge_status(
         let Some(load) = load.filter(|_| line.heard == Some(true)) else {
             continue;
         };
-        // The judge of the reports found each load that the controller took true.
-        let lie = match asked {
-            None => lie(ctx, record, line.id, load, None),
-            Some(asked) => {
-                let had = record.with_heard(|heard| heard.had(line.id, load, asked));
-                (!had).then(|| {
-                    let at = line.socket;
-                    format!("load: {at} has {load:?}, and the controller had no such load")
-                })
-            }
-        };
-        if let Some(why) = lie {
+        let had =
+            asked.is_none_or(|asked| record.with_heard(|heard| heard.had(line.id, load, asked)));
+        let unheard = (!had).then(|| {
+            let at = line.socket;
+            format!("load: {at} has {load:?}, and the controller had no such load")
+        });
+        // The controller can have taken it at any time before the start, so only its age counts.
+        let new = asked.map(|_| Duration::ZERO);
+        if let Some(why) = unheard.or_else(|| lie(ctx, record, line.id, load, new)) {
             record.red(format!("status: {why}"));
         }
     }
@@ -354,9 +359,11 @@ pub(crate) fn take(said: &mut [MachineLine]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use moonpool_sim::DiskCounters;
+    use moonpool_sim::{DiskCounters, Providers as _, SystemProvider as _, TimeProvider as _};
+    use parosd::Found;
 
     use super::*;
+    use crate::program::tests::in_a_run;
 
     fn reading(at: u64, worked: u64) -> SystemSample {
         SystemSample {
@@ -451,6 +458,102 @@ mod tests {
     }
 
     #[test]
+    fn a_new_load_is_one_of_the_last_four() {
+        let states: Vec<_> = (0..6).map(|n| (secs(n), State::Nothing)).collect();
+        assert_eq!(new_since(&states, secs(5)), 4, "the ask bounds it");
+        assert_eq!(new_since(&states, Duration::ZERO), 2, "the count bounds it");
+        assert_eq!(new_since(&states[..3], Duration::ZERO), 0);
+    }
+
+    /// A machine that read its counters at each second from 1 to `last`, after the faults. It
+    /// still says what it knew after the first one: no share. Gives what the judges say of a
+    /// report whose ask began at `asked`, and of a `status` that ran after `asked`.
+    async fn old_load(ctx: &SimContext, last: u64, asked: u64) -> [Vec<String>; 2] {
+        let (record, id) = (Record::of(ctx), MachineId(1));
+        record.quiet(ctx);
+        let found = Found::New {
+            damaged: false,
+            stores: 0,
+        };
+        record.finds(ctx, id, found);
+        let began = ctx.time().now();
+        record.with_lives(|lives| lives.begins(ctx, began));
+        let mut first = None;
+        for _ in 1..=last {
+            ctx.time().sleep(secs(1)).await.expect("the run goes on");
+            let now = ctx.providers().system().sample("").expect("a reading");
+            first.get_or_insert(now);
+        }
+        let first = first.expect("one reading");
+        let load = Load {
+            disk_active: first.disk.map(|disk| disk.in_flight),
+            ..Load::default()
+        };
+        let asked = began + secs(asked) + Duration::from_millis(500);
+        let report = Report {
+            machine: id,
+            position: None,
+            tasks: BTreeMap::new(),
+            decided: BTreeMap::new(),
+            holds: BTreeMap::new(),
+            load: load.clone(),
+        };
+        judge(ctx, &record, &report, asked, None);
+        let of_report = record.reds();
+        // The controller took it after the start of the `status`.
+        let now = ctx.time().now();
+        record.with_heard(|heard| heard.hears(Life::default(), id, now, Some(&load)));
+        let line = MachineLine {
+            id,
+            socket: "10.0.0.1:1".parse().expect("an address"),
+            state: MachineState::Answers,
+            heard: Some(true),
+            journals: None,
+            controller: false,
+            load: Some(load),
+        };
+        judge_status(ctx, &record, &[line], Some(asked));
+        let of_status = record.reds().split_off(of_report.len());
+        [of_report, of_status]
+    }
+
+    #[test]
+    fn the_judges_accept_the_load_that_the_machine_still_had_at_the_ask() {
+        in_a_run(|ctx| {
+            Box::pin(async move {
+                let told = old_load(&ctx, 3, 1).await;
+                assert_eq!(told, [const { Vec::<String>::new() }; 2]);
+                Ok(())
+            })
+        });
+    }
+
+    #[test]
+    fn the_judge_of_the_reports_refuses_a_load_from_before_the_ask() {
+        in_a_run(|ctx| {
+            Box::pin(async move {
+                // It is one of the last four, and another reading came before the ask.
+                let [report, status] = old_load(&ctx, 3, 2).await;
+                assert!(report[0].contains("its readings do not"), "{report:?}");
+                assert_eq!(status, Vec::<String>::new(), "the controller took it now");
+                Ok(())
+            })
+        });
+    }
+
+    #[test]
+    fn the_judges_refuse_a_load_of_too_many_readings_ago_after_a_long_ask() {
+        in_a_run(|ctx| {
+            Box::pin(async move {
+                let [report, status] = old_load(&ctx, 5, 1).await;
+                assert!(report[0].contains("its readings do not"), "{report:?}");
+                assert!(status[0].contains("status: load:"), "{status:?}");
+                Ok(())
+            })
+        });
+    }
+
+    #[test]
     fn a_status_gives_a_load_that_the_controller_had_while_it_ran() {
         let (one, other, m) = (Life::default(), says(Some(2)), MachineId(7));
         let mut heard = HeardLoads::default();
@@ -475,7 +578,6 @@ mod tests {
         assert!(!had(1, 5), "a newer one came before the start");
         assert!(!had(2, 7));
         assert!(!heard.had(MachineId(8), &other, secs(5)), "nobody heard it");
-        assert_eq!(heard.last(m), Some(secs(6)));
     }
 
     #[test]
