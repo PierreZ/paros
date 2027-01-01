@@ -113,8 +113,7 @@ pub trait System: Send + Sync + 'static {
     /// and of the disk is not in it. The judge of the quiet tail lets
     /// a disk be so late in a quiet gap, where the clients still write. A
     /// system that keeps none gives zero.
-    fn learned_late(&self, ctx: &SimContext) -> Duration {
-        let _ = ctx;
+    fn learned_late(&self) -> Duration {
         Duration::ZERO
     }
 
