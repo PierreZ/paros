@@ -211,6 +211,7 @@ impl Cluster {
             nodes: self.spare_nodes(),
             waiting: Vec::new(),
             leaving: BTreeSet::new(),
+            matchmakers_leaving: BTreeSet::new(),
             matchmakers: self.matchmaker_ids(),
         }
     }
@@ -342,31 +343,7 @@ impl Cluster {
                     self.boot_node(leader, true, cx);
                 }
             }
-            Order::Retire {
-                node: id,
-                watermark,
-            } => {
-                if self.flavor.mutant == Some(Mutant::DropRetires)
-                    || self.asked_names(id, watermark)
-                {
-                    return;
-                }
-                let Some(node) = self.node_mut(id).live.as_mut() else {
-                    return;
-                };
-                if node.may_retire(watermark) {
-                    self.retire_for_good(id, cx);
-                    return;
-                }
-                let _ = node.check_retirement(watermark);
-                self.removed.insert(id);
-                self.control
-                    .retiring
-                    .entry(id)
-                    .or_default()
-                    .insert(watermark);
-                self.drain_node(id, cx);
-            }
+            Order::Retire { node, watermark } => self.carry_retire(node, watermark, cx),
             Order::StepDown {
                 leader,
                 ballot,
@@ -402,7 +379,31 @@ impl Cluster {
                 at,
                 config,
             } => self.carry_adopt(node, bound, at, &config, cx),
+            Order::Release { .. } => unreachable!("no matchmaker leaves here"),
         }
+    }
+
+    /// Carry an [`Order::Retire`]: the node checks its retirement at `watermark`, or
+    /// retires for good when it may already.
+    fn carry_retire(&mut self, id: NodeId, watermark: Ballot, cx: &mut Cx<'_, Self>) {
+        if self.flavor.mutant == Some(Mutant::DropRetires) || self.asked_names(id, watermark) {
+            return;
+        }
+        let Some(node) = self.node_mut(id).live.as_mut() else {
+            return;
+        };
+        if node.may_retire(watermark) {
+            self.retire_for_good(id, cx);
+            return;
+        }
+        let _ = node.check_retirement(watermark);
+        self.removed.insert(id);
+        self.control
+            .retiring
+            .entry(id)
+            .or_default()
+            .insert(watermark);
+        self.drain_node(id, cx);
     }
 
     /// Carry an [`Order::Adopt`] (rule 1b): the node takes the registered

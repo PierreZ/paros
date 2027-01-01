@@ -260,6 +260,15 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   member: a repair goes first, and a leaving node stays the last spare for it. A leave
   that cannot start is `Steady`, not a hold. Rule 6 then retires the node at the next
   effective floor, although it is a spare, once no member is silent.
+- **A matchmaker that works can leave** (items M4 and M5, #2451 (a matchmaker that works can
+  leave)). The caller names the matchmakers that must leave (`Spares::matchmakers_leaving`), and
+  such a matchmaker is never a spare. When the set in force is whole and the journal is steady,
+  the controller runs the handover of item M2 to the set with a spare in the place of the lowest
+  such member. Once such a matchmaker serves neither the set in force nor a later one, and every
+  member of the set in force serves it, the controller releases it (`Order::Release`): its task
+  ends, and its caller deletes the store [MMP §5]. The release comes first, then rule 15, then
+  the handover, and all three take the place of a `Steady` only: a retirement check needs every
+  member of the set in force, so a retirement goes first.
 - **No proof of the leadership in the core.** `ColocatedNode::reconfigure` takes a move as MMP
   §4.3 gives it: it asks no proof that the configurations in force still answer the leader
   ([`specs/tla/reconfig-guards/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reconfig-guards/), `paper`). The controller proves its side: rules 3 and 4 need

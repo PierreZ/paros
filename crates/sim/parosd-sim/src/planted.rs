@@ -187,6 +187,12 @@ pub enum Break {
     TakesOutTooEarly,
     /// A journal never asks a node to retire, so the cell never takes one out.
     NeverLetsGo,
+    /// The cell takes a matchmaker out in the write that gives its place to another
+    /// machine, before the journal released it. The harness adds the record.
+    TakesOutMatchmakerTooEarly,
+    /// A journal never releases a matchmaker that left, so the cell never takes one
+    /// out.
+    NeverReleases,
     /// A machine deletes the store of a node when the journal asks the node to retire,
     /// before the cell took it out. The harness adds the step.
     DeletesRetiredStores,
@@ -370,6 +376,8 @@ impl Break {
             | Self::TwoRecords
             | Self::TakesOutTooEarly
             | Self::NeverLetsGo
+            | Self::TakesOutMatchmakerTooEarly
+            | Self::NeverReleases
             | Self::DeletesRetiredStores
             | Self::SharesNames
             | Self::PlacesTooEarly

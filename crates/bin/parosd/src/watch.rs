@@ -139,6 +139,9 @@ pub trait Watch {
     /// machine has now.
     fn leaves(&self, task: Task);
 
+    /// The matchmaker `task` ended on a release: no set needs its store.
+    fn released(&self, task: Task);
+
     /// An ask of `machine` by the controller of this machine `heard` this, and `view` is
     /// what the controller says of each machine now.
     fn hears(&self, machine: MachineId, heard: &Heard, view: &View);
@@ -221,6 +224,8 @@ impl<F: Fn(MachineId, Found), M: Metrics> Watch for Reports<F, M> {
     fn late(&self, _: MachineId) {}
 
     fn leaves(&self, _: Task) {}
+
+    fn released(&self, _: Task) {}
 
     fn hears(&self, _: MachineId, _: &Heard, _: &View) {}
 }

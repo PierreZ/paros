@@ -1574,15 +1574,16 @@ where
         match call {
             // `take` answers a retirement, and `change` the calls that
             // change or read the members. A handover is a call to a journal
-            // controller, the one owner of the matchmaker set: a node
-            // answers nothing to it.
+            // controller, the one owner of the matchmaker set, and a release
+            // goes to a matchmaker: a node answers nothing to them.
             ClientCall::Retire
             | ClientCall::Members
             | ClientCall::Reconfigure { .. }
             | ClientCall::Publish { .. }
             | ClientCall::StepDown { .. }
             | ClientCall::Adopt { .. }
-            | ClientCall::HandOver { .. } => {}
+            | ClientCall::HandOver { .. }
+            | ClientCall::Release { .. } => {}
         }
         Ok(())
     }

@@ -11,12 +11,15 @@
 //!
 //! A node or a matchmaker votes, so it has one place for ever. The list also holds
 //! those that the program named after the tasks started ([`JournalConfig::add_task`](super::JournalConfig::add_task)),
-//! and the nodes that the program wants out ([`JournalConfig::leave_node`](super::JournalConfig::leave_node)).
+//! and the nodes and the matchmakers that the program wants out
+//! ([`JournalConfig::leave_node`](super::JournalConfig::leave_node),
+//! [`JournalConfig::leave_matchmaker`](super::JournalConfig::leave_matchmaker)).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use paros_consensus::NodeId;
+use paros_consensus::membership::MatchmakerId;
 
 use super::{Address, Role};
 
@@ -57,6 +60,8 @@ struct Known {
     at: BTreeMap<Role, Place>,
     /// The nodes that the program wants out.
     leaving: BTreeSet<NodeId>,
+    /// The matchmakers that the program wants out.
+    matchmakers_leaving: BTreeSet<MatchmakerId>,
 }
 
 impl Places {
@@ -97,6 +102,16 @@ impl Places {
     /// The program wants `node` out, for ever.
     pub(super) fn leave(&self, node: NodeId) {
         self.lock().leaving.insert(node);
+    }
+
+    /// The matchmakers that the program wants out.
+    pub(super) fn matchmakers_leaving(&self) -> BTreeSet<MatchmakerId> {
+        self.lock().matchmakers_leaving.clone()
+    }
+
+    /// The program wants the matchmaker `matchmaker` out, for ever.
+    pub(super) fn leave_matchmaker(&self, matchmaker: MatchmakerId) {
+        self.lock().matchmakers_leaving.insert(matchmaker);
     }
 }
 

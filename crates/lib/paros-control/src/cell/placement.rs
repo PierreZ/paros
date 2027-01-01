@@ -7,8 +7,8 @@
 //! another machine takes its seats
 //! ([`Command::Replace`](super::Command::Replace)). A node or a matchmaker votes, so
 //! the new one is a spare with a new id. The old node stays in the booking until no leader
-//! can need its votes any more ([`Command::Withdraw`](super::Command::Withdraw)). The
-//! old matchmaker stays for ever.
+//! can need its votes any more, and the old matchmaker until no matchmaker set can need
+//! its store ([`Command::Withdraw`](super::Command::Withdraw)).
 //!
 //! The rules of the placement:
 //!
@@ -151,7 +151,8 @@ impl<I: Copy + Ord> Seats<I> {
 /// The ids of a journal, and the machine of each of its tasks.
 ///
 /// The cell never gives an id again. It withdraws a node only once no leader can need
-/// its votes ([`Command::Withdraw`](super::Command::Withdraw)), and never a matchmaker.
+/// its votes, and a matchmaker only once no matchmaker set can need its store
+/// ([`Command::Withdraw`](super::Command::Withdraw)).
 /// Another machine can take the seat of a silent one
 /// ([`Command::Replace`](super::Command::Replace)): with a new id for a node, a
 /// matchmaker or a controller. [`Booking::version`] grows with each change.
@@ -211,7 +212,7 @@ impl fmt::Display for Fault {
 impl Booking {
     /// How new the booking is: of two bookings of one journal, the later one
     /// has the higher version. Each change gives a new id or a new machine for a
-    /// place, or withdraws a node. The newest id of a kind is never withdrawn: a task
+    /// place, or withdraws a node or a matchmaker. The newest id of a kind is never withdrawn: a task
     /// was left only for one with a higher id.
     #[must_use]
     pub fn version(&self) -> u64 {
@@ -243,19 +244,25 @@ impl Booking {
         nodes.chain(matchmakers).chain(controllers).chain(places)
     }
 
-    /// Takes the node `node` out. `false`, with nothing changed, when no other
-    /// machine has its seat.
-    pub(super) fn withdraw(&mut self, node: NodeId) -> bool {
-        let is_out = self.nodes.withdraw(node);
+    /// Takes the node or the matchmaker `role` out. `false`, with nothing changed, when
+    /// no other machine has its seat, or `role` is of another kind.
+    pub(super) fn withdraw(&mut self, role: Role) -> bool {
+        let is_out = match role {
+            Role::Node(id) => self.nodes.withdraw(id),
+            Role::Matchmaker(id) => self.matchmakers.withdraw(id),
+            _ => false,
+        };
         self.withdrawals += u64::from(is_out);
         is_out
     }
 
-    /// The machine of each first member that was withdrawn: the configuration of the
-    /// journal names its address.
+    /// The machine of each first node and first matchmaker that was withdrawn: the
+    /// configuration of the journal names its address.
     pub(super) fn former_members(&self) -> impl Iterator<Item = MachineId> + '_ {
-        let withdrawn = self.nodes.withdrawn.iter();
-        withdrawn.map(|id| self.nodes.members[id])
+        let nodes = self.nodes.withdrawn.iter();
+        let nodes = nodes.map(|id| self.nodes.members[id]);
+        let matchmakers = self.matchmakers.withdrawn.iter();
+        nodes.chain(matchmakers.map(|id| self.matchmakers.members[id]))
     }
 
     /// Whether another machine has the seat of the node or of the matchmaker `role`
@@ -374,8 +381,8 @@ impl Booking {
             || self.matchmakers.members.len() != Shape::MATCHMAKERS
             || !self.nodes.valid()
             || !self.matchmakers.valid()
-            || !self.matchmakers.withdrawn.is_empty()
-            || self.withdrawals < self.nodes.withdrawn.len() as u64
+            || self.withdrawals
+                < (self.nodes.withdrawn.len() + self.matchmakers.withdrawn.len()) as u64
             || self.controllers.len() < Shape::CONTROLLERS
             || !self.places.keys().copied().eq(self.shape.index_seats())
             || self.places.values().any(Vec::is_empty)

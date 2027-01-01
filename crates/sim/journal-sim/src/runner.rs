@@ -619,6 +619,13 @@ impl Recorder {
         });
     }
 
+    /// The matchmaker of this task ended on a release.
+    pub fn released(&self) {
+        self.record(Event::MatchmakerReleased {
+            matchmaker: MatchmakerRef(self.acceptor.0),
+        });
+    }
+
     /// The network takes a message that promises `ballot`, before its
     /// bytes leave.
     pub fn sends_promise(&self, ballot: Ballot) {

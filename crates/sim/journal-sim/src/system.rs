@@ -86,6 +86,12 @@ pub trait System: Send + Sync + 'static {
         let _ = (ctx, node);
     }
 
+    /// The program wants `matchmaker` out of the journal, for ever: each journal
+    /// controller learns it. A system with no controller does nothing.
+    fn leave_matchmaker(&self, ctx: &SimContext, matchmaker: TaskId) {
+        let _ = (ctx, matchmaker);
+    }
+
     /// The journal controllers of the run, for the coverage marks of the
     /// quiet tail. A system with no controller gives none.
     fn controllers(&self, ctx: &SimContext) -> Controllers {
