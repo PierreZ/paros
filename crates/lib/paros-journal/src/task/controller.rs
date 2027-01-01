@@ -294,6 +294,10 @@ struct Controller<'a, N> {
     /// no bootstrap refuses each `Chosen` again, so the controller sends it
     /// at most one for each re-send.
     told: BTreeSet<MatchmakerId>,
+    /// The matchmakers whose answer the handover counted since it started, other
+    /// than a refusal ([`handover`]): they hold the set that it replaces, whatever an
+    /// older feedback of theirs says.
+    counted: BTreeSet<MatchmakerId>,
     /// The operator's handover call that runs and is not answered yet: the
     /// address to answer, the call id and the generation it names
     /// ([`handover`]).
@@ -387,6 +391,7 @@ impl<'a, N: Network> Controller<'a, N> {
             lost_round: false,
             superseded: None,
             told: BTreeSet::new(),
+            counted: BTreeSet::new(),
             answering: None,
             saw_vote: false,
             rounds_generation: None,

@@ -376,7 +376,10 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     member that holds the bootstrap needs nothing more. A member of the set before that is not
     frozen yet is not told: it may still need its bootstrap of that set. The run itself does not
     see that the set serves. It ends when the controller gives it up: at the first beat where only
-    dead members could end its step (`Controller::waits_for_the_dead`). A member that is slow is
+    dead members could end its step (`Controller::waits_for_the_dead`). In the decree and in the
+    last step of the publication, a live member of the set before whose fresh feedback names an
+    older generation counts as dead too, unless the run counted an answer of it: it never served
+    that set, so it refuses each ballot and each `Chosen` of the run. A member that is slow is
     waited for. An item M2 or a handover of the operator waits for that end.
     [`specs/tla/handover-rebuild/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-rebuild/) checks it: `knower` passes when the engine keeps a frozen majority
     of the set before, and the control `norebuild` leaves the set unserved.

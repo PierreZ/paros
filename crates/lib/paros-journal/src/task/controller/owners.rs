@@ -2057,11 +2057,18 @@ fn sets_to_2(to: &Address, packet: &Packet) -> bool {
 /// A member of the new set lives and does not serve the set: it is only slow, so the
 /// handover waits for it for as long as it takes. When its machine dies, when it says
 /// that it lost its store, or when a later set is in force, the handover ends at the
-/// next beat.
+/// next beat. An old report of a later set does not end it: the member that sent it
+/// can be dead since.
 #[test]
 fn a_handover_waits_for_a_slow_member_and_not_for_a_dead_one() {
     let config = journal();
-    for end in ["it answers", "it dies", "it lost its store", "a later set"] {
+    for end in [
+        "it answers",
+        "it dies",
+        "it lost its store",
+        "a later set",
+        "an old report of a later set",
+    ] {
         let mut world = World::new(&config);
         world.boot(100, 1);
         world.settle(0);
@@ -2073,18 +2080,24 @@ fn a_handover_waits_for_a_slow_member_and_not_for_a_dead_one() {
             "it dies" => world.down.push(MatchmakerId(2)),
             _ => {
                 let mut feedback = world.matchmakers[&MatchmakerId(2)].feedback();
-                if end == "a later set" {
+                if end == "it lost its store" {
+                    feedback.lost = true;
+                } else {
                     feedback.set = MatchmakerSet::new(
                         MatchmakerGeneration(9),
                         feedback.set.members().to_vec(),
                     );
-                } else {
-                    feedback.lost = true;
                 }
                 let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
                 controller.view.observe_matchmaker(feedback);
+                let old = end == "an old report of a later set";
+                if old {
+                    for _ in 0..=POLICY.max_age {
+                        controller.view.tick();
+                    }
+                }
                 done(controller.beat_handover(&Counter(std::cell::Cell::new(0))));
-                assert!(!controller.handover.is_busy(), "{end}");
+                assert_eq!(controller.handover.is_busy(), old, "{end}");
                 continue;
             }
         }
@@ -2111,4 +2124,144 @@ fn a_handover_with_no_live_quorum_is_given_up() {
         world.run(100, &first_set(), [0, 3, 4]);
         assert!(!runs_after(&mut world, 1), "{down:?}");
     }
+}
+
+/// Hands {0, 1, 2} over to {1, 2, 3}, and every packet to 3 is lost: 1 and 2
+/// serve the set, and 3 still reports generation 0. It has no bootstrap of
+/// the set, so it can never freeze it, vote in its decree or learn its
+/// successor. The controller that ran the handover stops.
+fn a_set_with_a_member_that_never_got_it(world: &mut World<'_>) -> MatchmakerSet {
+    world.lose = |to, _| to.0 == "mm-3";
+    world.boot(100, 1);
+    world.run(100, &first_set(), [1, 2, 3]);
+    while world.deliver(false) {}
+    world.stop(100);
+    let set = handed_over(1, [1, 2, 3]);
+    let generation = |id| {
+        world.matchmakers[&MatchmakerId(id)]
+            .feedback()
+            .set
+            .generation
+    };
+    assert_eq!(
+        generation(3),
+        MatchmakerGeneration(0),
+        "3 never got the set"
+    );
+    set
+}
+
+/// Delivers the packets of `world` one at a time until the handover of
+/// controller 100 is in the phase that `reached` accepts, then takes
+/// matchmaker `down` down.
+fn down_once(world: &mut World<'_>, reached: fn(&ReconfigurerPhase) -> bool, down: u64) {
+    while !reached(world.controllers[&NodeId(100)].handover.phase()) {
+        assert!(world.deliver(false), "the handover reaches the phase");
+    }
+    world.down.push(MatchmakerId(down));
+}
+
+/// The old set is {1, 2, 3}, and 3 never got it. The handover to {0, 2, 4}
+/// chose its set and each member of the successor serves it, then 1 dies. The
+/// publication needs a quorum of the old set that learned the successor, and
+/// only 2 can learn it: 3 refuses the `Chosen` of a generation that it never
+/// served. The handover is given up.
+#[test]
+fn a_publication_does_not_wait_for_a_member_that_never_got_the_old_set() {
+    let config = journal();
+    let mut world = World::recorded(&config);
+    let old = a_set_with_a_member_that_never_got_it(&mut world);
+    world.lose = |_, _| false;
+    world.boot(100, 500);
+    world.report();
+    world.run(100, &old, [0, 2, 4]);
+    down_once(
+        &mut world,
+        |phase| matches!(phase, ReconfigurerPhase::Publishing { .. }),
+        1,
+    );
+    let successor = handed_over(2, [0, 2, 4]);
+    assert!(!runs_after(&mut world, 100), "the handover is given up");
+    assert_eq!(world.chosen_at(2), successor);
+}
+
+/// The old set is {1, 2, 3}, and 3 never got it. Controller 101 chose {0, 1, 4}
+/// with the votes of 1 and 2: 0 and 4 serve it, and the `Chosen` to 1 and 2 are
+/// lost. Controller 100 then hands {1, 2, 3} over to {1, 2, 3}, which names
+/// neither 0 nor 4, so no member refuses a step because it serves the later set.
+/// Its stop closes with 1 and 2, and 1 dies before its decree. The decree needs
+/// a quorum of the old set, and 3 can never vote in it. The handover is given
+/// up.
+#[test]
+fn a_decree_does_not_wait_for_a_member_that_never_got_the_old_set() {
+    let config = journal();
+    let mut world = World::recorded(&config);
+    let old = a_set_with_a_member_that_never_got_it(&mut world);
+    world.lose = |to, packet| (to.0 == "mm-1" || to.0 == "mm-2") && is_chosen(packet);
+    world.boot(101, 500);
+    world.run(101, &old, [0, 1, 4]);
+    while world.deliver(false) {}
+    world.stop(101);
+    let later = handed_over(2, [0, 1, 4]);
+    for member in [0, 4] {
+        let feedback = world.matchmakers[&MatchmakerId(member)].feedback();
+        assert!(
+            feedback.active && feedback.set == later,
+            "{member} serves it"
+        );
+    }
+    world.lose = |_, _| false;
+    world.boot(100, 1_000);
+    world.run(100, &old, [1, 2, 3]);
+    down_once(
+        &mut world,
+        |phase| matches!(phase, ReconfigurerPhase::Deciding { .. }),
+        1,
+    );
+    assert!(!runs_after(&mut world, 100), "the handover is given up");
+}
+
+/// The old set is {1, 2, 3}, and 3 holds its bootstrap but missed its `Chosen`. 1 is
+/// down. The stop of the handover to {0, 2, 4} tells 3 the set, 3 serves it and
+/// freezes it, and the stop closes with 2 and 3. The view of the controller still
+/// holds the feedback of 3 from before, with generation 0: the decree waits for 3
+/// all the same, and the handover ends.
+#[test]
+fn a_decree_waits_for_a_member_that_learned_the_old_set_in_its_stop() {
+    let config = journal();
+    let mut world = World::recorded(&config);
+    world.lose = |to, packet| to.0 == "mm-3" && is_chosen(packet);
+    world.boot(100, 1);
+    world.run(100, &first_set(), [1, 2, 3]);
+    while world.deliver(false) {}
+    world.stop(100);
+    let old = handed_over(1, [1, 2, 3]);
+    let feedback = world.matchmakers[&MatchmakerId(3)].feedback();
+    assert_eq!(
+        feedback.set.generation,
+        MatchmakerGeneration(0),
+        "3 missed it"
+    );
+    world.lose = |_, _| false;
+    world.boot(100, 500);
+    world.down.push(MatchmakerId(1));
+    world.report();
+    world.run(100, &old, [0, 2, 4]);
+    for beat in 0.. {
+        let phase = world.controllers[&NodeId(100)].handover.phase();
+        if matches!(phase, ReconfigurerPhase::Deciding { .. }) {
+            break;
+        }
+        assert!(beat < 100, "the stop closes with 2 and 3: {phase:?}");
+        if !world.deliver(false) {
+            let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
+            done(controller.beat_handover(&Counter(std::cell::Cell::new(beat))));
+        }
+    }
+    let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
+    controller.view.observe_matchmaker(feedback);
+    done(controller.beat_handover(&Counter(std::cell::Cell::new(0))));
+    assert!(controller.handover.is_busy(), "the decree waits for 3");
+    while world.deliver(false) {}
+    assert_eq!(world.chosen_at(2), handed_over(2, [0, 2, 4]));
 }
