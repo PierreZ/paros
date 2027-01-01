@@ -8,7 +8,7 @@
 //!
 //! The view is for three things: a new journal goes to machines that answer, the
 //! helpers and the controllers of a journal leave a machine that does not
-//! (`controller/replace.rs`), and a person sees the cell.
+//! (`controller/moves.rs`), and a person sees the cell.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;

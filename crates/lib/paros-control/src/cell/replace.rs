@@ -28,7 +28,7 @@
 //!   task judges it. It keeps nothing, so it moves as soon as its machine is silent.
 //! - **One record for every task that can move now**, because each write of the
 //!   control journal waits for the disks of its nodes. It has one move for each
-//!   journal and each silent machine, the control journal first, then the journal of
+//!   journal and each silent machine, as many as one write carries, the control journal first, then the journal of
 //!   the election. A machine reads all the moves at one position, and no move needs
 //!   the tasks of another one to be written: the record goes through the tasks of the
 //!   control journal that answer.
@@ -52,7 +52,7 @@ use paros_consensus::NodeId;
 use paros_consensus::membership::MatchmakerId;
 use paros_journal::config::{Role, Tunables};
 
-use super::command::{Command, Move};
+use super::command::{Command, Move, Room};
 use super::health::{Seen, View};
 use super::id::MachineId;
 use super::machine::Task;
@@ -71,12 +71,13 @@ impl Cell {
     pub fn replace(&self, view: &View) -> Option<Command> {
         let first = self.move_one(view)?;
         let (mut after, mut moves) = (self.clone(), Vec::new());
-        let mut next = Some(first);
+        let (mut next, mut room) = (Some(first), Room::new(self.limits));
         // Each move sees the cell after the ones before it, as the fold does. It takes
         // a task off a silent machine and puts it on one that answers, so the loop ends.
         while let Some(one) = next {
             // The view can be older than the cell: the fold of the record says so.
-            if after.take_places(&one).is_err() && !moves.is_empty() {
+            let fits = room.takes(&one) && after.take_places(&one).is_ok();
+            if !fits && !moves.is_empty() {
                 break;
             }
             moves.push(one);
@@ -133,7 +134,7 @@ impl Cell {
                 any.then_some(Move {
                     tenant: booking.tenant,
                     journal: booking.journal,
-                    gone: *gone,
+                    from: *gone,
                     places,
                     node,
                     matchmaker,

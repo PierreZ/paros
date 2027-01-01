@@ -33,8 +33,8 @@ mod compact;
 mod create;
 mod health;
 mod held;
+mod moves;
 mod register;
-mod replace;
 mod seats;
 
 use std::collections::BTreeSet;
@@ -581,7 +581,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     }
 
     /// Does one thing for the cell: the request that waits, a seat that a
-    /// journal misses, the tasks of a silent machine, a call that makes the control
+    /// journal misses, the tasks that must move, a call that makes the control
     /// journal shorter, or the next request. After a seat or a move, a request goes
     /// first: a machine that comes back in a large cell, or that leaves it, does not
     /// stop the creations.
@@ -592,7 +592,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         if let Some(asked) = self.asked.take() {
             return self.takes(asked).await;
         }
-        if !self.gave_a_seat && (self.seat().await? || self.replace().await?) {
+        if !self.gave_a_seat && (self.seat().await? || self.moves().await?) {
             self.gave_a_seat = true;
             return Ok(());
         }

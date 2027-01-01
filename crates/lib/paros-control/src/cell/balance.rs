@@ -14,11 +14,13 @@
 //!   numbers, so a test describes a cell of any size with no data.
 //! - The papers leave the policy open: Matchmaker Paxos lets a leader take any set of
 //!   acceptors at any time, and the tasks of a helper role hold no state.
-//! - [`EvenHelpers`] moves the helpers, and [`EvenStores`] the journals. Nothing calls
-//!   them yet.
+//! - [`EvenHelpers`] moves the helpers: the controller of the cell asks it for a record with
+//!   [`Cell::balance`](super::Cell::balance). [`EvenStores`] moves the journals. Nothing
+//!   calls it yet.
 
 mod carry;
 mod even;
+mod of_cell;
 mod stores;
 #[cfg(test)]
 mod tests;
@@ -54,7 +56,8 @@ pub struct JournalLoad {
     pub journal: JournalKey,
     /// Each task and its machine now. No machine has two tasks of one role.
     pub tasks: Vec<(Role, MachineId)>,
-    /// Whether each task runs at its place. A journal that heals is not whole.
+    /// Whether each helper and each replica runs at its place, and the controllers of the
+    /// journal have nothing to do. A journal that heals is not whole.
     pub whole: bool,
     /// The machines of its nodes now: the ones that vote, and the spares. A heal can put a
     /// replica or a matchmaker on another machine.
@@ -67,7 +70,8 @@ pub struct JournalLoad {
 /// machine move with [`Command::Replace`](super::Command::Replace).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Move {
-    /// One helper goes from one machine to another.
+    /// One helper goes from one machine to another: in a record, a
+    /// [`Command::Balance`](super::Command::Balance).
     Task {
         /// The journal.
         journal: JournalKey,
@@ -266,6 +270,17 @@ impl Snapshot {
             helpers.count += 1;
             movable && helpers.movable.insert(task)
         });
+    }
+
+    /// Each task of the role `role` of `journal` keeps its place from now on.
+    fn keeps(&mut self, journal: JournalKey, role: Role) {
+        let tasks = self.journals.get(&journal).map(|one| &one.tasks);
+        let same = tasks.into_iter().flatten();
+        for (other, on) in same.filter(|(other, _)| other.name() == role.name()) {
+            if let Some(helpers) = self.helpers.get_mut(on) {
+                helpers.movable.remove(&(journal, *other));
+            }
+        }
     }
 
     /// Does `change` to the helpers of `machine`, and puts the machine at its new count.

@@ -395,12 +395,17 @@ fn a_report_names_each_task_and_the_position_of_the_cell() {
         disk_busy: Some(5),
         ..Load::default()
     };
+    let tasks = answer::Tasks {
+        health: &tasks,
+        decided: &decided,
+        copied: &copied,
+    };
     let health = moonpool_health::Health::new("machine");
     health.settled();
     let replica = health.child("replica");
     replica.working("replica behind", "1200 of 1500");
     let state = health.report();
-    let report = answer::report(MachineId(7), None, &tasks, &decided, &copied, &load, &state);
+    let report = answer::report(MachineId(7), Duration::ZERO, None, tasks, &load, &state);
     assert_eq!((report.machine, report.position), (7, None));
     assert_eq!(paros_client::load::from_wire(report.load.as_ref()), load);
     let open = OpenPart {
@@ -428,14 +433,14 @@ fn a_report_names_each_task_and_the_position_of_the_cell() {
     found(&mut cell, "acme", 2);
     let report = answer::report(
         MachineId(7),
+        Duration::from_millis(1_500),
         Some(cell.position()),
-        &tasks,
-        &decided,
-        &copied,
+        tasks,
         &load,
         &state,
     );
     assert_eq!(report.position, Some(cell.position().0));
+    assert_eq!(report.runs_ms, 1_500);
     assert_ne!(cell.position(), read);
 }
 
@@ -469,6 +474,7 @@ fn the_health_of_the_machines_is_told_when_each_one_was_asked() {
 
     let report = |id: MachineId| Report {
         machine: id,
+        runs: Duration::ZERO,
         position: Some(Seq(id.0)),
         tasks: BTreeMap::from([("node-1".to_owned(), TaskHealth::Lost)]),
         decided: BTreeMap::new(),

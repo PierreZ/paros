@@ -17,6 +17,7 @@ use super::bytes::{Reader, Writer};
 use super::id::{JournalName, MachineId, NamespaceName, RequestId, TenantId, TenantName};
 use super::machine::{read_role, write_role};
 use super::placement::{Booking, Fault};
+use super::plan::WriteLimits;
 use super::shape::IndexSeat;
 use paros_journal::config::Role;
 
@@ -123,11 +124,21 @@ pub enum Command {
         /// The machine that runs it. The fold refuses the record when it is another one.
         on: MachineId,
     },
+    /// Machines that answer give helpers to other ones, so that all carry the same. The
+    /// fold takes all of the moves or none. It refuses a move of a task that keeps
+    /// something on disk. The controller builds it with
+    /// [`Cell::balance`](super::Cell::balance).
+    ///
+    /// It is not [`Command::Replace`]: that record says that a machine is silent.
+    Balance {
+        /// The moves, in the order of the fold.
+        moves: Vec<Move>,
+    },
 }
 
-/// Other machines take the seats of the machine `gone`, in one journal. `gone` does not
-/// answer, and can come back: it then reads the record and stops the tasks with no
-/// vote.
+/// Other machines take the seats of the machine `from`, in one journal. `from` stops the
+/// tasks with no vote when it reads the record. In a [`Command::Replace`] it does not
+/// answer, and reads the record when it comes back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Move {
     /// The tenant of the journal.
@@ -136,21 +147,21 @@ pub struct Move {
     pub journal: JournalId,
     /// The machine that has the tasks. The fold refuses the record when another one
     /// has them by then.
-    pub gone: MachineId,
+    pub from: MachineId,
     /// The new machine of each task with an index that moves.
     pub places: BTreeMap<IndexSeat, MachineId>,
-    /// The spare node that takes the seat of the node of `gone`, with a new id, and
+    /// The spare node that takes the seat of the node of `from`, with a new id, and
     /// its machine.
     pub node: Option<(NodeId, MachineId)>,
     /// The same for a matchmaker.
     pub matchmaker: Option<(MatchmakerId, MachineId)>,
-    /// The controller that takes the place of the one of `gone`, with a new id, and
+    /// The controller that takes the place of the one of `from`, with a new id, and
     /// its machine.
     pub controller: Option<(NodeId, MachineId)>,
 }
 
 impl From<Move> for Command {
-    /// The record of one move alone.
+    /// The [`Command::Replace`] of one move alone.
     fn from(one: Move) -> Self {
         Self::Replace { moves: vec![one] }
     }
@@ -221,6 +232,8 @@ pub enum Refusal {
     /// the one that the record replaces: another record landed before. Look at the
     /// cell again.
     Stale,
+    /// A [`Command::Balance`] moves a task that keeps something on disk.
+    HasAStore,
     /// The machine misses no such seat: it has one already, or no lost
     /// machine had one at its address.
     Seated,
@@ -242,6 +255,7 @@ impl fmt::Display for Refusal {
             Self::Moved => f.write_str("the machine registered at another address before"),
             Self::Replaced => f.write_str("another machine took the address of this one"),
             Self::Stale => f.write_str("another machine took the place before this record"),
+            Self::HasAStore => f.write_str("the task keeps something on disk"),
             Self::Seated => f.write_str("the machine misses no such seat"),
         }
     }
@@ -256,6 +270,7 @@ const SEAT: u8 = 4;
 const CREATE_NAMESPACE: u8 = 5;
 const REPLACE: u8 = 6;
 const WITHDRAW: u8 = 7;
+const BALANCE: u8 = 8;
 
 impl Command {
     /// The bytes of the command in a record.
@@ -325,16 +340,11 @@ impl Command {
             }
             Self::Replace { moves } => {
                 out.u8(REPLACE);
-                out.count(moves.len());
-                for one in moves {
-                    out.u64(one.tenant.0);
-                    out.u64(one.journal.0);
-                    out.u64(one.gone.0);
-                    out.new_places(&one.places);
-                    out.seat(one.node);
-                    out.seat(one.matchmaker);
-                    out.seat(one.controller);
-                }
+                write_moves(&mut out, moves);
+            }
+            Self::Balance { moves } => {
+                out.u8(BALANCE);
+                write_moves(&mut out, moves);
             }
             Self::Withdraw {
                 tenant,
@@ -388,17 +398,10 @@ impl Command {
                 places: input.index_seats()?,
             },
             REPLACE => Self::Replace {
-                moves: input.list(|input| {
-                    Some(Move {
-                        tenant: TenantId(input.u64()?),
-                        journal: JournalId(input.u64()?),
-                        gone: MachineId(input.u64()?),
-                        places: input.new_places()?,
-                        node: input.seat()?,
-                        matchmaker: input.seat()?,
-                        controller: input.seat()?,
-                    })
-                })?,
+                moves: read_moves(&mut input)?,
+            },
+            BALANCE => Self::Balance {
+                moves: read_moves(&mut input)?,
             },
             WITHDRAW => Self::Withdraw {
                 tenant: TenantId(input.u64()?),
@@ -412,4 +415,59 @@ impl Command {
         input.end()?;
         Some(command)
     }
+}
+
+/// The room of one record for moves: a write above the limits of the cell never lands. The
+/// controller writes the moves that do not fit in the next record.
+pub(super) struct Room(usize);
+
+impl Room {
+    /// What a record holds beside its moves: the tag, the count, and the header of a record
+    /// of the state machine.
+    const HEADER: usize = 64;
+
+    /// The room of a new record in a cell with `limits`.
+    pub(super) fn new(limits: WriteLimits) -> Self {
+        Self(limits.tunables().write_bytes.saturating_sub(Self::HEADER))
+    }
+
+    /// Takes the room of `one`. `false` when it does not fit.
+    pub(super) fn takes(&mut self, one: &Move) -> bool {
+        let mut out = Writer::new();
+        write_move(&mut out, one);
+        let left = self.0.checked_sub(out.finish().len());
+        self.0 = left.unwrap_or(0);
+        left.is_some()
+    }
+}
+
+fn write_move(out: &mut Writer, one: &Move) {
+    out.u64(one.tenant.0);
+    out.u64(one.journal.0);
+    out.u64(one.from.0);
+    out.new_places(&one.places);
+    out.seat(one.node);
+    out.seat(one.matchmaker);
+    out.seat(one.controller);
+}
+
+fn write_moves(out: &mut Writer, moves: &[Move]) {
+    out.count(moves.len());
+    for one in moves {
+        write_move(out, one);
+    }
+}
+
+fn read_moves(input: &mut Reader<'_>) -> Option<Vec<Move>> {
+    input.list(|input| {
+        Some(Move {
+            tenant: TenantId(input.u64()?),
+            journal: JournalId(input.u64()?),
+            from: MachineId(input.u64()?),
+            places: input.new_places()?,
+            node: input.seat()?,
+            matchmaker: input.seat()?,
+            controller: input.seat()?,
+        })
+    })
 }

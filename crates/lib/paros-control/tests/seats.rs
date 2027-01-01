@@ -656,7 +656,7 @@ fn an_inherited_task_that_moves_stops() {
     let command = Command::from(Move {
         tenant: booking.tenant,
         journal: booking.journal,
-        gone,
+        from: gone,
         places,
         node: None,
         matchmaker: None,

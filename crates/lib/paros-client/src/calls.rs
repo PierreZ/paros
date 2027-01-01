@@ -216,6 +216,7 @@ fn report_of(reply: &ReportReply) -> Report {
     let holds = holds.filter_map(|task| Some((task.name.clone(), Slot(task.holds?))));
     Report {
         machine: MachineId(reply.machine),
+        runs: Duration::from_millis(reply.runs_ms),
         position: reply.position.map(Seq),
         tasks: tasks
             .map(|task| (task.name.clone(), health(task)))

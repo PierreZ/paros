@@ -27,7 +27,7 @@ Each command names the thing first, then what to do with it.
 | --- | --- |
 | `cell init` | forms a cell from new nodes |
 | `cell list` | the cells of the universe, with some addresses of each |
-| `cell history` | what the cell decided, the last decision last: each role that changed its node and why (the node was lost: it gave no answer, or came back with an empty disk), each old acceptor that left its node, each node that joined, each new tenant, namespace and journal |
+| `cell history` | what the cell decided, the last decision last: each role that changed its node and why (the node was lost: it gave no answer, or came back with an empty disk; or the cell evens out its nodes), each old acceptor that left its node, each node that joined, each new tenant, namespace and journal |
 | `node list` | the nodes of a cell, and whether each one is in service |
 | `tenant create`, `tenant list` | the tenants |
 | `namespace create`, `namespace list` | the namespaces of a tenant |

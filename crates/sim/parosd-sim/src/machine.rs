@@ -181,6 +181,7 @@ fn settings(
         },
         // Else a journal that lost both proxy leaders gets a new one.
         replaces: !matches!(planted, Some(Break::NeverReplaces | Break::TwoProxyLeaders)),
+        balances: !matches!(planted, Some(Break::NeverBalances | Break::TwoProxyLeaders)),
         ..settings
     }
 }

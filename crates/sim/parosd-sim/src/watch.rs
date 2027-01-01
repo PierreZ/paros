@@ -851,6 +851,7 @@ mod tests {
         let report = Report {
             machine: MACHINE,
             position: None,
+            runs: Duration::ZERO,
             tasks: BTreeMap::new(),
             decided: BTreeMap::new(),
             holds: BTreeMap::new(),

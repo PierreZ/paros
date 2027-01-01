@@ -221,7 +221,8 @@ export function whyMoved(one, decisions) {
 /** The reason `why` of whyMoved in words, or "". */
 export function whyText(why, where) {
   if (why?.reason === "node_lost") return `because ${where(why.from)} ${why.from.length > 1 ? "were" : "was"} lost`;
-  return why?.reason === "disk_lost" ? `because ${where(why.from)} lost its disk` : "";
+  if (why?.reason === "disk_lost") return `because ${where(why.from)} lost its disk`;
+  return why?.reason === "even_out" ? "to even out the nodes" : "";
 }
 
 /** The words of one line of "Last moves", after its time and its journal. */

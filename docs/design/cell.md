@@ -167,10 +167,11 @@ gives its tasks to other machines
   from its journal, so the cell controller alone judges it. A machine that is cut
   from the cell controller alone loses its controllers of journals. That costs one record,
   and two controllers of a journal at once are safe.
-- **One record** (`Command::Replace`) for every task that can move at that time. It has one
+- **One record** (`Command::Replace`) for the tasks that can move at that time, as many as one
+  write of the control journal carries. The next record takes the rest. It has one
   move for each journal and each silent machine, the control journal first, and names in
   each move the machine that loses the tasks. Each write of the control journal waits for
-  the disks of its nodes, so one record holds every move. The state takes every move of the record or none, and refuses it when
+  the disks of its nodes, so one record holds several moves. The state takes every move of the record or none, and refuses it when
   another record moved one of the tasks before. The write needs a write quorum of the control
   journal, as each record of the cell, and no answer of the old or of the new machine.
 - **A place keeps its index, a controller gets a new id.** The generation of a place
@@ -315,11 +316,10 @@ of an old node or matchmaker.
 
 A new machine is empty, and a machine that was silent and comes back has none of its
 helpers: the batchers, the unbatchers, the proxy leaders and the controllers of journals, which keep
-nothing on disk. `crates/lib/paros-control/src/cell/balance.rs` has the rules that
-even them out, #2445 (a pure balancer), and the ones for the tasks with a store, #2449 (a
-pure balancer for the stores). **No cell uses them yet**: #2446 (the cell controller
-writes the moves) does that for the helpers, and #2453 (the controller carries a journal to
-its target) for the stores.
+nothing on disk. The cell controller gives it helpers of the machines that carry more. The
+rules are pure (`crates/lib/paros-control/src/cell/balance.rs`), and `Cell::balance` builds
+the record. The tasks with a store do not move yet: #2449 (a pure balancer for the stores) has
+their rules, and #2453 (the controller carries a journal to its target) uses them.
 
 - **A policy behind a trait.** `Balancer::next` gets a `Snapshot`, which is only numbers and
   the time, and gives one move or nothing. So a test describes a cell of 1 PB with no
@@ -330,7 +330,29 @@ its target) for the stores.
 - **Any machine that answers for 60 seconds** without a break (`Tunables::replica_silence`)
   can take a helper, also one that does not carry the journal. No machine gets two tasks
   of one role of a journal.
-- **A journal that heals keeps its places.** Its helpers still count.
+- **A journal that heals keeps its places.** Its helpers still count. A journal is whole when
+  each of its helpers and replicas runs at its place, and each of its controllers says that it has
+  nothing to do.
+- **A heal goes first.** The controller looks for a move to balance only when no task of a
+  silent machine can move, and no replaced node or matchmaker waits for its withdrawal.
+- **Its own record**, `Command::Balance`, with several moves, because each write of the control
+  journal waits for the disks of its nodes. It holds what one write carries, and the next record
+  takes the rest. It moves at most one task of each role of a journal,
+  so the other two go on. The fold takes all the moves or none, and refuses a task that is not
+  on the machine that gives it, or that keeps something on disk. A controller of a journal gets a new
+  id, because the old one can still run when the new one starts.
+- **The next record waits for a state**: each helper that has its place on a machine that
+  answers runs there. A new controller of the cell sees the same state, so it needs no memory of
+  the moves.
+- **The machines do as after a heal.** The one that gives stops the task when it reads the
+  record, and the one that takes starts it. The record can reach them in any order, so for a
+  short time a journal has two or four tasks of the role.
+- **The 60 seconds are a fact of the machine, not a wait of the controller.** Each report says how
+  long the process has run with its id. A new controller counts from the start of that process,
+  so it waits only for its first report of each machine. A break that this controller sees
+  starts the count again. A break from before its first ask, or from before a pause of its asks,
+  is forgotten: a helper keeps nothing, and a machine that goes silent again loses it by a heal.
+  A controller whose own process is younger than 60 seconds counts only the age of that process.
 
 The nodes, the matchmakers and the replicas have a store. `EvenStores` evens them out, spares
 included, by the count of stores on each machine:
@@ -726,9 +748,10 @@ library in its own machine, and the journal of the election is the only server.
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.
 - The cell deletes and moves no journal and no tenant.
-- No task leaves a machine that works, except an acceptor or a matchmaker whose seat another
-  machine has ("An acceptor that works leaves", "A matchmaker that works leaves"). So a new machine stays empty until a new journal or a heal gives it
-  a task: see "The balance of a cell".
+- No task with a store leaves a machine that works, except an acceptor or a matchmaker whose
+  seat another machine has ("An acceptor that works leaves", "A matchmaker that works leaves").
+  So a new machine has no store until a new journal or a heal gives it one (#2453 (the
+  controller carries a journal to its target)).
 - The format of the bytes is version 6. It is not frozen.
 - **A newer version stops the older machines of its cell.** A machine that meets a
   record of the control journal that it cannot read stops, and names its position

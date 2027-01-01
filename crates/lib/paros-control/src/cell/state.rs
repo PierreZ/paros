@@ -82,7 +82,7 @@ impl Missing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cell {
     id: CellId,
-    limits: WriteLimits,
+    pub(super) limits: WriteLimits,
     pub(super) next_id: u64,
     machines: BTreeMap<MachineId, Machine>,
     last: Option<Seq>,
@@ -690,14 +690,35 @@ impl Cell {
         Ok(Done::Moved)
     }
 
+    /// Takes each move of `moves` in turn, or none of them: one [`Command::Balance`].
+    fn even_out(&mut self, moves: &[Move]) -> Result<Done, Refusal> {
+        for one in moves {
+            let mut seats = one.places.keys();
+            if one.node.is_some()
+                || one.matchmaker.is_some()
+                || !seats.all(|seat| seat.role.keeps_nothing())
+            {
+                return Err(Refusal::HasAStore);
+            }
+            let mut to = one
+                .places
+                .values()
+                .chain(one.controller.iter().map(|(_, on)| on));
+            if to.any(|on| *on == one.from) {
+                return Err(Refusal::BadBooking(Fault::SharedMachine));
+            }
+        }
+        self.take_all_places(moves)
+    }
+
     /// Gives the tasks with an index `places`, the `node`, the `matchmaker` and the
-    /// `controller` of `gone` in `journal` of `tenant` to other machines: one move of
-    /// [`Command::Replace`].
+    /// `controller` of `from` in `journal` of `tenant` to other machines: one move of
+    /// [`Command::Replace`] or of [`Command::Balance`].
     pub(super) fn take_places(&mut self, one: &Move) -> Result<(), Refusal> {
         let Move {
             tenant,
             journal,
-            gone,
+            from,
             ref places,
             node,
             matchmaker,
@@ -706,7 +727,7 @@ impl Cell {
         let booking = self.booking(tenant, journal);
         let booking = booking.ok_or(Refusal::UnknownJournal)?;
         // The machine that replaced it takes its seats.
-        self.in_service(gone)?;
+        self.in_service(from)?;
         let ids = [
             node.map(|(id, on)| (id.0, on)),
             matchmaker.map(|(id, on)| (id.0, on)),
@@ -718,10 +739,10 @@ impl Cell {
         }
         let held = |seat: &IndexSeat| booking.places.get(seat).and_then(|on| on.last());
         let mut controllers = booking.controllers.values();
-        if !places.keys().all(|seat| held(seat) == Some(&gone))
-            || (node.is_some() && !booking.nodes.held().any(|(_, on)| on == gone))
-            || (matchmaker.is_some() && !booking.matchmakers.held().any(|(_, on)| on == gone))
-            || (controller.is_some() && !controllers.any(|on| *on == gone))
+        if !places.keys().all(|seat| held(seat) == Some(&from))
+            || (node.is_some() && !booking.nodes.held().any(|(_, on)| on == from))
+            || (matchmaker.is_some() && !booking.matchmakers.held().any(|(_, on)| on == from))
+            || (controller.is_some() && !controllers.any(|on| *on == from))
         {
             return Err(Refusal::Stale);
         }
@@ -734,15 +755,15 @@ impl Cell {
         }
         // Also the seats that an earlier machine at that address lost.
         let at = |on: MachineId| self.machines.get(&on).map(|one| one.socket);
-        let is_gone = |on: MachineId| at(on) == at(gone);
+        let is_from = |on: MachineId| at(on) == at(from);
         if let Some(new) = node {
-            moved.nodes.give(new, is_gone);
+            moved.nodes.give(new, is_from);
         }
         if let Some(new) = matchmaker {
-            moved.matchmakers.give(new, is_gone);
+            moved.matchmakers.give(new, is_from);
         }
         if let Some((id, on)) = controller {
-            moved.controllers.retain(|_, on| !is_gone(*on));
+            moved.controllers.retain(|_, on| !is_from(*on));
             moved.controllers.insert(id, on);
         }
         moved.check(|_| true).map_err(Refusal::BadBooking)?;
@@ -936,6 +957,7 @@ impl StateMachine for Cell {
                 role,
                 on,
             } => self.take_out((tenant, journal), role, on),
+            Command::Balance { moves } => self.even_out(&moves),
         }?;
         self.last = Some(at);
         Ok(done)
