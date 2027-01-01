@@ -517,6 +517,9 @@ where
         if self.learned != Some(self.core.acceptors_since()) {
             self.learn_from_core();
         }
+        // A step can end the leadership, and the node can then wait for its
+        // disk before the next pass of its loop.
+        self.count_holds();
     }
 
     /// Steps one packet into the node.
@@ -1343,8 +1346,9 @@ where
             asked.retain(|_, since| now.saturating_sub(*since) < every);
         }
         // A tick can end a CheckQuorum window, so the members that hold the
-        // log can change with no batch to persist.
+        // log can change with no batch to persist, and the node can stop leading.
         self.declare();
+        self.count_holds();
     }
 
     /// Tells each controller that did not ask this node for feedback for
@@ -1731,6 +1735,16 @@ where
         nodes.chain(replicas.into_iter().flatten()).collect()
     }
 
+    /// Counts what the node holds now, and whether it leads.
+    fn count_holds(&mut self) {
+        self.numbers.holds(&Holds {
+            waiting: self.proposed.len(),
+            reads: self.reads.held(),
+            remembered: self.taken.len(),
+            leads: self.core.is_leader(),
+        });
+    }
+
     /// The main loop of [`run_node`]: drain the core, then a beat when one is
     /// due, or the packets that wait, until the node retires or fails.
     async fn run(&mut self, random: impl Random) -> Result<(), TaskError> {
@@ -1743,12 +1757,7 @@ where
             }
             self.drain_and_open_page().await?;
             self.declare();
-            self.numbers.holds(&Holds {
-                waiting: self.proposed.len(),
-                reads: self.reads.held(),
-                remembered: self.taken.len(),
-                leads: self.core.is_leader(),
-            });
+            self.count_holds();
             let wait = next_beat.saturating_sub(self.clock.now());
             // A due beat goes first: `first` polls the network before the clock,
             // so steady traffic would otherwise starve the beats (heartbeats,

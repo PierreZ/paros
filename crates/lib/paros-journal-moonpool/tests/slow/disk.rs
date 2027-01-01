@@ -16,17 +16,19 @@
 //! leader must not be silent for half of the shortest election timeout. It leaves
 //! the ballot when it asks for a new round, or when it hears a ballot of another
 //! node: that last silence counts too, since it is the one that can cost the
-//! journal. It also leaves it when an acceptor refuses that ballot (a `Nack`
-//! above the floor of the acceptor, which says that the acceptor promised a higher
-//! ballot) and then the node stops leading: the core deposes a leader on a refusal
-//! of its work in flight, as frankenpaxos leaves its round on an `AcceptorNack`.
-//! The node says itself that it stops leading, with the level
+//! journal. It also leaves it when two things happen after its last beat. First,
+//! an acceptor refuses that ballot (a `Nack`) above its floor: so the acceptor
+//! promised a higher ballot. Second, the node stops leading: the core deposes a
+//! leader on a refusal of its work in flight, as frankenpaxos leaves its round on
+//! an `AcceptorNack`. The node says itself that it stops leading, with the level
 //! `paros.journal.leads` ([`Leads`]). Its silence then counts up to that moment.
-//! A refusal that does not depose the leader changes nothing. The control is a
-//! leader that repeats no beat: the judge is red on every seed. A second judge stands there for the followers: between two answers
-//! at one ballot, a follower must not be silent for the shortest election
-//! timeout, which is the least window in which a leader counts the answers. Its
-//! control is a follower that repeats no answer.
+//! A refusal that does not depose the leader changes nothing.
+//!
+//! The control is a leader that repeats no beat: the judge is red on every seed.
+//! A second judge stands there for the followers: between two answers at one
+//! ballot, a follower must not be silent for the shortest election timeout, which
+//! is the least window in which a leader counts the answers. Its control is a
+//! follower that repeats no answer.
 //!
 //! The judge does not count the leaders: the judge of [`crate::large`] does. It is
 //! strict for a leader that resigns with no refusal, as on a window with no
@@ -227,7 +229,7 @@ impl Metrics for Leads {
     fn add(&self, _: &'static Definition, _: &[&'static str], _: u64) {}
 
     fn change(&self, level: &'static Definition, _: &[&'static str], by: i64) {
-        if level.name == LEADS.definition().name && by < 0 {
+        if std::ptr::eq(level, LEADS.definition()) && by < 0 {
             self.0.stops_leading();
         }
     }
