@@ -121,8 +121,9 @@ The cell keeps no decision before position 4: a checkpoint has their result.
         "to": "10.0.1.2:4500",
     });
     let decisions = answer.json["decisions"].as_array().expect("a list");
-    assert_eq!(decisions.len(), 7);
+    assert_eq!(decisions.len(), 8);
     assert_eq!(decisions[1], moved);
+    assert_eq!(decisions[7]["what"], "matchmaker_left");
     assert_eq!(
         decisions[4]["journal"],
         json!(null),
