@@ -50,6 +50,7 @@ fn at(node: u8) -> SocketAddr {
 fn machine(id: u64) -> Who {
     Who::Machine(Box::new(Report {
         machine: MachineId(id),
+        runs: Duration::ZERO,
         position: None,
         tasks: BTreeMap::new(),
         holds: BTreeMap::new(),

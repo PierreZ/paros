@@ -980,6 +980,12 @@ pub fn registers(record: &[u8]) -> bool {
     matches!(command(record), Some(Command::Register { .. }))
 }
 
+/// Whether `record` evens out the machines.
+#[must_use]
+pub fn evens_out(record: &[u8]) -> bool {
+    matches!(command(record), Some(Command::Balance { .. }))
+}
+
 /// Whether `record` gives the seats of a lost machine.
 #[must_use]
 pub fn seats_one(record: &[u8]) -> bool {

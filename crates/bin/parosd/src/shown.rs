@@ -121,6 +121,8 @@ pub(crate) async fn run<'a, P: RpcProviders, W: Watch>(
     } = doors;
     let catalog_ref = catalog.interface_ref();
     let mut controller = None;
+    // The machine keeps its id as long as this runs.
+    let started = on.providers.time().now();
     loop {
         futures::select_biased! {
             request = asked.recv().fuse() => {
@@ -139,11 +141,20 @@ pub(crate) async fn run<'a, P: RpcProviders, W: Watch>(
                 match request {
                     CatalogRequest::Report(IncomingRequest { request, reply, .. }) => {
                         let state = from.shown.lock().clone();
-                        let decided = from.decisions.at(on.providers.time().now());
+                        let now = on.providers.time().now();
+                        let (runs, decided) = (now.saturating_sub(started), from.decisions.at(now));
                         let (copied, load) = (from.copied.now(), from.load.load());
                         let report = if answer::is_for(state.cell, &request) {
                             answer::report(
-                                from.machine, state.position, &state.tasks, &decided, &copied, &load,
+                                from.machine,
+                                runs,
+                                state.position,
+                                answer::Tasks {
+                                    health: &state.tasks,
+                                    decided: &decided,
+                                    copied: &copied,
+                                },
+                                &load,
                                 &from.health.report(),
                             )
                         } else {

@@ -52,10 +52,11 @@ use crate::ledger::Ledger;
 use crate::machine::restart_delay;
 use crate::newer::{self, Newer};
 use crate::planted::Break;
-use crate::record::Record;
+use crate::record::{EVENS_OUT, Record};
 use crate::reigns::{
-    Taking, creates_one, gives_a_spare_alone, instead_of_request, on_a_lost_machine, other_request,
-    registers, same_request, seats_one, takes_out_at_once, without_new_spares, without_spares,
+    Taking, creates_one, evens_out, gives_a_spare_alone, instead_of_request, on_a_lost_machine,
+    other_request, registers, same_request, seats_one, takes_out_at_once, without_new_spares,
+    without_spares,
 };
 use crate::terms::{Heard, Tries};
 use crate::{neighbour, socket};
@@ -496,6 +497,19 @@ impl<J: Journal> Line<J> {
         }
     }
 
+    /// Counts a write of the control journal, and what its `records` do.
+    fn counts_control(&self, records: &[Value]) {
+        self.record.count("control write");
+        for one in records.iter().map(Value::as_bytes) {
+            if evens_out(one) {
+                self.record.count(EVENS_OUT);
+            }
+            if registers(one) {
+                self.record.count("machine registered");
+            }
+        }
+    }
+
     /// Sends a write to the journal, with the faults and the breaks.
     async fn sends(
         &self,
@@ -547,13 +561,10 @@ impl<J: Journal> Line<J> {
                     }
                 }
                 if self.is_control() {
-                    self.record.count("control write");
+                    self.counts_control(&records);
                     self.folds(written.seq, &records);
                     let last = (written.seq.0 + records.len() as u64).saturating_sub(1);
                     self.record.newer(|newer| newer.wrote(last));
-                    for _ in records.iter().filter(|one| registers(one.as_bytes())) {
-                        self.record.count("machine registered");
-                    }
                     self.judge(reigns.wrote(leader, written.seq));
                     let is_checkpoint = reigns.checkpoints(leader, &records);
                     if owes && reigns.is_mute(leader) {

@@ -330,7 +330,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     but only when each controller and each matchmaker of its start is gone.
   - A machine that answers, and that no longer reads the control journal, can get the place of a
     helper or of a replica. It never starts it, and the cell controller finds the machine well, so
-    nothing moves the task again. The other two do its work.
+    nothing moves the task again. The other two do its work. When the task is a helper, the cell
+    does not balance any more: the next record of the balance waits until each helper runs on its
+    machine. Heals and withdrawals go on.
   - Only seven rules have a simulation judge tied to their row. In journal-sim: the new place of a
     helper or of a replica (the judge `places`, with the controls `Break::KeepsOldList`, D21, and
     `Break::KeepsOldReplicas`, D15). In parosd-sim: the

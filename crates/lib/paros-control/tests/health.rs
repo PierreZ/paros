@@ -38,6 +38,7 @@ fn join(cell: &mut Cell, id: u64, n: u8) {
 fn report(machine: u64, position: u64) -> Report {
     Report {
         machine: MachineId(machine),
+        runs: Duration::ZERO,
         position: Some(Seq(position)),
         tasks: BTreeMap::new(),
         holds: BTreeMap::new(),

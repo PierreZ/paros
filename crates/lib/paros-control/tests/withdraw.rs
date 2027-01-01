@@ -77,7 +77,7 @@ fn moves(cell: &mut Cell, gone: MachineId, to: MachineId) -> NodeId {
     let one = Move {
         tenant: CELL,
         journal: CONTROL,
-        gone,
+        from: gone,
         places: BTreeMap::new(),
         node: Some((new, to)),
         matchmaker: None,
@@ -97,6 +97,7 @@ fn sees_role(cell: &Cell, on: MachineId, role: Role, health: TaskHealth) -> View
     let mut view = View::new(cell);
     let report = Report {
         machine: on,
+        runs: Duration::ZERO,
         position: None,
         tasks: BTreeMap::from([(task_of(role).name(), health)]),
         decided: BTreeMap::new(),
@@ -293,7 +294,7 @@ fn moves_matchmaker(cell: &mut Cell, gone: MachineId, to: MachineId) -> Matchmak
     let one = Move {
         tenant: CELL,
         journal: CONTROL,
-        gone,
+        from: gone,
         places: BTreeMap::new(),
         node: None,
         matchmaker: Some((new, to)),

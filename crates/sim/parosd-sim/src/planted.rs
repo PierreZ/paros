@@ -1,7 +1,7 @@
 //! The breaks that a judge must turn red. A break of the format rule changes
 //! the manifest or the stores of a machine before it starts, as a wrong machine
 //! would leave them. [`Break::StopsReading`], [`Break::StopsOnRefusal`],
-//! [`Break::NeverReplaces`], [`Break::NeverTruncates`] and
+//! [`Break::NeverReplaces`], [`Break::NeverBalances`], [`Break::NeverTruncates`] and
 //! [`Break::TruncatesAtOnce`] change the settings of the machine.
 //! [`Break::NoDiskless`], [`Break::WaitsForSeat`], [`Break::TwoProxyLeaders`]
 //! and [`Break::TwoReplicas`] give a task a network that carries nothing.
@@ -211,6 +211,8 @@ pub enum Break {
     /// The controller of the cell never writes the record that gives the tasks of a
     /// silent machine to other ones.
     NeverReplaces,
+    /// The controller of the cell never writes the record that evens out the machines.
+    NeverBalances,
     /// The controller of the cell gives no new node and no new matchmaker in place of the
     /// ones of a silent machine. It tries this record again and again, so the tasks of later
     /// journals can stay too.
@@ -384,6 +386,7 @@ impl Break {
             | Self::LeavesDeclared
             | Self::NeverSeats
             | Self::NeverReplaces
+            | Self::NeverBalances
             | Self::GivesNoSpare
             | Self::KeepsMovedTasks
             | Self::DeletesFormerStores

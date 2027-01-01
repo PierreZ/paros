@@ -510,6 +510,16 @@ fn a_controller_that_gives_no_seat_turns_red() {
     );
 }
 
+/// A machine that was away and comes back gets no helper.
+#[test]
+fn a_controller_that_never_evens_out_the_machines_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::NeverBalances,
+        &["whole: every journal: uneven:"],
+    );
+}
+
 /// The machine that stops at the end keeps its helpers and its controllers of
 /// journals for ever.
 #[test]

@@ -108,7 +108,7 @@ impl Team {
 
     /// The team that carries `booking`: the machines in service at the
     /// addresses of its nodes.
-    fn of(booking: &Booking, now: &Now) -> Self {
+    pub(super) fn of(booking: &Booking, now: &Now) -> Self {
         let members = booking.nodes.members.values();
         let mut members: Vec<MachineId> = members.map(|on| now.at(*on)).collect();
         members.sort_unstable();

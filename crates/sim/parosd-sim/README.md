@@ -365,6 +365,8 @@ true at three looks in a row, one timeout of the election apart:
 - The judge `settle` finds each journal settled, in the leadership of the look before, and each
   member and each replica learned a write that had its answer after the faults stopped.
 - No matchmaker in force is on a machine that is gone.
+- The tasks with no store are even over the machines: the balancer of the controller has no move
+  left, on what the harness knows itself.
 - Each machine that runs gives the plan, the tenants and the journals of the cell.
 - The controller, `status` and the numbers say the truth of each machine.
 
@@ -475,7 +477,8 @@ registration of an id that no machine has. `StopsWithNoFault` is a
 machine that stops as if its disk had failed. `NeverSeats` loses
 each record that gives the seats of a lost machine. `PassesOverARecord` is a machine that
 reads a record of a newer version as one that changes nothing. `NeverReplaces` is a controller of the cell
-that leaves the tasks of a silent machine where they are. `GivesNoSpare` is one that gives no new
+that leaves the tasks of a silent machine where they are, and `NeverBalances` one that never evens
+out the machines. `GivesNoSpare` is one that gives no new
 node and no new matchmaker. `KeepsMovedTasks` is a machine that never stops a task that moved.
 `DeletesFormerStores` is a machine that takes the new replica for one that holds the whole log, so it
 deletes the store of a replica as soon as it reads that the replica moved. `NeverBooks` loses each record

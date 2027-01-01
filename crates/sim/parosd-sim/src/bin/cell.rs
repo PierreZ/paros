@@ -42,7 +42,7 @@
 //!   `chain-trusts-silence`, `appends-again`, `claims-with-one-id`, `forgets-the-claim`,
 //!   `never-truncates`, `truncates-at-once`,
 //!   `stops-with-no-fault`, `never-seats`, `passes-over-a-record`,
-//!   `never-replaces`, `gives-no-spare`, `deletes-former-stores`, `never-books`, `few-spares`, `books-lost`,
+//!   `never-replaces`, `never-balances`, `gives-no-spare`, `deletes-former-stores`, `never-books`, `few-spares`, `books-lost`,
 //!   `opens-old`,
 //!   `opens-by-name-alone`, `lists-an-old-state`, `stores-another-value`,
 //!   `forgets-a-record`, `init-changes-the-plan`, `serves-any-cell`,
@@ -107,7 +107,7 @@ fn main() -> ExitCode {
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |appends-again|claims-with-one-id|forgets-the-claim\
              |never-truncates|truncates-at-once|stops-with-no-fault\
-             |never-seats|passes-over-a-record|never-replaces|gives-no-spare|deletes-former-stores|never-books|stops-after-the-faults|few-spares|books-lost|opens-old\
+             |never-seats|passes-over-a-record|never-replaces|never-balances|gives-no-spare|deletes-former-stores|never-books|stops-after-the-faults|few-spares|books-lost|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
              |init-changes-the-plan|serves-any-cell|names-no-cell\
              |forgets-the-namespace|serves-any-owner|writes-to-any-owner\
@@ -288,6 +288,7 @@ fn planted(name: &str) -> Option<Break> {
         "never-seats" => Break::NeverSeats,
         "passes-over-a-record" => Break::PassesOverARecord,
         "never-replaces" => Break::NeverReplaces,
+        "never-balances" => Break::NeverBalances,
         "gives-no-spare" => Break::GivesNoSpare,
         "keeps-moved-tasks" => Break::KeepsMovedTasks,
         "deletes-former-stores" => Break::DeletesFormerStores,
