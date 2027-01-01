@@ -11,8 +11,9 @@
 //! votes to its spares. The new machine runs a spare with a new id, so the journal has
 //! as many copies as before. The machine that comes back goes on with the old
 //! task, which can still be a member in force
-//! ([`Seats::left`](super::placement::Seats::left)). It is then a spare more, and takes
-//! no other seat of that role in the journal.
+//! ([`Seats::left`](super::placement::Seats::left)), and takes no other seat of that role in
+//! the journal. The journal replaces an old node that works, and the cell then withdraws it
+//! ([`Cell::withdraw`]).
 //!
 //! - **Two witnesses for each task but a controller.** A controller of the journal
 //!   finds the task silent ([`Decided::silent`](super::Decided::silent)), and the controller of the

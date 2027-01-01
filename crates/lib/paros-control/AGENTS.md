@@ -5,7 +5,7 @@ The control level of parosd, one module for each level. Layer 3 of
 paros-journal for `JournalConfig` and its types, never for a task.
 
 - `src/cell/command.rs` → `Command` (`Register`, `CreateTenant`,
-  `CreateNamespace`, `Create`, `Seat`), `Created`, `Done`, `Refusal`. A refusal is data: a record never panics a machine.
+  `CreateNamespace`, `Create`, `Seat`, `Replace`, `Withdraw`), `Created`, `Done`, `Refusal`. A refusal is data: a record never panics a machine.
   A record that does not decode stops it (`READS_ALL` in `state.rs`).
 - `src/cell/state.rs` → `Cell`, a `StateMachine` of
   paros-replicated-state-machine. `Cell::formed(plan)` is the state before
@@ -21,7 +21,8 @@ paros-journal for `JournalConfig` and its types, never for a task.
   breaks one of these.
 - `src/cell/placement.rs` → `Booking`, `Seats`, `Fault`, `place`. A booking
   is never withdrawn. Another machine can take each seat of it, and `Seats::left` keeps
-  the nodes and the matchmakers whose seat was taken:
+  the nodes and the matchmakers whose seat was taken. `Cell::withdraw` (`src/cell/withdraw.rs`)
+  takes such a node out once its machine said that it retired:
   `check_birth` has the counts of a new one, `check` the ones that hold for ever. The ids of the tasks come from one counter
   of the cell, the ones of the tenants and journals from the caller, at random.
 - `src/cell/shape.rs` → `Shape`, `IndexRole`, `IndexSeat`: the quorum system and the
@@ -53,7 +54,7 @@ paros-journal for `JournalConfig` and its types, never for a task.
   builds a `JournalConfig`.
 - `src/cell/plan.rs` → `Plan`, `CellIds`, `WriteLimits`. The plan holds the
   bookings of the control journal and of the journal of the election. `src/cell/id.rs` → the names
-  and the ids. `src/cell/bytes.rs` → the bytes, version 4, by hand: a pure
+  and the ids. `src/cell/bytes.rs` → the bytes, version 5, by hand: a pure
   crate has no serde. A reader is total.
 - `src/universe.rs` → `Map`, `Bucket`, `Reason`: which cell has a namespace. The hash of a
   bucket never changes.

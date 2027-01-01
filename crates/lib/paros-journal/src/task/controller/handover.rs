@@ -212,8 +212,10 @@ impl<N: Network> Controller<'_, N> {
     ///   handover of another owner may have gone first, and the answer is
     ///   `Stale`.
     ///
-    /// A handover given up gets no answer: the call of the operator times
-    /// out, and the handover may or may not end.
+    /// A handover given up because a later set went into force
+    /// ([`Self::is_passed`]) is answered `Stale` too. One given up because a
+    /// member is dead gets no answer: the call of the operator times out, and
+    /// the handover may or may not end.
     async fn answer_handover(&mut self, step: &ReconfigurerStep) {
         let answer = match step {
             ReconfigurerStep::Proposing { .. } if !self.saw_vote => {
@@ -227,6 +229,11 @@ impl<N: Network> Controller<'_, N> {
             | ReconfigurerStep::Chosen { .. } => ClientAnswer::ChangeRefused(ChangeRefusal::Stale),
             _ => return,
         };
+        self.answer_operator(answer).await;
+    }
+
+    /// Sends `answer` to the operator whose handover runs, if one waits.
+    async fn answer_operator(&mut self, answer: ClientAnswer) {
         let Some((reply_to, id, _)) = self.answering.take() else {
             return;
         };
@@ -453,8 +460,8 @@ impl<N: Network> Controller<'_, N> {
         let _ = self.network.send(address, packet).await;
     }
 
-    /// The beat of the handover: give up one that waits for a dead member, else re-send
-    /// what is not answered.
+    /// The beat of the handover: give up one whose set was replaced or that waits
+    /// for a dead member, else re-send what is not answered.
     pub(super) async fn beat_handover(&mut self, random: &impl Random) {
         self.renew_rounds();
         if !self.handover.is_busy() {
@@ -463,7 +470,8 @@ impl<N: Network> Controller<'_, N> {
         }
         if self.is_passed() {
             let _ = self.handover.abandon();
-            self.answering = None;
+            let stale = ClientAnswer::ChangeRefused(ChangeRefusal::Stale);
+            self.answer_operator(stale).await;
             return;
         }
         if self.waits_for_the_dead() {
@@ -491,15 +499,39 @@ impl<N: Network> Controller<'_, N> {
         self.flush_handover().await;
     }
 
-    /// Whether a matchmaker reports a set after the one that the handover publishes.
-    /// Another controller went on, and nobody waits for this publication.
+    /// Whether a set after the one that this run replaces went into force, so nobody
+    /// waits for this run:
+    ///
+    /// - it stops a set, and a quorum of a later set serves that set, or served it
+    ///   before a handover froze it. A member that froze for this run and then moved on
+    ///   answers no stop again, so no answer may be left that ends the run. Only fresh
+    ///   feedback counts, as in the rules: they then see the later set too, and never
+    ///   order again the run that ends here;
+    /// - it publishes a set, and a matchmaker reports a later one.
     fn is_passed(&self) -> bool {
-        let ReconfigurerPhase::Publishing { successor, .. } = self.handover.phase() else {
-            return false;
-        };
         let reported = self.view.matchmakers().values();
-        let mut reported = reported.map(|aged| aged.feedback.set.generation);
-        reported.any(|generation| generation > successor.generation)
+        match self.handover.phase() {
+            ReconfigurerPhase::Stopping { old, .. } => {
+                let fresh = reported.filter(|aged| aged.age <= self.policy.max_age);
+                let later: Vec<&MatchmakerFeedback> = fresh
+                    .map(|aged| &aged.feedback)
+                    .filter(|feedback| {
+                        feedback.set.generation > old.generation
+                            && (feedback.active || feedback.stopped || feedback.successor.is_some())
+                    })
+                    .collect();
+                later.iter().any(|feedback| {
+                    let same = later.iter().filter(|other| other.set == feedback.set);
+                    feedback
+                        .set
+                        .has_quorum(&same.map(|other| other.id).collect())
+                })
+            }
+            ReconfigurerPhase::Publishing { successor, .. } => reported
+                .map(|aged| aged.feedback.set.generation)
+                .any(|generation| generation > successor.generation),
+            _ => false,
+        }
     }
 
     /// Whether the step that runs can end only with the answer of a member that is dead:

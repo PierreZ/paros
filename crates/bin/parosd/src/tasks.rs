@@ -4,7 +4,7 @@
 use std::pin::pin;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
-use futures::future::{AbortRegistration, Abortable};
+use futures::future::{AbortRegistration, Abortable, Aborted};
 use futures::stream::{FuturesUnordered, StreamExt};
 use moonpool_core::{LocalStorageProvider, LocalTimeProvider};
 use moonpool_rpc::RpcProviders;
@@ -41,7 +41,7 @@ pub(crate) struct Job {
     /// The machine that runs it.
     pub(crate) on: MachineId,
     /// Ends the task: the machine does it only to a task that keeps nothing on
-    /// disk.
+    /// disk, and to a node that the cell withdrew.
     pub(crate) stop: AbortRegistration,
 }
 
@@ -76,13 +76,19 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
             futures::select_biased! {
                 job = jobs.next() => match job {
                     Some(job) => {
-                        let (task, stop) = self.one(job);
-                        running.push(Abortable::new(task, stop));
+                        let (which, (task, stop)) = (job.task, self.one(job));
+                        let task = Abortable::new(task, stop);
+                        running.push(async move { (which, task.await) });
                     }
                     None => return MachineError::Broken("the machine stopped".to_owned()),
                 },
-                ended = running.select_next_some() => if let Ok(Err(error)) = ended {
-                    return error;
+                (task, ended) = running.select_next_some() => match ended {
+                    Ok(Err(error)) => return error,
+                    // The machine deletes the store once nothing uses it any more.
+                    Err(Aborted) if matches!(task.role, Role::Node(_)) => {
+                        self.tell(task, Ended::Withdrawn);
+                    }
+                    Ok(Ok(())) | Err(Aborted) => {}
                 },
             }
         }

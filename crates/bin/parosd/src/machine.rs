@@ -73,7 +73,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::channel::oneshot;
 use futures::future::{AbortHandle, Fuse, pending};
 use futures::stream::{FuturesUnordered, StreamExt};
-use moonpool_buggify::buggify_named;
+use moonpool_buggify::{buggify_named, hint};
 use moonpool_core::{LocalStorageProvider, LocalTimeProvider, RandomProvider};
 use moonpool_health::Health;
 use moonpool_rpc::{IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcHandle, RpcProviders};
@@ -493,7 +493,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             mut formation,
         } = inputs;
         metrics::starts(numbers);
-        self.start(on.calls).await?;
+        self.start(on).await?;
         let gone = || MachineError::Failed(io::Error::other("the network stopped"));
         let mut learning = FuturesUnordered::new();
         let mut registering = FuturesUnordered::new();
@@ -551,7 +551,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                     answered = true;
                 }
                 (ticket, known) = learning.select_next_some() => match known {
-                    Ok(known) => self.join(ticket, known, on.calls).await?,
+                    Ok(known) => self.join(ticket, known, on).await?,
                     // It asks again.
                     Err(error) => self.finds(error)?,
                 },
@@ -610,6 +610,10 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 let detail = listed(manifest, cell, &stopped);
                 self.health.working("a booked task does not run", detail);
             }
+            Some(Open::Leaves(nodes)) => {
+                let detail = listed(manifest, cell, &nodes);
+                self.health.working("a retired node leaves", detail);
+            }
             Some(Open::HandsOver(formers)) => {
                 let detail = listed(manifest, cell, &formers);
                 self.health
@@ -631,7 +635,20 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         {
             running.health = TaskHealth::Lost;
         }
-        if let (Ended::Left { .. }, Role::Replica(index)) = (why, task.role) {
+        match why {
+            Ended::Retired => {
+                if let Some(running) = self.running.get_mut(&task) {
+                    running.health = TaskHealth::Retired;
+                }
+            }
+            Ended::Withdrawn => drop(self.running.remove(&task)),
+            _ => {}
+        }
+        if matches!(why, Ended::Retired | Ended::Withdrawn) {
+            // The cell can have withdrawn it before it ended.
+            self.delete_withdrawn(on.watch).await?;
+        }
+        if matches!((why, task.role), (Ended::Left { .. }, Role::Replica(_))) {
             self.running.remove(&task);
             self.copied.forget(task);
             let work = work(self.disk.manifest(), self.cell.as_ref());
@@ -639,9 +656,9 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             let is_former = |work: &Work| work.start == Start::Former;
             if work.get(&task).is_some_and(is_former) {
                 on.watch.leaves(task);
-                self.disk.leave(task, index).await?;
+                self.disk.leave(task).await?;
             }
-            self.start(on.calls).await?;
+            self.start(on).await?;
         }
         Ok(())
     }
@@ -688,7 +705,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             FormationRequest::Form(asked) => {
                 let status = self.form(&asked.request).await?.into();
                 // The answer says that the stores are formatted.
-                self.start(on.calls).await?;
+                self.start(on).await?;
                 caller.gets(asked.reply, &FormReply { status });
             }
         }
@@ -749,11 +766,11 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
     ///
     /// The newest descriptions of the journals of the cell go on the disk
     /// first: with the plan alone, a machine never asks again.
-    async fn join<P: RpcProviders>(
+    async fn join<P: RpcProviders, W: Watch>(
         &mut self,
         ticket: Option<u64>,
         known: Known,
-        calls: &Calls<P>,
+        on: &Machinery<'_, P, W>,
     ) -> Result<(), MachineError> {
         let Known { plan, journals } = known;
         let held = self.disk.manifest().plan().is_some();
@@ -765,7 +782,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             let cell = plan.cell();
             self.disk.take(plan).await?;
             tracing::info!("took the plan of the cell {cell} from another machine");
-            self.start(calls).await?;
+            self.start(on).await?;
         }
         Ok(())
     }
@@ -788,7 +805,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         for journal in news {
             self.disk.grew(journal.now).await?;
         }
-        self.start(on.calls).await
+        self.start(on).await
     }
 
     /// Tells everything that runs where the tasks with an index of the journals of the
@@ -808,12 +825,21 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         for journal in journals.into_values() {
             on.helpers.tell(journal);
         }
-        let stopped = self
-            .running
-            .extract_if(.., |task, one| stops(&work, task, one.generation));
-        let stopped: Vec<_> = stopped.collect();
-        for (task, running) in stopped {
-            running.stop.abort();
+        let lost = lost(manifest, self.cell.as_ref());
+        let mut stopped = Vec::new();
+        self.running.retain(|task, one| {
+            if !stops(&work, &lost, task, one.generation) {
+                return true;
+            }
+            one.stop.abort();
+            // A node stays until it ended: its store waits for that.
+            let waits = matches!(task.role, Role::Node(_));
+            if !waits {
+                stopped.push(*task);
+            }
+            waits
+        });
+        for task in stopped {
             self.decisions.forget(task);
             self.unnamed.retain(|one| *one != task);
             metrics::ended(on.watch.metrics(), task.role.name(), Ended::Moved);
@@ -939,13 +965,37 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         plan.machines().get(&manifest.machine()) == Some(&manifest.socket())
     }
 
-    /// Starts every task that does not run yet. `calls` are for the cell of the plan
-    /// from here on: the register of the election answers before the stores are made.
-    async fn start<P: RpcProviders>(&mut self, calls: &Calls<P>) -> Result<(), MachineError> {
+    /// Deletes the stores of the nodes that the cell withdrew. One that still runs stops
+    /// first ([`Machine::moves`]), and [`Machine::ended`] comes back here.
+    async fn delete_withdrawn(&mut self, watch: &impl Watch) -> Result<(), MachineError> {
+        let here = self.settings.socket.to_string();
+        for task in self.disk.manifest().withdrawn(self.cell.as_ref()) {
+            let running = self.running.get(&task);
+            if running.is_some_and(|one| one.health != TaskHealth::Retired) {
+                continue;
+            }
+            self.running.remove(&task);
+            // No copy of a shard is there any more.
+            copies::lost(task, &self.disk.manifest().tasks()[&task], &here);
+            watch.leaves(task);
+            events::deletes(self.disk.manifest(), self.cell.as_ref(), task);
+            self.disk.leave(task).await?;
+            hint!("parosd: a machine deleted the store of a withdrawn node").await;
+        }
+        Ok(())
+    }
+
+    /// Starts every task that does not run yet. The calls of `on` are for the cell of the
+    /// plan from here on: the register of the election answers before the stores are made.
+    async fn start<P: RpcProviders, W: Watch>(
+        &mut self,
+        on: &Machinery<'_, P, W>,
+    ) -> Result<(), MachineError> {
+        self.delete_withdrawn(on.watch).await?;
         let manifest = self.disk.manifest();
         if let Some(plan) = manifest.plan() {
             self.fits(plan)?;
-            calls
+            on.calls
                 .keep_to(plan.cell())
                 .expect("a machine is in one cell for ever");
             forming::took(plan, manifest.socket());

@@ -1320,6 +1320,10 @@ struct Watched<'a, N> {
     /// of a controller that takes the report of a member for the one of a
     /// spare ([`Break::MemberIsSpare`]).
     believes: Option<Mutex<planted::Latest>>,
+    /// The reports that the controller hears again, for the planted break of a
+    /// controller that takes a silent node for one that answers
+    /// ([`Break::HearsTheSilent`]).
+    echoes: Option<Mutex<planted::Echoes>>,
 }
 
 impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Watched<'_, N> {
@@ -1343,8 +1347,16 @@ impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Watched
     }
 
     async fn receive(&self) -> io::Result<Packet> {
+        let echoes = self.echoes.as_ref();
+        let echoes = || echoes.map(|all| all.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(echo) = echoes().and_then(|mut echoes| echoes.copy()) {
+            return Ok(echo);
+        }
         let mut packet = self.inner.receive().await?;
         self.offers.received(&packet);
+        if let Some(mut echoes) = echoes() {
+            echoes.hears(&packet);
+        }
         if let Some(latest) = &self.believes {
             let mut latest = latest.lock().unwrap_or_else(PoisonError::into_inner);
             latest.tell(&mut packet);
@@ -1406,6 +1418,7 @@ async fn controller<N: paros_journal::ports::Network>(
             records.owners.start(before);
             records.starts.push((task.id, started));
         }
+        let offers = offers::Offers::new(policy.max_age);
         let watched = Watched {
             inner: network,
             task: task.id,
@@ -1414,9 +1427,12 @@ async fn controller<N: paros_journal::ports::Network>(
             registry: registry.clone(),
             time: ctx.time().clone(),
             beat,
-            offers: offers::Offers::default(),
+            offers: offers.clone(),
             believes: planted
                 .filter(|planted| *planted == Break::MemberIsSpare)
+                .map(|_| Mutex::default()),
+            echoes: planted
+                .filter(|planted| *planted == Break::HearsTheSilent)
                 .map(|_| Mutex::default()),
         };
         let found = Found::new(ctx);
@@ -1429,7 +1445,8 @@ async fn controller<N: paros_journal::ports::Network>(
             policy,
             Observer {
                 metrics: NoMetrics,
-                decided: |_: &_, silent: &_| {
+                decided: |decision: &_, silent: &_| {
+                    offers.decides(decision);
                     let now = u64::try_from(ctx.time().now().as_millis()).unwrap_or(u64::MAX);
                     let due = found.due(silent, now, registry.quiet());
                     booked.replace(&due, topology, &registry, now);
@@ -2948,6 +2965,21 @@ impl System for ParosJournal {
                 (proxies == 0 || proxies > failures) && (replicas == 0 || replicas > failures)
             })
             .collect()
+    }
+
+    /// The node pool of the fault engine drops the node at once: the operator checked
+    /// that the journal keeps its spares without it, and a fault that comes before a
+    /// controller hears of it may not spend the node again.
+    fn leave(&self, ctx: &SimContext, node: TaskId) {
+        if self.planted == Some(Break::DeafToLeaves) {
+            return;
+        }
+        let config = self.config(ctx, &runner::topology(ctx, self).of_journal(self.journal));
+        let node = node_id(node);
+        let host = Self::declared_hosts(&config).remove(&node);
+        let host = host.expect("the operator names a node of the pool");
+        paros_journal::shard::asked_to_retire(&config, (host, node));
+        Booked::of(ctx.state(), self.journal).wants_out(node);
     }
 
     fn controllers(&self, ctx: &SimContext) -> Controllers {

@@ -10,10 +10,13 @@
 //! does not answer, and is sent again), never safety.
 //!
 //! A node or a matchmaker votes, so it has one place for ever. The list also holds
-//! those that the program named after the tasks started ([`JournalConfig::add_task`](super::JournalConfig::add_task)).
+//! those that the program named after the tasks started ([`JournalConfig::add_task`](super::JournalConfig::add_task)),
+//! and the nodes that the program wants out ([`JournalConfig::leave_node`](super::JournalConfig::leave_node)).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use paros_consensus::NodeId;
 
 use super::{Address, Role};
 
@@ -46,22 +49,30 @@ impl Place {
 /// ([`JournalConfig::move_task`](super::JournalConfig::move_task)). Two
 /// configurations that a program builds apart share nothing.
 #[derive(Clone, Debug, Default)]
-pub struct Places(Arc<Mutex<BTreeMap<Role, Place>>>);
+pub struct Places(Arc<Mutex<Known>>);
+
+/// What a program told of the tasks of a journal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Known {
+    at: BTreeMap<Role, Place>,
+    /// The nodes that the program wants out.
+    leaving: BTreeSet<NodeId>,
+}
 
 impl Places {
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<Role, Place>> {
+    fn lock(&self) -> MutexGuard<'_, Known> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The learned place of `role`, if any.
     pub(super) fn get(&self, role: Role) -> Option<Place> {
-        self.lock().get(&role).cloned()
+        self.lock().at.get(&role).cloned()
     }
 
     /// Every node and every matchmaker of the list, with its address.
     pub(super) fn voters(&self) -> Vec<(Role, Address)> {
         let all = self.lock();
-        let voters = all.iter().filter(|(role, _)| !role.moves());
+        let voters = all.at.iter().filter(|(role, _)| !role.moves());
         voters
             .map(|(role, place)| (*role, place.address.clone()))
             .collect()
@@ -70,12 +81,22 @@ impl Places {
     /// Keeps `address` for `role`, when the list has no place for it.
     pub(super) fn add(&self, role: Role, address: Address) {
         let mut all = self.lock();
-        all.entry(role).or_insert_with(|| Place::first(address));
+        all.at.entry(role).or_insert_with(|| Place::first(address));
     }
 
     /// Keeps `place` for `role`.
     pub(super) fn set(&self, role: Role, place: Place) {
-        self.lock().insert(role, place);
+        self.lock().at.insert(role, place);
+    }
+
+    /// The nodes that the program wants out.
+    pub(super) fn leaving(&self) -> BTreeSet<NodeId> {
+        self.lock().leaving.clone()
+    }
+
+    /// The program wants `node` out, for ever.
+    pub(super) fn leave(&self, node: NodeId) {
+        self.lock().leaving.insert(node);
     }
 }
 
@@ -91,7 +112,6 @@ impl Eq for Places {}
 
 #[cfg(test)]
 mod tests {
-    use paros_consensus::NodeId;
     use paros_consensus::journal::JournalId;
     use paros_consensus::membership::MatchmakerId;
 
@@ -125,6 +145,17 @@ mod tests {
         config.add_task(node, Address::from("elsewhere"));
         assert_eq!(shared.voters(), [(node, Address::from("node-9"))]);
         assert_eq!(shared.place(Role::Batcher(0)), Some(place(1, "batcher-0")));
+    }
+
+    #[test]
+    fn every_clone_knows_a_node_that_leaves() {
+        let config = journal();
+        let shared = config.clone();
+        assert!(shared.leaving().is_empty());
+        config.leave_node(NodeId(2));
+        config.leave_node(NodeId(2));
+        assert_eq!(shared.leaving(), [NodeId(2)].into());
+        assert_eq!(shared.voters(), [], "it keeps its place");
     }
 
     #[test]

@@ -2162,7 +2162,8 @@ impl Runtime {
         for _ in &short {
             self.record.count("journal went on short of a node");
         }
-        if (self.cell().bookings()).any(|one| !one.nodes.left.is_empty()) {
+        let has_new = |one: &Booking| one.withdrawals > 0 || !one.nodes.left.is_empty();
+        if self.cell().bookings().any(has_new) {
             self.record.count(seats::NEW_SPARE);
         }
         Ok(settled)
@@ -2737,8 +2738,8 @@ impl Runtime {
     /// ones that are lost ([`seats`]). Every machine runs each task that keeps nothing on
     /// disk, or is a replica, and that is booked on its id. Each of these tasks is
     /// booked on a machine that runs, and on no other machine it still runs. A replica
-    /// that lost its store holds again what it reported. Each journal has its spares again.
-    /// A journal also answers
+    /// that lost its store holds again what it reported. Each journal has its spares again,
+    /// and gave up each node that the cell replaced and that works. A journal also answers
     /// without some of them, so no other judge sees one that never ran again.
     fn not_whole(&self, cell: &Cell) -> Vec<String> {
         let missed = seats::missed(cell).into_iter();
@@ -2755,6 +2756,10 @@ impl Runtime {
             (
                 "runs on, and another machine has its place",
                 self.record.left_over(cell),
+            ),
+            (
+                "keeps its store, and another node has its seat",
+                self.record.overdue(cell),
             ),
             (
                 "does not hold again what it reported",

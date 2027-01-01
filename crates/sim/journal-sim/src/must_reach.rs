@@ -958,6 +958,14 @@ pub const MUST_REACH: &[Must] = &[
         "an operator takes a spare out of the journal, while no member is lost and another spare stays",
     ),
     mark(
+        "journal-sim: a member that works must leave",
+        "a program asks a member that works to leave the journal, while no member is lost and two spares stay",
+    ),
+    mark(
+        "journal-sim: a controller replaces a member that works",
+        "rule 15: every member answers, and a spare takes the place of the member that must leave",
+    ),
+    mark(
         "journal-sim: a node retired",
         "a node that the operator retires stops for good",
     ),

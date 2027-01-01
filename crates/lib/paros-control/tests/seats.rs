@@ -643,7 +643,7 @@ fn an_inherited_task_that_moves_stops() {
     };
     let runs = work(&manifest, Some(&cell));
     assert_eq!(runs[&task].start, Start::Inherited);
-    assert!(!stops(&runs, &task, generation));
+    assert!(!stops(&runs, &BTreeMap::new(), &task, generation));
 
     let has_role: BTreeSet<_> = booking
         .holders()
@@ -668,7 +668,12 @@ fn an_inherited_task_that_moves_stops() {
         [],
         "its disk does not carry the journal"
     );
-    assert!(stops(&work(&manifest, Some(&cell)), &task, generation));
+    assert!(stops(
+        &work(&manifest, Some(&cell)),
+        &BTreeMap::new(),
+        &task,
+        generation
+    ));
 }
 
 /// A machine runs no task of another address, and a task that another machine

@@ -20,7 +20,9 @@ use crate::neighbour;
 use crate::newer;
 use crate::numbers::{OF_A_CELL, OF_A_LIFE, OF_A_WAIT, OF_THE_JOURNALS};
 use crate::program::DONE_UNDER_FAULTS;
-use crate::record::{FORMER_STORE, MOVED, NEW_STOPS, ONE_REPLICA, TWO_REPLICAS};
+use crate::record::{
+    FORMER_NODE, FORMER_STORE, MOVED, NEW_STOPS, ONE_REPLICA, TAKEN_OUT, TWO_REPLICAS,
+};
 use crate::seats::NEW_SPARE;
 use crate::status::OF_A_STUCK_JOURNAL;
 use crate::whole::Part;
@@ -122,7 +124,7 @@ const WANTED: [Wanted; 13] = [
     Wanted {
         level: Level::Calm,
         machines: 8,
-        counts: &[NEW_SPARE],
+        counts: &[NEW_SPARE, TAKEN_OUT, FORMER_NODE],
     },
     // A disk has a size only while the faults run, and a controller seldom hears every
     // machine then at the other levels.

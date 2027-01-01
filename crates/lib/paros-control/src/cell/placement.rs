@@ -6,7 +6,9 @@
 //! spares and more controllers during its life. When a machine is silent for long,
 //! another machine takes its seats
 //! ([`Command::Replace`](super::Command::Replace)). A node or a matchmaker votes, so
-//! the new one is a spare with a new id, and the old one is never withdrawn.
+//! the new one is a spare with a new id. The old node stays in the booking until no leader
+//! can need its votes any more ([`Command::Withdraw`](super::Command::Withdraw)). The
+//! old matchmaker stays for ever.
 //!
 //! The rules of the placement:
 //!
@@ -60,6 +62,11 @@ pub struct Seats<I> {
     /// id ([`Command::Replace`](super::Command::Replace)). A machine that comes back
     /// still runs such a task, which can be a member in force.
     pub left: BTreeSet<I>,
+    /// The first members that the cell withdrew
+    /// ([`Command::Withdraw`](super::Command::Withdraw)). No machine runs them. Their ids and
+    /// their addresses stay, because the first members are a part of the
+    /// configuration of the journal for ever.
+    pub withdrawn: BTreeSet<I>,
 }
 
 impl<I: Copy + Ord> Seats<I> {
@@ -69,6 +76,7 @@ impl<I: Copy + Ord> Seats<I> {
             members,
             spares,
             left: BTreeSet::new(),
+            withdrawn: BTreeSet::new(),
         }
     }
 
@@ -89,22 +97,61 @@ impl<I: Copy + Ord> Seats<I> {
         self.spares.insert(id, on);
     }
 
-    /// Whether each task that was left is one of the journal.
+    /// Takes the task `id` out: no machine runs it any more. `false`, with nothing
+    /// changed, when no other machine has its seat.
+    pub(super) fn withdraw(&mut self, id: I) -> bool {
+        if !self.left.remove(&id) {
+            return false;
+        }
+        if self.spares.remove(&id).is_none() {
+            self.withdrawn.insert(id);
+        }
+        true
+    }
+
+    /// Whether each task that was left is one of the journal, and each one that was
+    /// withdrawn is a first member that nothing else names.
     fn valid(&self) -> bool {
         let known = |id| self.members.contains_key(id) || self.spares.contains_key(id);
         self.left.iter().all(known)
+            && self
+                .withdrawn
+                .iter()
+                .all(|id| self.members.contains_key(id))
+            && self.withdrawn.is_disjoint(&self.left)
     }
 
-    /// The members, then the spares, also the ones that were left.
+    /// The first members that the cell did not withdraw.
+    pub(super) fn first(&self) -> impl Iterator<Item = (I, MachineId)> + '_ {
+        let members = self.members.iter();
+        let members = members.filter(|(id, _)| !self.withdrawn.contains(id));
+        members.map(|(id, machine)| (*id, *machine))
+    }
+
+    /// The members, then the spares, also the ones that were left. The ones that the
+    /// cell withdrew are not there.
     pub fn all(&self) -> impl Iterator<Item = (I, MachineId)> + '_ {
-        let every = self.members.iter().chain(&self.spares);
-        every.map(|(id, machine)| (*id, *machine))
+        let spares = self.spares.iter();
+        self.first().chain(spares.map(|(id, on)| (*id, *on)))
+    }
+
+    /// Whether the cell gave the id `id` before this booking, also when it withdrew the
+    /// task since. An id above every one of the booking is newer than the booking.
+    #[must_use]
+    pub fn gave(&self, id: I) -> bool {
+        self.ids().max() >= Some(id)
+    }
+
+    /// The ids of the booking, also the ones of the first members that are withdrawn.
+    fn ids(&self) -> impl Iterator<Item = I> + '_ {
+        self.members.keys().chain(self.spares.keys()).copied()
     }
 }
 
 /// The ids of a journal, and the machine of each of its tasks.
 ///
-/// The cell never withdraws a node or a matchmaker, and never gives an id again.
+/// The cell never gives an id again. It withdraws a node only once no leader can need
+/// its votes ([`Command::Withdraw`](super::Command::Withdraw)), and never a matchmaker.
 /// Another machine can take the seat of a silent one
 /// ([`Command::Replace`](super::Command::Replace)): with a new id for a node, a
 /// matchmaker or a controller. [`Booking::version`] grows with each change.
@@ -128,6 +175,8 @@ pub struct Booking {
     /// their number is the generation of the place
     /// ([`Place::generation`](paros_journal::config::Place::generation)).
     pub places: BTreeMap<IndexSeat, Vec<MachineId>>,
+    /// How many nodes the cell withdrew.
+    pub withdrawals: u64,
 }
 
 /// The last id that a cell gives to a task. The placement never comes near it.
@@ -162,12 +211,14 @@ impl fmt::Display for Fault {
 impl Booking {
     /// How new the booking is: of two bookings of one journal, the later one
     /// has the higher version. Each change gives a new id or a new machine for a
-    /// place.
+    /// place, or withdraws a node. The newest id of a kind is never withdrawn: a task
+    /// was left only for one with a higher id.
     #[must_use]
     pub fn version(&self) -> u64 {
         let places: usize = self.places.values().map(Vec::len).sum();
         let places = u64::try_from(places).unwrap_or(u64::MAX);
-        self.ids().max().unwrap_or(0).saturating_add(places)
+        let changes = places.saturating_add(self.withdrawals);
+        self.ids().max().unwrap_or(0).saturating_add(changes)
     }
 
     /// The machine of each task with an index now, and the generation of its place.
@@ -190,6 +241,21 @@ impl Booking {
             .map(|(id, on)| (Role::Controller(*id), *on));
         let places = self.holders().map(|(seat, on, _)| (seat.task(), on));
         nodes.chain(matchmakers).chain(controllers).chain(places)
+    }
+
+    /// Takes the node `node` out. `false`, with nothing changed, when no other
+    /// machine has its seat.
+    pub(super) fn withdraw(&mut self, node: NodeId) -> bool {
+        let is_out = self.nodes.withdraw(node);
+        self.withdrawals += u64::from(is_out);
+        is_out
+    }
+
+    /// The machine of each first member that was withdrawn: the configuration of the
+    /// journal names its address.
+    pub(super) fn former_members(&self) -> impl Iterator<Item = MachineId> + '_ {
+        let withdrawn = self.nodes.withdrawn.iter();
+        withdrawn.map(|id| self.nodes.members[id])
     }
 
     /// Whether another machine has the seat of the node or of the matchmaker `role`
@@ -271,8 +337,8 @@ impl Booking {
 
     /// The ids of the tasks that have one.
     pub(super) fn ids(&self) -> impl Iterator<Item = u64> + '_ {
-        let nodes = self.nodes.all().map(|(id, _)| id.raw());
-        let matchmakers = self.matchmakers.all().map(|(id, _)| id.raw());
+        let nodes = self.nodes.ids().map(TaskId::raw);
+        let matchmakers = self.matchmakers.ids().map(TaskId::raw);
         let controllers = self.controllers.keys().map(|id| id.raw());
         nodes.chain(matchmakers).chain(controllers)
     }
@@ -291,6 +357,7 @@ impl Booking {
         if spares > Shape::SPARES
             || !self.nodes.left.is_empty()
             || !self.matchmakers.left.is_empty()
+            || self.withdrawals != 0
             || self.controllers.len() != Shape::CONTROLLERS
             || self.places.values().any(|on| on.len() != 1)
         {
@@ -307,6 +374,8 @@ impl Booking {
             || self.matchmakers.members.len() != Shape::MATCHMAKERS
             || !self.nodes.valid()
             || !self.matchmakers.valid()
+            || !self.matchmakers.withdrawn.is_empty()
+            || self.withdrawals < self.nodes.withdrawn.len() as u64
             || self.controllers.len() < Shape::CONTROLLERS
             || !self.places.keys().copied().eq(self.shape.index_seats())
             || self.places.values().any(Vec::is_empty)
@@ -321,6 +390,9 @@ impl Booking {
             if !usable(machine) {
                 return Err(Fault::NotInService(machine));
             }
+        }
+        if let Some(machine) = self.former_members().find(|on| !usable(*on)) {
+            return Err(Fault::NotInService(machine));
         }
         Ok(())
     }
@@ -407,6 +479,7 @@ pub(super) fn place<'a>(
         matchmakers,
         controllers,
         places,
+        withdrawals: 0,
     })
 }
 

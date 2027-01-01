@@ -20,7 +20,10 @@
 //! 4. The leader made a GC floor effective on `{1, 2, 4}`. Node 3 runs again
 //!    outside it and waits for the check of the matchmakers: the controller
 //!    orders its retirement.
-//! 5. Matchmaker 2 restarts on a store that lost what it held: it boots
+//! 5. Every member works, and the driver wants node 2 out. The controller
+//!    orders the leader to take the spare 5 in its place. Node 2 is then
+//!    outside, as node 3 in step 4.
+//! 6. Matchmaker 2 restarts on a store that lost what it held: it boots
 //!    inactive, and no `Chosen` can activate it. Once the set served for
 //!    `install_ticks`, the controller orders the leader to hand the set over
 //!    to `{0, 1, 3}`, with the spare matchmaker 3 in place of matchmaker 2.
@@ -28,6 +31,8 @@
 //!    set.
 //!
 //! Run it with `cargo run -p paros-controller --example heal`.
+
+use std::collections::BTreeSet;
 
 use paros_consensus::contract::feedback::{LeaderFeedback, MatchmakerFeedback, NodeFeedback};
 use paros_consensus::contract::write::{Bound, RetireMark};
@@ -75,7 +80,7 @@ fn node(id: u64, config: &AcceptorConfig) -> NodeFeedback {
         acceptors: config.clone(),
         since: SINCE,
         next_member: config.contains(NodeId(id)),
-        pool: (1..=4).map(NodeId).collect(),
+        pool: (1..=5).map(NodeId).collect(),
         campaign: config.clone(),
         campaign_bound: Bound::Heard(SINCE),
         retire_mark: RetireMark::default(),
@@ -156,6 +161,7 @@ fn main() {
     let spares = Spares {
         nodes: vec![NodeId(4)],
         waiting: Vec::new(),
+        leaving: BTreeSet::new(),
         matchmakers: Vec::new(),
     };
     let Decision::Order(Order::Configure {
@@ -215,13 +221,45 @@ fn main() {
     );
     println!("   {order:?}: its driver calls check_retirement, then may_retire");
 
+    leaves(&next, bound);
     stuck_matchmaker(&mut view, &next, bound, spares);
 }
 
-/// Step 5: matchmaker 2 boots inactive, and the driver offers matchmaker 3.
+/// Step 5: every member works, and the driver wants node 2 out.
+fn leaves(config: &AcceptorConfig, bound: Ballot) {
+    println!("== 5. every member works, and the driver wants node 2 out");
+    let mut view = View::new();
+    let runs = |feedback: NodeFeedback| NodeFeedback {
+        since: bound,
+        ballot: bound,
+        ..feedback
+    };
+    view.observe_node(runs(leader(config, &[], Some(bound))));
+    for id in [2, 4, 5] {
+        view.observe_node(runs(node(id, config)));
+    }
+    for id in 0..3 {
+        view.observe_matchmaker(matchmaker(id, config, bound));
+    }
+    let spares = Spares {
+        nodes: vec![NodeId(5)],
+        leaving: BTreeSet::from([NodeId(2)]),
+        ..Spares::default()
+    };
+    let Decision::Order(Order::Configure { config, .. }) = evaluate(&view, &spares, &POLICY) else {
+        panic!("the controller orders a configuration");
+    };
+    assert_eq!(config, majority(&[1, 4, 5]));
+    println!(
+        "   ordered {:?}: node 2 retires later, as node 3",
+        config.members()
+    );
+}
+
+/// Step 6: matchmaker 2 boots inactive, and the driver offers matchmaker 3.
 fn stuck_matchmaker(view: &mut View, next: &AcceptorConfig, bound: Ballot, spares: Spares) {
     let floor = bound;
-    println!("== 5. matchmaker 2 boots inactive, and the driver offers matchmaker 3");
+    println!("== 6. matchmaker 2 boots inactive, and the driver offers matchmaker 3");
     let spares = Spares {
         matchmakers: vec![MatchmakerId(3)],
         ..spares

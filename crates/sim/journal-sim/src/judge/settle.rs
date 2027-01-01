@@ -114,11 +114,19 @@
 //!    way.
 //!
 //! 10. Each replica of the replica tier ([`Event::Replicas`]) learned the log:
-//!     its store holds each slot up to the highest chosen index that a store of
-//!     a node held when the faults stopped, and then up to the one of rule 9
-//!     ([`Event::ReplicaHolds`]), with the same time in a gap. A replica answers a client only for a slot
+//!     its store holds each slot up to the highest one that a store of a node held as
+//!     chosen when the faults stopped, by its chosen index or by a learned record
+//!     ([`Event::Learned`]), and then up to the one of rule 9
+//!     ([`Event::ReplicaHolds`]), with the same time in a gap. The chosen index alone
+//!     says too little: it ends before the first slot that the store lacks, and a new
+//!     leader fills that hole after the faults, so all the slots above it come to the
+//!     replicas at once. A slot that had only votes then is not in this number. A replica answers a client only for a slot
 //!     that it applied, and it applies them in order. So a tier that still
 //!     copies its state gives no answer, although the leader chooses each write.
+//!
+//! 11. Each node that must leave although it works ([`Event::Leaves`]) is out of the
+//!     configuration in force, and retired. It stays a member only while no spare can
+//!     take its place: each live node outside is lost, held retired, or must go too.
 //!
 //! **Steady.** Settled at one moment is not a stable state: a journal that
 //! keeps electing new leaders is settled whenever two polls land in calm
@@ -158,7 +166,8 @@ pub const SILENT_WINDOWS: u64 = 2;
 pub const STEADY_WINDOWS: u64 = 2 * SILENT_WINDOWS;
 
 use crate::event::{
-    AcceptorId, Event, MatchmakerRef, MatchmakerReport, NodeReport, Stamped, store::NodeWrite,
+    AcceptorId, Event, MatchmakerRef, MatchmakerReport, NodeReport, Stamped,
+    store::{NodeImage, NodeWrite},
 };
 use crate::operation::{Answer, Operation};
 
@@ -178,11 +187,13 @@ pub struct Settle {
     down_matchmakers: BTreeSet<MatchmakerRef>,
     /// The nodes whose disk was wiped, or whose store refused on damage.
     wiped: BTreeSet<AcceptorId>,
-    /// The nodes that retired.
+    /// The nodes that retired, or that the cell took out.
     retired: BTreeSet<AcceptorId>,
     /// The nodes that the operator asked to retire
     /// ([`Event::Decommissioned`]).
     decommissioned: BTreeSet<AcceptorId>,
+    /// The nodes that must leave although they work ([`Event::Leaves`]).
+    leaving: BTreeSet<AcceptorId>,
     /// The nodes that a leader named in a configuration in force, or that
     /// sent a vote.
     used: BTreeSet<AcceptorId>,
@@ -217,7 +228,8 @@ pub struct Settle {
     replicated: BTreeMap<crate::topology::TaskId, u64>,
     /// Whether a poll found that the replicas alone were behind.
     waited_for_a_replica: bool,
-    /// [`Self::highest`] when the faults stopped: each replica must reach it.
+    /// The highest slot that a store of a node held as chosen when the faults stopped
+    /// ([`Self::highest`], [`Self::learned`]): each replica must reach it.
     chosen_at_quiet: Option<u64>,
     /// The chosen index that the store of each node holds.
     chosen: BTreeMap<AcceptorId, u64>,
@@ -225,6 +237,9 @@ pub struct Settle {
     choosing: BTreeMap<AcceptorId, u64>,
     /// The highest chosen index that the store of a node ever held.
     highest: Option<u64>,
+    /// The highest slot of a learned record that a store of a node ever held. Slots
+    /// below it can be missing there, not so below [`Self::highest`].
+    learned: Option<u64>,
     /// The time of the last event read.
     now: u64,
     /// How late the disk of a learner may be now, in milliseconds: zero
@@ -265,7 +280,7 @@ impl Settle {
     fn pause(&mut self, learned_late_ms: u64) {
         self.quiet = Some(self.last);
         self.learned_late_ms = learned_late_ms;
-        self.chosen_at_quiet = self.highest;
+        self.chosen_at_quiet = self.highest.max(self.learned);
     }
 
     /// A write first sent after the faults stopped is acknowledged now.
@@ -450,7 +465,7 @@ impl Settle {
         !self.retired.is_empty()
     }
 
-    /// Why the journal is not settled now, empty when it is (rules 1 to 10
+    /// Why the journal is not settled now, empty when it is (rules 1 to 11
     /// of the module). The quiet tail waits until it is empty.
     #[must_use]
     pub fn unsettled(&self) -> Vec<String> {
@@ -495,8 +510,29 @@ impl Settle {
                      did not retire"
                 ));
             }
+            self.judge_leaves(&members, &mut why);
         }
         why
+    }
+
+    /// Rule 11: each node that must leave is out and retired, unless no spare can
+    /// take its place.
+    fn judge_leaves(&self, members: &[AcceptorId], why: &mut Vec<String>) {
+        let live = self.leaving.iter().filter(|node| self.live(**node));
+        let (stay, out): (Vec<&AcceptorId>, Vec<&AcceptorId>) =
+            live.partition(|node| members.contains(node));
+        let goes =
+            |node: &AcceptorId| self.leaving.contains(node) || self.decommissioned.contains(node);
+        let mut spares = self.spares(members);
+        spares.retain(|node| !goes(&AcceptorId(*node)));
+        if !stay.is_empty() && !spares.is_empty() {
+            why.push(format!(
+                "members {stay:?} must leave, and spares {spares:?} can take their place"
+            ));
+        }
+        if !out.is_empty() {
+            why.push(format!("nodes {out:?} had to leave, and did not retire"));
+        }
     }
 
     /// Rules 1 to 4 for the leader `leader`.
@@ -654,6 +690,18 @@ impl Settle {
     #[must_use]
     pub fn waited_for_a_replica(&self) -> bool {
         self.waited_for_a_replica
+    }
+
+    /// Reads what the store of `acceptor` holds when its node starts.
+    fn boots(&mut self, acceptor: AcceptorId, image: &NodeImage) {
+        self.choosing.remove(&acceptor);
+        self.highest = self.highest.max(image.chosen);
+        let learned = image.learned.iter().map(|record| record.slot).max();
+        self.learned = self.learned.max(learned);
+        match image.chosen {
+            Some(chosen) => self.chosen.insert(acceptor, chosen),
+            None => self.chosen.remove(&acceptor),
+        };
     }
 
     /// Reads the chosen index of `acceptor` in a batch that it hands to its
@@ -824,7 +872,7 @@ impl Settle {
 
     /// The nodes that left: live, named once by a leader, not a member of
     /// the configuration in force, held retired by no matchmaker, and not
-    /// asked to retire by the operator. Each
+    /// asked to retire or to leave. Each
     /// is a spare again, whether it voted or not (departure M3), and the
     /// quiet tail books it once to prove it usable.
     #[must_use]
@@ -837,6 +885,7 @@ impl Settle {
             .iter()
             .filter(|node| self.live(**node) && !leader.members.contains(node))
             .filter(|node| !held.contains(node) && !self.decommissioned.contains(node))
+            .filter(|node| !self.leaving.contains(node))
             .copied()
             .collect()
     }
@@ -897,7 +946,10 @@ impl Judge for Settle {
             Event::Decommissioned { acceptor } => {
                 self.decommissioned.insert(*acceptor);
             }
-            Event::Retired { acceptor } => {
+            Event::Leaves { acceptor } => {
+                self.leaving.insert(*acceptor);
+            }
+            Event::Retired { acceptor } | Event::TakenOut { acceptor } => {
                 self.retired.insert(*acceptor);
             }
             Event::VoteSent { acceptor, .. } => {
@@ -911,14 +963,8 @@ impl Judge for Settle {
                     self.highest = self.highest.max(Some(chosen));
                 }
             }
-            Event::StoreRead { acceptor, image } => {
-                self.choosing.remove(acceptor);
-                self.highest = self.highest.max(image.chosen);
-                match image.chosen {
-                    Some(chosen) => self.chosen.insert(*acceptor, chosen),
-                    None => self.chosen.remove(acceptor),
-                };
-            }
+            Event::StoreRead { acceptor, image } => self.boots(*acceptor, image),
+            Event::Learned { slot, .. } => self.learned = self.learned.max(Some(*slot)),
             Event::Reply { slot, .. } => self.replied = self.replied.max(Some(*slot)),
             Event::WritePath(tasks) => self.write_path.extend(tasks.iter().copied()),
             Event::Replicas(replicas) => self.replicas.extend(replicas.iter().copied()),

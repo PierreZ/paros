@@ -140,6 +140,7 @@ use crate::event::{
 };
 use crate::inputs;
 use crate::judge;
+use crate::judge::settle::SILENT_WINDOWS;
 use crate::level::Level;
 use crate::longest::{GAP_SETTLED, Longest, SETTLED, SILENCE, WHOLE_END};
 use crate::operation::{
@@ -1597,6 +1598,11 @@ struct Operator<'a> {
     /// asks each one again at each round until it retires, since a restart
     /// forgets the check of a node.
     retiring: BTreeSet<TaskId>,
+    /// The nodes that it wants out of the journal ([`ChangeEdge::LeaveMember`]).
+    leaving: BTreeSet<TaskId>,
+    /// It asks a member to leave only while another one is silent
+    /// ([`Self::may_leave`]).
+    beside_silence: bool,
     /// What the operator learned from the events of the run so far.
     seen: std::sync::Mutex<Seen>,
 }
@@ -1616,6 +1622,9 @@ struct Seen {
     whole: BTreeMap<AcceptorId, bool>,
     /// The nodes whose store refused on damage or whose disk was wiped.
     lost_nodes: BTreeSet<TaskId>,
+    /// The members that the last leader that reported calls silent
+    /// ([`SILENT_WINDOWS`]).
+    silent: BTreeSet<TaskId>,
 }
 
 impl Seen {
@@ -1633,6 +1642,13 @@ impl Seen {
             Event::NodeReport { acceptor, report } => {
                 self.whole
                     .insert(*acceptor, report.is_whole_spare(*acceptor));
+                if let Some(lead) = &report.leading {
+                    let missed = lead
+                        .missed
+                        .iter()
+                        .filter(|(_, windows)| *windows >= SILENT_WINDOWS);
+                    self.silent = missed.filter_map(|(node, _)| task(node.0)).collect();
+                }
             }
             Event::Damaged { acceptor } | Event::Wiped { acceptor } => {
                 self.lost_nodes.extend(task(acceptor.0));
@@ -1690,6 +1706,12 @@ enum ChangeEdge {
     /// free. A careful operator does so only while no member is lost and
     /// another spare stays.
     RetireSpare,
+    /// A member that works must leave the journal for ever, as when a cell gives its
+    /// machine other work: the program tells the journal controllers
+    /// ([`System::leave`]), and one of them replaces the member and retires it. The
+    /// operator asks it under the same rule as [`ChangeEdge::RetireSpare`], since the
+    /// journal then has one spare fewer.
+    LeaveMember,
     /// A handover: from a stale generation (0), from a forged one (1),
     /// onto the set in force (2), with a matchmaker outside the pool (3),
     /// onto no matchmaker (4), with a repeated matchmaker (5), while a
@@ -1725,6 +1747,7 @@ impl ChangeEdges {
             ChangeEdge::RetireAgain,
             ChangeEdge::RetireOutside,
             ChangeEdge::RetireSpare,
+            ChangeEdge::LeaveMember,
         ]);
         if moves {
             all.push(ChangeEdge::NamesRetired);
@@ -1745,14 +1768,15 @@ impl ChangeEdges {
     /// set after a handover). An edge not `taken` yet comes first, on half
     /// of the rounds, so that a seed takes each edge it turns on early. An
     /// edge is taken only once its change leaves, so an edge whose guard
-    /// the faults keep closed stays new. A spare to retire comes first
-    /// among the new edges while one `spare_fits`.
+    /// the faults keep closed stays new. A spare to retire or a member that
+    /// leaves comes first among the new edges while it is one of `spares`, the
+    /// edges that take a spare and may do so now.
     fn pick(
         &self,
         random: &impl RandomProvider,
         retired: bool,
         handed_over: bool,
-        spare_fits: bool,
+        spares: &[ChangeEdge],
         taken: &BTreeSet<ChangeEdge>,
     ) -> Option<ChangeEdge> {
         let fit: Vec<ChangeEdge> = self
@@ -1771,11 +1795,13 @@ impl ChangeEdges {
             .filter(|edge| !taken.contains(edge))
             .collect();
         if !new.is_empty() && random.random_bool(0.5) {
-            // A spare to retire comes first while one fits: the faults of
-            // the top level take the spares early in the run, and an
-            // operator retires a spare only while another stays.
-            if spare_fits && new.contains(&ChangeEdge::RetireSpare) {
-                return Some(ChangeEdge::RetireSpare);
+            // An edge that takes a spare comes first while one fits: the faults
+            // of the top level take the spares early in the run, and an
+            // operator gives one up only while another stays.
+            let spares: Vec<ChangeEdge> =
+                (spares.iter().copied().filter(|edge| new.contains(edge))).collect();
+            if !spares.is_empty() {
+                return Some(spares[random.random_range(0..spares.len())]);
             }
             // A move that names a retired node comes next: a node retires
             // late in a run, and few edges stay after its answer.
@@ -1813,6 +1839,8 @@ impl Operator<'_> {
             system,
             belief: inputs::OperatorBelief::default(),
             retiring: BTreeSet::new(),
+            leaving: BTreeSet::new(),
+            beside_silence: ctx.random().random_bool(0.5),
             edges: ChangeEdges::draw(ctx.random(), moves, hand_over),
             taken: BTreeSet::new(),
             seen: std::sync::Mutex::default(),
@@ -1921,12 +1949,18 @@ impl Operator<'_> {
                 matchmakers: &matchmakers,
                 matchmaker_pool: &matchmaker_pool,
             };
-            let spare_fits = !self.retirable_spares(&read).is_empty();
+            let mut spares = Vec::new();
+            if !self.retirable_spares(&read).is_empty() {
+                spares.push(ChangeEdge::RetireSpare);
+                if !self.may_leave(&read).is_empty() {
+                    spares.push(ChangeEdge::LeaveMember);
+                }
+            }
             if let Some(edge) = self.edges.pick(
                 self.ctx.random(),
                 !self.belief.retired.is_empty(),
                 generation > 0,
-                spare_fits,
+                &spares,
                 &self.taken,
             ) {
                 if self.odd(edge, &read).await {
@@ -2059,8 +2093,42 @@ impl Operator<'_> {
                 self.retiring.insert(node);
                 self.send(Change::Retire(node)).await;
             }
+            ChangeEdge::LeaveMember => return self.leave(read),
             ChangeEdge::HandOver(case) => return self.odd_hand_over(case, read).await,
         }
+        true
+    }
+
+    /// The members of `read` that the operator may ask to leave now. In a seed that
+    /// leaves `beside_silence`, only while the leader calls another one silent: the journal must not give up a member that works then.
+    fn may_leave(&self, read: &Read<'_>) -> Vec<TaskId> {
+        // A journal of one node refuses every move (`Replication::Single`): its node
+        // can never leave.
+        if read.members.len() == 1 {
+            return Vec::new();
+        }
+        let silent = self.seen().silent.clone();
+        let fits = |id: &&TaskId| {
+            let beside = || silent.iter().any(|other| other != *id);
+            !self.leaving.contains(id) && (!self.beside_silence || beside())
+        };
+        read.members.iter().filter(fits).copied().collect()
+    }
+
+    /// Asks a member of `read` to leave ([`ChangeEdge::LeaveMember`]). False when none
+    /// may leave now.
+    fn leave(&mut self, read: &Read<'_>) -> bool {
+        let members = self.may_leave(read);
+        if members.is_empty() || self.retirable_spares(read).is_empty() {
+            return false;
+        }
+        let node = members[self.ctx.random().random_range(0..members.len())];
+        assert_sometimes!(true, "journal-sim: a member that works must leave");
+        let acceptor = AcceptorId(u64::from(node.0));
+        self.registry
+            .record(now_ms(self.ctx), Event::Leaves { acceptor });
+        self.leaving.insert(node);
+        self.system.leave(self.ctx, node);
         true
     }
 
@@ -2217,7 +2285,7 @@ impl Operator<'_> {
     }
 
     /// The nodes of `pool` that a move may name: every node that did not
-    /// retire, that it did not ask to retire, that no matchmaker reported
+    /// retire, that it did not ask to retire or to leave, that no matchmaker reported
     /// it holds retired, whose disk was
     /// not wiped and whose store did not refuse on damage. A node that left
     /// is a spare again (departure M3). A wiped node never runs again under
@@ -2232,7 +2300,7 @@ impl Operator<'_> {
         let lost = self.lost_nodes();
         pool.iter()
             .filter(|id| !retired.contains(id) && !lost.contains(id))
-            .filter(|id| !self.retiring.contains(id))
+            .filter(|id| !self.retiring.contains(id) && !self.leaving.contains(id))
             .copied()
             .collect()
     }

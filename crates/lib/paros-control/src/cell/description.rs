@@ -117,7 +117,8 @@ impl Description {
     }
 
     /// Tells `config`, a configuration of this journal, where each task with an
-    /// index is now, and each node and each matchmaker that a machine in service has.
+    /// index is now, each node and each matchmaker that a machine in service has, and
+    /// each node that must leave, because another machine has its seat.
     /// Every task and every handle that shares its places
     /// ([`JournalConfig::places`]) goes on with the new ones. A place that `config`
     /// knows from a newer description stays.
@@ -138,6 +139,9 @@ impl Description {
         let matchmakers = matchmakers.map(|(id, on)| (Role::Matchmaker(id), on));
         for (role, on) in nodes.chain(matchmakers) {
             config.add_task(role, self.address(role, on));
+        }
+        for node in &self.booking.nodes.left {
+            config.leave_node(*node);
         }
     }
 
@@ -232,8 +236,8 @@ fn named<I: Copy + Ord>(
     seats: &Seats<I>,
     runs: impl Fn(MachineId) -> bool,
 ) -> impl Iterator<Item = (I, MachineId)> {
-    let stays = move |id: &I, on| runs(on) && !seats.left.contains(id);
-    seats
-        .all()
-        .filter(move |(id, on)| seats.members.contains_key(id) || stays(id, *on))
+    let spares = seats.spares.iter();
+    let spares = spares.filter(move |(id, on)| runs(**on) && !seats.left.contains(id));
+    let named = seats.members.iter().chain(spares);
+    named.map(|(id, on)| (*id, *on))
 }

@@ -248,6 +248,7 @@ fn of_task(name: String, health: TaskHealth) -> TaskReport {
     TaskReport {
         name,
         lost: health == TaskHealth::Lost,
+        retired: health == TaskHealth::Retired,
         decision: None,
         holds: None,
     }
@@ -590,7 +591,9 @@ pub fn created(outcome: Result<Done, Refusal>) -> CreateReply {
         Ok(Done::CreatedTenant(new)) => (Status::Done, new.id.0, new.at.0),
         // The outcome of another command: a programmer error that promises
         // nothing to the caller.
-        Ok(Done::Registered | Done::Seated | Done::Moved) => (Status::NotReady, 0, 0),
+        Ok(Done::Registered | Done::Seated | Done::Moved | Done::Withdrawn) => {
+            (Status::NotReady, 0, 0)
+        }
         Err(refusal) => (status(refusal), 0, 0),
     };
     CreateReply {

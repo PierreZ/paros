@@ -451,6 +451,18 @@ pub enum Event {
         /// The acceptor of the node.
         acceptor: AcceptorId,
     },
+    /// The program wants a node out of the journal, for ever, although it works
+    /// (`JournalConfig::leave_node`): a journal controller replaces it and retires it.
+    Leaves {
+        /// The acceptor of the node.
+        acceptor: AcceptorId,
+    },
+    /// The cell took a node out of the journal, for ever: its machine may delete the
+    /// store.
+    TakenOut {
+        /// The acceptor of the node.
+        acceptor: AcceptorId,
+    },
     /// The faults stopped and the workload makes its last reads. From here
     /// on, the judges also decide what was left open. A registry holds it once.
     Quiet,
@@ -685,6 +697,8 @@ impl Event {
             | Event::Answer { .. }
             | Event::AppendBlock { .. }
             | Event::Decommissioned { .. }
+            | Event::Leaves { .. }
+            | Event::TakenOut { .. }
             | Event::Quiet
             | Event::Gap { .. }
             | Event::Resume

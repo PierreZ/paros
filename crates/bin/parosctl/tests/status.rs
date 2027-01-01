@@ -94,14 +94,17 @@ fn journal(members: [u8; 4], spare: u8) -> JournalFact {
             members: members.map(node).into(),
             spares: [node(spare)].into(),
             left: BTreeSet::new(),
+            withdrawn: BTreeSet::new(),
         },
         matchmakers: Seats {
             members: three.map(matchmaker).into(),
             spares: [fourth, spare].map(matchmaker).into(),
             left: BTreeSet::new(),
+            withdrawn: BTreeSet::new(),
         },
         controllers: three.map(|n| (NodeId(20 + u64::from(n)), id(n))).into(),
         places: places(members),
+        withdrawals: 0,
     };
     let set = three.map(|n| matchmaker(n).0).to_vec();
     JournalFact {
@@ -2069,6 +2072,11 @@ fn a_node_that_had_little_time_is_not_down() {
 /// seats with an index, and new spares, and the spares of `users` took the
 /// place of its members.
 fn replaced() -> Facts {
+    replaced_with(|_| ())
+}
+
+/// As [`replaced`], and `change` changes the booking of `users`.
+fn replaced_with(change: impl FnOnce(&mut Booking)) -> Facts {
     let mut facts = well();
     let machines = facts.machines.as_mut().expect("the machines");
     machines.get_mut(&id(4)).expect("machine 4").in_service = false;
@@ -2100,6 +2108,7 @@ fn replaced() -> Facts {
             on.push(id(6));
         }
     }
+    change(&mut booking);
     users.description = Some(cell.describe(&booking));
     let now = users.members.as_mut().expect("the members");
     now.members = [1, 2, 3, 5].map(NodeId).to_vec();
@@ -2152,6 +2161,18 @@ Controller details:
     assert!(node.text.contains(&of_users), "{}", node.text);
     assert!(!node.text.contains("acme/default/orders"), "{}", node.text);
     assert!(node.text.contains("  Journals               - 1\n"));
+}
+
+/// The cell took out node 4, a first member, and the leader still names it in its pool.
+#[test]
+fn a_node_that_the_cell_took_out_changes_nothing() {
+    let (before, _) = view(&users_level(), &replaced()).expect("an answer");
+    let facts = replaced_with(|booking| {
+        booking.nodes.withdrawn.insert(NodeId(4));
+        booking.withdrawals = 1;
+    });
+    let (now, _) = view(&users_level(), &facts).expect("an answer");
+    assert_eq!(now.text, before.text);
 }
 
 /// The new machine went down before the journal heard of its node.
