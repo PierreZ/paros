@@ -101,16 +101,13 @@ where
         // reaches a matchmaker. Anything else is not for it: a correct peer
         // does not send it here.
         let (request, reply_to) = match packet {
-            // A matchmaker that the program wants out never takes a new seat: a
-            // controller that did not learn the leave yet may offer it as a spare,
-            // and its machine deletes its store once it is released. It keeps the
-            // seat that it holds: with no spare to take its place, a handover of
-            // its set to itself brings it back (item M2), and it must take that
-            // bootstrap, or the set never serves whole again.
+            // A matchmaker that the program wants out takes no new seat
+            // ([`takes_a_new_seat`]): a controller that did not learn the leave
+            // yet may offer it as a spare, and its machine deletes its store
+            // once it is released.
             Packet::ToMatchmaker { request, .. }
-                if is_bootstrap(&request)
-                    && config.matchmakers_leaving().contains(&id)
-                    && !matchmaker.set().contains(id) =>
+                if config.matchmakers_leaving().contains(&id)
+                    && takes_a_new_seat(&matchmaker, &request) =>
             {
                 continue;
             }
@@ -177,15 +174,28 @@ where
     }
 }
 
-/// Whether `request` hands a page of a bootstrap to the matchmaker.
-fn is_bootstrap(request: &ToMatchmaker) -> bool {
-    matches!(
-        request,
-        ToMatchmaker::Reconfigure(ReconfigureRequest {
-            purpose: ReconfigurePurpose::Bootstrap { .. },
-            ..
-        })
-    )
+/// Whether `request` hands `matchmaker` a page of a bootstrap of a set in
+/// which it holds no seat yet. It holds a seat in the set after a set that
+/// names it and that it holds: the set that it serves or froze in, or the
+/// set of a bootstrap that it holds. A handover from generation `g` always
+/// proposes generation `g + 1`. So a member keeps its seat: with no spare to
+/// take its place, the handover of its set to itself (items M1 and M2)
+/// brings it back, and without that bootstrap the set never serves whole
+/// again. A former member of an older set takes no seat in a later one.
+fn takes_a_new_seat(matchmaker: &Matchmaker, request: &ToMatchmaker) -> bool {
+    let ToMatchmaker::Reconfigure(ReconfigureRequest {
+        purpose: ReconfigurePurpose::Bootstrap { set, .. },
+        ..
+    }) = request
+    else {
+        return false;
+    };
+    let id = matchmaker.id();
+    let pending = matchmaker.hard_state().pending.iter().map(|held| &held.set);
+    let mut held = std::iter::once(matchmaker.set()).chain(pending);
+    !held.any(|before| {
+        before.contains(id) && before.generation.0.checked_add(1) == Some(set.generation.0)
+    })
 }
 
 /// Whether `matchmaker` ends on a release that names the set in force `set`
@@ -689,9 +699,9 @@ mod tests {
         let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
         let config = JournalConfig::new(JournalId(1), nodes, matchmakers)
             .with_matchmaker_members([0, 1, 2].map(MatchmakerId));
-        let answers = |config: &JournalConfig, id: MatchmakerId| {
+        let offered = |config: &JournalConfig, id: MatchmakerId, generation: u64| {
             let set = MatchmakerSet::new(
-                paros_consensus::membership::MatchmakerGeneration(1),
+                paros_consensus::membership::MatchmakerGeneration(generation),
                 [0, 1, 3].map(MatchmakerId).to_vec(),
             );
             let page = paros_consensus::matchmaker::JournalRegistry::default().page(None, 16);
@@ -717,9 +727,14 @@ mod tests {
                 .iter()
                 .any(|(_, packet)| matches!(packet, Packet::FromMatchmaker(_)))
         };
+        let answers = |config: &JournalConfig, id: MatchmakerId| offered(config, id, 1);
         assert!(
             answers(&config, MatchmakerId(3)),
             "a spare takes the bootstrap"
+        );
+        assert!(
+            offered(&config, MatchmakerId(0), 2),
+            "a member takes a later seat"
         );
         config.leave_matchmaker(MatchmakerId(3));
         assert!(
@@ -730,6 +745,10 @@ mod tests {
         assert!(
             answers(&config, MatchmakerId(0)),
             "a member that leaves keeps its seat in a handover of its set"
+        );
+        assert!(
+            !offered(&config, MatchmakerId(0), 2),
+            "a member that leaves takes no seat in a set after the next one"
         );
     }
 }
