@@ -101,11 +101,16 @@ where
         // reaches a matchmaker. Anything else is not for it: a correct peer
         // does not send it here.
         let (request, reply_to) = match packet {
-            // A matchmaker that the program wants out never joins a set again: a
+            // A matchmaker that the program wants out never takes a new seat: a
             // controller that did not learn the leave yet may offer it as a spare,
-            // and its machine deletes its store once it is released.
+            // and its machine deletes its store once it is released. It keeps the
+            // seat that it holds: with no spare to take its place, a handover of
+            // its set to itself brings it back (item M2), and it must take that
+            // bootstrap, or the set never serves whole again.
             Packet::ToMatchmaker { request, .. }
-                if is_bootstrap(&request) && config.matchmakers_leaving().contains(&id) =>
+                if is_bootstrap(&request)
+                    && config.matchmakers_leaving().contains(&id)
+                    && !matchmaker.set().contains(id) =>
             {
                 continue;
             }
@@ -674,16 +679,17 @@ mod tests {
         );
     }
 
-    /// A matchmaker that the program wants out takes no bootstrap: a controller that
+    /// A matchmaker that the program wants out takes no new seat: a controller that
     /// did not learn the leave yet offers it as a spare, and the store of a member
-    /// must not be deleted. The same page gets an answer from a spare that stays.
+    /// must not be deleted. The same page gets an answer from a spare that stays,
+    /// and from a member that leaves, which keeps its seat while no spare takes it.
     #[test]
-    fn a_matchmaker_that_leaves_takes_no_bootstrap() {
+    fn a_matchmaker_that_leaves_takes_no_new_seat() {
         let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
         let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
         let config = JournalConfig::new(JournalId(1), nodes, matchmakers)
             .with_matchmaker_members([0, 1, 2].map(MatchmakerId));
-        let answers = |config: &JournalConfig| {
+        let answers = |config: &JournalConfig, id: MatchmakerId| {
             let set = MatchmakerSet::new(
                 paros_consensus::membership::MatchmakerGeneration(1),
                 [0, 1, 3].map(MatchmakerId).to_vec(),
@@ -701,7 +707,7 @@ mod tests {
                 now: std::cell::Cell::new(std::time::Duration::ZERO),
                 left: std::cell::Cell::new(0),
             };
-            let run = run_matchmaker(config, MatchmakerId(3), Formatted, &network, &clock);
+            let run = run_matchmaker(config, id, Formatted, &network, &clock);
             let polled = pin!(run)
                 .as_mut()
                 .poll(&mut Context::from_waker(Waker::noop()));
@@ -711,8 +717,19 @@ mod tests {
                 .iter()
                 .any(|(_, packet)| matches!(packet, Packet::FromMatchmaker(_)))
         };
-        assert!(answers(&config), "a spare takes the bootstrap");
+        assert!(
+            answers(&config, MatchmakerId(3)),
+            "a spare takes the bootstrap"
+        );
         config.leave_matchmaker(MatchmakerId(3));
-        assert!(!answers(&config), "a matchmaker that leaves takes none");
+        assert!(
+            !answers(&config, MatchmakerId(3)),
+            "a spare that leaves takes none"
+        );
+        config.leave_matchmaker(MatchmakerId(0));
+        assert!(
+            answers(&config, MatchmakerId(0)),
+            "a member that leaves keeps its seat in a handover of its set"
+        );
     }
 }
