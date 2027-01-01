@@ -120,10 +120,9 @@ fn a_set_that_nobody_asked_for_is_a_fault() {
     due(&[&[0, 1, 2]], &[&[0, 1, 2]], &[&[0, 1, 2], &[3, 4, 5]]);
 }
 
-/// A learned record goes to the disk with the next report, and after a second
-/// without one.
+/// A learned record goes to the disk at the first beat after a second, whatever
+/// the report period.
 #[test]
-fn a_learned_record_is_late_by_one_report_period_or_a_second() {
-    let late = [1, 5, 100, u64::MAX].map(learned_late);
-    assert_eq!(late, [50, 250, 1050, 1050].map(Duration::from_millis));
+fn a_learned_record_is_late_by_a_second_and_a_beat() {
+    assert_eq!(learned_late(), Duration::from_millis(1050));
 }
