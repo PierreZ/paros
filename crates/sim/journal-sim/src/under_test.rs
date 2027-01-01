@@ -244,15 +244,22 @@ const LIMITS: &str = "journal-sim core limits";
 /// The pages of the core of this seed, drawn on the first call: half of
 /// the seeds run the default pages (each at its ceiling, but the registry
 /// page), the others draw
-/// small pages of the recovery, the promises, the apply walk and the client
+/// small pages of the promises, the apply walk and the client
 /// table of a trim point, one to eight entries, so that each walks its
-/// continuation: a recovery over many batches, a `Promise` over many
+/// continuation: a `Promise` over many
 /// pages, an apply walk that yields and a trim point over many pages. An
 /// answer then holds as many pages of that table as a page holds rows, so
 /// that a push does not bring a whole table. The
 /// registry page is drawn alone, one, two or the default, so that a
 /// matchmaker answer, a stop answer and a bootstrap come in many pages,
 /// and a leader feedback leaves out its older prior configurations.
+///
+/// The recovery page stays at its ceiling, as in parosd: a leader proposes
+/// one page of its recovery for each write of its disk, so a small page on a
+/// slow disk holds a journal unsettled, and its heal waits, for as long as
+/// the recovery has slots (about 4 slots a second with a page of 1). A
+/// recovery still comes in many pages when it has more than a page of open
+/// slots. consensus-sim keeps the paged walk with a page of 1.
 ///
 /// The window is drawn alone too: a third of the seeds keep the default, which
 /// no run fills, and the others keep at most 16 blocks in memory, or none. So
@@ -293,7 +300,6 @@ fn core_limits(ctx: &SimContext) -> Limits {
         ..default
     };
     if random.random_bool(0.5) {
-        limits.recovery_page = random.random_range(1..9usize);
         limits.promise_page = random.random_range(1..9usize);
         limits.apply_page = random.random_range(1..9usize);
         limits.table_page = random.random_range(1..9usize);
