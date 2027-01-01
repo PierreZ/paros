@@ -990,10 +990,16 @@ pub fn gives_a_spare_alone(record: &[u8]) -> bool {
     )
 }
 
-/// The record that takes out the first node whose place `record` gives to another machine
-/// of `cell`. No matchmaker agreed to it yet. `None` when `record` replaces no node.
+/// The record that takes out the first node, or with `matchmaker` the first matchmaker,
+/// whose place `record` gives to another machine of `cell`. No matchmaker agreed to it
+/// yet, or the set in force still names it. `None` when `record` replaces no such task.
 #[must_use]
-pub fn takes_out_at_once(at: Seq, record: &[u8], cell: &Cell) -> Option<Vec<u8>> {
+pub fn takes_out_at_once(
+    at: Seq,
+    record: &[u8],
+    cell: &Cell,
+    matchmaker: bool,
+) -> Option<Vec<u8>> {
     let command = command(record)?;
     let Command::Replace { .. } = &command else {
         return None;
@@ -1001,12 +1007,19 @@ pub fn takes_out_at_once(at: Seq, record: &[u8], cell: &Cell) -> Option<Vec<u8>>
     let mut cell = cell.clone();
     cell.apply(at, command).ok()?;
     let early = cell.bookings().find_map(|booking| {
-        let mut nodes = booking.nodes.all();
-        let (node, on) = nodes.find(|(id, _)| booking.nodes.left.contains(id))?;
+        let (role, on) = if matchmaker {
+            let mut matchmakers = booking.matchmakers.all();
+            let left = matchmakers.find(|(id, _)| booking.matchmakers.left.contains(id));
+            left.map(|(id, on)| (Role::Matchmaker(id), on))?
+        } else {
+            let mut nodes = booking.nodes.all();
+            let left = nodes.find(|(id, _)| booking.nodes.left.contains(id));
+            left.map(|(id, on)| (Role::Node(id), on))?
+        };
         Some(Command::Withdraw {
             tenant: booking.tenant,
             journal: booking.journal,
-            role: Role::Node(node),
+            role,
             on,
         })
     });
