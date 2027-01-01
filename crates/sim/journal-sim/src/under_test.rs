@@ -920,7 +920,7 @@ impl ParosJournal {
         // A task starts with every leave that the cell asked so far, as parosd builds
         // its configuration from the description of the journal
         // (`paros_control::cell::Description::config`): a controller that starts again
-        // never takes a node or a matchmaker that leaves for a spare.
+        // knows each leave booked before its start, and takes none of them for a spare.
         let booked = Booked::of(ctx.state(), self.journal);
         for node in booked.leaving() {
             config.leave_node(node);
