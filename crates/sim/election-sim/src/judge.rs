@@ -27,9 +27,17 @@
 //!   position. On the whole run, the leaders write no more checkpoints than
 //!   the records ask for.
 //!
+//! A process measures the lease and the timeout on its own clock, and an event has
+//! the time of the world. So **learns**, **patient** and **reads** allow the error that
+//! the clocks of the run have ([`ClockError`]), and nothing more: with exact clocks one
+//! lease is one lease.
+//!
 //! The judges use no paros crate.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use moonpool_sim::ClockError;
 
 use crate::event::{Act, Event, Life, NEMESIS, Turn};
 use crate::truth::{Session, Truth};
@@ -41,7 +49,7 @@ pub struct Run<'a> {
     pub events: &'a [Event],
     /// The records of the journal.
     pub records: &'a BTreeMap<u64, Act>,
-    /// When a read first showed each record, in milliseconds.
+    /// The earliest time at which a read showed each record, in milliseconds.
     pub seen: &'a BTreeMap<u64, u64>,
 }
 
@@ -65,14 +73,30 @@ pub const ALL: [(&str, Judge); 11] = [
     }),
 ];
 
-/// How far the timer of a process runs ahead of its clock, in milliseconds:
-/// the largest drift of moonpool.
-const DRIFT: u64 = 150;
+/// The error of the clocks of the run.
+fn clock(events: &[Event]) -> Result<ClockError, String> {
+    let clock = |event: &Event| match event {
+        Event::Election { clock, .. } => Some(*clock),
+        _ => None,
+    };
+    let clock = events.iter().find_map(clock);
+    clock.ok_or_else(|| "the run names no election".into())
+}
 
-/// The longest time of the world that `time` takes on the clock of a
-/// process: the slowest one of moonpool runs 5 % slow.
-fn slowest(time: u64) -> u64 {
-    time * 20 / 19 + 1 + DRIFT
+/// The longest time of the world that `time` takes on the clock of a process, both in
+/// milliseconds. The times of two events are rounded down, so the time between them is
+/// at most this limit, rounded up.
+fn longest(clock: ClockError, time: u64) -> u64 {
+    let world = clock.world(Duration::from_millis(time));
+    let millis = world.end().as_nanos().div_ceil(1_000_000);
+    u64::try_from(millis).unwrap_or(u64::MAX)
+}
+
+/// The shortest time of the world that `time` takes on the clock of a process, both in
+/// milliseconds. The time between two events is at least this limit, rounded down.
+fn shortest(clock: ClockError, time: u64) -> u64 {
+    let world = clock.world(Duration::from_millis(time));
+    u64::try_from(world.start().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Runs every judge, and returns one line for each red one, `judge <name>:
@@ -222,6 +246,7 @@ fn election(events: &[Event]) -> Result<(u64, u64, u64, usize), String> {
 
 fn learns(run: Run<'_>) -> Result<(), String> {
     let (lease, ..) = election(run.events)?;
+    let longest = longest(clock(run.events)?, lease);
     // When each term was first known.
     let mut known: BTreeMap<u64, u64> = BTreeMap::new();
     for event in run.events {
@@ -237,7 +262,7 @@ fn learns(run: Run<'_>) -> Result<(), String> {
             Event::Believes { at, turn } => {
                 let higher = known.range(turn.0 + 1..).map(|(_, first)| *first).min();
                 if let Some(first) = higher
-                    && *at > first + slowest(lease)
+                    && *at > first + longest
                 {
                     return Err(format!(
                         "candidate {} still believes in term {} at {at} ms, and a higher term \
@@ -250,12 +275,6 @@ fn learns(run: Run<'_>) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// The shortest time of the world that `time` takes on the clock of a
-/// process: the fastest one of moonpool runs 5 % fast.
-fn fastest(time: u64) -> u64 {
-    (time * 20 / 21).saturating_sub(DRIFT)
 }
 
 /// Did the nemesis end the session that had `turn`?
@@ -343,6 +362,7 @@ fn counted(events: &[Event], session: &Session) -> Result<Option<u64>, String> {
 
 fn patient(run: Run<'_>) -> Result<(), String> {
     let (_, timeout, ..) = election(run.events)?;
+    let shortest = shortest(clock(run.events)?, timeout);
     let truth = Truth::of(run.records)?;
     for session in &truth.sessions {
         let (join, Some(end)) = (session.join, session.end) else {
@@ -360,7 +380,7 @@ fn patient(run: Run<'_>) -> Result<(), String> {
         // The writer knew the session when its join was first seen, or later.
         let from = counted(run.events, session)?.map_or(*joined, |sent| sent.max(*joined));
         let silent = to.saturating_sub(from);
-        if silent < fastest(timeout) {
+        if silent < shortest {
             return Err(format!(
                 "a candidate ended session {join} {silent} ms after its last beat that counted, \
                  before the timeout of {timeout} ms"
@@ -372,11 +392,12 @@ fn patient(run: Run<'_>) -> Result<(), String> {
 
 fn reads(run: Run<'_>) -> Result<(), String> {
     let (lease, ..) = election(run.events)?;
+    let longest = longest(clock(run.events)?, lease);
     for event in run.events {
         if let Event::Beats {
             at, member, read, ..
         } = event
-            && read.is_none_or(|read| *at > read + slowest(lease))
+            && read.is_none_or(|read| *at > read + longest)
         {
             return Err(format!(
                 "member {member} sends a beat at {at} ms, and its last read that got an answer was at \

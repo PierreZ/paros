@@ -2,11 +2,13 @@
 //! each broken one is red in the judge of its rule, and in no other.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
-use election_sim::event::{Act, Event, Life, NEMESIS, Turn};
+use election_sim::event::{Act, Event, Life, NEMESIS, Registry, Turn};
 use election_sim::judge::{Run, reds, unsettled};
 use election_sim::line::act;
 use election_sim::truth::Truth;
+use moonpool_sim::ClockError;
 use paros_client::election::State;
 use paros_client::election::command::{CandidateId, Command, RegisterSet, Session};
 use paros_consensus::journal::Seq;
@@ -57,7 +59,7 @@ const FIRST: Turn = (0, 1);
 const SECOND: Turn = (4, 2);
 
 /// Two members, and the new candidate is member 2. The lease takes 1 s, the
-/// timeout 2 s, and a checkpoint 10 records.
+/// timeout 2 s, and a checkpoint 10 records. The clocks are exact.
 fn good() -> Vec<Event> {
     let mut events = vec![
         Event::Election {
@@ -66,6 +68,7 @@ fn good() -> Vec<Event> {
             lease: 1_000,
             timeout: 2_000,
             checkpoint_every: 10,
+            clock: ClockError::default(),
         },
         Event::Boot(0),
         Event::Won {
@@ -149,6 +152,23 @@ fn before_the_tail(event: Event) -> Vec<Event> {
     events
 }
 
+/// The largest error that a seed of moonpool draws: with it 1,000 ms of a process take up
+/// to 1,201.6 ms, and 2,000 ms take 1,755.8 ms or more.
+const LARGEST: ClockError = ClockError {
+    max_drift: Duration::from_millis(149),
+    max_rate_error_ppm: 50_000,
+};
+
+/// `events` in a run whose clocks have the largest error.
+fn with_wrong_clocks(mut events: Vec<Event>) -> Vec<Event> {
+    for event in &mut events {
+        if let Event::Election { clock, .. } = event {
+            *clock = LARGEST;
+        }
+    }
+    events
+}
+
 /// The correct history without the events that `drops` names.
 fn without(drops: impl Fn(&Event) -> bool) -> Vec<Event> {
     good().into_iter().filter(|event| !drops(event)).collect()
@@ -219,13 +239,13 @@ fn a_term_that_its_holder_gave_up_turns_terms_red() {
 fn a_leader_that_believes_for_too_long_turns_learns_red() {
     // Term 4 is known at 2,500 ms, and the lease takes 1,000 ms.
     let late = |at| before_the_tail(Event::Believes { at, turn: FIRST });
+    let why = "still believes in term 0";
     assert_eq!(judged(&late(3_500), &records()), Vec::<String>::new());
-    red(
-        &late(3_800),
-        &records(),
-        "learns",
-        "still believes in term 0",
-    );
+    red(&late(3_501), &records(), "learns", why);
+    // Clocks that are wrong make the limit longer, and only as much as they are wrong.
+    let late = |at| with_wrong_clocks(late(at));
+    assert_eq!(judged(&late(3_702), &records()), Vec::<String>::new());
+    red(&late(3_703), &records(), "learns", why);
 }
 
 #[test]
@@ -242,8 +262,11 @@ fn a_beat_of_a_member_that_cannot_read_turns_reads_red() {
     };
     let good = judged(&beats(Some(1_600)), &records());
     assert_eq!(good, Vec::<String>::new());
-    red(&beats(Some(1_300)), &records(), "reads", "member 0 sends");
+    red(&beats(Some(1_599)), &records(), "reads", "member 0 sends");
     red(&beats(None), &records(), "reads", "member 0 sends");
+    let beats = |read| with_wrong_clocks(beats(Some(read)));
+    assert_eq!(judged(&beats(1_398), &records()), Vec::<String>::new());
+    red(&beats(1_397), &records(), "reads", "member 0 sends");
 }
 
 #[test]
@@ -290,9 +313,16 @@ fn a_candidate_that_resigned_with_an_open_session_turns_truth_red() {
 #[test]
 fn a_session_that_is_ended_too_early_turns_patient_red() {
     // The timeout is 2,000 ms, and the join was first seen at 100 ms.
-    let reds = judged_at(&good(), &records(), 1_600);
-    assert_eq!(reds.len(), 1, "{reds:?}");
-    assert!(reds[0].starts_with("judge patient: a candidate ended session 0 1500 ms"));
+    let ended = |events: &[Event], end, silent| {
+        let green = judged_at(events, &records(), end + 1);
+        assert_eq!(green, Vec::<String>::new());
+        let reds = judged_at(events, &records(), end);
+        assert_eq!(reds.len(), 1, "{reds:?}");
+        let why = format!("judge patient: a candidate ended session 0 {silent} ms");
+        assert!(reds[0].starts_with(&why), "{reds:?}");
+    };
+    ended(&good(), 2_099, 1_999);
+    ended(&with_wrong_clocks(good()), 1_854, 1_754);
     // The nemesis writes what a candidate with a fast clock writes.
     let mut forged = records();
     forged[4] = Act::Expire {
@@ -300,6 +330,16 @@ fn a_session_that_is_ended_too_early_turns_patient_red() {
         by: NEMESIS,
     };
     assert_eq!(judged_at(&good(), &forged, 1_600), Vec::<String>::new());
+}
+
+/// A process with a busy CPU reads the record first, and its time is ahead.
+#[test]
+fn the_earliest_time_of_a_record_counts() {
+    let registry = Registry::default();
+    for at in [1_100, 1_000, 1_200] {
+        assert!(registry.saw(at, 0, Act::Other));
+    }
+    assert_eq!(registry.seen(), BTreeMap::from([(0, 1_000)]));
 }
 
 /// The correct history, where `registers` answer a beat of session 0 that was sent

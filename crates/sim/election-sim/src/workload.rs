@@ -297,6 +297,7 @@ impl Workload for ElectionWorkload {
                 lease: millis(pace.lease),
                 timeout: millis(pace.timeout),
                 checkpoint_every: pace.checkpoint_every,
+                clock: ctx.clock_error().expect("the simulation runs"),
             });
             registry.ask(work.terms);
             std::future::pending::<SimulationResult<()>>().await
