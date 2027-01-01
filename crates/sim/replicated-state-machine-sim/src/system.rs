@@ -106,6 +106,10 @@ impl System for Members {
         self.journal.window()
     }
 
+    fn silent_windows(&self, ctx: &SimContext) -> u64 {
+        self.journal.silent_windows(ctx)
+    }
+
     async fn connect(&self, ctx: &SimContext) -> SimulationResult<Connection> {
         self.journal.connect(ctx).await
     }

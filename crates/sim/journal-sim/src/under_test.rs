@@ -148,7 +148,7 @@ use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
 
 use crate::event::{CallId, Event, JournalRef, Registry, journal_key, of_journal};
-use crate::judge::settle::SILENT_WINDOWS;
+use crate::judge::settle::STEADY_WINDOWS;
 use crate::level::Level;
 use crate::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, LeaderUuid as SimLeader, Operation, Seq, View,
@@ -168,7 +168,7 @@ use lossy::{Loss, Lossy, LostBase};
 use planted::{Break, Edge, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
 use replica::{Borrowed, Relearned};
-use silence::{CALL_TIMEOUT, Progress};
+use silence::Progress;
 use slow_leaver::Slowed;
 use slow_watermarks::{SlowWatermarks, Watermarks};
 use stale::{SharedStorage, StaleAccepts};
@@ -387,31 +387,39 @@ fn replica_silence(ctx: &SimContext, default: Duration) -> Duration {
 /// The key of the pace of the controllers of a seed in its state.
 const PACE: &str = "journal-sim controller pace";
 
+/// The most windows of a leader after which the controllers of a seed call a
+/// member silent.
+const MOST_SILENT_WINDOWS: u64 = 2;
+
+// The quiet tail lasts twice as long, for every seed.
+const _: () = assert!(2 * MOST_SILENT_WINDOWS == STEADY_WINDOWS);
+const _: () = assert!(CONTROLLER_POLICY.silent_windows <= MOST_SILENT_WINDOWS);
+
 /// The pace of the controllers of this seed, drawn on the first call:
-/// their thresholds and the time between two of their beats. Half of the
+/// their thresholds and the time between two of their beats, `None` for the
+/// beat of the tunables. Half of the
 /// seeds run [`CONTROLLER_POLICY`] at the beat of the tunables; the others
 /// draw a feedback fresh for 1 to 8 beats, a member silent after 1 or 2
-/// windows of the leader (at most [`SILENT_WINDOWS`], where the judge of
-/// the quiet tail calls a member silent, so a member that it calls silent
-/// is silent for every controller), a matchmaker stuck after 3 to 10
+/// windows of the leader (where the judge of the quiet tail calls it silent
+/// too, [`System::silent_windows`]), a matchmaker stuck after 3 to 10
 /// seconds of beats, and a beat of 25 to 250 ms. A program picks
 /// these, and a fast, tight controller acts while the leader still
 /// recovers (rule 8) or while the configuration before a move is still in
 /// force (rule 9): the journal must stay safe and heal at any pace.
-fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Duration) {
-    if let Some((max_age, silent_windows, install_ticks, beat_ms)) =
-        ctx.state().get::<(u64, u64, u64, u64)>(PACE)
+fn controller_pace(ctx: &SimContext) -> (Policy, Option<Duration>) {
+    if let Some((max_age, silent_windows, install_ticks, beat)) =
+        ctx.state().get::<(u64, u64, u64, Option<Duration>)>(PACE)
     {
         let policy = Policy {
             max_age,
             silent_windows,
             install_ticks,
         };
-        return (policy, Duration::from_millis(beat_ms));
+        return (policy, beat);
     }
     let random = ctx.random();
     let (policy, beat) = if random.random_bool(0.5) {
-        (CONTROLLER_POLICY, tunables_tick)
+        (CONTROLLER_POLICY, None)
     } else {
         let beat_ms = random.random_range(25..251u64);
         // Item M3 tells a member that missed its `Chosen` again at each
@@ -419,27 +427,22 @@ fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Durati
         let install_ms = random.random_range(3_000..10_001u64);
         let policy = Policy {
             max_age: random.random_range(1..9u64),
-            silent_windows: random.random_range(1..SILENT_WINDOWS + 1),
+            silent_windows: random.random_range(1..MOST_SILENT_WINDOWS + 1),
             install_ticks: install_ms.div_ceil(beat_ms),
         };
-        (policy, Duration::from_millis(beat_ms))
+        (policy, Some(Duration::from_millis(beat_ms)))
     };
-    let beat_ms = u64::try_from(beat.as_millis()).expect("a beat of a few milliseconds");
     ctx.state().publish(
         PACE,
         (
             policy.max_age,
             policy.silent_windows,
             policy.install_ticks,
-            beat_ms,
+            beat,
         ),
     );
     (policy, beat)
 }
-
-// The judge of the quiet tail calls a member silent no sooner than the
-// controllers act on it.
-const _: () = assert!(CONTROLLER_POLICY.silent_windows <= SILENT_WINDOWS);
 
 /// The key of the count of connections, for a fresh address for each.
 const CONNECTIONS: &str = "journal-sim connections";
@@ -1400,7 +1403,8 @@ async fn controller<N: paros_journal::ports::Network>(
     clock: MoonpoolClock<SimTimeProvider>,
     (level, planted): (Level, Option<Break>),
 ) -> Result<(), paros_journal::task::TaskError> {
-    let (policy, tick) = controller_pace(ctx, config.tunables.controller_tick);
+    let (policy, tick) = controller_pace(ctx);
+    let tick = tick.unwrap_or(config.tunables.controller_tick);
     let mut config = config.clone();
     config.tunables.controller_tick = tick;
     let journal = JournalRef(config.journal.0);
@@ -2814,6 +2818,10 @@ impl System for ParosJournal {
         tunables.tick * u32::try_from(tunables.election_ticks.1).expect("a few beats")
     }
 
+    fn silent_windows(&self, ctx: &SimContext) -> u64 {
+        controller_pace(ctx).0.silent_windows
+    }
+
     fn learned_late(&self, ctx: &SimContext) -> Duration {
         learned_late(core_limits(ctx).report_beats)
     }
@@ -3670,7 +3678,7 @@ impl JournalClient for ParosClient {
         assert_sometimes!(
             matches!(op, Operation::Read { .. })
                 && !matches!(answer, Answer::Unknown)
-                && self.progress.now().saturating_sub(asked) > CALL_TIMEOUT,
+                && self.progress.now().saturating_sub(asked) > self.progress.call_timeout(),
             "journal-sim: a read gets its answer after the call timeout"
         );
         answer

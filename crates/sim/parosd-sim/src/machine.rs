@@ -234,6 +234,7 @@ impl Process for Machine {
             let numbers = Arc::new(Numbers::new(ctx, self.keeps, self.planted));
             let watch = Watched::new(ctx, &record, self.level, self.planted, numbers);
             let settings = settings(ctx, &record, self.planted, self.store());
+            record.calls_silent_after(settings.policy.silent_windows);
             let run = parosd::run(ctx.providers().clone(), &settings, &watch);
             let learns = one_universe::learns(ctx, &settings.maps, self.planted);
             let run = Box::pin(async {

@@ -2539,13 +2539,20 @@ fn fourth(b3: Block) -> Block {
     }
 }
 
+/// The pace of the journal in a history: an event is one millisecond, and its
+/// controllers call a member silent after two windows.
+const PACE: Event = Event::Pace {
+    window_ms: 1,
+    silent_windows: 2,
+};
+
 /// A history of the quiet tail: the start, `before` reported while the
 /// faults run, `after` reported once they stopped, then `between` (the
 /// events of the break), the last write and the last reads.
 fn quiet(before: &Journal, after: &Journal, between: impl FnOnce(&mut History)) -> History {
     let (mut h, [b1, b2, b3]) = start();
     before.report(&mut h);
-    h.push(Event::Pace { window_ms: 1 });
+    h.push(PACE);
     h.push(Event::Quiet);
     after.report(&mut h);
     between(&mut h);
@@ -2605,7 +2612,7 @@ fn waves(tail: impl FnOnce(&mut History, &Journal, Block)) -> History {
     let journal = Journal::new();
     let (mut h, [_, _, b3]) = start();
     journal.report(&mut h);
-    h.push(Event::Pace { window_ms: 1 });
+    h.push(PACE);
     h.push(Event::Gap { learned_late_ms: 0 });
     journal.report(&mut h);
     polls(&mut h);
@@ -2623,7 +2630,7 @@ fn waves(tail: impl FnOnce(&mut History, &Journal, Block)) -> History {
         },
     );
     h.push(Event::Resume);
-    h.push(Event::Pace { window_ms: 1 });
+    h.push(PACE);
     h.push(Event::Quiet);
     tail(&mut h, &journal, b4);
     h
@@ -2919,8 +2926,9 @@ fn a_member_silent_after_the_faults_is_red() {
     settled_with(&Journal::new().node(1, leader)).assert_unsettled("members [3] missed 2");
 }
 
+/// The judge calls a member silent when the controllers of the run do.
 #[test]
-fn a_member_that_missed_one_window_is_not_silent() {
+fn a_member_that_missed_one_window_is_silent_only_when_the_controllers_say_so() {
     let leader = NodeReport {
         leading: Some(LeadReport {
             settled: true,
@@ -2929,7 +2937,15 @@ fn a_member_that_missed_one_window_is_not_silent() {
         }),
         ..follows(&[1, 2, 3])
     };
-    settled_with(&Journal::new().node(1, leader)).assert_green();
+    let after = Journal::new().node(1, leader);
+    settled_with(&after).assert_green();
+    quiet(&Journal::new(), &after, |h| {
+        h.push(Event::Pace {
+            window_ms: 1,
+            silent_windows: 1,
+        });
+    })
+    .assert_unsettled("members [3] missed 1");
 }
 
 #[test]
@@ -2971,7 +2987,7 @@ fn matchmaker_sets_change(set: impl Fn(u64) -> MatchmakerReport) -> Settle {
     let after = Journal::new();
     let (mut h, _) = start();
     after.report(&mut h);
-    h.push(Event::Pace { window_ms: 1 });
+    h.push(PACE);
     h.push(Event::Quiet);
     after.report(&mut h);
     for round in 1..=STEADY_WINDOWS * 2 {
@@ -3047,7 +3063,7 @@ fn a_journal_that_does_not_stay_settled_is_red() {
     let after = Journal::new();
     let (mut h, [b1, b2, b3]) = start();
     after.report(&mut h);
-    h.push(Event::Pace { window_ms: 1 });
+    h.push(PACE);
     h.push(Event::Quiet);
     after.report(&mut h);
     for round in 6..6 + STEADY_WINDOWS * 2 {
@@ -3117,7 +3133,7 @@ fn a_quiet_tail_with_no_poll_or_no_window_is_red() {
 fn no_write_after_the_faults_is_red() {
     let (mut h, [_, b2, b3]) = start();
     Journal::new().report(&mut h);
-    h.push(Event::Pace { window_ms: 1 });
+    h.push(PACE);
     h.push(Event::Quiet);
     Journal::new().report(&mut h);
     polls(&mut h);
@@ -4360,7 +4376,7 @@ fn with_replicas(after: impl FnOnce(&mut History)) -> History {
     chooses(&mut h, &[1, 2, 3], 6);
     holds(&mut h, 30, 7);
     holds(&mut h, 31, 2);
-    h.push(Event::Pace { window_ms: 1 });
+    h.push(PACE);
     h.push(Event::Quiet);
     Journal::new().report(&mut h);
     after(&mut h);
@@ -4438,7 +4454,7 @@ fn a_journal_that_is_born_in_the_tail_owes_its_first_write() {
     let (mut h, _) = start();
     h.push(Event::Quiet);
     h.push(Event::Replicas(vec![TaskId(30), TaskId(31)]));
-    h.push(Event::Pace { window_ms: 1 });
+    h.push(PACE);
     Journal::new().report(&mut h);
     chooses(&mut h, &[1, 2], 0);
     holds(&mut h, 30, 1);
@@ -4470,7 +4486,7 @@ fn a_write_owes_its_own_slot_when_it_is_stored_after_the_answer() {
     let (mut h, _) = start();
     h.push(Event::Quiet);
     h.push(Event::Replicas(vec![TaskId(30), TaskId(31)]));
-    h.push(Event::Pace { window_ms: 1 });
+    h.push(PACE);
     Journal::new().report(&mut h);
     let written = Answer::Written {
         seq: Seq(4),
@@ -4504,7 +4520,7 @@ fn a_disk_is_late_in_a_gap_for_a_bounded_time() {
         chooses(&mut h, &[1, 2, 3], 6);
         holds(&mut h, 30, 7);
         holds(&mut h, 31, 7);
-        h.push(Event::Pace { window_ms: 1 });
+        h.push(PACE);
         h.push(pause);
         Journal::new().report(&mut h);
         chooses(&mut h, &[1, 2], 7);
@@ -4597,7 +4613,7 @@ fn a_replica_owes_the_slots_above_a_hole() {
         });
         holds(&mut h, 30, 7);
         holds(&mut h, 31, 7);
-        h.push(Event::Pace { window_ms: 1 });
+        h.push(PACE);
         h.push(Event::Quiet);
         Journal::new().report(&mut h);
         holds(&mut h, 30, replicas);
@@ -5477,6 +5493,9 @@ fn a_journal_that_forgets_its_leader_is_red() {
 /// The re-send period of the handle in the histories of the batchers.
 const RESEND_MS: u64 = 500;
 
+/// For how many re-send periods the handle of a history passes over a silent batcher.
+const PASSES_OVER: u32 = 10;
+
 impl History {
     /// Adds `event` at `time_ms`, and returns its place in the stream.
     fn push_at(&mut self, time_ms: u64, event: Event) -> u64 {
@@ -5526,11 +5545,23 @@ impl History {
                 generation: 1,
                 batchers: 2,
                 resend: Duration::from_millis(RESEND_MS),
+                passes_over: PASSES_OVER,
                 at: Duration::from_millis(time_ms),
                 quiet: Duration::from_millis(time_ms - moved_ms),
                 waits,
             },
         )
+    }
+
+    /// The same history, of a handle that passes over a silent batcher for
+    /// `periods` re-send periods.
+    fn passing_over(mut self, periods: u32) -> Self {
+        for stamped in &mut self.events {
+            if let Event::Copy { passes_over, .. } = &mut stamped.event {
+                *passes_over = periods;
+            }
+        }
+        self
     }
 
     /// At `time_ms`, the reply of `request` reaches the handle.
@@ -5585,6 +5616,20 @@ fn a_batcher_is_silent_from_the_end_of_a_long_wait() {
     h.assert_green();
     let (h, at) = silent_after_a_long_wait(12);
     h.assert_red("silent batchers", at, "had no reply, and batcher 1 answers");
+}
+
+/// The judge follows the time for which the handle of the run passes over a batcher.
+#[test]
+fn a_handle_that_passes_over_for_a_shorter_time_is_judged_by_it() {
+    let (h, _) = silent_after_a_long_wait(5);
+    h.passing_over(4).assert_green();
+    let (h, at) = silent_after_a_long_wait(7);
+    h.passing_over(4)
+        .assert_red("silent batchers", at, "had no reply, and batcher 1 answers");
+    // Half of the time of the handle.
+    let mut h = silent_batcher();
+    h.copy(1500 + 2 * RESEND_MS, 2, 0);
+    h.passing_over(4).assert_green();
 }
 
 #[test]
@@ -5804,6 +5849,7 @@ fn a_copy_to_the_new_place_of_a_silent_batcher_is_green() {
             generation: 2,
             batchers: 2,
             resend: Duration::from_millis(RESEND_MS),
+            passes_over: PASSES_OVER,
             at: Duration::from_millis(1600),
             quiet: Duration::from_millis(1600),
             waits: 0,
@@ -5823,6 +5869,7 @@ fn a_reply_from_the_old_place_does_not_end_the_silence_of_the_new_one() {
         generation,
         batchers: 2,
         resend: Duration::from_millis(RESEND_MS),
+        passes_over: PASSES_OVER,
         at: Duration::from_millis(time_ms),
         quiet: Duration::from_millis(time_ms),
         waits: 0,

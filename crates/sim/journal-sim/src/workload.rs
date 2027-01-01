@@ -140,7 +140,6 @@ use crate::event::{
 };
 use crate::inputs;
 use crate::judge;
-use crate::judge::settle::SILENT_WINDOWS;
 use crate::level::Level;
 use crate::longest::{GAP_SETTLED, Longest, SETTLED, SILENCE, WHOLE_END};
 use crate::operation::{
@@ -1623,13 +1622,14 @@ struct Seen {
     /// The nodes whose store refused on damage or whose disk was wiped.
     lost_nodes: BTreeSet<TaskId>,
     /// The members that the last leader that reported calls silent
-    /// ([`SILENT_WINDOWS`]).
+    /// ([`System::silent_windows`]).
     silent: BTreeSet<TaskId>,
 }
 
 impl Seen {
-    /// Learns from `event`.
-    fn learn(&mut self, event: &Event) {
+    /// Learns from `event`, in a run whose controllers call a member silent after
+    /// `silent_windows`.
+    fn learn(&mut self, event: &Event, silent_windows: u64) {
         let task = |id: u64| u16::try_from(id).ok().map(TaskId);
         match event {
             Event::MatchmakerLost { matchmaker } => {
@@ -1646,7 +1646,7 @@ impl Seen {
                     let missed = lead
                         .missed
                         .iter()
-                        .filter(|(_, windows)| *windows >= SILENT_WINDOWS);
+                        .filter(|(_, windows)| *windows >= silent_windows);
                     self.silent = missed.filter_map(|(node, _)| task(node.0)).collect();
                 }
             }
@@ -2365,9 +2365,10 @@ impl Operator<'_> {
             .lock()
             .expect("the operator's lock: a prior task panicked");
         let cursor = seen.cursor;
+        let silent_windows = self.system.silent_windows(self.ctx);
         self.registry.read(cursor, |events| {
             for event in events {
-                seen.learn(&event.event);
+                seen.learn(&event.event, silent_windows);
             }
             seen.cursor += events.len();
         });
@@ -2725,8 +2726,11 @@ pub fn record_quiet(ctx: &SimContext, system: &dyn System) {
 /// ([`Event::Quiet`]) or a quiet gap ([`Event::Gap`]).
 fn record_pause(ctx: &SimContext, system: &dyn System, pause: Event) {
     let registry = Registry::of(ctx.state(), system.journal());
-    let window_ms = millis(system.window());
-    registry.record(now_ms(ctx), Event::Pace { window_ms });
+    let pace = Event::Pace {
+        window_ms: millis(system.window()),
+        silent_windows: system.silent_windows(ctx),
+    };
+    registry.record(now_ms(ctx), pace);
     registry.record(now_ms(ctx), pause);
 }
 

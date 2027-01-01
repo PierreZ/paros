@@ -46,6 +46,7 @@ use moonpool_sim::{RandomProvider, SimContext, SimTimeProvider, TimeProvider, as
 use paros_consensus::journal::{ClientId, Control, Op, Outcome, Request, RequestId};
 use paros_consensus::links::Moving;
 use paros_journal::config::{Address, JournalConfig, Role};
+use paros_journal::handle::SILENT_RESENDS;
 use paros_journal::ports::Network;
 use paros_journal::wire::Packet;
 
@@ -182,7 +183,7 @@ impl<N> Writers<N> {
             config: config.clone(),
             resend: config.tunables.resend,
             copies: AtomicUsize::new(0),
-            progress: Progress::new(ctx.time().clone()),
+            progress: Progress::new(ctx.time().clone(), config.tunables),
             waits: Arc::default(),
         }
     }
@@ -207,6 +208,7 @@ impl<N> Writers<N> {
             generation: at.generation,
             batchers,
             resend: self.resend,
+            passes_over: SILENT_RESENDS,
             at: self.time.now(),
             quiet: self.progress.quiet(),
             waits: self.waits.load(Ordering::Relaxed),

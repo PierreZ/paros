@@ -150,6 +150,8 @@ struct Inner {
     reigns: Reigns,
     asks: Asks,
     pace: Option<Pace>,
+    /// See [`Record::silent_windows`].
+    silent_windows: u64,
     phase: Phase,
     /// Do the faults come in waves?
     waves: bool,
@@ -693,6 +695,18 @@ impl Record {
     pub(crate) fn pace(&self, ctx: &SimContext) -> Pace {
         let known = self.lock().pace;
         known.unwrap_or_else(|| *self.lock().pace.insert(Pace::draw(ctx)))
+    }
+
+    /// A machine starts, and its journal controllers call a member silent after
+    /// `windows` windows of beats.
+    pub(crate) fn calls_silent_after(&self, windows: u64) {
+        self.lock().silent_windows = windows;
+    }
+
+    /// After how many windows of beats the journal controllers of the machines of this
+    /// run call a member silent.
+    pub(crate) fn silent_windows(&self) -> u64 {
+        self.lock().silent_windows
     }
 
     /// Runs `open`, a call `open` with no position. `asked` is the machine that

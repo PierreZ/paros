@@ -4,10 +4,15 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use moonpool_sim::Keep;
+use async_trait::async_trait;
+use moonpool_sim::{
+    Keep, SimContext, SimulationBuilder, SimulationResult, TimeProvider as _, Workload,
+};
 use paros_consensus::NodeId;
 use paros_consensus::membership::QuorumSystem;
+use paros_journal::config::Tunables;
 
+use super::silence::Progress;
 use super::{Asked, learned_late, quorum_kept, rules_due};
 use crate::topology::TaskId;
 
@@ -126,4 +131,52 @@ fn a_set_that_nobody_asked_for_is_a_fault() {
 fn a_learned_record_is_late_by_one_report_period_or_a_second() {
     let late = [1, 5, 100, u64::MAX].map(learned_late);
     assert_eq!(late, [50, 250, 1050, 1050].map(Duration::from_millis));
+}
+
+/// Tunables that are not the default ones.
+const SLOW: Tunables = Tunables {
+    tick: Duration::from_millis(80),
+    resend: Duration::from_millis(900),
+    call_timeout: Duration::from_secs(5),
+    ..Tunables::DEFAULT
+};
+
+/// A connection of a handle that runs with [`SLOW`].
+struct Connected;
+
+#[async_trait]
+impl Workload for Connected {
+    fn name(&self) -> &'static str {
+        "the silence of one connection"
+    }
+
+    async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let time = ctx.time();
+        let progress = Progress::new(time.clone(), SLOW);
+        // What moved counts as moving for some time, and nothing moves after it.
+        progress.link_moves();
+        let _ = time.sleep(Duration::from_secs(1)).await;
+        let moved = 2 * SLOW.tick;
+        assert_eq!(progress.quiet() + moved, Duration::from_secs(1));
+        progress.is_underway();
+        let _ = time.sleep(Duration::from_secs(1)).await;
+        let moved = moved + SLOW.resend;
+        assert_eq!(progress.quiet() + moved, Duration::from_secs(2));
+        // The client looks at each tick.
+        let asked = time.now();
+        progress.silent().await;
+        let end = asked + SLOW.call_timeout;
+        assert!((end..=end + SLOW.tick).contains(&time.now()));
+        Ok(())
+    }
+}
+
+#[test]
+fn a_client_counts_the_silence_with_the_tunables_of_its_handle() {
+    let report = SimulationBuilder::new()
+        .workload_factory(|| Box::new(Connected))
+        .set_iterations(1)
+        .run()
+        .expect("the simulation is configured");
+    assert!(report.seeds_failing.is_empty(), "{report:?}");
 }

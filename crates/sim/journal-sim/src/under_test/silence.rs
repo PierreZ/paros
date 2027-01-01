@@ -20,13 +20,12 @@ use std::time::Duration;
 use moonpool_sim::{SimTimeProvider, TimeProvider};
 use paros_journal::config::Tunables;
 
-/// The silence after which a client gives up a call.
-pub const CALL_TIMEOUT: Duration = Duration::from_secs(3);
-
 /// The silence of a connection.
 #[derive(Clone, Debug)]
 pub struct Progress {
     time: SimTimeProvider,
+    /// The tunables of the handle.
+    tunables: Tunables,
     seen: Arc<Mutex<Seen>>,
 }
 
@@ -39,15 +38,22 @@ struct Seen {
 }
 
 impl Progress {
-    pub(super) fn new(time: SimTimeProvider) -> Self {
+    /// The silence of a handle that runs with `tunables`.
+    pub(super) fn new(time: SimTimeProvider, tunables: Tunables) -> Self {
         Self {
             time,
+            tunables,
             seen: Arc::default(),
         }
     }
 
     pub(super) fn now(&self) -> Duration {
         self.time.now()
+    }
+
+    /// The silence after which the handle, and so its client, gives up a call.
+    pub(super) fn call_timeout(&self) -> Duration {
+        self.tunables.call_timeout
     }
 
     fn seen(&self) -> std::sync::MutexGuard<'_, Seen> {
@@ -72,20 +78,20 @@ impl Progress {
     /// A link of the client carries data now. A handle looks at each tick, and
     /// its looks and those of the client are not at one time: two ticks.
     pub(super) fn link_moves(&self) {
-        self.moves_for(2 * Tunables::DEFAULT.tick);
+        self.moves_for(2 * self.tunables.tick);
     }
 
     /// A task said that a call of the client is on its way. It says so again
     /// within each re-send period.
     pub(super) fn is_underway(&self) {
-        self.moves_for(Tunables::DEFAULT.resend);
+        self.moves_for(self.tunables.resend);
     }
 
-    /// Ends once nothing moved for [`CALL_TIMEOUT`] in all since it started.
+    /// Ends once nothing moved for [`Self::call_timeout`] in all since it started.
     pub(super) async fn silent(&self) {
-        let end = self.quiet() + CALL_TIMEOUT;
+        let end = self.quiet() + self.call_timeout();
         while self.quiet() < end {
-            if self.time.sleep(Tunables::DEFAULT.tick).await.is_err() {
+            if self.time.sleep(self.tunables.tick).await.is_err() {
                 return;
             }
         }

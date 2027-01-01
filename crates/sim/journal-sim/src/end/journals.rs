@@ -49,14 +49,16 @@ use moonpool_sim::{SIM_FAULT_EVENT_NAME, SimContext, TimeProvider, TraceQuery, a
 use super::{AGAIN, During, LOOKS, Open, Settled};
 use crate::event::{AcceptorId, Event, JournalRef, Registry, Stamped};
 use crate::judge::Judge as _;
-use crate::judge::settle::{SILENT_WINDOWS, STEADY_WINDOWS, Settle};
+use crate::judge::settle::{STEADY_WINDOWS, Settle};
 use crate::operation::{Change, ChangeAnswer};
 use crate::system::{JournalClient, System};
 use crate::topology::TaskId;
 use crate::workload::now_ms;
 
-// The looks that count span the steady windows that the judge asks for at the end.
-const _: () = assert!((LOOKS as u64 - 1) * SILENT_WINDOWS == STEADY_WINDOWS);
+/// The windows of beats between two looks that count: the looks span the steady windows
+/// that the judge asks for at the end.
+const PACE_WINDOWS: u32 = 2;
+const _: () = assert!((LOOKS as u64 - 1) * PACE_WINDOWS as u64 == STEADY_WINDOWS);
 
 /// What the stream of one journal shows at each look. It reads each event once.
 pub struct Stream {
@@ -305,10 +307,9 @@ impl Settled for Journal<'_> {
         open
     }
 
-    /// The windows of beats after which a controller acts on a silent member.
+    /// The most windows of beats after which a controller acts on a silent member.
     fn pace(&self) -> Duration {
-        let silent = u32::try_from(SILENT_WINDOWS).expect("a few windows");
-        self.system.window() * silent
+        self.system.window() * PACE_WINDOWS
     }
 
     async fn help(&mut self, ctx: &SimContext, end: Duration) {
