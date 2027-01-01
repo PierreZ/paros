@@ -35,6 +35,7 @@ moonpool-buggify = "0.9.0"
 moonpool-sim = "0.9.0"
 async-trait = "0.1"
 futures = "0.3"
+paros-metrics = { path = "../paros-metrics" }
 # The tests of the stores and the example journal_tokio run on the real
 # filesystem and real sockets.
 moonpool-core = { version = "0.9.0", features = ["tokio-providers"] }
