@@ -8,14 +8,15 @@
 //! - **A share is true.** The part times the window gives it, to one thousandth.
 //! - **An unknown number is unknown.** The simulator models no memory and, at most
 //!   levels, no CPU. A disk has a size on half of the seeds ([`DiskSizes`]). These numbers must be absent: a zero would be a lie.
-//! - **The load is new.** Once the faults stopped, the machine had it at some time between
-//!   the ask of the controller and its answer ([`HeardLoads`]), and it is one of the last
-//!   [`NEW`] loads of the machine: no value of the run bounds the time of an ask. While the
-//!   faults run, a report can be late.
+//! - **The load is new.** Once the faults stopped, the machine had it at some time since
+//!   the controller ended its ask before this one, or since the start of its reign or of the
+//!   machine when there is none ([`HeardLoads`]). It is also one of the last [`NEW`] loads of
+//!   the machine: no value of the run bounds the time between two asks. While the faults run,
+//!   a report can be late.
 //!
 //! `parosctl <thing> status` must give one of these loads too. After the last fault, it is one
-//! that the controller had while `status` ran, and one of the last [`NEW`] of the machine. Once the cell is whole, `status` gives one
-//! for each machine that answers. The load is in the memory of the controller only: a whole
+//! that a controller had while `status` ran, and one of the last [`NEW`] of the machine. Once
+//! the cell is whole, `status` gives one for each machine that answers. The load is in the memory of the controller only: a whole
 //! cell that nobody uses writes nothing in the control journal ([`IDLE`]).
 
 use std::collections::BTreeMap;
@@ -316,7 +317,7 @@ pub(crate) fn judge(
 
 /// Judges the loads that a `status` gives of the machines that the controller hears.
 /// `asked` is the start of the `status`, when the last fault ended before it: then each load is
-/// one that the controller had since, and one of the last [`NEW`] of its machine.
+/// one that a controller had since, and one of the last [`NEW`] of its machine.
 pub(crate) fn judge_status(
     ctx: &SimContext,
     record: &Record,

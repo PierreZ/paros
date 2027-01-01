@@ -1118,7 +1118,7 @@ pub fn other_request(record: &[u8]) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::net::SocketAddr;
 
     use paros_control::cell::{
@@ -1203,7 +1203,7 @@ mod tests {
     }
 
     /// The records of an election: 1 joins, 2 joins, 1 resigns, and 3 joins.
-    fn election() -> Vec<Value> {
+    pub(crate) fn election() -> Vec<Value> {
         use paros_client::election::command::{CandidateId, Command, Session};
         use paros_replicated_state_machine::record::Record;
 

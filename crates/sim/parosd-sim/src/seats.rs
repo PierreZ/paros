@@ -191,7 +191,7 @@ pub fn seen(cell: &Cell) -> Vec<&'static str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::net::SocketAddr;
 
@@ -209,7 +209,7 @@ mod tests {
         SocketAddr::from(([10, 0, 0, n], 4500))
     }
 
-    fn cell(count: u8) -> Cell {
+    pub(crate) fn cell(count: u8) -> Cell {
         let ids = CellIds {
             universe: UniverseId(0x0A11),
             cell: CellId(0xCE),

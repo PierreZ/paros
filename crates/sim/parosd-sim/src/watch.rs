@@ -809,3 +809,98 @@ where
         self.inner.scrub(spare).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use moonpool_sim::{Providers as _, SystemProvider as _};
+    use paros_consensus::journal::Seq;
+    use paros_control::cell::{Load, Report};
+
+    use super::*;
+    use crate::numbers::Keeps;
+    use crate::program::tests::in_a_run;
+    use crate::{reigns, seats};
+
+    const MACHINE: MachineId = MachineId(1);
+
+    /// The machine of `ctx` runs after the faults, and read its counters three times. Gives
+    /// also its report with what it knew after the first time: no share.
+    async fn reads_three_times(ctx: &SimContext) -> (Watched, Heard) {
+        let record = Record::of(ctx);
+        record.has_world(ctx);
+        record.quiet(ctx);
+        let numbers = Arc::new(Numbers::new(ctx, Keeps::Nothing, None));
+        let watched = Watched::new(ctx, &record, Level::Calm, None, numbers);
+        let found = Found::New {
+            damaged: false,
+            stores: 0,
+        };
+        watched.opened(MACHINE, found);
+        let mut load = None;
+        for _ in 0..3 {
+            passes(ctx, 1_000).await;
+            let now = ctx.providers().system().sample("").expect("a reading");
+            load.get_or_insert(Load {
+                disk_active: now.disk.map(|disk| disk.in_flight),
+                ..Load::default()
+            });
+        }
+        passes(ctx, 500).await;
+        let report = Report {
+            machine: MACHINE,
+            position: None,
+            tasks: BTreeMap::new(),
+            decided: BTreeMap::new(),
+            holds: BTreeMap::new(),
+            load: load.expect("three readings"),
+        };
+        (watched, Heard::Report(Box::new(report)))
+    }
+
+    async fn passes(ctx: &SimContext, ms: u64) {
+        let slept = ctx.time().sleep(Duration::from_millis(ms)).await;
+        slept.expect("the run goes on");
+    }
+
+    #[test]
+    fn a_report_is_judged_from_the_end_of_the_ask_before_it() {
+        in_a_run(|ctx| {
+            Box::pin(async move {
+                let (watched, old) = reads_three_times(&ctx).await;
+                let view = View::new(&seats::tests::cell(5));
+                // No ask came before, so this one can be as old as the machine.
+                watched.hears(MACHINE, &old, &view);
+                assert_eq!(watched.record.reds(), Vec::<String>::new());
+                // The ask before it ended after the last reading.
+                passes(&ctx, 100).await;
+                watched.hears(MACHINE, &old, &view);
+                let reds = watched.record.reds();
+                assert!(reds.len() == 1, "{reds:?}");
+                assert!(reds[0].contains("its readings do not"), "{reds:?}");
+                Ok(())
+            })
+        });
+    }
+
+    #[test]
+    fn a_report_is_judged_from_the_start_of_the_reign() {
+        in_a_run(|ctx| {
+            Box::pin(async move {
+                let (watched, old) = reads_three_times(&ctx).await;
+                let (reigns, records) = (watched.record.reigns(), reigns::tests::election());
+                reigns.joins(watched.life, records[0].as_bytes(), Duration::ZERO);
+                assert_eq!(reigns.election(Seq(0), &records[..1]), Ok(()));
+                watched.step(Step::Wait);
+                passes(&ctx, 100).await;
+                let view = View::new(&seats::tests::cell(5));
+                watched.hears(MACHINE, &old, &view);
+                let reds = watched.record.reds();
+                assert!(reds.len() == 1, "{reds:?}");
+                assert!(reds[0].contains("its readings do not"), "{reds:?}");
+                Ok(())
+            })
+        });
+    }
+}
