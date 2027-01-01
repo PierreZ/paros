@@ -630,8 +630,8 @@ async fn beside<T>(
 enum Start {
     /// It is settled at three looks in a row: the faults stopped.
     Stays,
-    /// It is settled at one look: the harness stopped a machine, or brought one back. That look
-    /// can be the first of the three that decide, and the last one comes after the work.
+    /// It is settled at one look: the harness stopped a machine, or brought one back. The three
+    /// looks that decide come after the last write.
     Once,
 }
 

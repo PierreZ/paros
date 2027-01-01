@@ -9,7 +9,7 @@
 //! - [`End::settle`] waits until [`LOOKS`] looks in a row, one [`Settled::pace`] apart, find
 //!   nothing open. One look that finds something open starts the count again.
 //! - [`End::reaches`] waits until one look finds nothing open. It proves nothing: a run that
-//!   starts its last work there needs [`End::settle`] after it.
+//!   starts its last work there is settled only by the looks after the last write.
 //! - [`End::writes`] and [`End::reads`] run the last work, and look beside it, so the count
 //!   goes on while it runs.
 //!
@@ -121,7 +121,8 @@ pub trait Settled: Send {
 ///   something open until as many looks do. While the run is settled, the clock counts only
 ///   silence.
 /// - **The last work writes** ([`End::writes`]). The replicas follow the writes, so a condition
-///   is open again and again on a healthy system. The clock counts only silence.
+///   is open again and again on a healthy system. The clock counts only silence, once the run
+///   was settled. Before that, as after [`End::reaches`], the clock always runs here too.
 ///
 /// Silence is counted for each actor of the last work (a reader, a writer) that still has
 /// something to do ([`Left::says`]): the time since its own last answer ([`Left::advances`]).
@@ -172,7 +173,8 @@ impl Clock {
     /// Counts the time up to `now`.
     fn count(&mut self, now: Duration) {
         let passed = now.saturating_sub(self.counted);
-        if !self.is_settled && !self.writes {
+        // A run that never settled has no proof that the writes alone open its conditions.
+        if !self.is_settled && !(self.writes && self.was_settled) {
             self.unsettled += passed;
         } else if self.actors.is_empty() {
             self.silent += passed;
@@ -372,6 +374,9 @@ pub struct End<'a> {
     what: &'a mut dyn Settled,
     budget: &'a Budget,
     series: Option<Series>,
+    /// The last work started with no proof ([`End::reaches`]): only looks after its writes
+    /// prove the run settled.
+    proves_after_writes: bool,
     /// The longest series so far.
     most: u32,
     /// What the last look found open.
@@ -396,6 +401,7 @@ impl<'a> End<'a> {
             what,
             budget,
             series: None,
+            proves_after_writes: false,
             most: 0,
             open: Vec::new(),
             missed: None,
@@ -403,7 +409,7 @@ impl<'a> End<'a> {
     }
 
     /// Waits until the run is settled now, and stayed so for [`LOOKS`] looks in a row. The
-    /// looks beside the work before it count.
+    /// looks beside the work before it count, but for the ones that [`Self::reaches`] excludes.
     ///
     /// # Errors
     ///
@@ -412,14 +418,15 @@ impl<'a> End<'a> {
         self.sees(LOOKS).await
     }
 
-    /// Waits until one look finds the run settled, so that the last work can start. That look
-    /// is the first one of a count that goes on beside the work. Only [`Self::settle`] says
-    /// that the run stays settled, and only then does the [`Budget`] stop the clock.
+    /// Waits until one look finds the run settled, so that the last work can start. It proves
+    /// nothing, and the clock of the [`Budget`] runs on, also while the work writes. The proof
+    /// comes after the writes: [`Self::settle`] then counts no look from before their end.
     ///
     /// # Errors
     ///
     /// The budget is spent. The error names each open condition.
     pub async fn reaches(&mut self) -> SimulationResult<()> {
+        self.proves_after_writes = true;
         self.sees(1).await
     }
 
@@ -458,6 +465,9 @@ impl<'a> End<'a> {
         budget.writes(ctx.time().now(), true);
         let ended = self.beside(left, During::Write, work).await;
         budget.writes(ctx.time().now(), false);
+        if self.proves_after_writes {
+            self.series = None;
+        }
         ended
     }
 
@@ -548,7 +558,8 @@ impl<'a> End<'a> {
         }
         let seen = series.seen;
         self.most = self.most.max(seen);
-        if seen >= LOOKS {
+        let proves = !(self.proves_after_writes && during == During::Write);
+        if seen >= LOOKS && proves {
             self.budget.looked(ended, true);
         }
     }

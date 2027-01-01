@@ -404,7 +404,7 @@ fn a_condition_that_opens_and_closes_during_the_last_work_starts_the_count_again
     assert!(steady.took < secs(24) + PACE, "{steady:?}");
 }
 
-/// The work that starts at the first settled look: the three looks in a row decide after it, and
+/// The work that starts at the first settled look: the three looks in a row after it decide, and
 /// the clock runs until then.
 #[test]
 fn a_run_that_starts_its_last_work_at_one_look_must_settle_after_it() {
@@ -432,6 +432,60 @@ fn a_run_that_starts_its_last_work_at_one_look_must_settle_after_it() {
         }
     };
     let went = odd_ends(late, Some(work(secs(3))), once);
+    let red = went.red();
+    assert!(red.contains("within 120s after the last fault"), "{red}");
+    assert!(red.contains("copies: the copies is late"), "{red}");
+}
+
+/// One write with its answer after `seconds`, in a run that starts it at the first settled look.
+fn writes_at_one_look(look: Look, seconds: u64) -> Went {
+    let work = Work {
+        passes: 1,
+        writes: true,
+        steps: 1,
+        pause: secs(seconds),
+        ends: true,
+    };
+    let once = Odd {
+        once: true,
+        ..Odd::default()
+    };
+    odd_ends(look, Some(work), once)
+}
+
+/// A system that falls out just after the one settled look gets no time for it while a write
+/// waits for its answer.
+#[test]
+fn the_writes_are_charged_in_a_run_that_never_settled() {
+    let late: Look = |now, _| {
+        if (secs(1)..secs(200)).contains(&now) {
+            vec![open("copies")]
+        } else {
+            Vec::new()
+        }
+    };
+    let went = writes_at_one_look(late, 110);
+    let red = went.red();
+    assert!(red.contains("copies: the copies is late"), "{red}");
+    assert!(went.took < secs(122), "{went:?}");
+}
+
+/// A look beside a write can not see what the write leaves behind.
+#[test]
+fn the_looks_before_the_end_of_the_writes_prove_nothing() {
+    let went = writes_at_one_look(|_, _| Vec::new(), 9);
+    assert_eq!(went.red, None);
+    assert!(went.took >= secs(9) + PACE * 2, "{went:?}");
+
+    // Settled at each look during the write and at the first one after it.
+    let late: Look = |now, _| {
+        if now > secs(10) {
+            vec![open("copies")]
+        } else {
+            Vec::new()
+        }
+    };
+    let went = writes_at_one_look(late, 9);
     let red = went.red();
     assert!(red.contains("within 120s after the last fault"), "{red}");
     assert!(red.contains("copies: the copies is late"), "{red}");
