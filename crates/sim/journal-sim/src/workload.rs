@@ -2689,7 +2689,7 @@ async fn gaps(
             return Ok(());
         }
         let window = moonpool_sim::chaos_window();
-        let learned_late_ms = millis(system.learned_late(ctx));
+        let learned_late_ms = millis(system.learned_late());
         record_pause(ctx, system, Event::Gap { learned_late_ms });
         let ended = moonpool_sim::chaos_ended_at().map_or_else(|| now_ms(ctx), millis);
         let mut one = Journal::new(ctx, system, journal, &mut reader);
