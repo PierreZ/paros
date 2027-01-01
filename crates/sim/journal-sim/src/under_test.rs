@@ -256,7 +256,7 @@ const LIMITS: &str = "journal-sim core limits";
 ///
 /// The recovery page stays at its ceiling, as in parosd: a leader proposes
 /// one page of its recovery for each write of its disk, so a small page on a
-/// slow disk holds a journal unsettled, and its heal waits, for as long as
+/// hard disk holds a journal unsettled, and its heal waits, for as long as
 /// the recovery has slots (about 4 slots a second with a page of 1). A
 /// recovery still comes in many pages when it has more than a page of open
 /// slots. consensus-sim keeps the paged walk with a page of 1.
