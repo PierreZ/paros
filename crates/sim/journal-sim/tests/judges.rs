@@ -3823,9 +3823,15 @@ fn a_move_outside_the_drawn_pool_is_judged_on_the_drawn_pool() {
 
 /// The result of request `request` of `client`, with `outcome`.
 fn reply(client: u64, request: u64, outcome: &str) -> Event {
+    reply_in(0, client, request, outcome)
+}
+
+/// [`reply`], of a request that was chosen in `slot`.
+fn reply_in(slot: u64, client: u64, request: u64, outcome: &str) -> Event {
     Event::Reply {
         client,
         request,
+        slot,
         outcome: outcome.to_owned(),
     }
 }
@@ -4423,6 +4429,67 @@ fn a_replica_owes_the_last_write_of_the_tail() {
     holds(&mut h, 31, 8);
     polls(&mut h);
     assert_eq!(h.verdict("settle"), Verdict::Green);
+}
+
+/// A journal that is born after the faults stopped: nothing was chosen when they did.
+/// Its first write that has its answer binds each member and each replica.
+#[test]
+fn a_journal_that_is_born_in_the_tail_owes_its_first_write() {
+    let (mut h, _) = start();
+    h.push(Event::Quiet);
+    h.push(Event::Replicas(vec![TaskId(30), TaskId(31)]));
+    h.push(Event::Pace { window_ms: 1 });
+    Journal::new().report(&mut h);
+    chooses(&mut h, &[1, 2], 0);
+    holds(&mut h, 30, 1);
+    assert_eq!(Settle::of(&h.events).learn_to(), None);
+    assert_eq!(open(&h), Vec::<String>::new());
+    let written = Answer::Written {
+        seq: Seq(4),
+        count: 1,
+    };
+    h.call(WRITER, fifth_write(), written);
+    let red = open(&h);
+    assert!(
+        red.iter().any(|why| why.starts_with("members [(3, None)]")),
+        "{red:?}"
+    );
+    assert!(
+        red.iter().any(|why| why.starts_with("replicas [(31, 0)]")),
+        "{red:?}"
+    );
+    chooses(&mut h, &[3], 0);
+    holds(&mut h, 31, 1);
+    assert_eq!(open(&h), Vec::<String>::new());
+}
+
+/// The answer of a write comes before a store holds its slot. The write binds each learner
+/// to that slot, not to the one before it, also in a new journal.
+#[test]
+fn a_write_owes_its_own_slot_when_it_is_stored_after_the_answer() {
+    let (mut h, _) = start();
+    h.push(Event::Quiet);
+    h.push(Event::Replicas(vec![TaskId(30), TaskId(31)]));
+    h.push(Event::Pace { window_ms: 1 });
+    Journal::new().report(&mut h);
+    let written = Answer::Written {
+        seq: Seq(4),
+        count: 1,
+    };
+    h.push(reply_in(1, 7, 1, "Accepted"));
+    h.call(WRITER, fifth_write(), written);
+    assert_eq!(Settle::of(&h.events).learn_to(), Some(1));
+    chooses(&mut h, &[1, 2, 3], 0);
+    chooses(&mut h, &[1, 2], 1);
+    holds(&mut h, 30, 2);
+    holds(&mut h, 31, 1);
+    let red = open(&h);
+    for behind in ["members [(3, Some(0))]", "replicas [(31, 1)]"] {
+        assert!(red.iter().any(|why| why.starts_with(behind)), "{red:?}");
+    }
+    chooses(&mut h, &[3], 1);
+    holds(&mut h, 31, 2);
+    assert_eq!(open(&h), Vec::<String>::new());
 }
 
 /// In a quiet gap a write is acknowledged before the disk of replica 31 and of

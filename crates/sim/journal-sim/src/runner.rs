@@ -628,12 +628,13 @@ impl Recorder {
         });
     }
 
-    /// The network takes the result of request `request` of `client`,
+    /// The network takes the result of request `request` of `client`, chosen in `slot`,
     /// with its outcome as text, before its bytes leave.
-    pub fn sends_reply(&self, client: u64, request: u64, outcome: String) {
+    pub fn sends_reply(&self, client: u64, request: u64, slot: u64, outcome: String) {
         self.record(Event::Reply {
             client,
             request,
+            slot,
             outcome,
         });
     }

@@ -13,10 +13,10 @@ or two journals, with real calls. The seed draws how many of them, and how many
 blocks, the cell must hold. `run` tries again until all of that is done, so a wait
 ends on what the cell holds, not on a time. The faults run beside it for at most
 100 seconds, and the attacks of `src/line.rs` for 160. In waves, and when every
-first machine is replaced, both stop together. From the last fault, the cell has 180 seconds to end
-its work and to pass each judge of a healthy cell. Else the run is red and names
-what is left. The report prints the longest time of each step, of the whole end of the
-run, and from each stop of a healthy machine (`after a stop: ..`) until its waits ended, each with
+first machine is replaced, both stop together. The run then ends as "The end of a run" below
+says. The report prints the longest time of each step, of the whole end of the
+run, from each stop and each return of a machine (`after a stop: ..`, `after a return: ..`) until its waits ended, and the most of
+one budget that a cell used (`not settled or silent after one fault`), each with
 its seed. So a cell that gets slower to heal shows before it reaches the limit. The two times
 `from the last fault or attack` count from the later of the last fault and the last attack. They leave out the
 time that the run waited for a second cell. When the run failed before its quiet tail, they
@@ -106,9 +106,9 @@ journal moved away from all of its first members. Each journal must settle, take
 every write that it acknowledged. A client that has only the name of a created
 journal must read it. Every machine is then in service, under the id
 that it has, and the cell has a created journal. Every machine must give the same
-tenants and the same journals. One controller must stay: for two timeouts of the election nobody
-else takes the control journal, and it creates a tenant at the start and at the
-end. After these judges one machine stops and starts again. It then reads a
+tenants and the same journals. One controller must stay: between the looks nobody
+else takes the control journal, and it creates a tenant before them and after
+them. After these judges one machine stops and starts again. It then reads a
 control journal that starts at a checkpoint, and the cell must come back to the same
 state.
 
@@ -315,11 +315,14 @@ only the stops that hit the controller strike there. On half of the seeds the
 departure also takes a machine that lost its disk, before its new id registers.
 
 In the quiet tail, machines stop one after the other and stay away, as long as every
-journal can heal (`go_on_without`). After each stop, the judge "whole again" waits until
+journal can heal (`stay_away`). After each stop, the judge "whole again" waits until
 every batcher, unbatcher, proxy leader and journal controller has its place on a machine
 that runs, runs there, and runs on no other machine, and until each journal has its spares
 again. Only a cell of more machines than a journal has nodes can give a new spare: the
-campaign of eight machines does. Only then the next machine stops.
+campaign of eight machines does. Only then the next machine stops. Just after each of these stops,
+`status` must show the machine as silent, and then the health check and `status` must say the truth
+one time. The first questions come while the journals are short of its tasks. A false answer is
+asked again, so the true one can come after the journals healed.
 
 Before that, in a cell of more than five machines where machines restart, two machines
 stop at one time (`two_stop_at_one_time`). Both have a proxy leader of one created journal,
@@ -347,6 +350,40 @@ other one asks it nothing more.
 The network of a machine also loses the first garbage collections of some moves
 of a journal, so that a `status` can run in the middle of one. The leader sends
 them again.
+
+## The end of a run
+
+The cell ends a run with the check of journal-sim (`journal_sim::end`; "The end of a run" in the
+README of journal-sim). `src/program/settled.rs` names what a settled cell is. All of it must be
+true at three looks in a row, one timeout of the election apart:
+
+- A controller serves, and it is the one of the look before. The control journal did not grow
+  since then: nobody asks the cell for anything.
+- Each machine that runs answers under an id that is in service.
+- Each task has its seat, and runs on the machine that has its place, and on no other one. Each
+  journal has its spares.
+- The judge `settle` finds each journal settled, in the leadership of the look before, and each
+  member and each replica learned a write that had its answer after the faults stopped.
+- No matchmaker in force is on a machine that is gone.
+- Each machine that runs gives the plan, the tenants and the journals of the cell.
+- The controller, `status` and the numbers say the truth of each machine.
+
+A look first reads what the harness knows itself. It asks the machines only when nothing is open
+there. A rule that no time heals (another plan, a value that nobody wrote) makes the run red. It
+does not end the wait: the run goes to its real end, and every judge then sees it.
+
+**One budget** of 180 seconds goes from the last fault. The cell ends its work in it, each journal
+takes a write, the cell settles, and each journal takes one more write and gives every record. The
+README of journal-sim says what is charged. Each act of the harness on a machine after that, a stop
+or a return, starts a new budget of the same size, and the same check runs again, for the cell
+without the machines that stay away. There the last work starts at the first look that finds the
+cell settled, and three looks in a row after the last write decide. The clock runs until then.
+After the faults, the cell also proves three looks in a row before the last work, so there an
+idle cell must still take a write.
+A return changes the cell as a stop does: the election takes
+the register of the machine back, and that ends the term. A step in which the harness does nothing
+to a machine gets no new budget.
+So the cell can be slow, and the run is red only when it does not settle or is silent.
 
 ## The controls
 

@@ -89,9 +89,11 @@
 //!    did not converge.
 //!
 //! 9. Each member of the configuration in force that is not wiped learned
-//!    the log: its store holds a chosen index at or above the highest one
-//!    that a store held when the last write of the quiet tail was
-//!    acknowledged ([`NodeWrite::ChosenIndex`]). A chosen index covers every
+//!    the log: its store holds a chosen index ([`NodeWrite::ChosenIndex`]) at or above the
+//!    highest slot known to be chosen when the last write of the quiet tail was
+//!    acknowledged. That is the highest index that a store held then, and the highest slot
+//!    whose result left a task ([`Event::Reply`]): the slot of the write itself is one of
+//!    them, also when no store holds it yet. A chosen index covers every
 //!    slot up to it, so such a member learned each of them or the state that
 //!    its trimmed part folded to. The rule reads the index only: a learned
 //!    record that is damaged later is the matter of the judge of the stores
@@ -244,9 +246,12 @@ pub struct Settle {
     /// outside a quiet gap ([`Event::Gap`]).
     learned_late_ms: u64,
     /// For each write first sent after the faults stopped, the time when it was
-    /// acknowledged and [`Self::highest`] then, from the one of
-    /// [`Self::learn_to`] on.
+    /// acknowledged and the higher one of [`Self::highest`] and [`Self::replied`] then,
+    /// from the one of [`Self::learn_to`] on.
     acknowledged: VecDeque<(u64, u64)>,
+    /// The highest slot whose result left a task ([`Event::Reply`]): it is chosen, and a
+    /// write is acknowledged only after its own one.
+    replied: Option<u64>,
 }
 
 /// A settled leadership: the leader, its ballot, and the configuration
@@ -281,8 +286,10 @@ impl Settle {
     /// A write first sent after the faults stopped is acknowledged now.
     fn acknowledges(&mut self) {
         let due = self.learn_to();
+        // A store can hold the chosen index later than the answer leaves.
+        let chosen = self.highest.max(self.replied);
         let known = self.acknowledged.back().map(|(_, slot)| *slot);
-        if let Some(slot) = self.highest.filter(|_| self.highest > known) {
+        if let Some(slot) = chosen.filter(|_| chosen > known) {
             self.acknowledged.push_back((self.now, slot));
         }
         while due.is_some_and(|due| self.acknowledged.front().is_some_and(|(_, at)| *at < due)) {
@@ -304,9 +311,12 @@ impl Settle {
     }
 
     /// The slot that each learner must hold on its disk now, for the writes
-    /// since the faults stopped. It is the highest chosen index at the last
-    /// acknowledged write that is at least [`Self::learned_late_ms`] old.
-    fn learn_to(&self) -> Option<u64> {
+    /// since the faults stopped. At the last acknowledged write that is at least
+    /// `learned_late_ms` ([`Event::Gap`]) old, it is the highest slot that a node held as
+    /// chosen or whose result left a task: the write's own slot, or a later one. With none,
+    /// rule 9 asks nothing of a member.
+    #[must_use]
+    pub fn learn_to(&self) -> Option<u64> {
         let due = |(at, _): &&(u64, u64)| at.saturating_add(self.learned_late_ms) <= self.now;
         let last = self.acknowledged.iter().take_while(due).last();
         last.map(|(_, slot)| *slot)
@@ -955,6 +965,7 @@ impl Judge for Settle {
             }
             Event::StoreRead { acceptor, image } => self.boots(*acceptor, image),
             Event::Learned { slot, .. } => self.learned = self.learned.max(Some(*slot)),
+            Event::Reply { slot, .. } => self.replied = self.replied.max(Some(*slot)),
             Event::WritePath(tasks) => self.write_path.extend(tasks.iter().copied()),
             Event::Replicas(replicas) => self.replicas.extend(replicas.iter().copied()),
             Event::ReplicaHolds { replica, end } => {

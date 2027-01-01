@@ -36,6 +36,7 @@ use std::net::SocketAddr;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use futures::future;
 use moonpool_sim::{LocalTimeProvider, RandomProvider, SimContext, SimProviders};
 use paros_client::{CellId, Client, MachineId, NamespacePath};
 use paros_consensus::journal::JournalId;
@@ -159,14 +160,16 @@ impl Looker {
                 (Level::Tenant { tenant }, *owner, None, "status of a tenant")
             }),
         ];
-        for (level, owner, pinned, seen) in looks.into_iter().flatten() {
+        // Side by side: with a machine down, each one waits for it.
+        let looks = looks.into_iter().flatten();
+        let looks = looks.map(|(level, owner, pinned, seen)| async move {
             let why = self.part(client, &level, owner, pinned, truth).await;
-            if why.is_some() {
-                return why;
+            if why.is_none() {
+                self.record.count(seen);
             }
-            self.record.count(seen);
-        }
-        None
+            why
+        });
+        future::join_all(looks).await.into_iter().flatten().next()
     }
 
     /// `journal status` in the quiet tail: why it does not say what the controllers of
@@ -182,20 +185,23 @@ impl Looker {
         states: &BTreeMap<MachineId, MachineState>,
     ) -> Option<String> {
         let waiting = journals.iter().filter(|one| one.wait(states).is_some());
-        if let Some(any) = self.one_of(journals.iter()) {
-            if let Err(why) = self.waits_of(client, cell, any, states).await {
-                return Some(why);
+        let (any, stuck) = (self.one_of(journals.iter()), self.one_of(waiting));
+        let any = async {
+            if let Some(any) = any {
+                self.waits_of(client, cell, any, states).await?;
+                self.record.count("status of a journal");
             }
-            self.record.count("status of a journal");
-        }
-        if let Some(stuck) = self.one_of(waiting) {
-            let why = self.wait_goes_on(client, cell, stuck, states).await;
-            if why.is_err() {
-                return why.err();
+            Ok(())
+        };
+        let stuck = async {
+            if let Some(stuck) = stuck {
+                self.wait_goes_on(client, cell, stuck, states).await?;
+                self.record.count(OF_A_STUCK_JOURNAL);
             }
-            self.record.count(OF_A_STUCK_JOURNAL);
-        }
-        None
+            Ok(())
+        };
+        let (any, stuck) = future::join(any, stuck).await;
+        any.and(stuck).err()
     }
 
     /// Two `status` of `journal`, which waits: its time grows as the clock does.
@@ -258,7 +264,8 @@ impl Looker {
             Ok((answer, _)) => answer,
             Err(error) => return Err(format!("{name}: {error}")),
         };
-        let why = journal.false_wait(cell, states, &answer.json, self.ctx.time().now());
+        let runs_for = |at: &SocketAddr| self.record.runs_for(&at.ip().to_string());
+        let why = journal.false_wait(cell, states, &answer.json, runs_for);
         let issue = answer.text.contains("\nThe repair waits ");
         let why = why.or_else(|| {
             let is_true = issue == journal.wait(states).is_some();
@@ -909,14 +916,14 @@ impl InForce {
 
     /// Why `said`, the JSON of a `status` of the journal, does not say what each of its
     /// controllers in `cell` decides. A controller waits for the first of the members
-    /// that no spare can replace, and else it has nothing to do. `now` is the time
-    /// since the start of the run: no wait is longer.
-    fn false_wait(
+    /// that no spare can replace, and else it has nothing to do. `runs_for` gives how long the
+    /// parosd of a machine runs, on the clock of that machine: no wait there is longer.
+    pub(crate) fn false_wait(
         &self,
         cell: &Cell,
         states: &BTreeMap<MachineId, MachineState>,
         said: &Json,
-        now: Duration,
+        runs_for: impl Fn(&SocketAddr) -> Option<Duration>,
     ) -> Option<String> {
         let socket = |on: &MachineId| cell.machines()[on].socket;
         let out = |members: &[MachineId], lost: &BTreeSet<MachineId>| -> Vec<Json> {
@@ -944,13 +951,13 @@ impl InForce {
         said.iter().zip(there).find_map(|(said, (at, on))| {
             let answers = states.get(on) == Some(&MachineState::Answers);
             let is_true = if answers {
-                let seconds = said["seconds"].as_u64();
+                let seconds = said["seconds"].as_u64().map(Duration::from_secs);
                 said["state"] == "up"
                     && said["decision"] == wait.unwrap_or(Kind::Steady).name()
                     && said["waits"] == wait.is_some()
                     && acceptors.contains(&said["acceptors"])
                     && matchmakers.contains(&said["matchmakers"])
-                    && seconds.is_some_and(|seconds| seconds <= now.as_secs())
+                    && seconds.zip(runs_for(&at)).is_some_and(|(lasts, runs)| lasts <= runs)
             } else {
                 said["state"] == "down" && said["decision"].is_null()
             };

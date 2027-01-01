@@ -35,8 +35,8 @@ use journal_sim::runner::{Recorder, disk_failed};
 use journal_sim::topology::TaskId;
 use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_sim::{
-    RandomProvider, SimContext, SimFaultEvent, SimFaultRecord, StateHandle, TimeProvider,
-    current_sim_seed, in_chaos,
+    RandomProvider, SimContext, SimFaultEvent, SimFaultRecord, SimTimeProvider, StateHandle,
+    TimeProvider, current_sim_seed, in_chaos,
 };
 use paros_consensus::journal::{JournalId, Seq};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
@@ -158,6 +158,9 @@ struct Inner {
     first_machines: FirstMachines,
     /// The machine that is gone for good ([`crate::departure`]).
     left: Option<String>,
+    /// The clock of each machine whose parosd started, and its reading then. It can run up to 5 %
+    /// faster or slower than the one of the harness.
+    clocks: BTreeMap<String, (SimTimeProvider, Duration)>,
     /// The machines that the quiet tail holds down.
     held: BTreeSet<String>,
     /// The task whose store the disk of a machine loses before its next start.
@@ -177,9 +180,9 @@ struct Inner {
     counts: BTreeMap<&'static str, u64>,
     /// The longest time of each step of the quiet tail.
     longest: Longest,
-    /// The last stop of healthy machines in the quiet tail, while the harness waits
-    /// after it ([`Record::stops_healthy`]).
-    stop: Option<(&'static str, Duration)>,
+    /// The last act of the quiet tail on a machine, a stop or a return, while the harness waits
+    /// after it ([`Record::acts`]).
+    act: Option<(&'static str, Duration)>,
     reds: Vec<String>,
     story: Vec<String>,
     /// The numbers of each machine that runs.
@@ -492,17 +495,24 @@ impl Record {
         self.lock().longest.keep(what, time, current_sim_seed());
     }
 
-    /// The quiet tail stopped healthy machines at `now`. [`Record::waits_ended`] keeps the
-    /// time from now on as `what`. A stop before this one ends here.
-    pub(crate) fn stops_healthy(&self, what: &'static str, now: Duration) {
+    /// The quiet tail stopped machines, or brought them back, at `now`.
+    /// [`Record::waits_ended`] keeps the time from now on as `what`. The act before this one
+    /// ends here.
+    pub(crate) fn acts(&self, what: &'static str, now: Duration) {
         self.waits_ended(now);
-        self.lock().stop = Some((what, now));
+        self.lock().act = Some((what, now));
     }
 
-    /// The waits that follow the last [`Record::stops_healthy`] ended at `now`.
+    /// The checks that run now follow an act of the harness on a machine ([`Record::acts`]),
+    /// and not the last fault.
+    pub(crate) fn is_after_an_act(&self) -> bool {
+        self.lock().act.is_some()
+    }
+
+    /// The waits that follow the last [`Record::acts`] ended at `now`.
     pub(crate) fn waits_ended(&self, now: Duration) {
-        let stop = self.lock().stop.take();
-        if let Some((what, since)) = stop {
+        let act = self.lock().act.take();
+        if let Some((what, since)) = act {
             self.took(what, now.saturating_sub(since));
         }
     }
@@ -864,6 +874,24 @@ impl Record {
     #[must_use]
     pub fn lost_one_for_good(&self) -> bool {
         self.lock().left.is_some()
+    }
+
+    /// The parosd of the machine of `ctx` starts, and it has this clock.
+    pub(crate) fn has_clock(&self, ctx: &SimContext) {
+        let clock = ctx.time().clone();
+        let started = clock.timer();
+        self.lock()
+            .clocks
+            .insert(ctx.my_ip().to_owned(), (clock, started));
+    }
+
+    /// How long the parosd of the machine at `ip` runs, on the clock of that machine. That
+    /// clock does not start at zero, so its reading at the start is taken off. No time that a
+    /// task of the machine measured is longer. The time in which the machine was held down
+    /// does not count.
+    pub(crate) fn runs_for(&self, ip: &str) -> Option<Duration> {
+        let (clock, started) = self.lock().clocks.get(ip).cloned()?;
+        Some(clock.timer().saturating_sub(started))
     }
 
     /// Stops the machine at `ip` until [`Record::give_back`].
@@ -2100,13 +2128,13 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_ends_the_time_of_the_stop_before() {
+    fn an_act_ends_the_time_of_the_act_before() {
         let at = Duration::from_secs;
         let record = Record::default();
         record.waits_ended(at(1));
         assert_eq!(record.longest(), Longest::default(), "nothing stopped");
-        record.stops_healthy("first", at(2));
-        record.stops_healthy("second", at(5));
+        record.acts("first", at(2));
+        record.acts("second", at(5));
         record.waits_ended(at(12));
         record.waits_ended(at(30));
         let mut times = Longest::default();

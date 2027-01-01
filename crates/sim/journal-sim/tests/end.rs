@@ -41,6 +41,8 @@ struct Fake {
 struct Odd {
     /// It shows its state for the last time then, after the start.
     silent_from: Option<Duration>,
+    /// The time that a look at it takes.
+    takes: Duration,
     /// It is not settled before it got this much help.
     needs_help: usize,
     /// The time that passes between the first settled state and the last work.
@@ -49,11 +51,13 @@ struct Odd {
     readers: u32,
     /// The first reader gets no answer.
     starves: bool,
+    /// The last work starts at the first settled look.
+    once: bool,
 }
 
 #[async_trait]
 impl Settled for Fake {
-    fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
+    async fn look(&mut self, ctx: &SimContext, during: During) -> Vec<Open> {
         self.looks += 1;
         self.during.push(during);
         let now = ctx.time().now().saturating_sub(self.start);
@@ -61,6 +65,7 @@ impl Settled for Fake {
         if self.helped.len() < self.odd.needs_help {
             open.push(Open::new("spare", "the spare waits for help"));
         }
+        let _ = ctx.time().sleep(self.odd.takes).await;
         open
     }
 
@@ -146,8 +151,15 @@ impl Workload for Ends {
                 }
                 std::future::pending::<()>().await;
             };
+            let settled = async {
+                if self.odd.once {
+                    end.reaches().await
+                } else {
+                    end.settle().await
+                }
+            };
             moonpool_sim::select! {
-                settled = end.settle() => settled?,
+                settled = settled => settled?,
                 () = early => unreachable!("the answers end no run"),
             }
             left.done("an early call");
@@ -259,6 +271,37 @@ fn three_looks_in_a_row_one_pace_apart_are_green() {
     );
 }
 
+/// The pace counts from the start of a look to the start of the next one.
+#[test]
+fn slow_looks_are_one_pace_apart_from_start_to_start() {
+    let slow = |takes| {
+        let odd = Odd {
+            takes,
+            ..Odd::default()
+        };
+        odd_ends(|_, _| Vec::new(), None, odd)
+    };
+    let went = slow(PACE / 2);
+    assert_eq!((went.red, went.looks), (None, LOOKS));
+    assert!(went.took >= PACE * 2 + PACE / 2, "{:?}", went.took);
+    assert!(went.took < PACE * 3, "{:?}", went.took);
+    // A look that is longer than the pace: no two of them run at one time.
+    let went = slow(PACE * 2);
+    assert_eq!((went.red, went.looks), (None, LOOKS));
+    assert!(went.took >= PACE * 6, "{:?}", went.took);
+}
+
+/// What a look finds counts only when the look ends within the budget.
+#[test]
+fn a_look_that_ends_after_the_budget_is_red() {
+    let odd = Odd {
+        takes: QUIET_FOR / 2,
+        ..Odd::default()
+    };
+    let went = odd_ends(|_, _| Vec::new(), None, odd);
+    assert!(went.red().contains("did not settle"), "{}", went.red());
+}
+
 #[test]
 fn a_run_that_never_settles_names_each_open_condition() {
     let went = ends(|_, _| vec![open("disk"), open("leader")], None);
@@ -359,6 +402,103 @@ fn a_condition_that_opens_and_closes_during_the_last_work_starts_the_count_again
     assert!(went.took >= secs(22) + PACE * 2, "{went:?}");
     let steady = ends(|_, _| Vec::new(), Some(work));
     assert!(steady.took < secs(24) + PACE, "{steady:?}");
+}
+
+/// The work that starts at the first settled look: the three looks in a row after it decide, and
+/// the clock runs until then.
+#[test]
+fn a_run_that_starts_its_last_work_at_one_look_must_settle_after_it() {
+    let work = |pause| Work {
+        passes: 1,
+        writes: false,
+        steps: 1,
+        pause,
+        ends: true,
+    };
+    let once = Odd {
+        once: true,
+        ..Odd::default()
+    };
+    let steady = odd_ends(|_, _| Vec::new(), Some(work(AGAIN)), once);
+    assert_eq!((steady.red.as_deref(), steady.looks), (None, LOOKS + 1));
+    assert!(steady.took >= PACE * 2, "{steady:?}");
+
+    // Settled at the first look, and not at the end of the work.
+    let late: Look = |now, _| {
+        if now > secs(1) {
+            vec![open("copies")]
+        } else {
+            Vec::new()
+        }
+    };
+    let went = odd_ends(late, Some(work(secs(3))), once);
+    let red = went.red();
+    assert!(red.contains("within 120s after the last fault"), "{red}");
+    assert!(red.contains("copies: the copies is late"), "{red}");
+}
+
+/// One write with its answer after `seconds`, in a run that starts it at the first settled look.
+fn writes_at_one_look(look: Look, seconds: u64) -> Went {
+    let work = Work {
+        passes: 1,
+        writes: true,
+        steps: 1,
+        pause: secs(seconds),
+        ends: true,
+    };
+    let once = Odd {
+        once: true,
+        ..Odd::default()
+    };
+    odd_ends(look, Some(work), once)
+}
+
+/// A system that falls out just after the one settled look gets no time for it while a write
+/// waits for its answer.
+#[test]
+fn the_writes_are_charged_in_a_run_that_never_settled() {
+    let at_once: Look = |now, _| {
+        if (secs(1)..secs(200)).contains(&now) {
+            vec![open("copies")]
+        } else {
+            Vec::new()
+        }
+    };
+    // Three settled looks beside the write are no proof.
+    let later: Look = |now, _| {
+        if (secs(10)..secs(200)).contains(&now) {
+            vec![open("copies")]
+        } else {
+            Vec::new()
+        }
+    };
+    for late in [at_once, later] {
+        let went = writes_at_one_look(late, 110);
+        let red = went.red();
+        assert!(red.contains("copies: the copies is late"), "{red}");
+        assert!(went.took < secs(122), "{went:?}");
+    }
+}
+
+/// A look beside a write can not see what the write leaves behind.
+#[test]
+fn the_looks_before_the_end_of_the_writes_prove_nothing() {
+    let went = writes_at_one_look(|_, _| Vec::new(), 9);
+    assert_eq!(went.red, None);
+    assert!(went.took >= secs(9) + PACE * 2, "{went:?}");
+
+    // Settled at each look during the write and at the first one after it.
+    let late: Look = |now, _| {
+        if now > secs(10) {
+            vec![open("copies")]
+        } else {
+            Vec::new()
+        }
+    };
+    let went = writes_at_one_look(late, 9);
+    let red = went.red();
+    assert!(red.contains("within 120s after the last fault"), "{red}");
+    assert!(red.contains("copies: the copies is late"), "{red}");
 }
 
 /// The world changes on its own, and only a look that reads it again sees it.

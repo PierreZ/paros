@@ -461,8 +461,9 @@ impl<N> RecordedNetwork<N> {
     /// request.
     fn replies(&self, replies: &[paros_consensus::contract::reply::Reply]) {
         for reply in replies {
+            let outcome = format!("{:?}", reply.outcome);
             self.recorder
-                .sends_reply(reply.client.0, reply.id.0, format!("{:?}", reply.outcome));
+                .sends_reply(reply.client.0, reply.id.0, reply.slot.0, outcome);
         }
     }
 }

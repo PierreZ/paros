@@ -583,7 +583,7 @@ fn a_controller_that_books_no_journal_turns_red() {
 #[test]
 fn a_cell_that_never_heals_after_the_faults_turns_red() {
     let campaign = || Campaign::new(Level::Calm, CONTROL_ROUND).in_waves();
-    let rules = ["whole: one controller: liveness: a settled journal did not take a write"];
+    let rules = ["whole: one controller: liveness: no controller creates a tenant"];
     turn_red(campaign, Break::StopsAfterTheFaults, &rules);
 }
 
@@ -909,10 +909,12 @@ fn a_machine_that_does_not_count_a_store_turns_red() {
 
 #[test]
 fn a_call_that_stays_in_the_numbers_turns_red() {
-    // Every seed shows it.
-    let campaign = || Campaign::new(Level::Calm, 2);
+    // Every seed shows both: a cell that never settles, and, where machines restart while the
+    // faults run, a call that is left at the end of a life of a machine.
+    let rules = &["whole: true health: numbers:", "paros.cell.calls.active"];
+    turn_red(|| Campaign::new(Level::Calm, 2), Break::KeepsACall, rules);
     let rules = &["paros.cell.calls.active", "after the end of the machine"];
-    turn_red(campaign, Break::KeepsACall, rules);
+    turn_red(|| Campaign::new(Level::Reboot, 2), Break::KeepsACall, rules);
 }
 
 #[test]

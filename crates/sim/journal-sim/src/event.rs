@@ -567,6 +567,8 @@ pub enum Event {
         client: u64,
         /// The id of the request for its client.
         request: u64,
+        /// The slot of the log in which the request was chosen.
+        slot: u64,
         /// The outcome that the result names, as text.
         outcome: String,
     },
