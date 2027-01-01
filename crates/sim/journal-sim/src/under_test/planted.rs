@@ -89,6 +89,10 @@ pub enum Break {
     /// ([`JournalConfig::leave_matchmaker`](paros_journal::config::JournalConfig::leave_matchmaker)):
     /// it stays in the set, or a spare, for ever.
     DeafToMatchmakerLeaves,
+    /// A matchmaker ends as soon as its program wants it out, before a controller
+    /// handed the set over without it and released it: its store goes while a set
+    /// can still need it.
+    EndsWhenAsked,
     /// A controller takes the last report of a silent node for a new one, so it
     /// replaces a node that works while another one does not answer.
     HearsTheSilent,

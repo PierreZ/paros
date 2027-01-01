@@ -461,8 +461,7 @@ impl<J: Journal> Line<J> {
         }
         let cell = self.record.reigns().cell()?;
         let mut early = records.iter();
-        let early =
-            early.find_map(|one| takes_out_at_once(seq, one.as_bytes(), &cell, matchmaker));
+        let early = early.find_map(|one| takes_out_at_once(seq, one.as_bytes(), &cell, matchmaker));
         early.map(Value::from)
     }
 

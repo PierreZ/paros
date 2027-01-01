@@ -136,7 +136,8 @@ use crate::edges::{Edge, Edges};
 use crate::end::journals::{Journal, OneWrite};
 use crate::end::{AGAIN, Budget, End, Left};
 use crate::event::{
-    AcceptorId, Ask, CallId, ClientId, Event, JournalRef, Registry, Stamped, journal_key,
+    AcceptorId, Ask, CallId, ClientId, Event, JournalRef, MatchmakerRef, Registry, Stamped,
+    journal_key,
 };
 use crate::inputs;
 use crate::judge;
@@ -2176,6 +2177,10 @@ impl Operator<'_> {
         } else {
             assert_sometimes!(true, "journal-sim: a spare matchmaker must leave");
         }
+        let leaves = Event::MatchmakerLeaves {
+            matchmaker: MatchmakerRef(u64::from(matchmaker.0)),
+        };
+        self.registry.record(now_ms(self.ctx), leaves);
         self.matchmakers_leaving.insert(matchmaker);
         self.system.leave_matchmaker(self.ctx, matchmaker);
         true

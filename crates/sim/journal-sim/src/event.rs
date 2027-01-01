@@ -457,6 +457,19 @@ pub enum Event {
         /// The acceptor of the node.
         acceptor: AcceptorId,
     },
+    /// The program wants a matchmaker out of the journal, for ever, although it works
+    /// (`JournalConfig::leave_matchmaker`): a journal controller hands the set over
+    /// without it, and releases it.
+    MatchmakerLeaves {
+        /// The matchmaker.
+        matchmaker: MatchmakerRef,
+    },
+    /// A matchmaker ended its task on a release (`ClientCall::Release`): its store
+    /// holds nothing that a set needs. A restart of its process runs it again.
+    MatchmakerReleased {
+        /// The matchmaker.
+        matchmaker: MatchmakerRef,
+    },
     /// The cell took a node out of the journal, for ever: its machine may delete the
     /// store.
     TakenOut {
@@ -678,6 +691,7 @@ impl Event {
             Event::NodeReport { .. } => Some("node report"),
             Event::MatchmakerReport { .. } => Some("matchmaker report"),
             Event::SetChosen { .. } => Some("set chosen"),
+            Event::MatchmakerReleased { .. } => Some("matchmaker released"),
             Event::Serves { .. } => Some("write path task runs"),
             Event::Stops { .. } => Some("write path task stops"),
             Event::ReplicaHolds { .. } => Some("replica learned"),
@@ -698,6 +712,7 @@ impl Event {
             | Event::AppendBlock { .. }
             | Event::Decommissioned { .. }
             | Event::Leaves { .. }
+            | Event::MatchmakerLeaves { .. }
             | Event::TakenOut { .. }
             | Event::Quiet
             | Event::Gap { .. }

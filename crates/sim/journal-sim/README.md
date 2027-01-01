@@ -62,6 +62,10 @@ rule.
   D20). A wait counts only silence (D22), so it can outlast a period: the
   client measures the silence below the handle
   (`src/under_test/silence.rs`).
+- **released**: a matchmaker ends on a release only when the program asked it to
+  leave and the newest chosen set does not name it, and no later chosen set names a
+  matchmaker that ended on a release: its machine deletes the store
+  (`src/judge/released.rs`, #2451 (a matchmaker that works can leave)).
 - **places**: a batcher, an unbatcher, a proxy leader or a replica that answers no
   controller for a whole window gets a new place, as a cell gives it another
   machine (`src/under_test/helpers.rs`). A replica that never opened its store at its
@@ -590,6 +594,10 @@ node).
 | mark | `journal-sim: no spare is left after a wipe` | a wiped seed uses its last spare, and the journal still serves |
 | mark | `journal-sim: a member that works must leave` | a program asks a member that works to leave the journal, while no member is lost and two spares stay |
 | mark | `journal-sim: a controller replaces a member that works` | rule 15: every member answers, and a spare takes the place of the member that must leave |
+| mark | `journal-sim: a matchmaker that works must leave` | a program asks a matchmaker of the set in force to leave, while two spare matchmakers stay |
+| mark | `journal-sim: a spare matchmaker must leave` | a program asks a spare matchmaker to leave, while two other spares stay |
+| mark | `paros-journal: controller: release a matchmaker that left` | item M5: the set in force is whole, and a matchmaker that left serves no set that counts |
+| mark | `paros-journal: a matchmaker that leaves ends on a release` | a matchmaker that the program wants out and that serves no set that counts ends its task |
 | mark | `journal-sim: the operator retires a spare` | an operator takes a spare out of the journal, while no member is lost and another spare stays |
 | mark | `journal-sim: a node retired` | a node that the operator retires stops for good |
 | mark | `journal-sim: a node that left is booked again` | a node that left is a spare again, voted or not (departure M3) |

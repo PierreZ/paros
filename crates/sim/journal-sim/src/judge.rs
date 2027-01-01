@@ -22,6 +22,7 @@
 //! | [`places::Places`] | a task sends work or an ask to an old place of a batcher, an unbatcher or a proxy leader, once it knows the new one |
 //! | [`silent_batchers::SilentBatchers`] | a handle sends a copy to a batcher that just left one with no reply, while another batcher answers |
 //! | [`answered::Answered`] | a write or a read sent while the journal is settled in one leadership gets no answer before the call timeout, or before the run ends |
+//! | [`released::Released`] | a matchmaker ends on a release that nobody asked for, or while the newest chosen set names it, or a later chosen set names a matchmaker that ended on a release |
 //! | [`taken_out::TakenOut`] | a configuration in force names a node that the cell took out of the journal. Only a cell takes a node out, so parosd-sim runs it, and [`all`] does not hold it |
 //!
 //! Each judge has tests on hand-written histories (`tests/judges.rs`, `tests/stores.rs`): a
@@ -54,6 +55,7 @@ pub mod fresh_reads;
 pub mod inputs;
 pub mod once;
 pub mod places;
+pub mod released;
 pub mod settle;
 pub mod silent_batchers;
 pub mod stores;
@@ -120,6 +122,7 @@ pub fn all() -> Vec<Box<dyn Judge>> {
         Box::new(agreement::Agreement::default()),
         Box::new(views::Views::default()),
         Box::new(answered::Answered::default()),
+        Box::new(released::Released::default()),
     ]
 }
 

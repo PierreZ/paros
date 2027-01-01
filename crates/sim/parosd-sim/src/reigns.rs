@@ -994,12 +994,7 @@ pub fn gives_a_spare_alone(record: &[u8]) -> bool {
 /// whose place `record` gives to another machine of `cell`. No matchmaker agreed to it
 /// yet, or the set in force still names it. `None` when `record` replaces no such task.
 #[must_use]
-pub fn takes_out_at_once(
-    at: Seq,
-    record: &[u8],
-    cell: &Cell,
-    matchmaker: bool,
-) -> Option<Vec<u8>> {
+pub fn takes_out_at_once(at: Seq, record: &[u8], cell: &Cell, matchmaker: bool) -> Option<Vec<u8>> {
     let command = command(record)?;
     let Command::Replace { .. } = &command else {
         return None;

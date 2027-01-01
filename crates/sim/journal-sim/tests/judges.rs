@@ -17,6 +17,7 @@ use journal_sim::event::{
     AcceptorId, Ballot, CallId, ClientId, DamagedRecord, Event, HelperRef, JournalRef, LeadReport,
     MatchmakerRef, MatchmakerReport, NodeReport, Registry, Stamped, VoteRecord,
 };
+use journal_sim::judge::released::Released;
 use journal_sim::judge::settle::{STEADY_WINDOWS, Settle};
 use journal_sim::judge::taken_out::TakenOut;
 use journal_sim::judge::{self, Verdict};
@@ -2527,6 +2528,76 @@ fn a_node_that_is_taken_out_of_a_configuration_in_force_is_red() {
     // The garbage collection of the old configuration is not effective.
     let moved = with_prior(leads(&[1, 2, 4]), &[1, 2, 3]);
     is_red([says(moved), OUT], 1);
+}
+
+/// What the judge of the released matchmakers says of `events`.
+fn released(events: impl IntoIterator<Item = Event>) -> Verdict {
+    let mut h = History::default();
+    for event in events {
+        h.push(event);
+    }
+    let verdicts = judge::judge(vec![Box::new(Released::default())], &h.events);
+    let (_, verdict) = verdicts.into_iter().next().expect("one judge");
+    verdict
+}
+
+/// The program wants matchmaker `id` out.
+fn leaves(id: u64) -> Event {
+    Event::MatchmakerLeaves {
+        matchmaker: MatchmakerRef(id),
+    }
+}
+
+/// Matchmaker `id` ends on a release.
+fn ends(id: u64) -> Event {
+    Event::MatchmakerReleased {
+        matchmaker: MatchmakerRef(id),
+    }
+}
+
+#[test]
+fn a_matchmaker_that_left_and_no_set_names_may_end() {
+    // A member leaves: the set of generation 1 goes on without it.
+    let member = [
+        set_chosen(0, 0, &[0, 1, 2]),
+        leaves(0),
+        set_chosen(1, 1, &[1, 2, 3]),
+        ends(0),
+    ];
+    assert_eq!(released(member), Verdict::Green);
+    // A spare leaves, and a later set names others.
+    let spare = [
+        set_chosen(0, 0, &[0, 1, 2]),
+        leaves(4),
+        ends(4),
+        set_chosen(1, 1, &[1, 2, 3]),
+    ];
+    assert_eq!(released(spare), Verdict::Green);
+}
+
+#[test]
+fn a_matchmaker_that_a_set_still_needs_is_red_when_it_ends() {
+    let is_red = |events: Vec<Event>, at: u64| {
+        let verdict = released(events);
+        assert!(
+            matches!(verdict, Verdict::Red { at: seen, .. } if seen == at),
+            "{verdict:?}"
+        );
+    };
+    // The newest chosen set names it.
+    is_red(vec![set_chosen(0, 0, &[0, 1, 2]), leaves(0), ends(0)], 2);
+    // A later set names it.
+    is_red(
+        vec![
+            set_chosen(0, 0, &[0, 1, 2]),
+            leaves(4),
+            ends(4),
+            set_chosen(1, 1, &[1, 2, 4]),
+        ],
+        3,
+    );
+    // Nobody asked it to leave.
+    is_red(vec![set_chosen(0, 0, &[0, 1, 2]), ends(4)], 1);
 }
 
 /// The block after `b3` in the chain.
