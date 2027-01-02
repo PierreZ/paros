@@ -247,7 +247,8 @@ fn election(events: &[Event]) -> Result<(u64, u64, u64, usize), String> {
 fn learns(run: Run<'_>) -> Result<(), String> {
     let (lease, ..) = election(run.events)?;
     let longest = longest(clock(run.events)?, lease);
-    // When each term was first known.
+    // The earliest time at which each term was known. The first event can have a later one:
+    // the clock of a process with a busy CPU is ahead.
     let mut known: BTreeMap<u64, u64> = BTreeMap::new();
     for event in run.events {
         match event {
@@ -257,7 +258,8 @@ fn learns(run: Run<'_>) -> Result<(), String> {
                 turn: Some(turn),
                 ..
             } => {
-                known.entry(turn.0).or_insert(*at);
+                let first = known.entry(turn.0).or_insert(*at);
+                *first = (*first).min(*at);
             }
             Event::Believes { at, turn } => {
                 let higher = known.range(turn.0 + 1..).map(|(_, first)| *first).min();

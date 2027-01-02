@@ -63,7 +63,7 @@ by hand, and `tests/campaigns.rs` turns each one red with a planted break.
 A process measures the lease and the timeout on its own clock. `learns`, `patient` and
 `reads` allow the error that the clocks of the run have (`ClockError` of moonpool): with
 exact clocks, which is each run below the cut level, they allow nothing more than the
-lease.
+lease, or for `patient` nothing less than the timeout.
 
 | Judge | Rule | Planted break |
 |---|---|---|

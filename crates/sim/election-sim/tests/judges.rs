@@ -248,6 +248,21 @@ fn a_leader_that_believes_for_too_long_turns_learns_red() {
     red(&late(3_703), &records(), "learns", why);
 }
 
+/// Term 4 is known at 2,500 ms, and then at 2,450 ms: the first process had a busy CPU.
+#[test]
+fn the_earliest_time_of_a_term_counts() {
+    let knows = leader(2_450, 0, 8, Some(SECOND), 5);
+    let late = |at| {
+        let mut events = before_the_tail(knows.clone());
+        let quiet = events.iter().position(|event| *event == Event::Quiet);
+        let believes = Event::Believes { at, turn: FIRST };
+        events.insert(quiet.expect("the tail starts"), believes);
+        events
+    };
+    assert_eq!(judged(&late(3_450), &records()), Vec::<String>::new());
+    red(&late(3_451), &records(), "learns", "known at 2450 ms");
+}
+
 #[test]
 fn a_beat_of_a_member_that_cannot_read_turns_reads_red() {
     // The lease takes 1,000 ms.

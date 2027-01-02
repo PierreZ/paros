@@ -216,12 +216,6 @@ impl<J: Journal> Line<J> {
         self.trying(|tries| tries.called(heard(answer)));
     }
 
-    /// How long a lease of this machine lasts at most, on its own clock.
-    fn longest_lease(&self) -> Duration {
-        let clock = self.ctx.clock_error().expect("the simulation runs");
-        longest(self.record.pace(&self.ctx).election.lease, clock)
-    }
-
     /// A call that changes the journal leaves now.
     fn changes(&self) {
         if self.is_control() {
@@ -309,6 +303,12 @@ fn heard<T>(answer: &Result<T, CallError>) -> Heard {
 }
 
 impl<J> Line<J> {
+    /// How long a lease of this machine lasts at most, on its own clock.
+    fn longest_lease(&self) -> Duration {
+        let clock = self.ctx.clock_error().expect("the simulation runs");
+        longest(self.record.pace(&self.ctx).election.lease, clock)
+    }
+
     /// Whether one more late call or slow read may strike ([`ROW`]).
     fn may_strike(&self) -> bool {
         let drawn = ROW.into_iter().filter(|id| swarm_op_enabled(*id)).count();
@@ -812,6 +812,7 @@ impl<J: Journal> Journal for Line<J> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::program::tests::in_a_run;
 
     /// The controller of start 1 has the turn on a call at 0 s, with a lease of 1 s.
     /// Whether it may change the control journal at `now`.
@@ -835,5 +836,28 @@ mod tests {
         let end = end + Duration::from_micros(156_450);
         assert!(may_change(end, largest));
         assert!(!may_change(end + Duration::from_nanos(1), largest));
+    }
+
+    /// The line reads the error of its run.
+    #[test]
+    fn a_machine_with_an_exact_clock_has_its_lease_and_no_more() {
+        in_a_run(|ctx| {
+            Box::pin(async move {
+                let record = Record::of(&ctx);
+                let lease = record.pace(&ctx).election.lease;
+                let line = Line {
+                    inner: (),
+                    ctx,
+                    record,
+                    ledger: Ledger::default(),
+                    life: 1,
+                    who: CellHandle::Controller,
+                    has_reboots: false,
+                    planted: None,
+                };
+                assert_eq!(line.longest_lease(), lease);
+                Ok(())
+            })
+        });
     }
 }
