@@ -35,6 +35,7 @@ mod watermark;
 use crate::replica::Committed;
 use std::collections::BTreeMap;
 
+pub use self::columns::LATE_BEATS;
 pub use self::counters::{MembershipCounters, NodeCounters, RepairCounters};
 pub use self::matchmaking::{MatchStep, MatchmakerStep};
 pub use self::ready::{Flight, Ready};

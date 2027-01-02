@@ -4,7 +4,7 @@
 //! A handle sends each copy of a request to a batcher ([`Event::Copy`]). A
 //! copy with no reply after a re-send period, whose request the handle then
 //! sends again, shows that its batcher (or the tasks after it) is silent. For
-//! [`SILENT_PERIODS`] re-send periods after that, a copy to this batcher is
+//! some re-send periods after that, a copy to this batcher is
 //! red while another batcher is live. Else every write that meets the dead
 //! batcher waits for a re-send, for as long as the machine is down.
 //!
@@ -14,7 +14,8 @@
 //! - It calls a batcher live only when every copy that the handle sent to
 //!   it had a reply within a quarter of a period (the shortest wait after
 //!   which the handle calls a batcher silent is half of one), or when the
-//!   wait of the copy ended more than [`LIVE_PERIODS`] periods ago.
+//!   wait of the copy ended so long ago that the handle passes over the
+//!   batcher no more ([`Flight::forgotten`]).
 //! - The wait of a copy ends after one period of silence, which can take
 //!   longer than a period while data moves. Each copy says how much silence
 //!   the connection had ([`Event::Copy`]), measured below the handle. So the
@@ -23,7 +24,7 @@
 //!   after the end, for another call, can put it later. While data never
 //!   rests, a wait has no end that the judge knows: its batcher is not live.
 //! - It judges half of the time for which the handle passes over a silent
-//!   batcher.
+//!   batcher ([`Flight::passed_over`]).
 //! - A copy shows no silence when a caller may have dropped its wait, or
 //!   when two waits send copies of one request at once.
 //! - A reply to a request ends the silence of the batcher of its last copy,
@@ -34,16 +35,6 @@ use std::time::Duration;
 
 use crate::event::{Event, Stamped};
 use crate::judge::{Judge, Verdict, red};
-
-/// For how many re-send periods after the copy that shows a silence the
-/// judge asks the handle to pass over the batcher: half of `SILENT_RESENDS`
-/// of the handle of paros-journal.
-const SILENT_PERIODS: u32 = 5;
-
-/// For how many re-send periods after the wait of an unanswered copy its
-/// batcher can still be silent for the handle: the ten periods of
-/// `SILENT_RESENDS`, and one for the drift of its clock.
-const LIVE_PERIODS: u32 = 11;
 
 /// A request in flight.
 #[derive(Clone, Debug)]
@@ -58,6 +49,8 @@ struct Flight {
     /// The silence of the connection until its last copy.
     quiet: Duration,
     resend: Duration,
+    /// For how many re-send periods the handle passes over a silent batcher.
+    passes_over: u32,
     /// How many times the workload waited on a ticket again before its
     /// last copy.
     waits: u64,
@@ -65,6 +58,21 @@ struct Flight {
     shared: bool,
     /// Each batcher that got a copy.
     asked: BTreeSet<(usize, u64)>,
+}
+
+impl Flight {
+    /// For how long after the copy that shows a silence the judge asks the
+    /// handle to pass over the batcher: half of the time of the handle.
+    fn passed_over(&self) -> Duration {
+        self.resend * (self.passes_over / 2)
+    }
+
+    /// For how long after the wait of an unanswered copy its batcher can still
+    /// be silent for the handle: the time of the handle, and one period for
+    /// the drift of its clock.
+    fn forgotten(&self) -> Duration {
+        self.resend * (self.passes_over + 1)
+    }
 }
 
 /// Copies that left at one time with no reply within a quarter of a period.
@@ -102,18 +110,19 @@ pub struct SilentBatchers {
 }
 
 impl Seen {
-    /// At `now` the connection had `quiet` of silence. A copy whose wait
-    /// ended long ago makes the batcher silent no more.
-    fn pass(&mut self, now: Duration, quiet: Duration, resend: Duration) {
+    /// `copy` leaves the connection. A copy whose wait ended long before it
+    /// makes the batcher silent no more.
+    fn pass(&mut self, copy: &Flight) {
+        let (now, resend) = (copy.sent, copy.resend);
         self.open.retain(|_, open| {
-            let silence = quiet.saturating_sub(open.quiet);
+            let silence = copy.quiet.saturating_sub(open.quiet);
             if open.ended.is_none()
                 && let Some(since) = silence.checked_sub(resend)
             {
                 open.ended = Some(now.saturating_sub(since));
             }
             let ago = open.ended.map(|end| now.saturating_sub(end));
-            ago.is_none_or(|ago| ago <= resend * LIVE_PERIODS)
+            ago.is_none_or(|ago| ago <= copy.forgotten())
         });
     }
 }
@@ -122,10 +131,10 @@ impl SilentBatchers {
     fn copy(&mut self, at: u64, wire: (u64, u64), mut copy: Flight, batchers: usize) -> Verdict {
         let (connection, batcher) = (copy.connection, copy.batcher);
         let (now, resend, generation) = (copy.sent, copy.resend, copy.generation);
-        let quiet = copy.quiet;
+        let (quiet, passed_over) = (copy.quiet, copy.passed_over());
         for ((of, _), seen) in &mut self.seen {
             if *of == connection {
-                seen.pass(now, quiet, resend);
+                seen.pass(&copy);
             }
         }
         if let Some(before) = self.flights.remove(&wire) {
@@ -155,7 +164,7 @@ impl SilentBatchers {
         };
         let silent = self.seen.get(&(connection, batcher)).and_then(|s| s.silent);
         let verdict = silent
-            .filter(|since| now.saturating_sub(*since) < resend * SILENT_PERIODS)
+            .filter(|since| now.saturating_sub(*since) < passed_over)
             .and_then(|since| {
                 let other = (0..batchers).filter(|one| *one != batcher).find(live)?;
                 Some(red(
@@ -223,6 +232,7 @@ impl Judge for SilentBatchers {
                 generation,
                 batchers,
                 resend,
+                passes_over,
                 at,
                 quiet,
                 waits,
@@ -234,6 +244,7 @@ impl Judge for SilentBatchers {
                     sent: at,
                     quiet,
                     resend,
+                    passes_over,
                     waits,
                     shared: false,
                     asked: BTreeSet::from([(batcher, generation)]),

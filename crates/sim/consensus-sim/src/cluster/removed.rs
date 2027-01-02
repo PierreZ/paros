@@ -1,7 +1,7 @@
 //! The move of [`Steer::RemovedLeader`]: in the settle rounds the only leader
 //! moves the journal to a configuration without itself, while a client sends
 //! it a write before every tick. Once the move settled, the leader must end
-//! its leadership within [`DRAIN_TICKS`] ([`REMOVED_LEADER_ENDS`]): it refuses
+//! its leadership within its own election timeout ([`REMOVED_LEADER_ENDS`]): it refuses
 //! each new write, its open rounds decide, and it resigns. In most walks
 //! the network loses every vote for those rounds, so its election clock ends the
 //! leadership. The walk must then converge on a leader inside its own
@@ -14,17 +14,12 @@ use moonpool_walk::{Cx, sometimes};
 use paros_consensus::node::ProposeResult;
 use paros_consensus::{Ballot, ColocatedNode, Message, NodeId};
 
-use super::{Cluster, ClusterEvent, Mutant, Steer, TIMEOUT_MIN, TIMEOUT_SPREAD, Wire, reach};
+use super::{Cluster, ClusterEvent, Mutant, Steer, Wire, reach};
 
 /// The judge of the move: a write that a client keeps sending never holds a
 /// removed leader in its leadership.
 pub const REMOVED_LEADER_ENDS: &str =
     "a leader that its own reconfiguration removed ends its leadership";
-
-/// The most ticks a removed leader leads after its move settled: its open
-/// rounds decide within an election timeout, or the timeout ends the
-/// leadership.
-const DRAIN_TICKS: u64 = TIMEOUT_MIN + TIMEOUT_SPREAD;
 
 /// The move of a walk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,12 +29,14 @@ pub(super) enum RemovedLeader {
     Waits,
     /// `leader` moves the journal to a configuration without itself, at ballot
     /// `to`. It still led at `settled` ticks since the move settled, and it
-    /// `refused` a write. When `starved`, the network loses the votes for its
-    /// rounds at `to`.
+    /// `refused` a write. Its open rounds decide within `timeout` ticks, the
+    /// election timeout that it drew, or that timeout ends the leadership. When
+    /// `starved`, the network loses the votes for its rounds at `to`.
     Leaves {
         leader: NodeId,
         to: Ballot,
         settled: u64,
+        timeout: u64,
         refused: bool,
         starved: bool,
     },
@@ -62,6 +59,7 @@ impl Cluster {
                         leader,
                         to,
                         settled: 0,
+                        timeout: 0,
                         refused: false,
                         starved: self.flavor.mutant == Some(Mutant::UndrainedLeader)
                             || cx.rng().chance(3, 4),
@@ -72,15 +70,13 @@ impl Cluster {
                 leader,
                 to,
                 settled,
+                timeout,
                 refused,
                 starved,
             } => {
-                let leads = self
-                    .node(leader)
-                    .live
-                    .as_ref()
-                    .is_some_and(|node| node.is_leader() && node.ballot() <= to);
-                if !leads {
+                let node = self.node(leader).live.as_ref();
+                let leads = node.filter(|node| node.is_leader() && node.ballot() <= to);
+                let Some(node) = leads else {
                     sometimes!(refused, reach::REMOVED_LEADER);
                     sometimes!(starved && settled > 1, reach::STARVED_LEADER);
                     self.removed_leader = if settled > 0 {
@@ -89,16 +85,22 @@ impl Cluster {
                         RemovedLeader::Waits
                     };
                     return;
-                }
+                };
+                // The planted bug stops the clock after this look.
+                let timeout = if settled == 0 {
+                    node.election_timeout()
+                } else {
+                    timeout
+                };
                 let settled = if self.move_settled(leader, to) {
                     settled + 1
                 } else {
                     settled
                 };
                 assert!(
-                    settled <= DRAIN_TICKS,
-                    "{REMOVED_LEADER_ENDS}: node {} still leads {DRAIN_TICKS} ticks after its move \
-                     settled",
+                    settled <= timeout,
+                    "{REMOVED_LEADER_ENDS}: node {} still leads {settled} ticks after its move \
+                     settled, and its election timeout is {timeout}",
                     leader.0
                 );
                 let refused = self.write_at(leader, cx) || refused;
@@ -106,6 +108,7 @@ impl Cluster {
                     leader,
                     to,
                     settled,
+                    timeout,
                     refused,
                     starved,
                 };

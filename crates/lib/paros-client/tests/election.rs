@@ -28,9 +28,6 @@ use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written}
 use paros_replicated_state_machine::record::Record;
 use paros_replicated_state_machine::{Member, Tunables, WriterMode};
 
-/// The largest drift of the timer of moonpool.
-const DRIFT: Duration = Duration::from_millis(150);
-
 const CELL: CellId = CellId(1);
 
 /// The time of a candidate that starts to send its join: the registers answer it
@@ -190,6 +187,18 @@ impl TestJournal {
     /// The time since `start`.
     fn since(&self, start: Duration) -> Duration {
         self.ctx.time().now().saturating_sub(start)
+    }
+
+    /// The longest time that `time` takes on a clock of this run.
+    fn longest(&self, time: Duration) -> Duration {
+        let clock = self.ctx.clock_error().expect("the run goes on");
+        *clock.world(time).end()
+    }
+
+    /// The shortest time that `time` takes on a clock of this run.
+    fn shortest(&self, time: Duration) -> Duration {
+        let clock = self.ctx.clock_error().expect("the run goes on");
+        *clock.world(time).start()
     }
 
     /// The name of the leader, by the answer of a new program.
@@ -447,7 +456,7 @@ fn a_leader_that_no_register_answers_gives_its_session_up() {
             journal.line(Line::Cut);
             let start = journal.ctx.time().now();
             assert_eq!(term.lost().await, Ok(Lost::Silent));
-            assert!(journal.since(start) <= config().lease + DRIFT);
+            assert!(journal.since(start) <= journal.longest(config().lease));
             let time = journal.ctx.time();
             assert!(time.timeout(config().lease, a.lead()).await.is_err());
             assert_eq!(journal.leader().await, None, "a lapse is final");
@@ -512,7 +521,7 @@ fn a_term_is_lost_at_the_end_of_its_lease_when_no_call_ends() {
             journal.set(Mode::Hangs);
             let start = journal.ctx.time().now();
             assert_eq!(term.lost().await, Ok(Lost::Silent));
-            assert!(journal.since(start) <= config().lease + DRIFT);
+            assert!(journal.since(start) <= journal.longest(config().lease));
             assert!(!lease.held());
         })
     });
@@ -573,7 +582,7 @@ fn a_join_that_lands_after_its_candidate_left_holds_the_turn_for_a_timeout() {
             let mut b = journal.election("b");
             b.lead().await.expect("the journal answers");
             let took = journal.since(start);
-            assert!(took + DRIFT >= config().timeout, "{took:?}");
+            assert!(took >= journal.shortest(config().timeout), "{took:?}");
             assert!(
                 took <= config().timeout + Duration::from_secs(1),
                 "{took:?}"
@@ -810,7 +819,7 @@ fn the_lease_of_a_dropped_term_stays_over_when_the_candidate_leads_again() {
         Box::pin(async move {
             let mut a = journal.election("a");
             let old = a.lead().await.expect("nobody else leads").lease();
-            journal.sleep(config().lease + DRIFT).await;
+            journal.sleep(journal.longest(config().lease)).await;
             assert!(!old.held());
             let term = a.lead().await.expect("the journal answers");
             assert!(term.lease().held());
@@ -834,7 +843,7 @@ fn a_question_does_not_renew_the_lease_of_a_dropped_term() {
             let lost = time.timeout(lease / 2, term.lost()).await;
             assert!(lost.is_err(), "half of the lease is left");
             journal.set(Mode::Well);
-            journal.sleep(lease / 2 + DRIFT).await;
+            journal.sleep(journal.longest(lease / 2)).await;
             assert!(!old.held());
             let leader = a.leader().await.expect("the journal answers");
             assert!(leader.is_some(), "the session is still open");
@@ -1037,7 +1046,7 @@ fn a_candidate_that_repeats_a_short_call_leads_on_a_slow_journal() {
             let time = journal.ctx.time();
             let mut leads = false;
             for _ in 0..4 {
-                let led = time.timeout(write + 2 * DRIFT, a.lead()).await;
+                let led = time.timeout(write + 2 * JOINS, a.lead()).await;
                 leads |= led.is_ok();
             }
             assert!(leads, "nobody else is there");

@@ -60,6 +60,11 @@ journal, and uses no paros crate. `src/truth.rs` has the rules of the election,
 written a second time. `tests/judges.rs` shows each judge on histories written
 by hand, and `tests/campaigns.rs` turns each one red with a planted break.
 
+A process measures the lease and the timeout on its own clock. `learns`, `patient` and
+`reads` allow the error that the clocks of the run have (`ClockError` of moonpool): with
+exact clocks, which is each run below the cut level, they allow nothing more than the
+lease, or for `patient` nothing less than the timeout.
+
 | Judge | Rule | Planted break |
 |---|---|---|
 | agreement | two members at the same position hold the same state | a member reads some commands as garbage |

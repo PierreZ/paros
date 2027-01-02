@@ -553,6 +553,14 @@ impl Reigns {
         self.lock().steps.get(&life) == Some(&Step::Resign)
     }
 
+    /// The term of the turn that the start `life` has.
+    #[must_use]
+    pub fn term_of(&self, life: Life) -> Option<u64> {
+        let turn = self.lock().turn();
+        turn.filter(|(_, holder)| *holder == life)
+            .map(|(term, _)| term)
+    }
+
     /// Does the start `life` have the turn?
     #[must_use]
     pub fn has_turn(&self, life: Life) -> bool {
@@ -1116,7 +1124,7 @@ pub fn other_request(record: &[u8]) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::net::SocketAddr;
 
     use paros_control::cell::{
@@ -1201,7 +1209,7 @@ mod tests {
     }
 
     /// The records of an election: 1 joins, 2 joins, 1 resigns, and 3 joins.
-    fn election() -> Vec<Value> {
+    pub(crate) fn election() -> Vec<Value> {
         use paros_client::election::command::{CandidateId, Command, Session};
         use paros_replicated_state_machine::record::Record;
 
@@ -1225,6 +1233,13 @@ mod tests {
             reigns.joins(life, records[at].as_bytes(), Duration::ZERO);
         }
         (reigns, records)
+    }
+
+    /// The start 1 has the turn, on a call at 0 s.
+    pub(crate) fn led() -> Reigns {
+        let (reigns, records) = joined();
+        assert_eq!(reigns.election(Seq(0), &records[..1]), Ok(()));
+        reigns
     }
 
     const LEASE: Duration = Duration::from_secs(1);

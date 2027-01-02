@@ -108,6 +108,14 @@ pub trait System: Send + Sync + 'static {
         Duration::ZERO
     }
 
+    /// The windows of beats in a row that a member misses before the journal
+    /// controllers of this run call it silent. A system with no controller
+    /// gives one: each missed window counts.
+    fn silent_windows(&self, ctx: &SimContext) -> u64 {
+        let _ = ctx;
+        1
+    }
+
     /// The longest time that a node or a replica keeps a learned record in
     /// memory before it starts to write it to its disk. The time of the network
     /// and of the disk is not in it. The judge of the quiet tail lets

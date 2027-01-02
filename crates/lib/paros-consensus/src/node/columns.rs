@@ -42,7 +42,10 @@ use std::collections::BTreeMap;
 use super::{ColocatedNode, NodeId, Slot};
 
 /// How many beats a column is behind the best one when a leader skips it.
-const LATE_BEATS: u64 = 2;
+///
+/// Public because an observer that judges "this leader knows that the column is lost"
+/// counts the beats against this constant.
+pub const LATE_BEATS: u64 = 2;
 
 /// The number of the newest beat that each member of the configuration
 /// answered, or of the first one it was sent. Volatile.

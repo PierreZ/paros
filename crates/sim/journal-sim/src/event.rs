@@ -551,10 +551,14 @@ pub enum Event {
     /// `CheckQuorum` window at the top of the range of election timeouts.
     /// The workload records it before [`Event::Quiet`]. The judge of the
     /// quiet tail asks the journal to stay settled for
-    /// [`STEADY_WINDOWS`](crate::judge::settle::STEADY_WINDOWS) of them.
+    /// [`STEADY_WINDOWS`](crate::judge::settle::STEADY_WINDOWS) of them, with no
+    /// member silent.
     Pace {
         /// The window, in milliseconds.
         window_ms: u64,
+        /// The windows in a row that a member misses before the journal
+        /// controllers of this run call it silent.
+        silent_windows: u64,
     },
     /// The quiet tail waits, and looked at the journal: the judge of the quiet tail
     /// reads its state at this time. Two of them are half a second apart at most
@@ -639,6 +643,9 @@ pub enum Event {
         batchers: usize,
         /// The re-send period of the handle.
         resend: Duration,
+        /// For how many re-send periods the handle passes over a silent
+        /// batcher.
+        passes_over: u32,
         /// The time of the copy, on the clock of the simulation.
         at: Duration,
         /// How long nothing of the connection moved, in all, until this copy

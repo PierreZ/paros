@@ -384,6 +384,7 @@ impl Workload for Program {
     }
 
     async fn setup(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        Record::of(ctx).has_world(ctx);
         // The controller dies between its write and its answer, or its answer is
         // lost. By chance alone, most campaigns miss these moments.
         for moment in [DIES_BEFORE_ITS_ANSWER, LOSES_ITS_ANSWER] {
@@ -3853,7 +3854,7 @@ fn refused(error: &CallError) -> SimulationError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -3894,7 +3895,7 @@ mod tests {
     }
 
     /// Runs `check` in one simulation with five machines that run nothing.
-    fn in_a_run(check: fn(SimContext) -> BoxFuture<'static, SimulationResult<()>>) {
+    pub(crate) fn in_a_run(check: fn(SimContext) -> BoxFuture<'static, SimulationResult<()>>) {
         let report = SimulationBuilder::new()
             .processes(5, || Box::new(Idle))
             .workload_factory(move || Box::new(Checks(check)))

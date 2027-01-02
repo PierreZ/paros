@@ -1017,7 +1017,7 @@ fn a_status_with_no_load_turns_red() {
 #[test]
 fn a_status_with_an_old_load_turns_red() {
     let campaign = || Campaign::new(Level::Calm, 2);
-    let rules = &["status: load:", "its readings do not"];
+    let rules = &["status: load:", "the controller had no such load"];
     turn_red(campaign, Break::StatusKeepsTheLoad, rules);
 }
 

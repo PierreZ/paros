@@ -341,7 +341,12 @@ impl Journal {
             .record(now, Event::MatchmakerPool(matchmakers));
         self.registry.record(now, Event::Replicas(replicas));
         let window_ms = u64::try_from(window(&config).as_millis()).unwrap_or(u64::MAX);
-        self.registry.record(now, Event::Pace { window_ms });
+        let silent_windows = of.record.silent_windows();
+        let pace = Event::Pace {
+            window_ms,
+            silent_windows,
+        };
+        self.registry.record(now, pace);
         self.pools = Some(pools);
     }
 }

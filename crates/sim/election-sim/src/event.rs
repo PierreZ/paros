@@ -5,12 +5,14 @@
 //! processes, so it survives every crash. `at` is the time of the world in
 //! milliseconds ([`Registry::now`]): each process has a clock of its own,
 //! which starts again at each boot and runs fast or slow, and a judge cannot
-//! compare two of them. The types are the simulation's own.
+//! compare two of them. A process reads the time of the world in the same poll as
+//! its own clock, so `at` is the time of that reading also while its CPU is busy
+//! ([`ClockError`]). The types are the simulation's own.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use moonpool_sim::{SimTimeProvider, StateHandle, TimeProvider};
+use moonpool_sim::{ClockError, SimTimeProvider, StateHandle, TimeProvider};
 
 /// The number of a process. The new candidate at the end of the run takes the
 /// next one.
@@ -78,8 +80,8 @@ pub enum Act {
 /// started ([`Registry::len`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The run has members `0..count`, and the election has these times (in
-    /// milliseconds) and this size.
+    /// The run has members `0..count`, the election has these times (in
+    /// milliseconds) and this size, and the clocks of the run have this error.
     Election {
         /// How many members run.
         count: usize,
@@ -91,6 +93,8 @@ pub enum Event {
         timeout: u64,
         /// The leader writes a checkpoint at this many records.
         checkpoint_every: u64,
+        /// How wrong the clock of a process can be.
+        clock: ClockError,
     },
     /// The candidate has the turn: `lead` ended.
     Won {
@@ -294,11 +298,14 @@ impl Registry {
     }
 
     /// Keeps the record at `seq` that a read showed at `at`. False when an
-    /// earlier read showed another record there.
+    /// earlier read showed another record there. Of two reads, the one that comes
+    /// first here can have the later time: the clock of a process with a busy CPU is
+    /// ahead. So the earliest time counts.
     #[must_use]
     pub fn saw(&self, at: u64, seq: u64, act: Act) -> bool {
         let mut stream = self.lock();
-        stream.seen.entry(seq).or_insert(at);
+        let seen = stream.seen.entry(seq).or_insert(at);
+        *seen = at.min(*seen);
         *stream.records.entry(seq).or_insert(act) == act
     }
 
@@ -445,7 +452,7 @@ impl Registry {
         self.lock().records.clone()
     }
 
-    /// When a read first showed the record at each position.
+    /// The earliest time at which a read showed the record at each position.
     #[must_use]
     pub fn seen(&self) -> BTreeMap<u64, u64> {
         self.lock().seen.clone()

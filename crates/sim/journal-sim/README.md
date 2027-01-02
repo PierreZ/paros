@@ -99,7 +99,8 @@ rule.
   that answer. Each replica of the replica tier learns the log too: a replica
   answers a client only for a slot that it applied, so a tier that still copies
   its state answers nobody, although the leader chooses each write. The journal must stay
-  settled, with one leader, ballot and configuration, for four windows of
+  settled, with no member that the controllers of this run call silent (after one or two missed
+  windows of beats), and with one leader, ballot and configuration, for four windows of
   beats as the notes of the quiet tail see it, two each second: a journal that keeps
   electing leaders is not a stable state, and neither is one whose
   matchmaker set in force changes. A wiped node that is still a member at
@@ -211,7 +212,7 @@ check does the rest.
 - **Settled** means that three looks in a row find nothing open. One look that finds something
   open starts the count again. The looks are one pace apart, from the start of one to the start of
   the next, because a look at a cell asks its machines and takes time. The pace is the time after which the
-  system acts on a silent member. For a journal that is two windows of beats, so three looks
+  system acts on a silent member. For a journal that is two windows of beats, the most of any run, so three looks
   span the four windows of the judge `settle`. For the election and for a cell it is the timeout of a session.
   The failure detector of a machine can take longer (`docs/design/timers.md`): what it changes
   later is open at the next look, and nothing looks for it after the run ended.

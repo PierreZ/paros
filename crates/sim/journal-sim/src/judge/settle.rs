@@ -32,10 +32,9 @@
 //!    believes the leader's configuration. So a node that a move booked is
 //!    proven used, not only named: a Phase-2 quorum of the old members can
 //!    end a move alone.
-//! 4. No member that is not wiped missed two windows of beats in a row
-//!    ([`SILENT_WINDOWS`]). One missed window is a beat that a leader change
-//!    or a slow packet cut short, and the next window heals it; two are the
-//!    silence that the journal controller acts on.
+//! 4. No member that is not wiped is silent: none missed as many windows of beats in a
+//!    row as the journal controllers of this run wait for before they act
+//!    ([`Event::Pace`]).
 //! 5. No wiped node is a member. A wiped node answers that it is lost, and
 //!    the journal controller replaces it with a spare: a live node outside
 //!    the configuration that no matchmaker holds retired. A node that left
@@ -159,17 +158,12 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{Calls, Judge, Verdict, red};
 
-/// The windows of beats in a row that a member misses before the judge
-/// calls it silent: the `silent_windows` of the journal controller that
-/// journal-sim runs.
-pub const SILENT_WINDOWS: u64 = 2;
-
 /// The windows of beats ([`Event::Pace`]) for which the journal stays
 /// settled, with the same leader, ballot and configuration, before the
-/// quiet tail ends: twice the windows after which a controller acts on a
-/// silent member, so that a controller that would act sees the journal
+/// quiet tail ends: twice the most windows after which a controller of any run acts
+/// on a silent member, so that a controller that would act sees the journal
 /// settled at least twice. The looks of [`crate::end`] that count span as much.
-pub const STEADY_WINDOWS: u64 = 2 * SILENT_WINDOWS;
+pub const STEADY_WINDOWS: u64 = 4;
 
 use crate::event::{
     AcceptorId, Event, MatchmakerRef, MatchmakerReport, NodeReport, Stamped,
@@ -226,6 +220,9 @@ pub struct Settle {
     matchmaker_pool: Option<BTreeSet<MatchmakerRef>>,
     /// The window of beats, in milliseconds ([`Event::Pace`]).
     window_ms: Option<u64>,
+    /// The windows in a row after which the controllers of this run call a
+    /// member silent ([`Event::Pace`]).
+    silent_windows: u64,
     /// The time of the last poll after the faults stopped.
     polled: Option<u64>,
     /// The leadership that the journal settled in, and the time of the
@@ -578,12 +575,13 @@ impl Settle {
         let silent: Vec<u64> = lead
             .missed
             .iter()
-            .filter(|(node, windows)| *windows >= SILENT_WINDOWS && !self.wiped.contains(node))
+            .filter(|(node, windows)| *windows >= self.silent_windows && !self.wiped.contains(node))
             .map(|(node, _)| node.0)
             .collect();
         if !silent.is_empty() {
             why.push(format!(
-                "members {silent:?} missed {SILENT_WINDOWS} or more windows of beats in a row"
+                "members {silent:?} missed {} or more windows of beats in a row",
+                self.silent_windows
             ));
         }
         for member in report.members.iter().filter(|m| !self.wiped.contains(m)) {
@@ -940,6 +938,18 @@ impl Settle {
             .is_some_and(|(_, report)| report.is_whole_spare(node))
     }
 
+    /// The node `acceptor` gave `report` in the event `seq`.
+    fn reported(&mut self, seq: u64, acceptor: AcceptorId, report: &NodeReport) {
+        // Only a leader names a configuration that a campaign won
+        // (#1718 (a spare stays a spare)).
+        if let Some(lead) = &report.leading {
+            self.used.extend(report.members.iter().copied());
+            self.used.extend(lead.prior.iter().flatten().copied());
+        }
+        self.nodes.insert(acceptor, (seq, report.clone()));
+        self.unsteady_on_change();
+    }
+
     /// The nodes that left: live, named once by a leader, not a member of
     /// the configuration in force, held retired by no matchmaker, and not
     /// asked to retire or to leave. Each
@@ -976,18 +986,17 @@ impl Judge for Settle {
             Event::Resume => self.resume(),
             // A window of no time is no window: a journal is never steady
             // over it.
-            Event::Pace { window_ms } => self.window_ms = (*window_ms > 0).then_some(*window_ms),
+            Event::Pace {
+                window_ms,
+                silent_windows,
+            } => {
+                self.window_ms = (*window_ms > 0).then_some(*window_ms);
+                self.silent_windows = *silent_windows;
+            }
             Event::Poll if self.quiet.is_some() => self.poll(event.time_ms, true),
             Event::Look if self.quiet.is_some() => self.poll(event.time_ms, false),
             Event::NodeReport { acceptor, report } => {
-                // Only a leader names a configuration that a campaign won
-                // (#1718 (a spare stays a spare)).
-                if let Some(lead) = &report.leading {
-                    self.used.extend(report.members.iter().copied());
-                    self.used.extend(lead.prior.iter().flatten().copied());
-                }
-                self.nodes.insert(*acceptor, (event.seq, report.clone()));
-                self.unsteady_on_change();
+                self.reported(event.seq, *acceptor, report);
             }
             Event::MatchmakerReport { matchmaker, report } => {
                 self.released.remove(matchmaker);

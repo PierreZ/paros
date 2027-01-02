@@ -299,7 +299,11 @@ that a file grows past 1 MiB, which no small store writes.
   the judge of the waits is off, because it takes time until the numbers are true.
 - **Load** (`src/load.rs`): the load that a machine reports is not the one between two
   readings of its host, one after the other, in one life. A number that the host does not
-  tell is there, or once the faults stopped, `parosctl <thing> status` gives an old load, or none.
+  tell is there. Once the faults stopped, a report has a load that the machine did not have since
+  the controller ended its ask before this one (or since the start of its reign or of the machine, when
+  there is none), or `parosctl <thing> status` gives none, or one that a controller did not have while
+  `status` ran. Or one of the two is none of the last
+  four loads of the machine (`NEW`), a fixed bound: no value of the run bounds the age of a load.
   Or the control journal grows while nobody uses a whole cell.
 - **Stop**: a machine stops with no fault of its disk, or an assert fails. Any fault of its
   disk since its start, or damage that is there, explains a stop: the judge does

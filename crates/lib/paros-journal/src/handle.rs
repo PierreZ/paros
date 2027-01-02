@@ -238,7 +238,10 @@ struct Named {
 /// For how many re-send periods a handle passes over a batcher that left a copy
 /// with no reply. A batcher that is down then costs one period in ten, and one
 /// that runs again gets requests soon.
-const SILENT_RESENDS: u32 = 10;
+///
+/// Public because an observer that judges which batcher gets a copy counts the periods
+/// against this constant.
+pub const SILENT_RESENDS: u32 = 10;
 
 /// What the request path brings back to a request that waits.
 enum Heard {
