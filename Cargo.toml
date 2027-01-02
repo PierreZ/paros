@@ -12,7 +12,7 @@ paros-controller = { path = "crates/lib/paros-controller", version = "0.3.0", de
 # Tests only: a Quint model that follows a walk. It is not on crates.io,
 # because the evaluator of Quint is not, so no published crate names it. Its
 # commit is the commit of the patch below.
-moonpool-quint = { git = "https://github.com/PierreZ/moonpool", rev = "6fbd985cc4d40d07073db1c30d81da6818594726" }
+moonpool-quint = { git = "https://github.com/PierreZ/moonpool", rev = "66d19a66b364e18d59134be9187ff6caa6310b44" }
 
 
 # moonpool is pinned to a commit of its main branch (Pierre, 2026-12-11): the
@@ -26,17 +26,17 @@ moonpool-quint = { git = "https://github.com/PierreZ/moonpool", rev = "6fbd985cc
 # this patch with that version, so a release of paros waits until moonpool
 # publishes the commit (accepted, Pierre 2026-12-11).
 [patch.crates-io]
-moonpool-assertions = { git = "https://github.com/PierreZ/moonpool", rev = "6fbd985cc4d40d07073db1c30d81da6818594726" }
-moonpool-buggify = { git = "https://github.com/PierreZ/moonpool", rev = "6fbd985cc4d40d07073db1c30d81da6818594726" }
-moonpool-core = { git = "https://github.com/PierreZ/moonpool", rev = "6fbd985cc4d40d07073db1c30d81da6818594726" }
-moonpool-explorer = { git = "https://github.com/PierreZ/moonpool", rev = "6fbd985cc4d40d07073db1c30d81da6818594726" }
-moonpool-health = { git = "https://github.com/PierreZ/moonpool", rev = "6fbd985cc4d40d07073db1c30d81da6818594726" }
-moonpool-journal = { git = "https://github.com/PierreZ/moonpool", rev = "6fbd985cc4d40d07073db1c30d81da6818594726" }
-moonpool-machine = { git = "https://github.com/PierreZ/moonpool", rev = "6fbd985cc4d40d07073db1c30d81da6818594726" }
-moonpool-rpc = { git = "https://github.com/PierreZ/moonpool", rev = "6fbd985cc4d40d07073db1c30d81da6818594726" }
-moonpool-sim = { git = "https://github.com/PierreZ/moonpool", rev = "6fbd985cc4d40d07073db1c30d81da6818594726" }
-moonpool-tla = { git = "https://github.com/PierreZ/moonpool", rev = "6fbd985cc4d40d07073db1c30d81da6818594726" }
-moonpool-walk = { git = "https://github.com/PierreZ/moonpool", rev = "6fbd985cc4d40d07073db1c30d81da6818594726" }
+moonpool-assertions = { git = "https://github.com/PierreZ/moonpool", rev = "66d19a66b364e18d59134be9187ff6caa6310b44" }
+moonpool-buggify = { git = "https://github.com/PierreZ/moonpool", rev = "66d19a66b364e18d59134be9187ff6caa6310b44" }
+moonpool-core = { git = "https://github.com/PierreZ/moonpool", rev = "66d19a66b364e18d59134be9187ff6caa6310b44" }
+moonpool-explorer = { git = "https://github.com/PierreZ/moonpool", rev = "66d19a66b364e18d59134be9187ff6caa6310b44" }
+moonpool-health = { git = "https://github.com/PierreZ/moonpool", rev = "66d19a66b364e18d59134be9187ff6caa6310b44" }
+moonpool-journal = { git = "https://github.com/PierreZ/moonpool", rev = "66d19a66b364e18d59134be9187ff6caa6310b44" }
+moonpool-machine = { git = "https://github.com/PierreZ/moonpool", rev = "66d19a66b364e18d59134be9187ff6caa6310b44" }
+moonpool-rpc = { git = "https://github.com/PierreZ/moonpool", rev = "66d19a66b364e18d59134be9187ff6caa6310b44" }
+moonpool-sim = { git = "https://github.com/PierreZ/moonpool", rev = "66d19a66b364e18d59134be9187ff6caa6310b44" }
+moonpool-tla = { git = "https://github.com/PierreZ/moonpool", rev = "66d19a66b364e18d59134be9187ff6caa6310b44" }
+moonpool-walk = { git = "https://github.com/PierreZ/moonpool", rev = "66d19a66b364e18d59134be9187ff6caa6310b44" }
 
 [workspace.package]
 version = "0.3.0"
