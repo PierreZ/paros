@@ -1090,8 +1090,8 @@ impl<'a, N: Network> Controller<'a, N> {
     /// The controller declares the target first ([`crate::shard`]), then
     /// sends the call only once all but the failures that the target
     /// tolerates answered an ask sent after that declaration, each with a
-    /// feedback still fresh, a Phase-1 quorum among them
-    /// ([`Self::send_proven`]). The booking then keeps that many copies
+    /// feedback still fresh, a Phase-1 quorum and every node that the move
+    /// adds among them ([`Self::send_proven`]). The booking then keeps that many copies
     /// among the members that answered, so the faults after the proof
     /// never take more than the silent members leave. The feedback that chose
     /// the target can be older than a fault: a node whose disk was wiped
@@ -1099,7 +1099,10 @@ impl<'a, N: Network> Controller<'a, N> {
     /// ages out. A move onto such a target binds every later campaign to a
     /// quorum that can never answer. An answer to a later ask proves that
     /// its node ran after the declaration, so every fault that takes it
-    /// later is judged against the target. An order of a target whose call
+    /// later is judged against the target. The silence that the target
+    /// tolerates is for its old members only, which hold the data: a silent
+    /// spare adds no copy, and a move onto it leaves no room for a damage
+    /// of a member that no read found yet. An order of a target whose call
     /// left goes again at once, as each order does at every beat.
     ///
     /// A booking stands until a later fence passes it, and so does what
@@ -1267,7 +1270,7 @@ impl<'a, N: Network> Controller<'a, N> {
     /// fresh in the view, leave silent no more members than the target
     /// tolerates failures, a Phase-1 quorum among them
     /// (`AcceptorConfig::tolerates_silence_of_the_rest`,
-    /// [`Self::configure`]). The view counts the age of a feedback from its
+    /// [`Self::configure`]), and every node that it adds answered. The view counts the age of a feedback from its
     /// arrival, so slow answers prove as fast ones do, and it holds none of
     /// a node whose store is lost.
     ///
@@ -1304,12 +1307,21 @@ impl<'a, N: Network> Controller<'a, N> {
             if leader.is_none_or(|leader| leader.feedback.since != ordered.since) {
                 return;
             }
-            let mut added = self.added(ordered.carrier, ordered.config.members());
-            if added.any(|id| !self.whole.contains(&id)) {
+            let added: Vec<NodeId> = self
+                .added(ordered.carrier, ordered.config.members())
+                .collect();
+            if added.iter().any(|id| !self.whole.contains(id)) {
                 probe!(
                     reachable,
                     "paros-journal: controller: a chosen spare takes its report back"
                 );
+                return;
+            }
+            // A spare that did not answer since the booking may have lost
+            // its store: a move onto it spends the failure that the target
+            // tolerates on a node that may hold nothing, and a damage of a
+            // member that no read found yet then leaves no quorum.
+            if added.iter().any(|id| !proven.contains(id)) {
                 return;
             }
         }
@@ -2514,13 +2526,14 @@ mod tests {
         );
     }
 
-    /// Orders a move onto `members`, and answers its ask from the first
-    /// two members: the id of the call that then leaves.
+    /// Orders a move onto `members`, and answers its ask from every
+    /// member: the id of the call that then leaves.
     fn order_proven(controller: &mut Controller<'_, Recording>, members: [u64; 3]) -> u64 {
         order(controller, members);
         let ask = last_ask(controller);
-        answer(controller, members[0], ask);
-        answer(controller, members[1], ask);
+        for id in members {
+            answer(controller, id, ask);
+        }
         let (to, id, call) = calls(controller).pop().expect("a call");
         assert_eq!(to, "node-1");
         assert_eq!(
@@ -2793,6 +2806,7 @@ mod tests {
             };
             take(&mut controller, Packet::Feedback { ask, feedback });
             answer(&mut controller, 2, ask);
+            answer(&mut controller, 4, ask);
             assert_eq!(moves(&controller).len(), sent, "{step}");
         }
     }
@@ -3150,7 +3164,8 @@ mod tests {
 
     /// On a 2x3 grid a whole row is a Phase-1 quorum, but the target
     /// tolerates one failure only: a move leaves once all but one member
-    /// answered, and a move called again books with the same answers.
+    /// answered, the spare that it adds among them, and a move called again
+    /// books with the same answers.
     #[test]
     fn a_grid_move_leaves_once_all_but_the_failures_it_tolerates_answered() {
         let nodes = (1..=8).map(|n| (NodeId(n), Address(format!("node-{n}"))));
@@ -3177,11 +3192,11 @@ mod tests {
             answer(&mut controller, id, ask);
         }
         assert_eq!(calls(&controller).len(), 0, "two silent members of a grid");
-        // A fifth answer leaves one member silent: the call leaves, and the
-        // move keeps the members that answered.
-        answer(&mut controller, 5, ask);
+        // The answer of the spare leaves one member silent: the call leaves,
+        // and the move keeps the members that answered.
+        answer(&mut controller, 7, ask);
         assert_eq!(calls(&controller).len(), 1);
-        let proven: BTreeSet<NodeId> = [1, 2, 3, 4, 5].map(NodeId).into_iter().collect();
+        let proven: BTreeSet<NodeId> = [1, 2, 3, 4, 7].map(NodeId).into_iter().collect();
         let key = (Ballot::zero(), members.map(NodeId).to_vec());
         assert_eq!(controller.called.get(&key), Some(&proven));
         // An order of it again goes at once, with no new ask.
@@ -3192,6 +3207,35 @@ mod tests {
         assert_eq!(controller.called.get(&key), Some(&proven));
     }
 
+    /// A spare that did not answer since the booking may have lost its
+    /// store (its disk wiped while its last report is still fresh): a move
+    /// onto it waits, also when the rest of the target answered, so that the
+    /// failure that the grid tolerates stays for the members.
+    #[test]
+    fn a_grid_move_waits_for_the_spare_that_it_adds() {
+        let nodes = (1..=8).map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let grid = QuorumSystem::Grid { rows: 2, cols: 3 };
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers)
+            .with_members((1..=6).map(NodeId))
+            .with_quorum(grid);
+        let mut controller = controller(&config);
+        let members = [1, 2, 3, 4, 5, 7];
+        done(controller.carry(Order::Configure {
+            leader: NodeId(1),
+            ballot: Ballot::zero(),
+            since: Ballot::zero(),
+            config: AcceptorConfig::new(members.map(NodeId).to_vec(), grid),
+        }));
+        let ask = last_ask(&controller);
+        for id in [1, 2, 3, 4, 5] {
+            answer(&mut controller, id, ask);
+        }
+        assert_eq!(calls(&controller).len(), 0, "the spare 7 is silent");
+        answer(&mut controller, 7, ask);
+        assert_eq!(calls(&controller).len(), 1);
+    }
+
     #[test]
     fn a_target_whose_call_left_needs_no_new_proof() {
         let config = journal();
@@ -3200,8 +3244,9 @@ mod tests {
         // A second target is proven, then the rules order the first again.
         order(&mut controller, [1, 2, 5]);
         let ask = last_ask(&controller);
-        answer(&mut controller, 1, ask);
-        answer(&mut controller, 2, ask);
+        for id in [1, 2, 5] {
+            answer(&mut controller, id, ask);
+        }
         assert_eq!(calls(&controller).len(), 2);
         let sent = asks(&controller).len();
         order(&mut controller, [1, 2, 4]);
