@@ -83,7 +83,8 @@ pub enum Break {
     KeepsOldReplicas,
     /// No journal controller hears that a node must leave
     /// ([`JournalConfig::leave_node`](paros_journal::config::JournalConfig::leave_node)):
-    /// it stays a member for ever.
+    /// it stays a member, or a move of the operator takes it out and nothing
+    /// retires it.
     DeafToLeaves,
     /// No journal controller hears that a matchmaker must leave
     /// ([`JournalConfig::leave_matchmaker`](paros_journal::config::JournalConfig::leave_matchmaker)):

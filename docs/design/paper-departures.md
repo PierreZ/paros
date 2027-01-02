@@ -696,7 +696,9 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   only a report that the node made outside the configuration that it believes: a node that left
   reports as a member until a beat of the leader tells it, and that report covers no damage that
   struck since. It asks again before the call of a move leaves (`send_proven`): an answer that takes
-  the report back stops the move. A report can still be older than a stay in a configuration that
+  the report back stops the move, and so does a spare that the move adds and that did not answer:
+  its disk may have been wiped after its last report, and the failure that the target tolerates
+  stays for the old members. A report can still be older than a stay in a configuration that
   the controller never heard of, for as long as the policy takes it for fresh. The operator of journal-sim names only such a node in a move. Why: rot
   can strike the store of a node while it is out of every configuration, and nothing reads that
   store until a move names it again. The move then counts the damaged record as a copy, and a
