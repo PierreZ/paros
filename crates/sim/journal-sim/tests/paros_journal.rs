@@ -796,8 +796,9 @@ fn a_change_that_never_ends_turns_red(planted: Break, rule: &str) {
     a_change_turns_red_in(planted, PLANTED_SEEDS, &[rule]);
 }
 
-/// [`a_change_that_never_ends_turns_red`] over `seeds` seeds, where a red seed
-/// may name any one of `rules`.
+/// Runs the planted break `planted` at the calm level over `seeds` seeds, and
+/// checks that a seed turns red in the judge of the quiet tail for one of
+/// `rules`, and that no seed turns red without that judge.
 fn a_change_turns_red_in(planted: Break, seeds: usize, rules: &[&str]) {
     let report = Campaign::new(ParosJournal::planted(planted), Level::Calm)
         .seeds(seeds)
@@ -852,7 +853,7 @@ fn a_member_that_never_leaves_turns_red() {
 
 /// The seeds of the planted break of a member that never leaves. The operator
 /// asks a member to leave only while a spare to retire stays (the change edge
-/// `LeaveMember` of the workload): 21 of 160 calm seeds asked it when measured,
+/// `LeaveMember` of the workload): 21 of 160 calm seeds turned red when measured,
 /// so 100 seeds miss it in about one run in a million.
 const LEAVE_SEEDS: usize = 100;
 
