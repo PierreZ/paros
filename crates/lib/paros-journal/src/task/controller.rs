@@ -1090,10 +1090,11 @@ impl<'a, N: Network> Controller<'a, N> {
     /// The controller declares the target first ([`crate::shard`]), then
     /// sends the call only once all but the failures that the target
     /// tolerates answered an ask sent after that declaration, each with a
-    /// feedback still fresh, a Phase-1 quorum and every node that the move
-    /// adds among them ([`Self::send_proven`]). The booking then keeps that many copies
-    /// among the members that answered, so the faults after the proof
-    /// never take more than the silent members leave. The feedback that chose
+    /// feedback still fresh, a Phase-1 quorum and every node that a
+    /// reconfiguration adds among them ([`Self::send_proven`]). The booking
+    /// then keeps that many copies among the members that answered, so the
+    /// faults after the proof never take more than the silent members
+    /// leave. The feedback that chose
     /// the target can be older than a fault: a node whose disk was wiped
     /// never runs again, and stays fresh in the view until its feedback
     /// ages out. A move onto such a target binds every later campaign to a
@@ -1270,16 +1271,18 @@ impl<'a, N: Network> Controller<'a, N> {
     /// fresh in the view, leave silent no more members than the target
     /// tolerates failures, a Phase-1 quorum among them
     /// (`AcceptorConfig::tolerates_silence_of_the_rest`,
-    /// [`Self::configure`]), and every node that it adds answered. The view counts the age of a feedback from its
-    /// arrival, so slow answers prove as fast ones do, and it holds none of
-    /// a node whose store is lost.
+    /// [`Self::configure`]), and every node that a reconfiguration adds
+    /// answered. The view counts the age of a feedback from its arrival, so
+    /// slow answers prove as fast ones do, and it holds none of a node whose
+    /// store is lost.
     ///
     /// Each node that a reconfiguration adds must still be one of
     /// [`Self::whole`]: an answer can take back the report that the rules
     /// chose it on. The move then stays booked, and the next beat decides.
-    /// Nothing leaves either once the leader reports another configuration than
-    /// the one that the move replaces (it would refuse the call), or answers that its store is lost: nothing then
-    /// tells which nodes the move adds.
+    /// Nothing leaves either once the leader reports another configuration
+    /// than the one that the move replaces (it would refuse the call), or
+    /// answers that its store is lost: nothing then tells which nodes the
+    /// move adds.
     async fn send_proven(&mut self) {
         let answered = |ordered: &Move| -> BTreeSet<NodeId> {
             let from = self
