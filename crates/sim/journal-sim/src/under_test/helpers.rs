@@ -277,7 +277,7 @@ impl Booked {
     }
 
     /// The nodes that must leave.
-    fn leaving(&self) -> BTreeSet<NodeId> {
+    pub(super) fn leaving(&self) -> BTreeSet<NodeId> {
         self.lock().leaving.clone()
     }
 

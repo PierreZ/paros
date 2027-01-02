@@ -16,16 +16,25 @@
 //! leader must not be silent for half of the shortest election timeout. It leaves
 //! the ballot when it asks for a new round, or when it hears a ballot of another
 //! node: that last silence counts too, since it is the one that can cost the
-//! journal. The control is a leader that repeats no beat: the judge is red on
-//! every seed. A second judge stands there for the followers: between two answers
-//! at one ballot, a follower must not be silent for the shortest election
-//! timeout, which is the least window in which a leader counts the answers. Its
-//! control is a follower that repeats no answer.
+//! journal. It also leaves it when two things happen after its last beat. First,
+//! an acceptor refuses that ballot (a `Nack`) above its floor: so the acceptor
+//! promised a higher ballot. Second, the node stops leading: the core deposes a
+//! leader on a refusal of its work in flight, as frankenpaxos leaves its round on
+//! an `AcceptorNack`. The node says itself that it stops leading, with the level
+//! `paros.journal.leads` ([`Leads`]). Its silence then counts up to that moment.
+//! A refusal that does not depose the leader changes nothing.
+//!
+//! The control is a leader that repeats no beat: the judge is red on every seed.
+//! A second judge stands there for the followers: between two answers at one
+//! ballot, a follower must not be silent for the shortest election timeout, which
+//! is the least window in which a leader counts the answers. Its control is a
+//! follower that repeats no answer.
 //!
 //! The judge does not count the leaders: the judge of [`crate::large`] does. It is
-//! strict for a leader that resigns: no packet says so, and its silence is red.
+//! strict for a leader that resigns with no refusal, as on a window with no
+//! quorum: its silence is red.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use moonpool_sim::{
@@ -33,23 +42,83 @@ use moonpool_sim::{
     StorageConfiguration, TimeProvider,
 };
 use paros_consensus::Ballot;
+use paros_consensus::Slot;
 use paros_consensus::contract::message::Message;
 use paros_consensus::matchmaker::ToMatchmaker;
 use paros_journal::config::Tunables;
+use paros_journal::numbers::LEADS;
 use paros_journal::wire::Packet;
+use paros_metrics::{Definition, Metrics};
 
 use crate::{Case, Judges, Machine, Program, assert_red};
 
 /// The operations that a hard disk makes in one second.
 const HARD_DISK: u64 = 120;
 
+/// What the judge knows of the turn of one node at the highest ballot that the
+/// node used or heard.
+#[derive(Debug, Default)]
+struct Turn {
+    ballot: Ballot,
+    /// When the node beat last at `ballot`, if it leads there.
+    beat: Option<Duration>,
+    /// Whether an acceptor refused `ballot` above its floor after that beat.
+    refused: bool,
+    /// When the node stopped leading after that refusal.
+    deposed: Option<Duration>,
+}
+
+impl Turn {
+    /// The node beats at `ballot` (`beats`), or leaves a lower ballot for it, at
+    /// `now`. The result is the ballot that the node led until now and the
+    /// silence of the node there.
+    fn moves(&mut self, ballot: Ballot, beats: bool, now: Duration) -> Option<(Ballot, Duration)> {
+        let led = self.ballot;
+        // A move of a leader asks at the next step of its ballot, and the
+        // leader beats at the step before until then.
+        let same = (ballot.round, ballot.node) == (led.round, led.node);
+        if ballot < led || (same && !beats) {
+            return None;
+        }
+        let silent = self.beat.map(|at| {
+            // A leader that a refusal deposed left its ballot at that moment.
+            let left = if beats {
+                now
+            } else {
+                self.deposed.unwrap_or(now)
+            };
+            (led, left.saturating_sub(at))
+        });
+        *self = Self {
+            ballot,
+            beat: beats.then_some(now),
+            ..Self::default()
+        };
+        silent
+    }
+
+    /// An acceptor with the floor `floor` refuses `ballot` at `slot`. Below the
+    /// floor, the refusal says nothing of the promise of the acceptor.
+    fn refused(&mut self, ballot: Ballot, slot: Slot, floor: Slot) {
+        if ballot == self.ballot && self.beat.is_some() && slot >= floor {
+            self.refused = true;
+        }
+    }
+
+    /// The node stops leading at `now`.
+    fn stops_leading(&mut self, now: Duration) {
+        if self.refused && self.deposed.is_none() {
+            self.deposed = Some(now);
+        }
+    }
+}
+
 /// The judges of the beats and of the answers of one node.
 pub(super) struct Beats {
     time: SimTimeProvider,
     longest: Duration,
-    /// The highest ballot that the node used or heard, and when it beat last
-    /// there, if it leads at it.
-    seen: Mutex<(Ballot, Option<Duration>)>,
+    /// The turn of the node.
+    seen: Mutex<Turn>,
     /// The ballot of the last answer to a beat of the node, and when it left.
     answered: Mutex<(Ballot, Duration)>,
     judges: Judges,
@@ -90,23 +159,22 @@ impl Beats {
         if !matches!(self.judges, Judges::Beats | Judges::Leaders) {
             return;
         }
-        let now = self.time.now();
-        let mut seen = self.seen.lock().expect("no judge panics but this one");
-        let (led, at) = *seen;
-        // A move of a leader asks at the next step of its ballot, and the
-        // leader beats at the step before until then.
-        let same = (ballot.round, ballot.node) == (led.round, led.node);
-        if ballot < led || (same && !beats) {
-            return;
-        }
-        if let Some(at) = at {
-            let silent = now.saturating_sub(at);
+        let mut seen = self.seen.lock().expect("no judge panics with the lock");
+        let moved = seen.moves(ballot, beats, self.time.now());
+        // The numbers of the node take the lock when its task unwinds.
+        drop(seen);
+        if let Some((led, silent)) = moved {
             assert!(
                 silent < self.longest,
                 "a leader was silent for {silent:?} at {led:?}, until {ballot:?}"
             );
         }
-        *seen = (ballot, beats.then_some(now));
+    }
+
+    /// The node stops leading.
+    fn stops_leading(&self) {
+        let mut seen = self.seen.lock().expect("no judge panics with the lock");
+        seen.stops_leading(self.time.now());
     }
 
     /// The node sends `packet`.
@@ -130,14 +198,43 @@ impl Beats {
 
     /// The node hears `packet`.
     pub(super) fn hears(&self, packet: &Packet) {
-        if let Packet::Peer {
-            message: Message::Heartbeat { ballot, .. } | Message::Prepare { ballot, .. },
-            ..
-        } = packet
-        {
-            self.judge(*ballot, false);
+        match packet {
+            Packet::Peer {
+                message: Message::Heartbeat { ballot, .. } | Message::Prepare { ballot, .. },
+                ..
+            } => self.judge(*ballot, false),
+            Packet::Peer {
+                message:
+                    Message::Nack {
+                        ballot,
+                        slot,
+                        floor,
+                        ..
+                    },
+                ..
+            } => {
+                let mut seen = self.seen.lock().expect("no judge panics with the lock");
+                seen.refused(*ballot, *slot, *floor);
+            }
+            _ => {}
         }
     }
+}
+
+/// The numbers of one node: the judge of its beats hears when it stops leading.
+#[derive(Clone)]
+pub(super) struct Leads(pub(super) Arc<Beats>);
+
+impl Metrics for Leads {
+    fn add(&self, _: &'static Definition, _: &[&'static str], _: u64) {}
+
+    fn change(&self, level: &'static Definition, _: &[&'static str], by: i64) {
+        if std::ptr::eq(level, LEADS.definition()) && by < 0 {
+            self.0.stops_leading();
+        }
+    }
+
+    fn set(&self, _: &'static Definition, _: &[&'static str], _: u64) {}
 }
 
 /// Runs the journal on hard disks that never fail.
@@ -183,4 +280,69 @@ fn a_leader_that_repeats_no_beat_is_silent() {
 fn a_follower_that_repeats_no_answer_is_silent() {
     let report = run(0, Judges::Followers, 5);
     assert_red(&report, 5, "a follower was silent");
+}
+
+const MS: Duration = Duration::from_millis(1);
+
+fn ballot(round: u64, node: u64) -> Ballot {
+    Ballot::new(round, paros_consensus::NodeId(node))
+}
+
+/// A turn that a refusal ends: the silence counts up to the moment that the
+/// node stops leading.
+#[test]
+fn a_leader_that_a_refusal_deposes_leaves_its_ballot() {
+    let mut turn = Turn::default();
+    assert_eq!(turn.moves(ballot(1, 1), true, 100 * MS), None);
+    turn.refused(ballot(1, 1), Slot(4), Slot(0));
+    turn.stops_leading(101 * MS);
+    let silent = turn.moves(ballot(2, 3), false, 900 * MS);
+    assert_eq!(silent, Some((ballot(1, 1), MS)));
+}
+
+/// A refusal that does not depose the leader hides none of its silence.
+#[test]
+fn a_refusal_that_does_not_depose_hides_no_silence() {
+    let mut turn = Turn::default();
+    turn.moves(ballot(1, 1), true, 100 * MS);
+    turn.refused(ballot(1, 1), Slot(4), Slot(0));
+    let silent = turn.moves(ballot(2, 3), false, 900 * MS);
+    assert_eq!(silent, Some((ballot(1, 1), 800 * MS)));
+}
+
+/// A leader that resigns with no refusal, or after a refusal below the floor of
+/// the acceptor, or of another ballot, is silent up to the next ballot.
+#[test]
+fn a_resignation_with_no_refusal_is_silence() {
+    let refusals = [
+        None,
+        Some((ballot(1, 1), Slot(2), Slot(3))),
+        Some((ballot(0, 2), Slot(4), Slot(0))),
+    ];
+    for refusal in refusals {
+        let mut turn = Turn::default();
+        turn.moves(ballot(1, 1), true, 100 * MS);
+        if let Some((refused, slot, floor)) = refusal {
+            turn.refused(refused, slot, floor);
+        }
+        turn.stops_leading(101 * MS);
+        let silent = turn.moves(ballot(2, 3), false, 900 * MS);
+        assert_eq!(silent, Some((ballot(1, 1), 800 * MS)), "{refusal:?}");
+    }
+}
+
+/// A beat after a refusal starts the turn again: the refusal of the old beat
+/// counts no more.
+#[test]
+fn a_beat_after_a_refusal_starts_the_turn_again() {
+    let mut turn = Turn::default();
+    turn.moves(ballot(1, 1), true, 100 * MS);
+    turn.refused(ballot(1, 1), Slot(4), Slot(0));
+    assert_eq!(
+        turn.moves(ballot(1, 1), true, 150 * MS),
+        Some((ballot(1, 1), 50 * MS))
+    );
+    turn.stops_leading(151 * MS);
+    let silent = turn.moves(ballot(2, 3), false, 900 * MS);
+    assert_eq!(silent, Some((ballot(1, 1), 750 * MS)));
 }

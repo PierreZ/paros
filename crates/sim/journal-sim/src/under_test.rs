@@ -920,6 +920,17 @@ impl ParosJournal {
         if self.planted == Some(Break::LostPage) {
             config.limits.registry_page = 1;
         }
+        // A task starts with every leave that the cell asked so far, as parosd builds
+        // its configuration from the description of the journal
+        // (`paros_control::cell::Description::config`): a controller that starts again
+        // knows each leave booked before its start, and takes none of them for a spare.
+        let booked = Booked::of(ctx.state(), self.journal);
+        for node in booked.leaving() {
+            config.leave_node(node);
+        }
+        for matchmaker in booked.matchmakers_leaving() {
+            config.leave_matchmaker(matchmaker);
+        }
         config
     }
 
@@ -3064,13 +3075,8 @@ impl System for ParosJournal {
         if self.planted == Some(Break::DeafToMatchmakerLeaves) {
             return;
         }
+        Booked::of(ctx.state(), self.journal).wants_matchmaker_out(matchmaker_id(matchmaker));
         let config = self.config(ctx, &runner::topology(ctx, self).of_journal(self.journal));
-        let matchmaker = matchmaker_id(matchmaker);
-        let booked = Booked::of(ctx.state(), self.journal);
-        booked.wants_matchmaker_out(matchmaker);
-        for one in booked.matchmakers_leaving() {
-            config.leave_matchmaker(one);
-        }
         paros_journal::shard::matchmakers_leave(&config, paros_journal_moonpool::address::host);
     }
 

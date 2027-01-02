@@ -1971,6 +1971,7 @@ dependencies = [
  "moonpool-sim",
  "paros-consensus",
  "paros-journal",
+ "paros-metrics",
  "postcard",
  "prost",
  "serde",
