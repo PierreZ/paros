@@ -793,12 +793,21 @@ const PLANTED_SEEDS: usize = 40;
 /// seed turns red without that judge. A seed that does not draw the change
 /// that the break keeps from ending stays green.
 fn a_change_that_never_ends_turns_red(planted: Break, rule: &str) {
+    a_change_turns_red_in(planted, PLANTED_SEEDS, &[rule]);
+}
+
+/// [`a_change_that_never_ends_turns_red`] over `seeds` seeds, where a red seed
+/// may name any one of `rules`.
+fn a_change_turns_red_in(planted: Break, seeds: usize, rules: &[&str]) {
     let report = Campaign::new(ParosJournal::planted(planted), Level::Calm)
-        .seeds(PLANTED_SEEDS)
+        .seeds(seeds)
         .run();
     assert!(
-        report.red.iter().any(|red| red.cause.contains(rule)),
-        "no seed turned red for {rule:?}: {:?}",
+        report
+            .red
+            .iter()
+            .any(|red| rules.iter().any(|rule| red.cause.contains(rule))),
+        "no seed turned red for {rules:?}: {:?}",
         report.red
     );
     for red in &report.red {
@@ -826,12 +835,26 @@ fn a_retirement_that_never_ends_turns_red() {
     a_change_that_never_ends_turns_red(Break::EndlessCheck, "asked to retire, and did not retire");
 }
 
-/// The planted break of a controller that ignores the ask to leave: the member that
-/// must leave stays, although a spare can take its place.
+/// The planted break of a controller that ignores the ask to leave. Rule 11 of
+/// the judge of the quiet tail has two signs of it: the node is still a member
+/// although a spare can take its place, or a move of the operator took it out
+/// of the members and nothing retires it (the controller counts it as a spare).
+/// In a journal whose operator moves the members, the second sign is the
+/// common one.
 #[test]
 fn a_member_that_never_leaves_turns_red() {
-    a_change_that_never_ends_turns_red(Break::DeafToLeaves, "must leave, and spares");
+    a_change_turns_red_in(
+        Break::DeafToLeaves,
+        LEAVE_SEEDS,
+        &["must leave, and spares", "had to leave, and did not retire"],
+    );
 }
+
+/// The seeds of the planted break of a member that never leaves. The operator
+/// asks a member to leave only while a spare to retire stays (the change edge
+/// `LeaveMember` of the workload): 21 of 160 calm seeds asked it when measured,
+/// so 100 seeds miss it in about one run in a million.
+const LEAVE_SEEDS: usize = 100;
 
 /// The planted break of a controller that ignores the ask of a matchmaker to leave:
 /// no controller releases it, so it never ends.
