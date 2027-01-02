@@ -13,6 +13,7 @@ mod link;
 
 use std::io;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -29,7 +30,6 @@ use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::handle::{CallError, Handle};
-use paros_journal::numbers::NoMetrics;
 use paros_journal::ports::Network;
 use paros_journal::task::{run_matchmaker, run_node};
 use paros_journal::wire::Packet;
@@ -128,7 +128,7 @@ fn config(repeated: u64) -> JournalConfig {
 /// The network of a node, with the judges of the run.
 struct Watched<N> {
     network: N,
-    beats: disk::Beats,
+    beats: Arc<disk::Beats>,
     leader: link::Leader,
     broken: large::Broken,
 }
@@ -182,6 +182,8 @@ impl Machine {
         let first = config.node_config(NodeId(n));
         NodeStore::format(disk.clone(), "node", id, store.clone(), first).await?;
         let shortest = u32::try_from(config.tunables.election_ticks.0).expect("a few ticks");
+        let longest = config.tunables.tick * shortest / 2;
+        let beats = Arc::new(disk::Beats::new(self.0.judges, ctx, longest));
         let node = run_node(
             &config,
             NodeId(n),
@@ -198,13 +200,13 @@ impl Machine {
             ),
             Watched {
                 network: rpc.network(&config, &config.nodes[&NodeId(n)])?,
-                beats: disk::Beats::new(self.0.judges, ctx, config.tunables.tick * shortest / 2),
+                beats: Arc::clone(&beats),
                 leader: link::Leader::new(self.0.judges, ctx, transport),
                 broken: large::Broken::new(self.0, ctx),
             },
             clock(),
             MoonpoolRandom(ctx.random().clone()),
-            NoMetrics,
+            disk::Leads(beats),
         );
         let id = journal_id(JOURNAL, StoreKind::Matchmaker, n);
         MatchmakerStore::format(disk.clone(), "matchmaker", id, store.clone()).await?;
